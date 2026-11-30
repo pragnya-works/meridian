@@ -3,8 +3,8 @@
 pub mod acp;
 
 use async_trait::async_trait;
-use meridian_core::domain::{Message, Run, Thread};
-use meridian_core::ids::{MessageId, RunId, ThreadId};
+use meridian_core::domain::{Message, Run, Thread, TurnItemKind, TurnItemStatus};
+use meridian_core::ids::{MessageId, RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -41,6 +41,16 @@ pub enum ProviderEvent {
         run_id: RunId,
         message_id: MessageId,
         text: String,
+    },
+    TurnItemUpdate {
+        thread_id: ThreadId,
+        run_id: RunId,
+        item_id: TurnItemId,
+        kind: TurnItemKind,
+        status: TurnItemStatus,
+        title: Option<String>,
+        text: Option<String>,
+        payload: Option<serde_json::Value>,
     },
     TurnFinished {
         thread_id: ThreadId,

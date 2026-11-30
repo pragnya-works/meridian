@@ -2,8 +2,8 @@
 
 use async_trait::async_trait;
 use meridian_acp::{AcpClient, AcpClientEvent, spawn_process};
-use meridian_core::domain::RuntimeMode;
-use meridian_core::ids::{MessageId, RunId, ThreadId};
+use meridian_core::domain::{RuntimeMode, TurnItemKind, TurnItemStatus};
+use meridian_core::ids::{MessageId, RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -104,6 +104,7 @@ impl ProviderDriver for AcpProvider {
             })?;
 
         let mut assistant_ids = HashMap::<String, MessageId>::new();
+        let mut tool_ids = HashMap::<String, TurnItemId>::new();
         let mut streamed_assistant_ids = Vec::<String>::new();
         let mut turn_started = false;
 
@@ -189,6 +190,43 @@ impl ProviderDriver for AcpProvider {
                                     .await
                                     .map_err(|_| ProviderError::EventConsumerStopped)?;
                             }
+                        }
+                        Some("tool_call_update") => {
+                            let external_id = update
+                                .get("toolCallId")
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool-call")
+                                .to_owned();
+                            let item_id = tool_ids.entry(external_id).or_default().clone();
+                            let status = match update
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("in_progress")
+                            {
+                                "pending" => TurnItemStatus::Pending,
+                                "completed" => TurnItemStatus::Completed,
+                                "failed" => TurnItemStatus::Failed,
+                                "cancelled" => TurnItemStatus::Cancelled,
+                                _ => TurnItemStatus::Streaming,
+                            };
+                            let title = update
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .or_else(|| update.get("name").and_then(Value::as_str))
+                                .map(str::to_owned);
+                            events
+                                .send(ProviderEvent::TurnItemUpdate {
+                                    thread_id: thread_id.clone(),
+                                    run_id: run_id.clone(),
+                                    item_id,
+                                    kind: TurnItemKind::ToolCall,
+                                    status,
+                                    title,
+                                    text: None,
+                                    payload: Some(update.clone()),
+                                })
+                                .await
+                                .map_err(|_| ProviderError::EventConsumerStopped)?;
                         }
                         Some("state_update")
                             if update.get("state").and_then(Value::as_str) == Some("idle") =>

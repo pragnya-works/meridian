@@ -496,14 +496,7 @@ fn append_command(
 }
 
 fn command_thread_id(command: &OrchestrationCommand) -> &ThreadId {
-    match command {
-        OrchestrationCommand::ThreadCreate { thread_id, .. }
-        | OrchestrationCommand::MessageDispatch { thread_id, .. }
-        | OrchestrationCommand::RunInterrupt { thread_id, .. }
-        | OrchestrationCommand::ProviderTurnStarted { thread_id, .. }
-        | OrchestrationCommand::ProviderAssistantMessage { thread_id, .. }
-        | OrchestrationCommand::ProviderTurnFinished { thread_id, .. } => thread_id,
-    }
+    command.thread_id()
 }
 
 fn event_type(kind: &DomainEventKind) -> &'static str {

@@ -132,3 +132,27 @@ async fn acp_permission_request_is_allowed_in_full_access_mode() {
         }
     )));
 }
+
+#[tokio::test]
+async fn acp_tool_call_updates_are_forwarded_as_turn_items() {
+    let events = collect_turn("hello tools", RuntimeMode::FullAccess).await;
+    let tool_events = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::TurnItemUpdate { status, title, .. } => {
+                Some((status.clone(), title.clone()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(tool_events.len(), 2);
+    assert_eq!(
+        tool_events[0].0,
+        meridian_core::domain::TurnItemStatus::Streaming
+    );
+    assert_eq!(
+        tool_events[1].0,
+        meridian_core::domain::TurnItemStatus::Completed
+    );
+    assert_eq!(tool_events[0].1.as_deref(), Some("Run shell command"));
+}

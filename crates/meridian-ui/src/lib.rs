@@ -4,7 +4,7 @@ pub mod client;
 
 use client::{ClientCommand, ClientUpdate, UiClient};
 use egui::{CentralPanel, SidePanel, TopBottomPanel};
-use meridian_core::domain::{MessageRole, Project, Thread, ThreadState};
+use meridian_core::domain::{Project, Thread, ThreadState};
 use meridian_core::ids::{ProjectId, ThreadId};
 
 pub fn run() -> eframe::Result<()> {
@@ -178,16 +178,24 @@ impl eframe::App for MeridianApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if let Some(state) = &self.thread_state {
-                        for message in &state.messages {
-                            let role = match message.role {
-                                MessageRole::User => "You",
-                                MessageRole::Assistant => "Agent",
-                                MessageRole::System => "System",
-                                MessageRole::Developer => "Developer",
+                        for item in &state.turn_items {
+                            let role = match item.kind {
+                                meridian_core::domain::TurnItemKind::UserMessage => "You",
+                                meridian_core::domain::TurnItemKind::AssistantMessage => "Agent",
+                                meridian_core::domain::TurnItemKind::ToolCall => "Tool",
+                                _ => "Activity",
                             };
                             ui.group(|ui| {
-                                ui.label(role);
-                                ui.label(&message.text);
+                                ui.horizontal(|ui| {
+                                    ui.label(role);
+                                    ui.small(format!("{:?}", item.status));
+                                });
+                                if let Some(title) = &item.title {
+                                    ui.strong(title);
+                                }
+                                if let Some(text) = &item.text {
+                                    ui.label(text);
+                                }
                             });
                         }
                         for run in &state.runs {

@@ -66,6 +66,20 @@ pub enum OrchestrationCommand {
         #[serde(default)]
         delta: bool,
     },
+    ProviderTurnItemUpdate {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        item_id: TurnItemId,
+        kind: TurnItemKind,
+        status: TurnItemStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+    },
     ProviderTurnFinished {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -84,6 +98,7 @@ impl OrchestrationCommand {
             | Self::RunInterrupt { command_id, .. }
             | Self::ProviderTurnStarted { command_id, .. }
             | Self::ProviderAssistantMessage { command_id, .. }
+            | Self::ProviderTurnItemUpdate { command_id, .. }
             | Self::ProviderTurnFinished { command_id, .. } => command_id,
         }
     }
@@ -95,6 +110,7 @@ impl OrchestrationCommand {
             | Self::RunInterrupt { thread_id, .. }
             | Self::ProviderTurnStarted { thread_id, .. }
             | Self::ProviderAssistantMessage { thread_id, .. }
+            | Self::ProviderTurnItemUpdate { thread_id, .. }
             | Self::ProviderTurnFinished { thread_id, .. } => thread_id,
         }
     }
@@ -106,6 +122,7 @@ impl OrchestrationCommand {
             Self::RunInterrupt { .. } => "run.interrupt",
             Self::ProviderTurnStarted { .. } => "provider.turn-started",
             Self::ProviderAssistantMessage { .. } => "provider.assistant-message",
+            Self::ProviderTurnItemUpdate { .. } => "provider.turn-item-update",
             Self::ProviderTurnFinished { .. } => "provider.turn-finished",
         }
     }
@@ -443,6 +460,53 @@ impl Orchestrator {
                             DomainEventKind::TurnItemUpdated { item },
                         ),
                     ],
+                    effects: vec![],
+                })
+            }
+            OrchestrationCommand::ProviderTurnItemUpdate {
+                thread_id,
+                run_id,
+                item_id,
+                kind,
+                status,
+                title,
+                text,
+                payload,
+                ..
+            } => {
+                find_run(state, thread_id, run_id)?;
+                let existing = state
+                    .turn_items
+                    .iter()
+                    .find(|item| item.id == *item_id && item.run_id.as_ref() == Some(run_id));
+                let item = TurnItem {
+                    id: item_id.clone(),
+                    thread_id: thread_id.clone(),
+                    run_id: Some(run_id.clone()),
+                    ordinal: existing
+                        .map(|item| item.ordinal)
+                        .unwrap_or_else(|| state.next_item_ordinal()),
+                    kind: kind.clone(),
+                    status: status.clone(),
+                    title: title
+                        .clone()
+                        .or_else(|| existing.and_then(|item| item.title.clone())),
+                    text: text
+                        .clone()
+                        .or_else(|| existing.and_then(|item| item.text.clone())),
+                    payload: payload
+                        .clone()
+                        .or_else(|| existing.and_then(|item| item.payload.clone())),
+                    created_at: existing.map(|item| item.created_at).unwrap_or(now),
+                    updated_at: now,
+                };
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        Some(run_id.clone()),
+                        now,
+                        DomainEventKind::TurnItemUpdated { item },
+                    )],
                     effects: vec![],
                 })
             }

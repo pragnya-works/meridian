@@ -218,3 +218,61 @@ fn duplicate_thread_create_is_rejected() {
 
     assert!(Orchestrator::decide(&state, &command, now()).is_err());
 }
+
+#[test]
+fn provider_turn_items_upsert_without_reordering_existing_work() {
+    let thread_id = ThreadId::new();
+    let mut state = ThreadState::default();
+    let create = Orchestrator::decide(
+        &state,
+        &create_command(
+            thread_id.clone(),
+            Some(MessageInput {
+                message_id: MessageId::new(),
+                text: "go".to_owned(),
+                attachments: vec![],
+                output_schema: None,
+            }),
+        ),
+        now(),
+    )
+    .unwrap();
+    apply(&mut state, &create);
+    let run_id = state.runs[0].id.clone();
+    let item_id = meridian_core::ids::TurnItemId::new();
+
+    for status in [
+        meridian_core::domain::TurnItemStatus::Streaming,
+        meridian_core::domain::TurnItemStatus::Completed,
+    ] {
+        let decision = Orchestrator::decide(
+            &state,
+            &OrchestrationCommand::ProviderTurnItemUpdate {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+                item_id: item_id.clone(),
+                kind: meridian_core::domain::TurnItemKind::ToolCall,
+                status,
+                title: Some("Run tests".to_owned()),
+                text: None,
+                payload: None,
+            },
+            now(),
+        )
+        .unwrap();
+        apply(&mut state, &decision);
+    }
+
+    let item = state
+        .turn_items
+        .iter()
+        .find(|item| item.id == item_id)
+        .unwrap();
+    assert_eq!(item.ordinal, 2);
+    assert_eq!(
+        item.status,
+        meridian_core::domain::TurnItemStatus::Completed
+    );
+    assert_eq!(item.title.as_deref(), Some("Run tests"));
+}

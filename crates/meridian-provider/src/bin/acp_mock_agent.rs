@@ -78,6 +78,14 @@ fn main() {
 }
 
 fn emit_completion(prompt: &str) {
+    write(json!({"jsonrpc":"2.0","method":"session/update","params":{
+        "sessionId":"mock-session",
+        "update":{"sessionUpdate":"tool_call_update","toolCallId":"tool-1","name":"shell","title":"Run shell command","kind":"execute","status":"in_progress"}
+    }}));
+    write(json!({"jsonrpc":"2.0","method":"session/update","params":{
+        "sessionId":"mock-session",
+        "update":{"sessionUpdate":"tool_call_update","toolCallId":"tool-1","name":"shell","title":"Run shell command","kind":"execute","status":"completed"}
+    }}));
     let response = format!("acp mock: {prompt}");
     let split = response.len().div_ceil(2);
     for chunk in [&response[..split], &response[split..]] {
