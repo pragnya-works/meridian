@@ -122,6 +122,7 @@ async fn build_runtime(
             instance_id: "devin".to_owned(),
             program: "devin".to_owned(),
             args: vec!["--acp".to_owned()],
+            mcp_servers: serde_json::json!([]),
         })));
         tracing::info!("registered detected Devin ACP provider");
     }
@@ -219,6 +220,7 @@ fn parse_acp_provider(spec: &str) -> Result<AcpProviderConfig, Box<dyn std::erro
         instance_id: instance_id.trim().to_owned(),
         program: program.to_owned(),
         args: parts.map(str::to_owned).collect(),
+        mcp_servers: serde_json::json!([]),
     })
 }
 
