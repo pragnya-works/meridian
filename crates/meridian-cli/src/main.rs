@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use meridian_mcp::McpServer;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
 use meridian_provider::{ProviderRegistry, ReplayProvider};
 use meridian_server::Runtime;
@@ -33,6 +34,14 @@ enum Command {
         #[arg(long = "acp")]
         acp_providers: Vec<String>,
     },
+    /// Run a stdio MCP server for orchestration tools.
+    Mcp {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Register an ACP provider as instance=program,arg1,arg2.
+        #[arg(long = "acp")]
+        acp_providers: Vec<String>,
+    },
     /// Open the desktop interface.
     Ui,
     /// Check provider and environment health.
@@ -52,6 +61,10 @@ async fn main() {
             auth_token,
             acp_providers,
         } => serve_command(bind, data_dir, auth_token, acp_providers).await,
+        Command::Mcp {
+            data_dir,
+            acp_providers,
+        } => mcp_command(data_dir, acp_providers).await,
         Command::Ui => meridian_ui::run().map_err(|error| error.to_string().into()),
         Command::Doctor => {
             doctor_command();
@@ -70,6 +83,30 @@ async fn serve_command(
     auth_token: Option<String>,
     acp_providers: Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (runtime, database) = build_runtime(data_dir, acp_providers).await?;
+    let auth_token = auth_token.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+    let transport = serve(
+        runtime,
+        TransportConfig {
+            bind_addr: bind,
+            auth_token: Some(auth_token.clone()),
+        },
+    )
+    .await?;
+    let address = transport.local_addr();
+    println!("meridian server listening on http://{address}");
+    println!("master auth token: {auth_token}");
+    println!("database: {}", database.display());
+
+    tokio::signal::ctrl_c().await?;
+    transport.shutdown().await?;
+    Ok(())
+}
+
+async fn build_runtime(
+    data_dir: Option<PathBuf>,
+    acp_providers: Vec<String>,
+) -> Result<(Runtime, PathBuf), Box<dyn std::error::Error>> {
     let data_dir = data_dir.unwrap_or_else(default_data_dir);
     let database = data_dir.join("state.sqlite");
     let store = Store::open(&database).await?;
@@ -88,24 +125,18 @@ async fn serve_command(
         })));
         tracing::info!("registered detected Devin ACP provider");
     }
+    Ok((Runtime::new(store, providers).await?, database))
+}
 
-    let runtime = Runtime::new(store, providers).await?;
-    let auth_token = auth_token.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
-    let transport = serve(
-        runtime,
-        TransportConfig {
-            bind_addr: bind,
-            auth_token: Some(auth_token.clone()),
-        },
-    )
-    .await?;
-    let address = transport.local_addr();
-    println!("meridian server listening on http://{address}");
-    println!("master auth token: {auth_token}");
-    println!("database: {}", database.display());
-
-    tokio::signal::ctrl_c().await?;
-    transport.shutdown().await?;
+async fn mcp_command(
+    data_dir: Option<PathBuf>,
+    acp_providers: Vec<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (runtime, _) = build_runtime(data_dir, acp_providers).await?;
+    let server = McpServer::new(runtime);
+    server
+        .serve(tokio::io::stdin(), tokio::io::stdout())
+        .await?;
     Ok(())
 }
 
