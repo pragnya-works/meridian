@@ -1,5 +1,7 @@
 //! Provider driver contracts and deterministic local providers.
 
+pub mod acp;
+
 use async_trait::async_trait;
 use meridian_core::domain::{Message, Run, Thread};
 use meridian_core::ids::{MessageId, RunId, ThreadId};

@@ -822,6 +822,15 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "meridian-acp"
 version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "meridian-cli"
@@ -850,11 +859,14 @@ name = "meridian-provider"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
+ "meridian-acp",
  "meridian-core",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

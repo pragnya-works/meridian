@@ -7,9 +7,14 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+meridian-acp = { path = "../meridian-acp" }
 async-trait.workspace = true
 meridian-core = { path = "../meridian-core" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
