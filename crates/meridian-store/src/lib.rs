@@ -1,1 +1,748 @@
-//! Meridian workspace crate.
+//! SQLite-backed durable event store, projections, receipts, and outbox intents.
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use meridian_core::domain::{Message, Project, Run, Thread, ThreadState, TurnItem};
+use meridian_core::ids::{ProjectId, ThreadId};
+use meridian_core::orchestration::{
+    CommandDecision, DomainEvent, DomainEventKind, EffectIntent, OrchestrationCommand,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::{Path, PathBuf};
+use tokio::sync::{mpsc, oneshot};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("serialization error: {0}")]
+    Serialization(#[from] serde_json::Error),
+    #[error("store worker stopped")]
+    WorkerStopped,
+    #[error("invalid timestamp in database: {0}")]
+    InvalidTimestamp(String),
+    #[error("invalid id in database: {0}")]
+    InvalidId(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+type StoreResult<T> = Result<T, StoreError>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppendOutcome {
+    pub duplicate: bool,
+    pub first_sequence: i64,
+    pub last_sequence: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredEvent {
+    pub sequence: i64,
+    pub event: DomainEvent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutboxEffect {
+    pub effect_id: String,
+    pub thread_id: ThreadId,
+    pub run_id: Option<meridian_core::ids::RunId>,
+    pub status: String,
+    pub intent: EffectIntent,
+}
+
+enum StoreRequest {
+    Append {
+        command: Box<OrchestrationCommand>,
+        decision: Box<CommandDecision>,
+        reply: oneshot::Sender<StoreResult<AppendOutcome>>,
+    },
+    LoadThread {
+        thread_id: ThreadId,
+        reply: oneshot::Sender<StoreResult<ThreadState>>,
+    },
+    ListThreads {
+        reply: oneshot::Sender<StoreResult<Vec<Thread>>>,
+    },
+    EventsAfter {
+        sequence: i64,
+        limit: usize,
+        reply: oneshot::Sender<StoreResult<Vec<StoredEvent>>>,
+    },
+    ClaimEffects {
+        limit: usize,
+        reply: oneshot::Sender<StoreResult<Vec<OutboxEffect>>>,
+    },
+    CompleteEffect {
+        effect_id: String,
+        error: Option<String>,
+        reply: oneshot::Sender<StoreResult<()>>,
+    },
+    UpsertProject {
+        project: Project,
+        reply: oneshot::Sender<StoreResult<()>>,
+    },
+    GetProject {
+        project_id: ProjectId,
+        reply: oneshot::Sender<StoreResult<Option<Project>>>,
+    },
+}
+
+#[derive(Clone)]
+pub struct Store {
+    tx: mpsc::Sender<StoreRequest>,
+}
+
+impl Store {
+    pub async fn open(path: impl AsRef<Path>) -> StoreResult<Self> {
+        Self::open_with_worker(path.as_ref().to_path_buf()).await
+    }
+
+    pub async fn open_in_memory() -> StoreResult<Self> {
+        Self::spawn(Connection::open_in_memory()?)
+    }
+
+    async fn open_with_worker(path: PathBuf) -> StoreResult<Self> {
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let connection = Connection::open(path)?;
+        Self::spawn(connection)
+    }
+
+    fn spawn(mut connection: Connection) -> StoreResult<Self> {
+        migrate(&mut connection)?;
+        let (tx, mut rx) = mpsc::channel::<StoreRequest>(256);
+        tokio::spawn(async move {
+            while let Some(request) = rx.recv().await {
+                match request {
+                    StoreRequest::Append {
+                        command,
+                        decision,
+                        reply,
+                    } => {
+                        let _ = reply.send(append_command(&mut connection, &command, &decision));
+                    }
+                    StoreRequest::LoadThread { thread_id, reply } => {
+                        let _ = reply.send(load_thread(&connection, &thread_id));
+                    }
+                    StoreRequest::ListThreads { reply } => {
+                        let _ = reply.send(list_threads(&connection));
+                    }
+                    StoreRequest::EventsAfter {
+                        sequence,
+                        limit,
+                        reply,
+                    } => {
+                        let _ = reply.send(events_after(&connection, sequence, limit));
+                    }
+                    StoreRequest::ClaimEffects { limit, reply } => {
+                        let _ = reply.send(claim_effects(&mut connection, limit));
+                    }
+                    StoreRequest::CompleteEffect {
+                        effect_id,
+                        error,
+                        reply,
+                    } => {
+                        let _ = reply.send(complete_effect(
+                            &mut connection,
+                            &effect_id,
+                            error.as_deref(),
+                        ));
+                    }
+                    StoreRequest::UpsertProject { project, reply } => {
+                        let _ = reply.send(upsert_project(&mut connection, &project));
+                    }
+                    StoreRequest::GetProject { project_id, reply } => {
+                        let _ = reply.send(get_project(&connection, &project_id));
+                    }
+                }
+            }
+        });
+        Ok(Self { tx })
+    }
+
+    async fn send<T>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<StoreResult<T>>) -> StoreRequest,
+    ) -> StoreResult<T> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(make(reply))
+            .await
+            .map_err(|_| StoreError::WorkerStopped)?;
+        rx.await.map_err(|_| StoreError::WorkerStopped)?
+    }
+
+    pub async fn append_command(
+        &self,
+        command: OrchestrationCommand,
+        decision: CommandDecision,
+    ) -> StoreResult<AppendOutcome> {
+        self.send(|reply| StoreRequest::Append {
+            command: Box::new(command),
+            decision: Box::new(decision),
+            reply,
+        })
+        .await
+    }
+
+    pub async fn load_thread(&self, thread_id: ThreadId) -> StoreResult<ThreadState> {
+        self.send(|reply| StoreRequest::LoadThread { thread_id, reply })
+            .await
+    }
+
+    pub async fn list_threads(&self) -> StoreResult<Vec<Thread>> {
+        self.send(|reply| StoreRequest::ListThreads { reply }).await
+    }
+
+    pub async fn events_after(&self, sequence: i64, limit: usize) -> StoreResult<Vec<StoredEvent>> {
+        self.send(|reply| StoreRequest::EventsAfter {
+            sequence,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn claim_effects(&self, limit: usize) -> StoreResult<Vec<OutboxEffect>> {
+        self.send(|reply| StoreRequest::ClaimEffects { limit, reply })
+            .await
+    }
+
+    pub async fn complete_effect(
+        &self,
+        effect_id: impl Into<String>,
+        error: Option<String>,
+    ) -> StoreResult<()> {
+        self.send(|reply| StoreRequest::CompleteEffect {
+            effect_id: effect_id.into(),
+            error,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn upsert_project(&self, project: Project) -> StoreResult<()> {
+        self.send(|reply| StoreRequest::UpsertProject { project, reply })
+            .await
+    }
+
+    pub async fn get_project(&self, project_id: ProjectId) -> StoreResult<Option<Project>> {
+        self.send(|reply| StoreRequest::GetProject { project_id, reply })
+            .await
+    }
+}
+
+fn migrate(connection: &mut Connection) -> StoreResult<()> {
+    connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    connection.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version INTEGER PRIMARY KEY,
+          applied_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS events (
+          sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+          event_id TEXT NOT NULL UNIQUE,
+          command_id TEXT,
+          thread_id TEXT NOT NULL,
+          run_id TEXT,
+          event_type TEXT NOT NULL,
+          occurred_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_events_thread_sequence ON events(thread_id, sequence);
+        CREATE INDEX IF NOT EXISTS idx_events_command ON events(command_id);
+        CREATE INDEX IF NOT EXISTS idx_events_type_sequence ON events(event_type, sequence);
+
+        CREATE TABLE IF NOT EXISTS command_receipts (
+          command_id TEXT PRIMARY KEY,
+          command_type TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          status TEXT NOT NULL,
+          error TEXT,
+          first_sequence INTEGER NOT NULL,
+          last_sequence INTEGER NOT NULL,
+          completed_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_command_receipts_thread ON command_receipts(thread_id, completed_at);
+
+        CREATE TABLE IF NOT EXISTS outbox_effects (
+          effect_id TEXT PRIMARY KEY,
+          command_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          run_id TEXT,
+          effect_type TEXT NOT NULL,
+          status TEXT NOT NULL,
+          input_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          started_at TEXT,
+          completed_at TEXT,
+          error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_outbox_status_created ON outbox_effects(status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_outbox_thread ON outbox_effects(thread_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS projection_projects (
+          project_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          workspace_root TEXT NOT NULL,
+          archived_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS projection_threads (
+          thread_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          provider_instance_id TEXT NOT NULL,
+          model TEXT,
+          runtime_mode TEXT NOT NULL,
+          interaction_mode TEXT NOT NULL,
+          branch TEXT,
+          worktree_path TEXT,
+          archived_at TEXT,
+          settled_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_projection_threads_project ON projection_threads(project_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_projection_threads_updated ON projection_threads(updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS projection_messages (
+          message_id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          run_id TEXT,
+          role TEXT NOT NULL,
+          status TEXT NOT NULL,
+          text TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_projection_messages_thread ON projection_messages(thread_id, created_at, message_id);
+        CREATE INDEX IF NOT EXISTS idx_projection_messages_run ON projection_messages(run_id);
+
+        CREATE TABLE IF NOT EXISTS projection_runs (
+          run_id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          ordinal INTEGER NOT NULL,
+          status TEXT NOT NULL,
+          trigger_message_id TEXT,
+          created_at TEXT NOT NULL,
+          started_at TEXT,
+          completed_at TEXT,
+          payload_json TEXT NOT NULL,
+          UNIQUE(thread_id, ordinal)
+        );
+        CREATE INDEX IF NOT EXISTS idx_projection_runs_thread ON projection_runs(thread_id, ordinal);
+        CREATE INDEX IF NOT EXISTS idx_projection_runs_active ON projection_runs(thread_id, status) WHERE completed_at IS NULL;
+
+        CREATE TABLE IF NOT EXISTS projection_turn_items (
+          item_id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          run_id TEXT,
+          ordinal INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          status TEXT NOT NULL,
+          title TEXT,
+          text TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          UNIQUE(thread_id, ordinal)
+        );
+        CREATE INDEX IF NOT EXISTS idx_projection_items_thread ON projection_turn_items(thread_id, ordinal);
+        CREATE INDEX IF NOT EXISTS idx_projection_items_run ON projection_turn_items(run_id, ordinal);
+        "#,
+    )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?1)",
+        params![rfc3339(Utc::now())],
+    )?;
+    Ok(())
+}
+
+fn append_command(
+    connection: &mut Connection,
+    command: &OrchestrationCommand,
+    decision: &CommandDecision,
+) -> StoreResult<AppendOutcome> {
+    let command_id = command.command_id().to_string();
+    if let Some((first, last)) = connection
+        .query_row(
+            "SELECT first_sequence,last_sequence FROM command_receipts WHERE command_id=?1",
+            params![command_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()?
+    {
+        return Ok(AppendOutcome {
+            duplicate: true,
+            first_sequence: first,
+            last_sequence: last,
+        });
+    }
+
+    let tx = connection.transaction()?;
+    let mut first_sequence = 0_i64;
+    let mut last_sequence = 0_i64;
+    for event in &decision.events {
+        let event_type = event_type(&event.kind).to_owned();
+        let payload_json = serde_json::to_string(event)?;
+        tx.execute(
+            "INSERT INTO events(event_id,command_id,thread_id,run_id,event_type,occurred_at,payload_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                event.id.to_string(),
+                command_id,
+                event.thread_id.to_string(),
+                event.run_id.as_ref().map(ToString::to_string),
+                event_type,
+                rfc3339(event.occurred_at),
+                payload_json,
+            ],
+        )?;
+        let sequence = tx.last_insert_rowid();
+        if first_sequence == 0 {
+            first_sequence = sequence;
+        }
+        last_sequence = sequence;
+        apply_projection(&tx, event)?;
+    }
+
+    for effect in &decision.effects {
+        let (run_id, effect_type) = match effect {
+            EffectIntent::OpenProviderSession { .. } => (None, "open_provider_session"),
+            EffectIntent::StartProviderTurn { run_id, .. } => {
+                (Some(run_id.to_string()), "start_provider_turn")
+            }
+            EffectIntent::InterruptProviderTurn { run_id, .. } => {
+                (Some(run_id.to_string()), "interrupt_provider_turn")
+            }
+            EffectIntent::CaptureCheckpoint { run_id, .. } => {
+                (Some(run_id.to_string()), "capture_checkpoint")
+            }
+        };
+        let thread_id = match effect {
+            EffectIntent::OpenProviderSession { thread_id }
+            | EffectIntent::StartProviderTurn { thread_id, .. }
+            | EffectIntent::InterruptProviderTurn { thread_id, .. }
+            | EffectIntent::CaptureCheckpoint { thread_id, .. } => thread_id.to_string(),
+        };
+        tx.execute(
+            "INSERT INTO outbox_effects(effect_id,command_id,thread_id,run_id,effect_type,status,input_json,created_at)
+             VALUES (?1,?2,?3,?4,?5,'pending',?6,?7)",
+            params![
+                uuid::Uuid::new_v4().simple().to_string(),
+                command_id,
+                thread_id,
+                run_id,
+                effect_type,
+                serde_json::to_string(effect)?,
+                rfc3339(Utc::now()),
+            ],
+        )?;
+    }
+
+    let completed_at = rfc3339(Utc::now());
+    tx.execute(
+        "INSERT INTO command_receipts(command_id,command_type,thread_id,status,first_sequence,last_sequence,completed_at)
+         VALUES (?1,?2,?3,'accepted',?4,?5,?6)",
+        params![
+            command_id,
+            command.command_type(),
+            command_thread_id(command).to_string(),
+            first_sequence,
+            last_sequence,
+            completed_at,
+        ],
+    )?;
+    tx.commit()?;
+    Ok(AppendOutcome {
+        duplicate: false,
+        first_sequence,
+        last_sequence,
+    })
+}
+
+fn command_thread_id(command: &OrchestrationCommand) -> &ThreadId {
+    match command {
+        OrchestrationCommand::ThreadCreate { thread_id, .. }
+        | OrchestrationCommand::MessageDispatch { thread_id, .. }
+        | OrchestrationCommand::RunInterrupt { thread_id, .. }
+        | OrchestrationCommand::ProviderTurnStarted { thread_id, .. }
+        | OrchestrationCommand::ProviderAssistantMessage { thread_id, .. }
+        | OrchestrationCommand::ProviderTurnFinished { thread_id, .. } => thread_id,
+    }
+}
+
+fn event_type(kind: &DomainEventKind) -> &'static str {
+    match kind {
+        DomainEventKind::ThreadCreated { .. } => "thread.created",
+        DomainEventKind::ThreadUpdated { .. } => "thread.updated",
+        DomainEventKind::MessageUpdated { .. } => "message.updated",
+        DomainEventKind::RunUpdated { .. } => "run.updated",
+        DomainEventKind::TurnItemUpdated { .. } => "turn-item.updated",
+    }
+}
+
+fn apply_projection(tx: &rusqlite::Transaction<'_>, event: &DomainEvent) -> StoreResult<()> {
+    match &event.kind {
+        DomainEventKind::ThreadCreated { thread } | DomainEventKind::ThreadUpdated { thread } => {
+            upsert_thread_tx(tx, thread)?;
+        }
+        DomainEventKind::MessageUpdated { message } => upsert_message_tx(tx, message)?,
+        DomainEventKind::RunUpdated { run } => upsert_run_tx(tx, run)?,
+        DomainEventKind::TurnItemUpdated { item } => upsert_item_tx(tx, item)?,
+    }
+    Ok(())
+}
+
+fn upsert_project(connection: &mut Connection, project: &Project) -> StoreResult<()> {
+    connection.execute(
+        "INSERT INTO projection_projects(project_id,title,workspace_root,archived_at,created_at,updated_at,payload_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)
+         ON CONFLICT(project_id) DO UPDATE SET title=excluded.title,workspace_root=excluded.workspace_root,
+           archived_at=excluded.archived_at,updated_at=excluded.updated_at,payload_json=excluded.payload_json",
+        params![
+            project.id.to_string(), project.title, project.workspace_root,
+            project.archived_at.map(rfc3339), rfc3339(project.created_at), rfc3339(project.updated_at), serde_json::to_string(project)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn get_project(connection: &Connection, project_id: &ProjectId) -> StoreResult<Option<Project>> {
+    let payload = connection
+        .query_row(
+            "SELECT payload_json FROM projection_projects WHERE project_id=?1",
+            params![project_id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    payload
+        .map(|payload| serde_json::from_str(&payload).map_err(StoreError::from))
+        .transpose()
+}
+
+fn upsert_thread_tx(tx: &rusqlite::Transaction<'_>, thread: &Thread) -> StoreResult<()> {
+    tx.execute(
+        "INSERT INTO projection_threads(thread_id,project_id,title,provider_instance_id,model,runtime_mode,interaction_mode,branch,worktree_path,archived_at,settled_at,created_at,updated_at,payload_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+         ON CONFLICT(thread_id) DO UPDATE SET title=excluded.title,provider_instance_id=excluded.provider_instance_id,
+           model=excluded.model,runtime_mode=excluded.runtime_mode,interaction_mode=excluded.interaction_mode,branch=excluded.branch,
+           worktree_path=excluded.worktree_path,archived_at=excluded.archived_at,settled_at=excluded.settled_at,
+           updated_at=excluded.updated_at,payload_json=excluded.payload_json",
+        params![
+            thread.id.to_string(), thread.project_id.to_string(), thread.title,
+            thread.model_selection.provider_instance_id, thread.model_selection.model,
+            serde_json::to_string(&thread.runtime_mode)?, serde_json::to_string(&thread.interaction_mode)?,
+            thread.branch, thread.worktree_path, thread.archived_at.map(rfc3339), thread.settled_at.map(rfc3339),
+            rfc3339(thread.created_at), rfc3339(thread.updated_at), serde_json::to_string(thread)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_message_tx(tx: &rusqlite::Transaction<'_>, message: &Message) -> StoreResult<()> {
+    tx.execute(
+        "INSERT INTO projection_messages(message_id,thread_id,run_id,role,status,text,created_at,updated_at,payload_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+         ON CONFLICT(message_id) DO UPDATE SET run_id=excluded.run_id,role=excluded.role,status=excluded.status,
+           text=excluded.text,updated_at=excluded.updated_at,payload_json=excluded.payload_json",
+        params![
+            message.id.to_string(), message.thread_id.to_string(), message.run_id.as_ref().map(ToString::to_string),
+            serde_json::to_string(&message.role)?, serde_json::to_string(&message.status)?, message.text,
+            rfc3339(message.created_at), rfc3339(message.updated_at), serde_json::to_string(message)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_run_tx(tx: &rusqlite::Transaction<'_>, run: &Run) -> StoreResult<()> {
+    tx.execute(
+        "INSERT INTO projection_runs(run_id,thread_id,ordinal,status,trigger_message_id,created_at,started_at,completed_at,payload_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+         ON CONFLICT(run_id) DO UPDATE SET ordinal=excluded.ordinal,status=excluded.status,trigger_message_id=excluded.trigger_message_id,
+           started_at=excluded.started_at,completed_at=excluded.completed_at,payload_json=excluded.payload_json",
+        params![
+            run.id.to_string(), run.thread_id.to_string(), run.ordinal, serde_json::to_string(&run.status)?,
+            run.trigger_message_id.as_ref().map(ToString::to_string), rfc3339(run.created_at),
+            run.started_at.map(rfc3339), run.completed_at.map(rfc3339), serde_json::to_string(run)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_item_tx(tx: &rusqlite::Transaction<'_>, item: &TurnItem) -> StoreResult<()> {
+    tx.execute(
+        "INSERT INTO projection_turn_items(item_id,thread_id,run_id,ordinal,kind,status,title,text,created_at,updated_at,payload_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         ON CONFLICT(item_id) DO UPDATE SET ordinal=excluded.ordinal,kind=excluded.kind,status=excluded.status,title=excluded.title,
+           text=excluded.text,updated_at=excluded.updated_at,payload_json=excluded.payload_json",
+        params![
+            item.id.to_string(), item.thread_id.to_string(), item.run_id.as_ref().map(ToString::to_string), item.ordinal,
+            serde_json::to_string(&item.kind)?, serde_json::to_string(&item.status)?, item.title, item.text,
+            rfc3339(item.created_at), rfc3339(item.updated_at), serde_json::to_string(item)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn load_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<ThreadState> {
+    let thread_payload: Option<String> = connection
+        .query_row(
+            "SELECT payload_json FROM projection_threads WHERE thread_id=?1",
+            params![thread_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let thread = thread_payload
+        .map(|payload| serde_json::from_str(&payload))
+        .transpose()?;
+
+    let mut statement = connection.prepare("SELECT payload_json FROM projection_messages WHERE thread_id=?1 ORDER BY created_at,message_id")?;
+    let messages = statement
+        .query_map(params![thread_id.to_string()], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|payload| serde_json::from_str(&payload))
+        .collect::<Result<Vec<Message>, _>>()?;
+
+    let mut statement = connection
+        .prepare("SELECT payload_json FROM projection_runs WHERE thread_id=?1 ORDER BY ordinal")?;
+    let runs = statement
+        .query_map(params![thread_id.to_string()], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|payload| serde_json::from_str(&payload))
+        .collect::<Result<Vec<Run>, _>>()?;
+
+    let mut statement = connection.prepare(
+        "SELECT payload_json FROM projection_turn_items WHERE thread_id=?1 ORDER BY ordinal",
+    )?;
+    let turn_items = statement
+        .query_map(params![thread_id.to_string()], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|payload| serde_json::from_str(&payload))
+        .collect::<Result<Vec<TurnItem>, _>>()?;
+
+    Ok(ThreadState {
+        thread,
+        messages,
+        runs,
+        turn_items,
+    })
+}
+
+fn list_threads(connection: &Connection) -> StoreResult<Vec<Thread>> {
+    let mut statement = connection
+        .prepare("SELECT payload_json FROM projection_threads ORDER BY updated_at DESC")?;
+    statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|payload| serde_json::from_str(&payload).map_err(StoreError::from))
+        .collect()
+}
+
+fn events_after(
+    connection: &Connection,
+    sequence: i64,
+    limit: usize,
+) -> StoreResult<Vec<StoredEvent>> {
+    let mut statement = connection.prepare(
+        "SELECT sequence,payload_json FROM events WHERE sequence>?1 ORDER BY sequence LIMIT ?2",
+    )?;
+    statement
+        .query_map(params![sequence, limit as i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|(sequence, payload)| {
+            Ok(StoredEvent {
+                sequence,
+                event: serde_json::from_str(&payload)?,
+            })
+        })
+        .collect()
+}
+
+fn claim_effects(connection: &mut Connection, limit: usize) -> StoreResult<Vec<OutboxEffect>> {
+    let tx = connection.transaction()?;
+    let rows = {
+        let mut statement = tx.prepare(
+            "SELECT effect_id,thread_id,run_id,input_json FROM outbox_effects WHERE status='pending' ORDER BY created_at LIMIT ?1",
+        )?;
+        statement
+            .query_map(params![limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut effects = Vec::with_capacity(rows.len());
+    for (effect_id, thread_id, run_id, input_json) in rows {
+        tx.execute(
+            "UPDATE outbox_effects SET status='running',started_at=?2 WHERE effect_id=?1",
+            params![effect_id, rfc3339(Utc::now())],
+        )?;
+        effects.push(OutboxEffect {
+            effect_id,
+            thread_id: thread_id
+                .parse()
+                .map_err(|_| StoreError::InvalidId(thread_id.clone()))?,
+            run_id: run_id
+                .map(|id| id.parse().map_err(|_| StoreError::InvalidId(id.clone())))
+                .transpose()?,
+            status: "running".to_owned(),
+            intent: serde_json::from_str(&input_json)?,
+        });
+    }
+    tx.commit()?;
+    Ok(effects)
+}
+
+fn complete_effect(
+    connection: &mut Connection,
+    effect_id: &str,
+    error: Option<&str>,
+) -> StoreResult<()> {
+    connection.execute(
+        "UPDATE outbox_effects SET status=?2,completed_at=?3,error=?4 WHERE effect_id=?1",
+        params![
+            effect_id,
+            if error.is_some() {
+                "failed"
+            } else {
+                "completed"
+            },
+            rfc3339(Utc::now()),
+            error
+        ],
+    )?;
+    Ok(())
+}
+
+fn rfc3339(value: DateTime<Utc>) -> String {
+    value.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
