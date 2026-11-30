@@ -16,6 +16,7 @@ meridian-core = { path = "../meridian-core" }
 meridian-provider = { path = "../meridian-provider" }
 meridian-server = { path = "../meridian-server" }
 meridian-store = { path = "../meridian-store" }
+meridian-ui = { path = "../meridian-ui" }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

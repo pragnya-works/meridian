@@ -52,10 +52,7 @@ async fn main() {
             auth_token,
             acp_providers,
         } => serve_command(bind, data_dir, auth_token, acp_providers).await,
-        Command::Ui => {
-            eprintln!("meridian ui: desktop interface is not wired yet; use meridian serve");
-            Ok(())
-        }
+        Command::Ui => meridian_ui::run().map_err(|error| error.to_string().into()),
         Command::Doctor => {
             doctor_command();
             Ok(())

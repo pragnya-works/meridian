@@ -7,3 +7,20 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+eframe.workspace = true
+egui.workspace = true
+futures-util.workspace = true
+meridian-core = { path = "../meridian-core" }
+meridian-server = { path = "../meridian-server" }
+meridian-store = { path = "../meridian-store" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+meridian-provider = { path = "../meridian-provider" }
