@@ -270,6 +270,16 @@ pub enum ProviderRequestKind {
     UserInput,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionDecision {
+    Accept,
+    AcceptForSession,
+    AcceptAlways,
+    Decline,
+    Cancel,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeRequest {
     pub id: RuntimeRequestId,
@@ -283,6 +293,8 @@ pub struct RuntimeRequest {
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<PermissionDecision>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -295,6 +307,8 @@ pub struct ThreadState {
     pub runs: Vec<Run>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turn_items: Vec<TurnItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtime_requests: Vec<RuntimeRequest>,
 }
 
 impl ThreadState {

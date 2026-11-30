@@ -255,3 +255,149 @@ async fn provider_start_failure_marks_run_failed_instead_of_leaving_it_open() {
             .contains("process exited before turn start")
     );
 }
+
+struct PermissionProbeProvider;
+
+#[async_trait::async_trait]
+impl meridian_provider::ProviderDriver for PermissionProbeProvider {
+    fn instance_id(&self) -> &str {
+        "permission-probe"
+    }
+
+    async fn start_turn(
+        &self,
+        request: meridian_provider::ProviderTurnRequest,
+        events: tokio::sync::mpsc::Sender<meridian_provider::ProviderEvent>,
+    ) -> Result<(), meridian_provider::ProviderError> {
+        let thread_id = request.thread.id.clone();
+        let run_id = request.run.id.clone();
+        events
+            .send(meridian_provider::ProviderEvent::TurnStarted {
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+            })
+            .await
+            .map_err(|_| meridian_provider::ProviderError::EventConsumerStopped)?;
+        let request_id = meridian_core::ids::RuntimeRequestId::new();
+        events
+            .send(meridian_provider::ProviderEvent::PermissionRequested {
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+                request_id: request_id.clone(),
+                kind: meridian_core::domain::ProviderRequestKind::Permission,
+                prompt: "Run the test command?".to_owned(),
+                payload: None,
+            })
+            .await
+            .map_err(|_| meridian_provider::ProviderError::EventConsumerStopped)?;
+        let decision = request
+            .permission_handler
+            .request_permission(meridian_provider::PermissionRequest {
+                request_id,
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+                kind: meridian_core::domain::ProviderRequestKind::Permission,
+                prompt: "Run the test command?".to_owned(),
+                payload: None,
+            })
+            .await?;
+        assert_eq!(decision, meridian_core::domain::PermissionDecision::Accept);
+        events
+            .send(meridian_provider::ProviderEvent::TurnFinished {
+                thread_id,
+                run_id,
+                status: meridian_core::orchestration::TerminalRunStatus::Completed,
+                error: None,
+            })
+            .await
+            .map_err(|_| meridian_provider::ProviderError::EventConsumerStopped)?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn approval_required_permission_is_durable_and_resolves_the_waiting_provider() {
+    let store = Store::open_in_memory().await.unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(PermissionProbeProvider));
+    let runtime = Runtime::new(store, providers).await.unwrap();
+    let mut events = runtime.subscribe_events();
+
+    let project_id = ProjectId::new();
+    runtime
+        .create_project(CreateProjectInput {
+            project_id: project_id.clone(),
+            title: "Permission test".to_owned(),
+            workspace_root: "/tmp/meridian-permission-test".to_owned(),
+        })
+        .await
+        .unwrap();
+    let thread_id = ThreadId::new();
+    runtime
+        .create_thread(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id,
+            title: "Permission thread".to_owned(),
+            model_selection: ModelSelection {
+                provider_instance_id: "permission-probe".to_owned(),
+                model: None,
+                options: Default::default(),
+            },
+            runtime_mode: RuntimeMode::ApprovalRequired,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            initial_message: Some(MessageInput {
+                message_id: MessageId::new(),
+                text: "needs permission".to_owned(),
+                attachments: vec![],
+                output_schema: None,
+            }),
+        })
+        .await
+        .unwrap();
+
+    let (request_id, run_id) = timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await {
+                Ok(batch) => {
+                    if let Some(found) = batch.iter().find_map(|stored| match &stored.event.kind {
+                        DomainEventKind::RuntimeRequestUpdated { request }
+                            if request.resolved_at.is_none() =>
+                        {
+                            Some((request.id.clone(), request.run_id.clone().unwrap()))
+                        }
+                        _ => None,
+                    }) {
+                        break found;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => panic!("event stream closed"),
+            }
+        }
+    })
+    .await
+    .expect("permission request was not committed");
+
+    let pending = runtime.load_thread(thread_id.clone()).await.unwrap();
+    assert_eq!(pending.runtime_requests.len(), 1);
+    assert!(pending.runtime_requests[0].resolved_at.is_none());
+
+    runtime
+        .resolve_permission(
+            thread_id.clone(),
+            request_id,
+            meridian_core::domain::PermissionDecision::Accept,
+        )
+        .await
+        .unwrap();
+    wait_for_run_status(&mut events, &run_id, RunStatus::Completed).await;
+    let finished = runtime.load_thread(thread_id).await.unwrap();
+    assert!(finished.runtime_requests[0].resolved_at.is_some());
+    assert_eq!(
+        finished.runtime_requests[0].decision,
+        Some(meridian_core::domain::PermissionDecision::Accept)
+    );
+    assert_eq!(finished.runs[0].status, RunStatus::Completed);
+}

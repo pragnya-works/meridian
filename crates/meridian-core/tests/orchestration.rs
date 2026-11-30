@@ -53,6 +53,9 @@ fn apply(state: &mut ThreadState, decision: &CommandDecision) {
             DomainEventKind::TurnItemUpdated { item } => {
                 upsert(&mut state.turn_items, item, |a, b| a.id == b.id)
             }
+            DomainEventKind::RuntimeRequestUpdated { request } => {
+                upsert(&mut state.runtime_requests, request, |a, b| a.id == b.id)
+            }
         }
     }
 }

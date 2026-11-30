@@ -2,18 +2,64 @@
 
 pub mod transport;
 
+use async_trait::async_trait;
 use chrono::Utc;
-use meridian_core::domain::{InteractionMode, ModelSelection, Project, RuntimeMode, ThreadState};
-use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
+use meridian_core::domain::{
+    InteractionMode, ModelSelection, PermissionDecision, Project, RuntimeMode, ThreadState,
+};
+use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::{
     CommandRejection, EffectIntent, MessageInput, OrchestrationCommand, Orchestrator,
     TerminalRunStatus,
 };
-use meridian_provider::{ProviderEvent, ProviderRegistry, ProviderTurnRequest};
+use meridian_provider::{
+    PermissionHandler, PermissionRequest, ProviderEvent, ProviderRegistry, ProviderTurnRequest,
+};
 use meridian_store::{OutboxEffect, Store, StoreError, StoredEvent};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc, oneshot};
+
+#[derive(Clone, Debug, Default)]
+pub struct PermissionBroker {
+    pending: Arc<Mutex<HashMap<String, oneshot::Sender<PermissionDecision>>>>,
+}
+
+impl PermissionBroker {
+    fn register(&self, key: String) -> oneshot::Receiver<PermissionDecision> {
+        let (tx, rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .expect("permission broker poisoned")
+            .insert(key, tx);
+        rx
+    }
+
+    pub fn resolve(&self, key: &str, decision: PermissionDecision) -> bool {
+        self.pending
+            .lock()
+            .expect("permission broker poisoned")
+            .remove(key)
+            .is_some_and(|tx| tx.send(decision).is_ok())
+    }
+}
+
+#[async_trait]
+impl PermissionHandler for PermissionBroker {
+    async fn request_permission(
+        &self,
+        request: PermissionRequest,
+    ) -> Result<PermissionDecision, meridian_provider::ProviderError> {
+        let key = request.request_id.to_string();
+        let rx = self.register(key);
+        rx.await.map_err(|_| {
+            meridian_provider::ProviderError::Runtime(
+                "permission waiter closed before resolution".to_owned(),
+            )
+        })
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
@@ -105,6 +151,7 @@ struct RuntimeActor {
     rx: mpsc::Receiver<RuntimeRequest>,
     tx: mpsc::Sender<RuntimeRequest>,
     notifications: broadcast::Sender<Vec<StoredEvent>>,
+    permissions: PermissionBroker,
 }
 
 impl RuntimeActor {
@@ -182,7 +229,12 @@ impl RuntimeActor {
         }
 
         if !decision.effects.is_empty() {
-            spawn_outbox_drain(self.store.clone(), self.providers.clone(), self.tx.clone());
+            spawn_outbox_drain(
+                self.store.clone(),
+                self.providers.clone(),
+                self.tx.clone(),
+                self.permissions.clone(),
+            );
         }
         Ok(accepted)
     }
@@ -195,6 +247,7 @@ impl RuntimeActor {
 pub struct Runtime {
     tx: mpsc::Sender<RuntimeRequest>,
     notifications: broadcast::Sender<Vec<StoredEvent>>,
+    permissions: PermissionBroker,
 }
 
 impl Runtime {
@@ -202,19 +255,30 @@ impl Runtime {
         let providers = Arc::new(providers);
         let (tx, rx) = mpsc::channel(1024);
         let (notifications, _) = broadcast::channel(1024);
+        let permissions = PermissionBroker::default();
         let actor = RuntimeActor {
             store: store.clone(),
             providers: providers.clone(),
             rx,
             tx: tx.clone(),
             notifications: notifications.clone(),
+            permissions: permissions.clone(),
         };
         tokio::spawn(actor.run());
 
         store.requeue_running_effects().await?;
-        spawn_outbox_drain(store.clone(), providers.clone(), tx.clone());
+        spawn_outbox_drain(
+            store.clone(),
+            providers.clone(),
+            tx.clone(),
+            permissions.clone(),
+        );
 
-        Ok(Self { tx, notifications })
+        Ok(Self {
+            tx,
+            notifications,
+            permissions,
+        })
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<Vec<StoredEvent>> {
@@ -340,6 +404,24 @@ impl Runtime {
         .await
     }
 
+    pub async fn resolve_permission(
+        &self,
+        thread_id: ThreadId,
+        request_id: RuntimeRequestId,
+        decision: PermissionDecision,
+    ) -> RuntimeResult<AcceptedCommand> {
+        let accepted = self
+            .submit(OrchestrationCommand::PermissionResolve {
+                command_id: CommandId::new(),
+                thread_id,
+                request_id: request_id.clone(),
+                decision: decision.clone(),
+            })
+            .await?;
+        self.permissions.resolve(&request_id.to_string(), decision);
+        Ok(accepted)
+    }
+
     pub async fn interrupt_run(
         &self,
         thread_id: ThreadId,
@@ -359,6 +441,7 @@ fn spawn_outbox_drain(
     store: Store,
     providers: Arc<ProviderRegistry>,
     tx: mpsc::Sender<RuntimeRequest>,
+    permissions: PermissionBroker,
 ) {
     tokio::spawn(async move {
         loop {
@@ -373,7 +456,13 @@ fn spawn_outbox_drain(
                 break;
             }
             for effect in effects {
-                spawn_outbox_effect(effect, store.clone(), providers.clone(), tx.clone());
+                spawn_outbox_effect(
+                    effect,
+                    store.clone(),
+                    providers.clone(),
+                    tx.clone(),
+                    permissions.clone(),
+                );
             }
         }
     });
@@ -384,6 +473,7 @@ fn spawn_outbox_effect(
     store: Store,
     providers: Arc<ProviderRegistry>,
     tx: mpsc::Sender<RuntimeRequest>,
+    permissions: PermissionBroker,
 ) {
     let effect_id = effect.effect_id.clone();
     tokio::spawn(async move {
@@ -393,7 +483,14 @@ fn spawn_outbox_effect(
             } => Some((thread_id.clone(), run_id.clone())),
             _ => None,
         };
-        let result = execute_effect(effect.intent, store.clone(), providers, tx.clone()).await;
+        let result = execute_effect(
+            effect.intent,
+            store.clone(),
+            providers,
+            tx.clone(),
+            permissions,
+        )
+        .await;
         let error = result.as_ref().err().map(ToString::to_string);
         if let Some(error_message) = &error
             && let Some((thread_id, run_id)) = failed_turn
@@ -432,6 +529,7 @@ async fn execute_effect(
     store: Store,
     providers: Arc<ProviderRegistry>,
     tx: mpsc::Sender<RuntimeRequest>,
+    permissions: PermissionBroker,
 ) -> RuntimeResult<()> {
     match effect {
         EffectIntent::OpenProviderSession { .. } | EffectIntent::CaptureCheckpoint { .. } => Ok(()),
@@ -471,6 +569,7 @@ async fn execute_effect(
                 run,
                 prompt,
                 workspace_root: project.workspace_root,
+                permission_handler: Arc::new(permissions),
             };
 
             let (provider_events, mut provider_rx) = mpsc::channel(256);
@@ -542,6 +641,22 @@ fn provider_event_command(event: ProviderEvent) -> Option<OrchestrationCommand> 
             status,
             title,
             text,
+            payload,
+        }),
+        ProviderEvent::PermissionRequested {
+            thread_id,
+            run_id,
+            request_id,
+            kind,
+            prompt,
+            payload,
+        } => Some(OrchestrationCommand::ProviderPermissionRequest {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id,
+            request_id,
+            kind,
+            prompt,
             payload,
         }),
         ProviderEvent::TurnFinished {

@@ -1,8 +1,10 @@
 //! Background websocket client used by the native UI.
 
 use futures_util::{SinkExt, StreamExt};
-use meridian_core::domain::{InteractionMode, Project, RuntimeMode, Thread, ThreadState};
-use meridian_core::ids::{MessageId, ProjectId, ThreadId};
+use meridian_core::domain::{
+    InteractionMode, PermissionDecision, Project, RuntimeMode, Thread, ThreadState,
+};
+use meridian_core::ids::{MessageId, ProjectId, RuntimeRequestId, ThreadId};
 use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput};
 use meridian_store::StoredEvent;
 use serde_json::{Value, json};
@@ -39,6 +41,11 @@ pub enum ClientCommand {
     SendMessage {
         thread_id: ThreadId,
         text: String,
+    },
+    ResolvePermission {
+        thread_id: ThreadId,
+        request_id: RuntimeRequestId,
+        decision: PermissionDecision,
     },
     Refresh,
     Shutdown,
@@ -169,6 +176,13 @@ async fn client_worker_result(
                     ClientCommand::SendMessage { thread_id, text } => {
                         let input = DispatchMessageInput { thread_id, message_id: MessageId::new(), text };
                         send_rpc(&mut socket, &mut pending, &mut next_id, "message.dispatch", serde_json::to_value(input).map_err(|e| e.to_string())?).await?;
+                    }
+                    ClientCommand::ResolvePermission { thread_id, request_id, decision } => {
+                        send_rpc(&mut socket, &mut pending, &mut next_id, "permission.resolve", json!({
+                            "thread_id": thread_id,
+                            "request_id": request_id,
+                            "decision": decision,
+                        })).await?;
                     }
                     ClientCommand::Refresh => {
                         send_rpc(&mut socket, &mut pending, &mut next_id, "project.list", json!({})).await?;

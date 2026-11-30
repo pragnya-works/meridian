@@ -198,6 +198,34 @@ impl eframe::App for MeridianApp {
                                 }
                             });
                         }
+                        for request in state
+                            .runtime_requests
+                            .iter()
+                            .filter(|request| request.resolved_at.is_none())
+                        {
+                            ui.group(|ui| {
+                                ui.strong("Approval required");
+                                ui.label(&request.prompt);
+                                ui.horizontal(|ui| {
+                                    if ui.button("Allow").clicked() {
+                                        self.send(ClientCommand::ResolvePermission {
+                                            thread_id: request.thread_id.clone(),
+                                            request_id: request.id.clone(),
+                                            decision:
+                                                meridian_core::domain::PermissionDecision::Accept,
+                                        });
+                                    }
+                                    if ui.button("Decline").clicked() {
+                                        self.send(ClientCommand::ResolvePermission {
+                                            thread_id: request.thread_id.clone(),
+                                            request_id: request.id.clone(),
+                                            decision:
+                                                meridian_core::domain::PermissionDecision::Decline,
+                                        });
+                                    }
+                                });
+                            });
+                        }
                         for run in &state.runs {
                             ui.small(format!("run {}: {:?}", run.ordinal, run.status));
                         }

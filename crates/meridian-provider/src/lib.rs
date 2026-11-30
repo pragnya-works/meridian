@@ -3,11 +3,14 @@
 pub mod acp;
 
 use async_trait::async_trait;
-use meridian_core::domain::{Message, Run, Thread, TurnItemKind, TurnItemStatus};
-use meridian_core::ids::{MessageId, RunId, ThreadId, TurnItemId};
+use meridian_core::domain::{
+    Message, PermissionDecision, ProviderRequestKind, Run, Thread, TurnItemKind, TurnItemStatus,
+};
+use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -21,12 +24,45 @@ pub enum ProviderError {
     EventConsumerStopped,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct ProviderTurnRequest {
     pub thread: Thread,
     pub run: Run,
     pub prompt: Message,
     pub workspace_root: String,
+    pub permission_handler: Arc<dyn PermissionHandler>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PermissionRequest {
+    pub request_id: RuntimeRequestId,
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+    pub kind: ProviderRequestKind,
+    pub prompt: String,
+    pub payload: Option<serde_json::Value>,
+}
+
+#[async_trait]
+pub trait PermissionHandler: Send + Sync + Debug {
+    async fn request_permission(
+        &self,
+        request: PermissionRequest,
+    ) -> Result<PermissionDecision, ProviderError>;
+}
+
+/// Non-interactive fallback used in tests and unattended execution.
+#[derive(Clone, Debug, Default)]
+pub struct AutoPermissionHandler;
+
+#[async_trait]
+impl PermissionHandler for AutoPermissionHandler {
+    async fn request_permission(
+        &self,
+        _request: PermissionRequest,
+    ) -> Result<PermissionDecision, ProviderError> {
+        Ok(PermissionDecision::Accept)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +86,14 @@ pub enum ProviderEvent {
         status: TurnItemStatus,
         title: Option<String>,
         text: Option<String>,
+        payload: Option<serde_json::Value>,
+    },
+    PermissionRequested {
+        thread_id: ThreadId,
+        run_id: RunId,
+        request_id: RuntimeRequestId,
+        kind: ProviderRequestKind,
+        prompt: String,
         payload: Option<serde_json::Value>,
     },
     TurnFinished {

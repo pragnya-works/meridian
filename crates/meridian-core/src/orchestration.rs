@@ -1,8 +1,11 @@
 use crate::domain::{
-    InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, Run, RunStatus,
-    RuntimeMode, Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
+    InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision,
+    ProviderRequestKind, Run, RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
+    TurnItem, TurnItemKind, TurnItemStatus,
 };
-use crate::ids::{CommandId, EventId, MessageId, ProjectId, RunId, ThreadId, TurnItemId};
+use crate::ids::{
+    CommandId, EventId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -66,6 +69,22 @@ pub enum OrchestrationCommand {
         #[serde(default)]
         delta: bool,
     },
+    ProviderPermissionRequest {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        request_id: RuntimeRequestId,
+        kind: ProviderRequestKind,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+    },
+    PermissionResolve {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        request_id: RuntimeRequestId,
+        decision: PermissionDecision,
+    },
     ProviderTurnItemUpdate {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -98,6 +117,8 @@ impl OrchestrationCommand {
             | Self::RunInterrupt { command_id, .. }
             | Self::ProviderTurnStarted { command_id, .. }
             | Self::ProviderAssistantMessage { command_id, .. }
+            | Self::ProviderPermissionRequest { command_id, .. }
+            | Self::PermissionResolve { command_id, .. }
             | Self::ProviderTurnItemUpdate { command_id, .. }
             | Self::ProviderTurnFinished { command_id, .. } => command_id,
         }
@@ -110,6 +131,8 @@ impl OrchestrationCommand {
             | Self::RunInterrupt { thread_id, .. }
             | Self::ProviderTurnStarted { thread_id, .. }
             | Self::ProviderAssistantMessage { thread_id, .. }
+            | Self::ProviderPermissionRequest { thread_id, .. }
+            | Self::PermissionResolve { thread_id, .. }
             | Self::ProviderTurnItemUpdate { thread_id, .. }
             | Self::ProviderTurnFinished { thread_id, .. } => thread_id,
         }
@@ -122,6 +145,8 @@ impl OrchestrationCommand {
             Self::RunInterrupt { .. } => "run.interrupt",
             Self::ProviderTurnStarted { .. } => "provider.turn-started",
             Self::ProviderAssistantMessage { .. } => "provider.assistant-message",
+            Self::ProviderPermissionRequest { .. } => "provider.permission-request",
+            Self::PermissionResolve { .. } => "permission.resolve",
             Self::ProviderTurnItemUpdate { .. } => "provider.turn-item-update",
             Self::ProviderTurnFinished { .. } => "provider.turn-finished",
         }
@@ -156,6 +181,7 @@ pub enum DomainEventKind {
     MessageUpdated { message: Message },
     RunUpdated { run: Run },
     TurnItemUpdated { item: TurnItem },
+    RuntimeRequestUpdated { request: RuntimeRequest },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -229,6 +255,8 @@ pub enum CommandRejection {
     RunAlreadyTerminal,
     #[error("message text is empty")]
     EmptyMessage,
+    #[error("runtime request does not exist or is already resolved")]
+    RuntimeRequestMissing,
 }
 
 pub struct Orchestrator;
@@ -460,6 +488,73 @@ impl Orchestrator {
                             DomainEventKind::TurnItemUpdated { item },
                         ),
                     ],
+                    effects: vec![],
+                })
+            }
+            OrchestrationCommand::ProviderPermissionRequest {
+                thread_id,
+                run_id,
+                request_id,
+                kind,
+                prompt,
+                payload,
+                ..
+            } => {
+                find_run(state, thread_id, run_id)?;
+                if state
+                    .runtime_requests
+                    .iter()
+                    .any(|request| request.id == *request_id && request.resolved_at.is_none())
+                {
+                    return Err(CommandRejection::RuntimeRequestMissing);
+                }
+                let request = RuntimeRequest {
+                    id: request_id.clone(),
+                    thread_id: thread_id.clone(),
+                    run_id: Some(run_id.clone()),
+                    kind: kind.clone(),
+                    prompt: prompt.clone(),
+                    payload: payload.clone(),
+                    created_at: now,
+                    resolved_at: None,
+                    decision: None,
+                };
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        Some(run_id.clone()),
+                        now,
+                        DomainEventKind::RuntimeRequestUpdated { request },
+                    )],
+                    effects: vec![],
+                })
+            }
+            OrchestrationCommand::PermissionResolve {
+                thread_id,
+                request_id,
+                decision,
+                ..
+            } => {
+                let request = state
+                    .runtime_requests
+                    .iter()
+                    .find(|request| {
+                        request.id == *request_id
+                            && request.thread_id == *thread_id
+                            && request.resolved_at.is_none()
+                    })
+                    .ok_or(CommandRejection::RuntimeRequestMissing)?;
+                let mut request = request.clone();
+                request.resolved_at = Some(now);
+                request.decision = Some(decision.clone());
+                let run_id = request.run_id.clone();
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        run_id,
+                        now,
+                        DomainEventKind::RuntimeRequestUpdated { request },
+                    )],
                     effects: vec![],
                 })
             }

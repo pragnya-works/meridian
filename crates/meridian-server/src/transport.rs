@@ -8,7 +8,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
-use meridian_core::ids::{RunId, ThreadId};
+use meridian_core::domain::PermissionDecision;
+use meridian_core::ids::{RunId, RuntimeRequestId, ThreadId};
 use meridian_store::StoredEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -119,6 +120,13 @@ pub struct ThreadGetInput {
 pub struct RunInterruptInput {
     pub thread_id: ThreadId,
     pub run_id: RunId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionResolveInput {
+    pub thread_id: ThreadId,
+    pub request_id: RuntimeRequestId,
+    pub decision: PermissionDecision,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -403,6 +411,18 @@ async fn dispatch_request(
                 serde_json::from_value(params).map_err(WireError::invalid_params)?;
             let accepted = runtime
                 .dispatch_message(input)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(accepted).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "permission.resolve" => {
+            let input: PermissionResolveInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let accepted = runtime
+                .resolve_permission(input.thread_id, input.request_id, input.decision)
                 .await
                 .map_err(WireError::internal)?;
             serde_json::to_value(accepted).map_err(|error| WireError {

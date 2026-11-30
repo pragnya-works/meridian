@@ -60,6 +60,7 @@ fn request(prompt: &str, runtime_mode: RuntimeMode) -> ProviderTurnRequest {
             updated_at: now,
         },
         workspace_root: "/tmp".to_owned(),
+        permission_handler: std::sync::Arc::new(meridian_provider::AutoPermissionHandler),
     }
 }
 
@@ -68,6 +69,7 @@ fn provider() -> AcpProvider {
         instance_id: "acp-mock".to_owned(),
         program: env!("CARGO_BIN_EXE_acp_mock_agent").to_owned(),
         args: vec![],
+        mcp_servers: serde_json::json!([]),
     })
 }
 

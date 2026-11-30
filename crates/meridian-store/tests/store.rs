@@ -50,6 +50,9 @@ fn apply(state: &mut ThreadState, decision: &CommandDecision) {
             DomainEventKind::MessageUpdated { message } => state.messages.push(message.clone()),
             DomainEventKind::RunUpdated { run } => state.runs.push(run.clone()),
             DomainEventKind::TurnItemUpdated { item } => state.turn_items.push(item.clone()),
+            DomainEventKind::RuntimeRequestUpdated { request } => {
+                state.runtime_requests.push(request.clone())
+            }
         }
     }
 }

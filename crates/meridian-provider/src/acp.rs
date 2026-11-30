@@ -2,8 +2,10 @@
 
 use async_trait::async_trait;
 use meridian_acp::{AcpClient, AcpClientEvent, spawn_process};
-use meridian_core::domain::{RuntimeMode, TurnItemKind, TurnItemStatus};
-use meridian_core::ids::{MessageId, RunId, ThreadId, TurnItemId};
+use meridian_core::domain::{
+    PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind, TurnItemStatus,
+};
+use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -12,12 +14,13 @@ use std::sync::Arc;
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc};
 
-use crate::{ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest};
+use crate::{PermissionRequest, ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest};
 
 pub struct AcpProviderConfig {
     pub instance_id: String,
     pub program: String,
     pub args: Vec<String>,
+    pub mcp_servers: Value,
 }
 
 pub struct AcpProvider {
@@ -62,7 +65,7 @@ impl AcpProvider {
             .await
             .map_err(|error| ProviderError::Runtime(format!("ACP initialize failed: {error}")))?;
         let session_id = client
-            .session_new(&request.workspace_root, serde_json::json!([]))
+            .session_new(&request.workspace_root, self.config.mcp_servers.clone())
             .await
             .map_err(|error| ProviderError::Runtime(format!("ACP session/new failed: {error}")))?;
         let session = Arc::new(AcpSession {
@@ -264,7 +267,46 @@ impl ProviderDriver for AcpProvider {
                 AcpClientEvent::Request { id, method, params }
                     if method == "session/request_permission" =>
                 {
-                    let response = permission_response(&runtime_mode, &params);
+                    let decision =
+                        if matches!(runtime_mode, RuntimeMode::Auto | RuntimeMode::FullAccess) {
+                            PermissionDecision::Accept
+                        } else {
+                            let request_id = RuntimeRequestId::new();
+                            let prompt = params
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .or_else(|| {
+                                    params
+                                        .get("toolCall")
+                                        .and_then(|tool| tool.get("title"))
+                                        .and_then(Value::as_str)
+                                })
+                                .unwrap_or("The agent requested permission")
+                                .to_owned();
+                            events
+                                .send(ProviderEvent::PermissionRequested {
+                                    thread_id: thread_id.clone(),
+                                    run_id: run_id.clone(),
+                                    request_id: request_id.clone(),
+                                    kind: ProviderRequestKind::Permission,
+                                    prompt: prompt.clone(),
+                                    payload: Some(params.clone()),
+                                })
+                                .await
+                                .map_err(|_| ProviderError::EventConsumerStopped)?;
+                            request
+                                .permission_handler
+                                .request_permission(PermissionRequest {
+                                    request_id,
+                                    thread_id: thread_id.clone(),
+                                    run_id: run_id.clone(),
+                                    kind: ProviderRequestKind::Permission,
+                                    prompt,
+                                    payload: Some(params.clone()),
+                                })
+                                .await?
+                        };
+                    let response = permission_response(&decision, &params);
                     session
                         .client
                         .respond(id, response)
@@ -323,21 +365,38 @@ fn content_text(content: Option<&Value>) -> Option<String> {
     None
 }
 
-fn permission_response(runtime_mode: &RuntimeMode, params: &Value) -> Value {
+fn permission_response(decision: &PermissionDecision, params: &Value) -> Value {
+    if matches!(decision, PermissionDecision::Cancel) {
+        return serde_json::json!({"outcome":{"outcome":"cancelled"}});
+    }
     let options = params
         .get("options")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let automatic = matches!(runtime_mode, RuntimeMode::Auto | RuntimeMode::FullAccess);
-    let wanted = if automatic { "allow" } else { "reject" };
+    let wanted = match decision {
+        PermissionDecision::Accept => "allow_once",
+        PermissionDecision::AcceptForSession | PermissionDecision::AcceptAlways => "allow_always",
+        PermissionDecision::Decline => "reject_once",
+        PermissionDecision::Cancel => unreachable!(),
+    };
+    let fallback_prefix = match decision {
+        PermissionDecision::Accept
+        | PermissionDecision::AcceptForSession
+        | PermissionDecision::AcceptAlways => "allow",
+        PermissionDecision::Decline => "reject",
+        PermissionDecision::Cancel => unreachable!(),
+    };
     let selected = options
         .iter()
-        .find(|option| {
-            option
-                .get("kind")
-                .and_then(Value::as_str)
-                .is_some_and(|kind| kind.starts_with(wanted))
+        .find(|option| option.get("kind").and_then(Value::as_str) == Some(wanted))
+        .or_else(|| {
+            options.iter().find(|option| {
+                option
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind.starts_with(fallback_prefix))
+            })
         })
         .or_else(|| options.first());
     if let Some(option_id) = selected
