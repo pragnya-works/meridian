@@ -1,0 +1,607 @@
+use crate::domain::{
+    InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, Run, RunStatus,
+    RuntimeMode, Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
+};
+use crate::ids::{CommandId, EventId, MessageId, ProjectId, RunId, ThreadId, TurnItemId};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MessageInput {
+    pub message_id: MessageId,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OrchestrationCommand {
+    ThreadCreate {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        project_id: ProjectId,
+        title: String,
+        model_selection: ModelSelection,
+        runtime_mode: RuntimeMode,
+        interaction_mode: InteractionMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        initial_message: Option<MessageInput>,
+    },
+    MessageDispatch {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        message_id: MessageId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_schema: Option<Value>,
+    },
+    RunInterrupt {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    ProviderTurnStarted {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+    },
+    ProviderAssistantMessage {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        message_id: MessageId,
+        text: String,
+        #[serde(default)]
+        delta: bool,
+    },
+    ProviderTurnFinished {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        status: TerminalRunStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+}
+
+impl OrchestrationCommand {
+    pub fn command_id(&self) -> &CommandId {
+        match self {
+            Self::ThreadCreate { command_id, .. }
+            | Self::MessageDispatch { command_id, .. }
+            | Self::RunInterrupt { command_id, .. }
+            | Self::ProviderTurnStarted { command_id, .. }
+            | Self::ProviderAssistantMessage { command_id, .. }
+            | Self::ProviderTurnFinished { command_id, .. } => command_id,
+        }
+    }
+
+    pub fn command_type(&self) -> &'static str {
+        match self {
+            Self::ThreadCreate { .. } => "thread.create",
+            Self::MessageDispatch { .. } => "message.dispatch",
+            Self::RunInterrupt { .. } => "run.interrupt",
+            Self::ProviderTurnStarted { .. } => "provider.turn-started",
+            Self::ProviderAssistantMessage { .. } => "provider.assistant-message",
+            Self::ProviderTurnFinished { .. } => "provider.turn-finished",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TerminalRunStatus {
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl From<TerminalRunStatus> for RunStatus {
+    fn from(value: TerminalRunStatus) -> Self {
+        match value {
+            TerminalRunStatus::Completed => Self::Completed,
+            TerminalRunStatus::Failed => Self::Failed,
+            TerminalRunStatus::Cancelled => Self::Cancelled,
+            TerminalRunStatus::Interrupted => Self::Interrupted,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DomainEventKind {
+    ThreadCreated { thread: Thread },
+    ThreadUpdated { thread: Thread },
+    MessageUpdated { message: Message },
+    RunUpdated { run: Run },
+    TurnItemUpdated { item: TurnItem },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DomainEvent {
+    pub id: EventId,
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    pub occurred_at: DateTime<Utc>,
+    #[serde(flatten)]
+    pub kind: DomainEventKind,
+}
+
+impl DomainEvent {
+    fn new(
+        thread_id: ThreadId,
+        run_id: Option<RunId>,
+        occurred_at: DateTime<Utc>,
+        kind: DomainEventKind,
+    ) -> Self {
+        Self {
+            id: EventId::new(),
+            thread_id,
+            run_id,
+            occurred_at,
+            kind,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EffectIntent {
+    OpenProviderSession {
+        thread_id: ThreadId,
+    },
+    StartProviderTurn {
+        thread_id: ThreadId,
+        run_id: RunId,
+        message_id: MessageId,
+    },
+    InterruptProviderTurn {
+        thread_id: ThreadId,
+        run_id: RunId,
+    },
+    CaptureCheckpoint {
+        thread_id: ThreadId,
+        run_id: RunId,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CommandDecision {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<DomainEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectIntent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CommandRejection {
+    #[error("thread already exists")]
+    ThreadAlreadyExists,
+    #[error("thread does not exist")]
+    ThreadMissing,
+    #[error("thread is archived")]
+    ThreadArchived,
+    #[error("run does not exist")]
+    RunMissing,
+    #[error("run is already terminal")]
+    RunAlreadyTerminal,
+    #[error("message text is empty")]
+    EmptyMessage,
+}
+
+pub struct Orchestrator;
+
+impl Orchestrator {
+    pub fn decide(
+        state: &ThreadState,
+        command: &OrchestrationCommand,
+        now: DateTime<Utc>,
+    ) -> Result<CommandDecision, CommandRejection> {
+        match command {
+            OrchestrationCommand::ThreadCreate {
+                thread_id,
+                project_id,
+                title,
+                model_selection,
+                runtime_mode,
+                interaction_mode,
+                branch,
+                worktree_path,
+                initial_message,
+                ..
+            } => {
+                if state.thread.is_some() {
+                    return Err(CommandRejection::ThreadAlreadyExists);
+                }
+
+                let thread = Thread {
+                    id: thread_id.clone(),
+                    project_id: project_id.clone(),
+                    title: title.clone(),
+                    model_selection: model_selection.clone(),
+                    runtime_mode: runtime_mode.clone(),
+                    interaction_mode: interaction_mode.clone(),
+                    branch: branch.clone(),
+                    worktree_path: worktree_path.clone(),
+                    created_at: now,
+                    updated_at: now,
+                    archived_at: None,
+                    settled_at: None,
+                };
+                let mut decision = CommandDecision::default();
+                decision.events.push(DomainEvent::new(
+                    thread_id.clone(),
+                    None,
+                    now,
+                    DomainEventKind::ThreadCreated { thread },
+                ));
+
+                if let Some(input) = initial_message {
+                    if input.text.trim().is_empty() {
+                        return Err(CommandRejection::EmptyMessage);
+                    }
+                    let (message, item, run) = queued_user_turn(
+                        state,
+                        thread_id.clone(),
+                        input.message_id.clone(),
+                        input.text.clone(),
+                        input.attachments.clone(),
+                        now,
+                    );
+                    push_user_turn(&mut decision, message, item, run, now);
+                }
+                Ok(decision)
+            }
+            OrchestrationCommand::MessageDispatch {
+                thread_id,
+                message_id,
+                text,
+                attachments,
+                ..
+            } => {
+                let thread = state
+                    .thread
+                    .as_ref()
+                    .ok_or(CommandRejection::ThreadMissing)?;
+                if thread.id != *thread_id {
+                    return Err(CommandRejection::ThreadMissing);
+                }
+                if thread.archived_at.is_some() {
+                    return Err(CommandRejection::ThreadArchived);
+                }
+                if text.trim().is_empty() {
+                    return Err(CommandRejection::EmptyMessage);
+                }
+
+                let (message, item, run) = queued_user_turn(
+                    state,
+                    thread_id.clone(),
+                    message_id.clone(),
+                    text.clone(),
+                    attachments.clone(),
+                    now,
+                );
+                let mut decision = CommandDecision::default();
+                push_user_turn(&mut decision, message, item, run, now);
+                Ok(decision)
+            }
+            OrchestrationCommand::RunInterrupt {
+                thread_id,
+                run_id,
+                reason,
+                ..
+            } => {
+                state
+                    .thread
+                    .as_ref()
+                    .ok_or(CommandRejection::ThreadMissing)?;
+                let run = state
+                    .runs
+                    .iter()
+                    .find(|run| run.id == *run_id && run.thread_id == *thread_id)
+                    .ok_or(CommandRejection::RunMissing)?;
+                if run.status.is_terminal() {
+                    return Err(CommandRejection::RunAlreadyTerminal);
+                }
+
+                let mut run = run.clone();
+                run.status = RunStatus::Interrupting;
+                if let Some(reason) = reason {
+                    run.metadata
+                        .insert("interrupt_reason".to_owned(), Value::String(reason.clone()));
+                }
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        Some(run_id.clone()),
+                        now,
+                        DomainEventKind::RunUpdated { run },
+                    )],
+                    effects: vec![EffectIntent::InterruptProviderTurn {
+                        thread_id: thread_id.clone(),
+                        run_id: run_id.clone(),
+                    }],
+                })
+            }
+            OrchestrationCommand::ProviderTurnStarted {
+                thread_id, run_id, ..
+            } => {
+                let mut run = find_run(state, thread_id, run_id)?.clone();
+                if run.status.is_terminal() {
+                    return Err(CommandRejection::RunAlreadyTerminal);
+                }
+                run.status = RunStatus::Running;
+                run.started_at.get_or_insert(now);
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        Some(run_id.clone()),
+                        now,
+                        DomainEventKind::RunUpdated { run },
+                    )],
+                    effects: vec![],
+                })
+            }
+            OrchestrationCommand::ProviderAssistantMessage {
+                thread_id,
+                run_id,
+                message_id,
+                text,
+                delta,
+                ..
+            } => {
+                find_run(state, thread_id, run_id)?;
+                let existing = state
+                    .messages
+                    .iter()
+                    .find(|message| message.id == *message_id);
+                let mut message = existing.cloned().unwrap_or_else(|| Message {
+                    id: message_id.clone(),
+                    thread_id: thread_id.clone(),
+                    run_id: Some(run_id.clone()),
+                    role: MessageRole::Assistant,
+                    text: String::new(),
+                    attachments: vec![],
+                    status: MessageStatus::Streaming,
+                    created_at: now,
+                    updated_at: now,
+                });
+                if *delta {
+                    message.text.push_str(text);
+                } else {
+                    message.text = text.clone();
+                }
+                message.updated_at = now;
+
+                let ordinal = state
+                    .turn_items
+                    .iter()
+                    .find(|item| {
+                        item.run_id.as_ref() == Some(run_id)
+                            && item.kind == TurnItemKind::AssistantMessage
+                    })
+                    .map(|item| item.ordinal)
+                    .unwrap_or_else(|| state.next_item_ordinal());
+                let item = TurnItem {
+                    id: state
+                        .turn_items
+                        .iter()
+                        .find(|item| {
+                            item.ordinal == ordinal && item.kind == TurnItemKind::AssistantMessage
+                        })
+                        .map(|item| item.id.clone())
+                        .unwrap_or_else(TurnItemId::new),
+                    thread_id: thread_id.clone(),
+                    run_id: Some(run_id.clone()),
+                    ordinal,
+                    kind: TurnItemKind::AssistantMessage,
+                    status: TurnItemStatus::Streaming,
+                    title: None,
+                    text: Some(message.text.clone()),
+                    payload: None,
+                    created_at: existing.map(|_| now).unwrap_or(now),
+                    updated_at: now,
+                };
+
+                Ok(CommandDecision {
+                    events: vec![
+                        DomainEvent::new(
+                            thread_id.clone(),
+                            Some(run_id.clone()),
+                            now,
+                            DomainEventKind::MessageUpdated { message },
+                        ),
+                        DomainEvent::new(
+                            thread_id.clone(),
+                            Some(run_id.clone()),
+                            now,
+                            DomainEventKind::TurnItemUpdated { item },
+                        ),
+                    ],
+                    effects: vec![],
+                })
+            }
+            OrchestrationCommand::ProviderTurnFinished {
+                thread_id,
+                run_id,
+                status,
+                error,
+                ..
+            } => {
+                let mut run = find_run(state, thread_id, run_id)?.clone();
+                if run.status.is_terminal() {
+                    return Err(CommandRejection::RunAlreadyTerminal);
+                }
+                run.status = (*status).into();
+                run.completed_at = Some(now);
+                run.error = error.clone();
+
+                let mut decision = CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        Some(run_id.clone()),
+                        now,
+                        DomainEventKind::RunUpdated { run },
+                    )],
+                    effects: vec![EffectIntent::CaptureCheckpoint {
+                        thread_id: thread_id.clone(),
+                        run_id: run_id.clone(),
+                    }],
+                };
+
+                for message in state.messages.iter().filter(|message| {
+                    message.run_id.as_ref() == Some(run_id)
+                        && message.status == MessageStatus::Streaming
+                }) {
+                    let mut message = message.clone();
+                    message.status = match status {
+                        TerminalRunStatus::Completed => MessageStatus::Completed,
+                        TerminalRunStatus::Failed => MessageStatus::Failed,
+                        TerminalRunStatus::Cancelled | TerminalRunStatus::Interrupted => {
+                            MessageStatus::Cancelled
+                        }
+                    };
+                    message.updated_at = now;
+                    decision.events.push(DomainEvent::new(
+                        thread_id.clone(),
+                        Some(run_id.clone()),
+                        now,
+                        DomainEventKind::MessageUpdated { message },
+                    ));
+                }
+
+                for item in state.turn_items.iter().filter(|item| {
+                    item.run_id.as_ref() == Some(run_id) && item.status == TurnItemStatus::Streaming
+                }) {
+                    let mut item = item.clone();
+                    item.status = match status {
+                        TerminalRunStatus::Completed => TurnItemStatus::Completed,
+                        TerminalRunStatus::Failed => TurnItemStatus::Failed,
+                        TerminalRunStatus::Cancelled | TerminalRunStatus::Interrupted => {
+                            TurnItemStatus::Cancelled
+                        }
+                    };
+                    item.updated_at = now;
+                    decision.events.push(DomainEvent::new(
+                        thread_id.clone(),
+                        Some(run_id.clone()),
+                        now,
+                        DomainEventKind::TurnItemUpdated { item },
+                    ));
+                }
+
+                Ok(decision)
+            }
+        }
+    }
+}
+
+fn find_run<'a>(
+    state: &'a ThreadState,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+) -> Result<&'a Run, CommandRejection> {
+    state
+        .runs
+        .iter()
+        .find(|run| run.thread_id == *thread_id && run.id == *run_id)
+        .ok_or(CommandRejection::RunMissing)
+}
+
+fn queued_user_turn(
+    state: &ThreadState,
+    thread_id: ThreadId,
+    message_id: MessageId,
+    text: String,
+    attachments: Vec<Value>,
+    now: DateTime<Utc>,
+) -> (Message, TurnItem, Run) {
+    let run_id = RunId::new();
+    let message = Message {
+        id: message_id.clone(),
+        thread_id: thread_id.clone(),
+        run_id: Some(run_id.clone()),
+        role: MessageRole::User,
+        text: text.clone(),
+        attachments,
+        status: MessageStatus::Completed,
+        created_at: now,
+        updated_at: now,
+    };
+    let item = TurnItem {
+        id: TurnItemId::new(),
+        thread_id: thread_id.clone(),
+        run_id: Some(run_id.clone()),
+        ordinal: state.next_item_ordinal(),
+        kind: TurnItemKind::UserMessage,
+        status: TurnItemStatus::Completed,
+        title: None,
+        text: Some(text),
+        payload: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let run = Run {
+        id: run_id,
+        thread_id,
+        ordinal: state.next_run_ordinal(),
+        status: RunStatus::Queued,
+        trigger_message_id: Some(message_id),
+        root_node_id: None,
+        created_at: now,
+        started_at: None,
+        completed_at: None,
+        error: None,
+        metadata: Default::default(),
+    };
+    (message, item, run)
+}
+
+fn push_user_turn(
+    decision: &mut CommandDecision,
+    message: Message,
+    item: TurnItem,
+    run: Run,
+    now: DateTime<Utc>,
+) {
+    let thread_id = run.thread_id.clone();
+    let run_id = run.id.clone();
+    let message_id = message.id.clone();
+    decision.events.push(DomainEvent::new(
+        thread_id.clone(),
+        Some(run_id.clone()),
+        now,
+        DomainEventKind::MessageUpdated { message },
+    ));
+    decision.events.push(DomainEvent::new(
+        thread_id.clone(),
+        Some(run_id.clone()),
+        now,
+        DomainEventKind::TurnItemUpdated { item },
+    ));
+    decision.events.push(DomainEvent::new(
+        thread_id.clone(),
+        Some(run_id.clone()),
+        now,
+        DomainEventKind::RunUpdated { run },
+    ));
+    decision.effects.push(EffectIntent::StartProviderTurn {
+        thread_id,
+        run_id,
+        message_id,
+    });
+}

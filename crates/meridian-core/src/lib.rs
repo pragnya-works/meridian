@@ -1,0 +1,5 @@
+//! Core domain and pure orchestration decisions for Meridian.
+
+pub mod domain;
+pub mod ids;
+pub mod orchestration;
