@@ -88,6 +88,17 @@ impl OrchestrationCommand {
         }
     }
 
+    pub fn thread_id(&self) -> &ThreadId {
+        match self {
+            Self::ThreadCreate { thread_id, .. }
+            | Self::MessageDispatch { thread_id, .. }
+            | Self::RunInterrupt { thread_id, .. }
+            | Self::ProviderTurnStarted { thread_id, .. }
+            | Self::ProviderAssistantMessage { thread_id, .. }
+            | Self::ProviderTurnFinished { thread_id, .. } => thread_id,
+        }
+    }
+
     pub fn command_type(&self) -> &'static str {
         match self {
             Self::ThreadCreate { .. } => "thread.create",

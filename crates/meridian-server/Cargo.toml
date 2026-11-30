@@ -7,3 +7,17 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+chrono.workspace = true
+meridian-core = { path = "../meridian-core" }
+meridian-provider = { path = "../meridian-provider" }
+meridian-store = { path = "../meridian-store" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tempfile.workspace = true

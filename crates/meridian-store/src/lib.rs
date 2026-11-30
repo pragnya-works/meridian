@@ -68,6 +68,9 @@ enum StoreRequest {
         limit: usize,
         reply: oneshot::Sender<StoreResult<Vec<StoredEvent>>>,
     },
+    RequeueRunningEffects {
+        reply: oneshot::Sender<StoreResult<usize>>,
+    },
     ClaimEffects {
         limit: usize,
         reply: oneshot::Sender<StoreResult<Vec<OutboxEffect>>>,
@@ -134,6 +137,9 @@ impl Store {
                         reply,
                     } => {
                         let _ = reply.send(events_after(&connection, sequence, limit));
+                    }
+                    StoreRequest::RequeueRunningEffects { reply } => {
+                        let _ = reply.send(requeue_running_effects(&mut connection));
                     }
                     StoreRequest::ClaimEffects { limit, reply } => {
                         let _ = reply.send(claim_effects(&mut connection, limit));
@@ -202,6 +208,11 @@ impl Store {
             reply,
         })
         .await
+    }
+
+    pub async fn requeue_running_effects(&self) -> StoreResult<usize> {
+        self.send(|reply| StoreRequest::RequeueRunningEffects { reply })
+            .await
     }
 
     pub async fn claim_effects(&self, limit: usize) -> StoreResult<Vec<OutboxEffect>> {
@@ -720,6 +731,14 @@ fn claim_effects(connection: &mut Connection, limit: usize) -> StoreResult<Vec<O
     }
     tx.commit()?;
     Ok(effects)
+}
+
+fn requeue_running_effects(connection: &mut Connection) -> StoreResult<usize> {
+    let count = connection.execute(
+        "UPDATE outbox_effects SET status='pending',started_at=NULL WHERE status='running'",
+        [],
+    )?;
+    Ok(count)
 }
 
 fn complete_effect(
