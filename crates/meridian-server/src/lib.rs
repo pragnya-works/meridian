@@ -1,5 +1,7 @@
 //! Orchestration runtime and client-facing server services.
 
+pub mod transport;
+
 use chrono::Utc;
 use meridian_core::domain::{InteractionMode, ModelSelection, Project, RuntimeMode, ThreadState};
 use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
@@ -60,7 +62,7 @@ pub struct DispatchMessageInput {
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AcceptedCommand {
     pub duplicate: bool,
     pub first_sequence: i64,
@@ -83,6 +85,17 @@ enum RuntimeRequest {
     GetProject {
         project_id: ProjectId,
         reply: oneshot::Sender<RuntimeResult<Option<Project>>>,
+    },
+    ListProjects {
+        reply: oneshot::Sender<RuntimeResult<Vec<Project>>>,
+    },
+    ListThreads {
+        reply: oneshot::Sender<RuntimeResult<Vec<meridian_core::domain::Thread>>>,
+    },
+    EventsAfter {
+        sequence: i64,
+        limit: usize,
+        reply: oneshot::Sender<RuntimeResult<Vec<StoredEvent>>>,
     },
 }
 
@@ -115,6 +128,24 @@ impl RuntimeActor {
                 RuntimeRequest::GetProject { project_id, reply } => {
                     let _ =
                         reply.send(self.store.get_project(project_id).await.map_err(Into::into));
+                }
+                RuntimeRequest::ListProjects { reply } => {
+                    let _ = reply.send(self.store.list_projects().await.map_err(Into::into));
+                }
+                RuntimeRequest::ListThreads { reply } => {
+                    let _ = reply.send(self.store.list_threads().await.map_err(Into::into));
+                }
+                RuntimeRequest::EventsAfter {
+                    sequence,
+                    limit,
+                    reply,
+                } => {
+                    let _ = reply.send(
+                        self.store
+                            .events_after(sequence, limit)
+                            .await
+                            .map_err(Into::into),
+                    );
                 }
             }
         }
@@ -238,6 +269,41 @@ impl Runtime {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(RuntimeRequest::GetProject { project_id, reply })
+            .await
+            .map_err(|_| RuntimeError::WorkerStopped)?;
+        rx.await.map_err(|_| RuntimeError::WorkerStopped)?
+    }
+
+    pub async fn list_projects(&self) -> RuntimeResult<Vec<Project>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(RuntimeRequest::ListProjects { reply })
+            .await
+            .map_err(|_| RuntimeError::WorkerStopped)?;
+        rx.await.map_err(|_| RuntimeError::WorkerStopped)?
+    }
+
+    pub async fn list_threads(&self) -> RuntimeResult<Vec<meridian_core::domain::Thread>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(RuntimeRequest::ListThreads { reply })
+            .await
+            .map_err(|_| RuntimeError::WorkerStopped)?;
+        rx.await.map_err(|_| RuntimeError::WorkerStopped)?
+    }
+
+    pub async fn events_after(
+        &self,
+        sequence: i64,
+        limit: usize,
+    ) -> RuntimeResult<Vec<StoredEvent>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(RuntimeRequest::EventsAfter {
+                sequence,
+                limit,
+                reply,
+            })
             .await
             .map_err(|_| RuntimeError::WorkerStopped)?;
         rx.await.map_err(|_| RuntimeError::WorkerStopped)?

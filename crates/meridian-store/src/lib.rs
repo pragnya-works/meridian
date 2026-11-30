@@ -7,6 +7,7 @@ use meridian_core::orchestration::{
     CommandDecision, DomainEvent, DomainEventKind, EffectIntent, OrchestrationCommand,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, oneshot};
 
@@ -35,7 +36,7 @@ pub struct AppendOutcome {
     pub last_sequence: i64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredEvent {
     pub sequence: i64,
     pub event: DomainEvent,
@@ -62,6 +63,9 @@ enum StoreRequest {
     },
     ListThreads {
         reply: oneshot::Sender<StoreResult<Vec<Thread>>>,
+    },
+    ListProjects {
+        reply: oneshot::Sender<StoreResult<Vec<Project>>>,
     },
     EventsAfter {
         sequence: i64,
@@ -131,6 +135,9 @@ impl Store {
                     StoreRequest::ListThreads { reply } => {
                         let _ = reply.send(list_threads(&connection));
                     }
+                    StoreRequest::ListProjects { reply } => {
+                        let _ = reply.send(list_projects(&connection));
+                    }
                     StoreRequest::EventsAfter {
                         sequence,
                         limit,
@@ -199,6 +206,11 @@ impl Store {
 
     pub async fn list_threads(&self) -> StoreResult<Vec<Thread>> {
         self.send(|reply| StoreRequest::ListThreads { reply }).await
+    }
+
+    pub async fn list_projects(&self) -> StoreResult<Vec<Project>> {
+        self.send(|reply| StoreRequest::ListProjects { reply })
+            .await
     }
 
     pub async fn events_after(&self, sequence: i64, limit: usize) -> StoreResult<Vec<StoredEvent>> {
@@ -663,6 +675,17 @@ fn load_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<Thr
 fn list_threads(connection: &Connection) -> StoreResult<Vec<Thread>> {
     let mut statement = connection
         .prepare("SELECT payload_json FROM projection_threads ORDER BY updated_at DESC")?;
+    statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|payload| serde_json::from_str(&payload).map_err(StoreError::from))
+        .collect()
+}
+
+fn list_projects(connection: &Connection) -> StoreResult<Vec<Project>> {
+    let mut statement = connection
+        .prepare("SELECT payload_json FROM projection_projects ORDER BY updated_at DESC")?;
     statement
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?

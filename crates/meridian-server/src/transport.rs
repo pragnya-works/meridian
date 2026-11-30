@@ -1,0 +1,439 @@
+//! Authenticated HTTP and WebSocket transport for runtime clients.
+
+use crate::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, RuntimeError};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use meridian_core::ids::{RunId, ThreadId};
+use meridian_store::StoredEvent;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+
+const TICKET_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug)]
+pub struct TransportConfig {
+    pub bind_addr: SocketAddr,
+    pub auth_token: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TransportError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("server task failed")]
+    ServerTaskFailed,
+}
+
+pub struct TransportHandle {
+    local_addr: SocketAddr,
+    shutdown: Option<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<Result<(), std::io::Error>>,
+}
+
+impl TransportHandle {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    pub async fn shutdown(mut self) -> Result<(), TransportError> {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        match self.task.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(TransportError::Io(error)),
+            Err(_) => Err(TransportError::ServerTaskFailed),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireRequest {
+    pub id: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerEnvelope {
+    Response {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<WireError>,
+    },
+    Events {
+        events: Vec<StoredEvent>,
+    },
+    ResyncRequired,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireError {
+    pub code: i64,
+    pub message: String,
+}
+
+impl WireError {
+    fn invalid_params(error: serde_json::Error) -> Self {
+        Self {
+            code: -32602,
+            message: format!("invalid params: {error}"),
+        }
+    }
+
+    fn method_not_found(method: &str) -> Self {
+        Self {
+            code: -32601,
+            message: format!("method not found: {method}"),
+        }
+    }
+
+    fn internal(error: RuntimeError) -> Self {
+        Self {
+            code: -32603,
+            message: error.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadGetInput {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunInterruptInput {
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventsAfterInput {
+    pub after_sequence: i64,
+    #[serde(default = "default_event_limit")]
+    pub limit: usize,
+}
+
+fn default_event_limit() -> usize {
+    500
+}
+
+struct AuthState {
+    master_token: Option<String>,
+    tickets: Mutex<HashMap<String, Instant>>,
+}
+
+impl AuthState {
+    fn new(master_token: Option<String>) -> Self {
+        Self {
+            master_token,
+            tickets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn bearer_valid(&self, headers: &HeaderMap) -> bool {
+        let Some(master_token) = &self.master_token else {
+            return true;
+        };
+        headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .is_some_and(|token| constant_time_eq(token.as_bytes(), master_token.as_bytes()))
+    }
+
+    fn issue_ticket(&self) -> String {
+        let ticket = uuid::Uuid::new_v4().simple().to_string();
+        self.tickets
+            .lock()
+            .expect("auth ticket mutex poisoned")
+            .insert(ticket.clone(), Instant::now() + TICKET_TTL);
+        ticket
+    }
+
+    fn ticket_valid(&self, ticket: &str) -> bool {
+        let mut tickets = self.tickets.lock().expect("auth ticket mutex poisoned");
+        let now = Instant::now();
+        tickets.retain(|_, expires| *expires > now);
+        tickets.remove(ticket).is_some()
+    }
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0_u8, |diff, (left, right)| diff | (left ^ right))
+        == 0
+}
+
+#[derive(Clone)]
+struct AppState {
+    runtime: Runtime,
+    auth: Arc<AuthState>,
+}
+
+#[derive(Deserialize)]
+struct WsQuery {
+    ticket: Option<String>,
+}
+
+pub async fn serve(
+    runtime: Runtime,
+    config: TransportConfig,
+) -> Result<TransportHandle, TransportError> {
+    let state = AppState {
+        runtime,
+        auth: Arc::new(AuthState::new(config.auth_token)),
+    };
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/auth/tickets", post(issue_ticket))
+        .route("/ws", get(ws_handler))
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
+    let local_addr = listener.local_addr()?;
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await
+    });
+    Ok(TransportHandle {
+        local_addr,
+        shutdown: Some(shutdown_tx),
+        task,
+    })
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+async fn issue_ticket(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !state.auth.bearer_valid(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(serde_json::json!({ "ticket": state.auth.issue_ticket() })).into_response()
+}
+
+async fn ws_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<WsQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let ticket_valid = query
+        .ticket
+        .as_deref()
+        .is_some_and(|ticket| state.auth.ticket_valid(ticket));
+    if !ticket_valid && !state.auth.bearer_valid(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    ws.on_upgrade(move |socket| handle_socket(socket, state.runtime))
+}
+
+async fn handle_socket(socket: WebSocket, runtime: Runtime) {
+    let (mut socket_sender, mut socket_receiver) = socket.split();
+    let (outbound, mut outbound_rx) = mpsc::channel::<ServerEnvelope>(512);
+
+    let writer = tokio::spawn(async move {
+        while let Some(envelope) = outbound_rx.recv().await {
+            let Ok(text) = serde_json::to_string(&envelope) else {
+                continue;
+            };
+            if socket_sender
+                .send(Message::Text(text.into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let event_outbound = outbound.clone();
+    let event_runtime = runtime.clone();
+    let event_forwarder = tokio::spawn(async move {
+        let mut events = event_runtime.subscribe_events();
+        loop {
+            match events.recv().await {
+                Ok(batch) => {
+                    if event_outbound
+                        .send(ServerEnvelope::Events { events: batch })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if event_outbound
+                        .send(ServerEnvelope::ResyncRequired)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    while let Some(message) = socket_receiver.next().await {
+        let Ok(message) = message else {
+            break;
+        };
+        let text = match message {
+            Message::Text(text) => text,
+            Message::Close(_) => break,
+            Message::Ping(_) | Message::Pong(_) | Message::Binary(_) => continue,
+        };
+        let response = match serde_json::from_str::<WireRequest>(&text) {
+            Ok(request) => handle_request(&runtime, request).await,
+            Err(error) => ServerEnvelope::Response {
+                id: String::new(),
+                result: None,
+                error: Some(WireError {
+                    code: -32600,
+                    message: format!("invalid request: {error}"),
+                }),
+            },
+        };
+        if outbound.send(response).await.is_err() {
+            break;
+        }
+    }
+
+    event_forwarder.abort();
+    writer.abort();
+}
+
+async fn handle_request(runtime: &Runtime, request: WireRequest) -> ServerEnvelope {
+    let result = dispatch_request(runtime, &request.method, request.params).await;
+    let (result, error) = match result {
+        Ok(result) => (Some(result), None),
+        Err(error) => (None, Some(error)),
+    };
+    ServerEnvelope::Response {
+        id: request.id,
+        result,
+        error,
+    }
+}
+
+async fn dispatch_request(
+    runtime: &Runtime,
+    method: &str,
+    params: Value,
+) -> Result<Value, WireError> {
+    match method {
+        "project.create" => {
+            let input: CreateProjectInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let project_id = runtime
+                .create_project(input)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(project_id).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "project.list" => {
+            let projects = runtime.list_projects().await.map_err(WireError::internal)?;
+            serde_json::to_value(projects).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "thread.create" => {
+            let input: CreateThreadInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let accepted = runtime
+                .create_thread(input)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(accepted).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "thread.get" => {
+            let input: ThreadGetInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let state = runtime
+                .load_thread(input.thread_id)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(state).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "thread.list" => {
+            let threads = runtime.list_threads().await.map_err(WireError::internal)?;
+            serde_json::to_value(threads).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "message.dispatch" => {
+            let input: DispatchMessageInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let accepted = runtime
+                .dispatch_message(input)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(accepted).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "run.interrupt" => {
+            let input: RunInterruptInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let accepted = runtime
+                .interrupt_run(input.thread_id, input.run_id)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(accepted).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "events.after" => {
+            let input: EventsAfterInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let events = runtime
+                .events_after(input.after_sequence, input.limit)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(events).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        _ => Err(WireError::method_not_found(method)),
+    }
+}
