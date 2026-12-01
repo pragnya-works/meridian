@@ -450,20 +450,24 @@ async fn models_are_paginated_without_hidden_entries_and_selection_is_sent() {
                 name: "GPT Smart".to_owned(),
                 reasoning_efforts: vec![
                     meridian_provider::ReasoningEffortOption {
+                        name: None,
                         id: "low".to_owned(),
                         description: "Light reasoning".to_owned(),
                     },
                     meridian_provider::ReasoningEffortOption {
+                        name: None,
                         id: "medium".to_owned(),
                         description: "Balanced reasoning".to_owned(),
                     },
                     meridian_provider::ReasoningEffortOption {
+                        name: None,
                         id: "high".to_owned(),
                         description: "Deep reasoning".to_owned(),
                     },
                 ],
                 default_reasoning_effort: Some("medium".to_owned()),
                 is_default: true,
+                reasoning_discovery_pending: false,
             },
         ]
     );

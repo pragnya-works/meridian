@@ -34,6 +34,7 @@ struct TurnSpec<'a> {
     runtime_mode: RuntimeMode,
     interaction_mode: InteractionMode,
     model: Option<&'a str>,
+    effort: Option<&'a str>,
     workspace_root: String,
     decision: PermissionDecision,
 }
@@ -45,6 +46,7 @@ impl<'a> TurnSpec<'a> {
             runtime_mode: RuntimeMode::FullAccess,
             interaction_mode: InteractionMode::Default,
             model: None,
+            effort: None,
             workspace_root: std::env::temp_dir().display().to_string(),
             decision: PermissionDecision::Accept,
         }
@@ -63,7 +65,11 @@ fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
             model_selection: ModelSelection {
                 provider_instance_id: "acp-mock".to_owned(),
                 model: spec.model.map(str::to_owned),
-                options: Default::default(),
+                options: spec
+                    .effort
+                    .map(|effort| ("effort".to_owned(), serde_json::json!(effort)))
+                    .into_iter()
+                    .collect(),
             },
             runtime_mode: spec.runtime_mode.clone(),
             interaction_mode: spec.interaction_mode.clone(),
@@ -325,7 +331,7 @@ async fn model_and_plan_mode_are_applied_before_the_prompt() {
 }
 
 #[tokio::test]
-async fn config_option_agents_switch_model_and_mode_through_set_config_option() {
+async fn config_option_agents_discover_apply_and_reset_model_specific_reasoning() {
     let provider = AcpProvider::new(AcpProviderConfig {
         instance_id: "acp-mock".to_owned(),
         display_name: "ACP mock".to_owned(),
@@ -334,15 +340,48 @@ async fn config_option_agents_switch_model_and_mode_through_set_config_option() 
         env: vec![("MOCK_CONFIG_OPTIONS".to_owned(), "1".to_owned())],
         mcp_servers: serde_json::json!([]),
     });
+    let cwd = std::env::temp_dir().display().to_string();
+    let models = timeout(Duration::from_secs(5), provider.list_models(&cwd))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(models[0].is_default);
+    assert_eq!(models[0].default_reasoning_effort.as_deref(), Some("quick"));
+    assert!(models[1].reasoning_discovery_pending);
+    assert!(provider.descriptor().capabilities.reasoning_effort);
+    let models = timeout(
+        Duration::from_secs(5),
+        provider.models_for_selection(&cwd, "smart"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(models[1].reasoning_efforts[1].label(), "Deep thinking");
+    assert_eq!(
+        models[1].default_reasoning_effort.as_deref(),
+        Some("balanced")
+    );
+
     let spec = TurnSpec {
         model: Some("smart"),
+        effort: Some("deep"),
         interaction_mode: InteractionMode::Plan,
         ..TurnSpec::new("hi")
     };
-    let events = run_turn(&provider, spec).await;
+    let thread = ThreadId::new();
+    let events = run_turn_on(&provider, spec, thread.clone()).await;
     assert_eq!(
         assistant_text(&events),
-        "acp mock: hi [model=smart] [mode=plan]"
+        "acp mock: hi [model=smart] [mode=plan] [effort=deep]"
+    );
+    let reset = TurnSpec {
+        model: Some("smart"),
+        ..TurnSpec::new("reset")
+    };
+    let events = run_turn_on(&provider, reset, thread).await;
+    assert_eq!(
+        assistant_text(&events),
+        "acp mock: reset [model=smart] [effort=balanced]"
     );
 }
 

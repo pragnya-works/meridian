@@ -53,7 +53,10 @@ fn final_reply(state: &ThreadState) -> Option<&str> {
         .map(|message| message.text.as_str())
 }
 
-struct GatedProvider(Mutex<Option<oneshot::Receiver<()>>>);
+struct GatedProvider {
+    finish_reply: Mutex<Option<oneshot::Receiver<()>>>,
+    discovery: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+}
 
 #[async_trait::async_trait]
 impl ProviderDriver for GatedProvider {
@@ -63,6 +66,19 @@ impl ProviderDriver for GatedProvider {
 
     async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
         ReplayProvider::default().list_models(cwd).await
+    }
+
+    async fn models_for_selection(
+        &self,
+        cwd: &str,
+        _model: &str,
+    ) -> Result<Vec<ModelOption>, ProviderError> {
+        let (started, finish) = self.discovery.lock().unwrap().take().unwrap();
+        started.send(()).unwrap();
+        finish
+            .await
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
+        self.list_models(cwd).await
     }
 
     async fn start_turn(
@@ -91,7 +107,7 @@ impl ProviderDriver for GatedProvider {
             text: "First chunk".to_owned(),
         })
         .await?;
-        let gate = self.0.lock().unwrap().take().unwrap();
+        let gate = self.finish_reply.lock().unwrap().take().unwrap();
         gate.await
             .map_err(|_| ProviderError::EventConsumerStopped)?;
         send(ProviderEvent::AssistantDelta {
@@ -112,7 +128,7 @@ impl ProviderDriver for GatedProvider {
 }
 
 #[test]
-fn native_ui_receives_partial_text_without_waiting_for_turn_completion() {
+fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
     let data = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let nested = workspace.path().join("nested-repo");
@@ -126,6 +142,8 @@ fn native_ui_receives_partial_text_without_waiting_for_turn_completion() {
     );
     std::fs::write(nested.join("existing.txt"), "existing source\n").unwrap();
     let (release, gate) = oneshot::channel();
+    let (discovery_started, started) = oneshot::channel();
+    let (finish_discovery, discovery_gate) = oneshot::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -133,7 +151,10 @@ fn native_ui_receives_partial_text_without_waiting_for_turn_completion() {
     let (orchestration, server) = runtime.block_on(async {
         let store = Store::open_in_memory().await.unwrap();
         let mut providers = ProviderRegistry::default();
-        providers.register(Arc::new(GatedProvider(Mutex::new(Some(gate)))));
+        providers.register(Arc::new(GatedProvider {
+            finish_reply: Mutex::new(Some(gate)),
+            discovery: Mutex::new(Some((discovery_started, discovery_gate))),
+        }));
         let orchestration =
             Runtime::with_workspace(store, providers, data.path().to_owned(), false)
                 .await
@@ -209,6 +230,18 @@ fn native_ui_receives_partial_text_without_waiting_for_turn_completion() {
             && model.threads.iter().any(|thread| thread.id == thread_id)
     });
 
+    let discovery =
+        harness
+            .model
+            .ensure_model_catalog("replay", Some("replay-small".to_owned()), None);
+    harness.send(discovery);
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), started)
+            .await
+            .unwrap()
+            .unwrap()
+    });
+
     let sent = Instant::now();
     harness.send([ClientCommand::SendMessage {
         thread_id: thread_id.clone(),
@@ -224,6 +257,12 @@ fn native_ui_receives_partial_text_without_waiting_for_turn_completion() {
     });
     eprintln!("native client saw the first chunk in {:?}", sent.elapsed());
     assert!(!data.path().join("checkpoints").exists());
+    assert_eq!(
+        harness
+            .model
+            .selected_model_options("replay", "replay-small"),
+        Some(&ModelCatalog::Loading)
+    );
     release.send(()).unwrap();
 
     harness.wait_until("reply", |model| {
@@ -235,6 +274,13 @@ fn native_ui_receives_partial_text_without_waiting_for_turn_completion() {
                 .is_some_and(|state| state.runs.iter().all(|run| run.status.is_terminal()))
     });
 
+    finish_discovery.send(()).unwrap();
+    harness.wait_until("selected model options", |model| {
+        matches!(
+            model.selected_model_options("replay", "replay-small"),
+            Some(ModelCatalog::Ready(_))
+        )
+    });
     let server_state = runtime
         .block_on(orchestration.load_thread(thread_id))
         .unwrap();

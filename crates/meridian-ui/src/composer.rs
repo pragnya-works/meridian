@@ -90,6 +90,19 @@ pub fn show(
     if let Some(command) = model.ensure_models(&input.settings.provider, input.cwd.clone()) {
         commands.push(command);
     }
+    if let Some(selected) = input.settings.model.as_ref()
+        && let Some(ModelCatalog::Ready(models)) = model.models(&input.settings.provider)
+        && models
+            .iter()
+            .any(|entry| &entry.id == selected && entry.reasoning_discovery_pending)
+        && let Some(command) = model.ensure_model_catalog(
+            &input.settings.provider,
+            Some(selected.clone()),
+            input.cwd.clone(),
+        )
+    {
+        commands.push(command);
+    }
     let id = Id::new(COMPOSER_ID);
     let focused = ui.memory(|memory| memory.has_focus(id));
     let submit_key =
@@ -401,7 +414,7 @@ fn model_picker(
     output: &mut ComposerOutput,
 ) {
     match model.models(&settings.provider) {
-        Some(ModelCatalog::Ready(models)) if !models.is_empty() => {
+        Some(ModelCatalog::Ready(models)) if models.iter().any(|option| !option.id.is_empty()) => {
             let label = settings
                 .model
                 .as_ref()
@@ -424,7 +437,7 @@ fn model_picker(
                             if menu_option(ui, settings.model.is_none(), "Default model", None) {
                                 output.change = Some(SettingChange::Model(None));
                             }
-                            for option in models {
+                            for option in models.iter().filter(|option| !option.id.is_empty()) {
                                 let selected = settings.model.as_ref() == Some(&option.id);
                                 if menu_option(ui, selected, &option.name, None) {
                                     output.change =
@@ -450,34 +463,52 @@ fn effort_picker(
     settings: &TurnSettings,
     output: &mut ComposerOutput,
 ) {
-    let capable = model
-        .provider(&settings.provider)
-        .is_some_and(|provider| provider.capabilities.reasoning_effort);
-    if !capable {
-        return;
-    }
     let Some(ModelCatalog::Ready(models)) = model.models(&settings.provider) else {
-        picker_button(ui, Some(Icon::Sparkle), "Reasoning", false);
         return;
     };
-    let active_model = settings
-        .model
-        .as_ref()
-        .and_then(|selected| models.iter().find(|option| &option.id == selected))
-        .or_else(|| models.iter().find(|option| option.is_default))
-        .or_else(|| {
-            models
-                .iter()
-                .find(|option| !option.reasoning_efforts.is_empty())
-        });
-    let Some(active_model) = active_model else {
+    let active_model = match settings.model.as_deref() {
+        Some(selected) => models.iter().find(|option| option.id == selected),
+        None => models.iter().find(|option| option.is_default),
+    };
+    let Some(mut active_model) = active_model else {
         return;
     };
+    if active_model.reasoning_discovery_pending {
+        match model.selected_model_options(&settings.provider, &active_model.id) {
+            Some(ModelCatalog::Ready(models)) => {
+                let Some(selected) = models.iter().find(|option| option.id == active_model.id)
+                else {
+                    return;
+                };
+                active_model = selected;
+            }
+            Some(ModelCatalog::Failed(error)) => {
+                picker_button(ui, Some(Icon::Sparkle), "Reasoning unavailable", false)
+                    .on_hover_text(error);
+                return;
+            }
+            _ => {
+                picker_button(ui, Some(Icon::Sparkle), "Loading reasoning…", false);
+                return;
+            }
+        }
+    }
     if active_model.reasoning_efforts.is_empty() {
         return;
     }
-    let label = settings.effort.as_deref().unwrap_or("Reasoning");
-    let response = picker_button(ui, Some(Icon::Sparkle), label, true);
+    let effort_label = |id: &str| {
+        active_model
+            .reasoning_efforts
+            .iter()
+            .find(|effort| effort.id == id)
+            .map_or_else(|| id.to_owned(), |effort| effort.label().to_owned())
+    };
+    let label = settings
+        .effort
+        .as_deref()
+        .map(effort_label)
+        .unwrap_or_else(|| "Reasoning".to_owned());
+    let response = picker_button(ui, Some(Icon::Sparkle), &label, true);
     Popup::menu(&response)
         .frame(menu_frame())
         .width(300.0)
@@ -486,7 +517,7 @@ fn effort_picker(
             let default_detail = active_model
                 .default_reasoning_effort
                 .as_deref()
-                .map(|effort| format!("Model default: {effort}"));
+                .map(|effort| format!("Model default: {}", effort_label(effort)));
             if menu_option(
                 ui,
                 settings.effort.is_none(),
@@ -499,7 +530,7 @@ fn effort_picker(
                 let selected = settings.effort.as_ref() == Some(&effort.id);
                 let detail =
                     (!effort.description.is_empty()).then_some(effort.description.as_str());
-                if menu_option(ui, selected, &effort.id, detail) && !selected {
+                if menu_option(ui, selected, effort.label(), detail) && !selected {
                     output.change = Some(SettingChange::Effort(Some(effort.id.clone())));
                 }
             }

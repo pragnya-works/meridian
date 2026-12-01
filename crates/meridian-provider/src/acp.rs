@@ -24,7 +24,8 @@ use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::{
     ModelOption, PermissionRequest, ProviderCapabilities, ProviderDescriptor, ProviderDriver,
-    ProviderError, ProviderEvent, ProviderTurnRequest, auto_approves, turn_cwd,
+    ProviderError, ProviderEvent, ProviderTurnRequest, ReasoningEffortOption, auto_approves,
+    turn_cwd,
 };
 
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
@@ -59,7 +60,61 @@ struct AcpSession {
     settings: Mutex<SessionSettings>,
 }
 
-/// Model and mode controls an agent advertised in `session/new`.
+#[derive(Clone, Debug)]
+struct ReasoningControl {
+    id: String,
+    choices: Vec<ReasoningEffortOption>,
+    current: Option<String>,
+    boolean: bool,
+}
+
+impl ReasoningControl {
+    fn from_config(config: &Value) -> Option<Self> {
+        let option = config.as_array()?.iter().find(|option| {
+            matches!(
+                option["category"].as_str(),
+                Some("thought_level" | "thinking")
+            )
+        })?;
+        let id = str_at(option, "/id")?;
+        let boolean = option["type"] == "boolean";
+        let (choices, current) = if boolean {
+            let choices =
+                [("true", "On"), ("false", "Off")].map(|(id, name)| ReasoningEffortOption {
+                    id: id.to_owned(),
+                    name: Some(name.to_owned()),
+                    ..Default::default()
+                });
+            (
+                choices.to_vec(),
+                option["currentValue"]
+                    .as_bool()
+                    .map(|value| value.to_string()),
+            )
+        } else if option["type"] == "select" {
+            let choices = option_values(&option["options"])
+                .filter_map(|choice| {
+                    Some(ReasoningEffortOption {
+                        id: str_at(choice, "/value")?,
+                        name: str_at(choice, "/name"),
+                        description: str_at(choice, "/description").unwrap_or_default(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            (choices, str_at(option, "/currentValue"))
+        } else {
+            return None;
+        };
+        (!choices.is_empty()).then_some(Self {
+            id,
+            choices,
+            current,
+            boolean,
+        })
+    }
+}
+
+/// Model, mode, and reasoning controls an agent advertised for its session.
 #[derive(Clone, Debug, Default)]
 struct Discovery {
     models: Vec<ModelOption>,
@@ -70,6 +125,7 @@ struct Discovery {
     modes: Vec<String>,
     mode_config_id: Option<String>,
     current_mode: Option<String>,
+    reasoning: Option<ReasoningControl>,
 }
 
 impl Discovery {
@@ -82,6 +138,7 @@ impl Discovery {
                 .map(|mode| mode.id)
                 .collect(),
             current_mode: str_at(result, "/modes/currentModeId"),
+            reasoning: ReasoningControl::from_config(&result["configOptions"]),
             ..Self::default()
         };
         let config_option = |category: &str| {
@@ -114,6 +171,52 @@ impl Discovery {
         discovery
     }
 
+    fn catalog(mut self) -> Vec<ModelOption> {
+        if self.models.is_empty() && self.reasoning.is_some() {
+            self.models.push(ModelOption {
+                name: "Default model".to_owned(),
+                ..Default::default()
+            });
+        }
+        let active = self
+            .current_model
+            .as_deref()
+            .or_else(|| self.models.first().map(|model| model.id.as_str()))
+            .map(str::to_owned);
+        for model in &mut self.models {
+            model.is_default = Some(model.id.as_str()) == active.as_deref();
+            model.reasoning_discovery_pending = !model.is_default;
+            if model.is_default
+                && let Some(reasoning) = &self.reasoning
+            {
+                model.reasoning_efforts = reasoning.choices.clone();
+                model.default_reasoning_effort = reasoning.current.clone();
+            }
+        }
+        self.models
+    }
+
+    async fn select_model(
+        &mut self,
+        client: &AcpClient,
+        session_id: &str,
+        model: &str,
+    ) -> Result<(), ProviderError> {
+        let response = match &self.model_config_id {
+            Some(config_id) => {
+                client
+                    .set_config_option(session_id, config_id, json!(model))
+                    .await
+            }
+            None => client.set_model(session_id, model).await,
+        }
+        .map_err(|error| ProviderError::Runtime(format!("ACP model switch failed: {error}")))?;
+        self.current_model = Some(model.to_owned());
+        // The current model's choices cannot be reused after switching.
+        self.reasoning = ReasoningControl::from_config(&response["configOptions"]);
+        Ok(())
+    }
+
     fn plan_mode(&self) -> Option<&String> {
         self.modes
             .iter()
@@ -125,7 +228,8 @@ impl Discovery {
 struct SessionSettings {
     discovery: Discovery,
     default_mode: Option<String>,
-    model: Option<String>,
+    default_model: Option<String>,
+    default_effort: Option<String>,
     mode: Option<String>,
 }
 
@@ -169,7 +273,7 @@ impl AcpProvider {
     }
 
     /// Starts the agent just long enough to read its session options.
-    async fn probe(&self, cwd: &str) -> Result<Discovery, ProviderError> {
+    async fn probe(&self, cwd: &str, model: Option<&str>) -> Result<Discovery, ProviderError> {
         let process = spawn_process(
             &self.config.program,
             &self.config.args,
@@ -191,7 +295,7 @@ impl AcpProvider {
                 )
                 .await
                 .map_err(|error| ProviderError::Runtime(format!("initialize failed: {error}")))?;
-            process
+            let created = process
                 .client
                 .session_new(cwd, self.config.mcp_servers.clone())
                 .await
@@ -200,12 +304,29 @@ impl AcpProvider {
                         "session/new failed: {error}{}",
                         auth_hint(&init)
                     ))
-                })
-        }
-        .await;
+                })?;
+            let mut discovery = Discovery::from_session(&created.result);
+            if let Some(model) = model
+                && discovery.current_model.as_deref() != Some(model)
+            {
+                if !discovery.models.iter().any(|option| option.id == model) {
+                    return Err(ProviderError::Runtime(format!(
+                        "ACP does not advertise model {model}"
+                    )));
+                }
+                discovery
+                    .select_model(&process.client, &created.session_id, model)
+                    .await?;
+            }
+            Ok(discovery)
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(20), result).await;
         let _ = child.kill().await;
-        let discovery = Discovery::from_session(&result?.result);
-        self.remember(&discovery);
+        let discovery = result
+            .map_err(|_| ProviderError::Runtime("ACP model discovery timed out".to_owned()))??;
+        if model.is_none() {
+            self.remember(&discovery);
+        }
         Ok(discovery)
     }
 
@@ -261,7 +382,8 @@ impl AcpProvider {
             settings: Mutex::new(SessionSettings {
                 discovery: Discovery::default(),
                 default_mode: None,
-                model: None,
+                default_model: None,
+                default_effort: None,
                 mode: None,
             }),
         };
@@ -293,36 +415,45 @@ impl AcpProvider {
         let discovery = Discovery::from_session(&created.result);
         self.remember(&discovery);
         let settings = session.settings.get_mut();
-        settings.model = discovery.current_model.clone();
+        settings.default_model = discovery.current_model.clone();
+        settings.default_effort = discovery
+            .reasoning
+            .as_ref()
+            .and_then(|control| control.current.clone());
         settings.mode = discovery.current_mode.clone();
         settings.default_mode = discovery.current_mode.clone();
         settings.discovery = discovery;
         Ok(session)
     }
 
-    async fn apply_settings(&self, session: &AcpSession, request: &ProviderTurnRequest) {
+    async fn apply_settings(
+        &self,
+        session: &AcpSession,
+        request: &ProviderTurnRequest,
+    ) -> Result<(), ProviderError> {
         let mut settings = session.settings.lock().await;
-        if let Some(model) = request.thread.model_selection.model.as_deref()
-            && settings.model.as_deref() != Some(model)
+        let selection = &request.thread.model_selection;
+        let wanted_model = selection.model.clone().or_else(|| {
+            settings.discovery.model_config_id.as_ref()?;
+            settings.default_model.clone()
+        });
+        if let Some(model) = wanted_model.as_deref()
+            && settings.discovery.current_model.as_deref() != Some(model)
             && settings
                 .discovery
                 .models
                 .iter()
                 .any(|option| option.id == model)
         {
-            let result = match &settings.discovery.model_config_id {
-                Some(config_id) => {
-                    session
-                        .client
-                        .set_config_option(&session.session_id, config_id, json!(model))
-                        .await
-                }
-                None => session.client.set_model(&session.session_id, model).await,
-            };
-            match result {
-                Ok(_) => settings.model = Some(model.to_owned()),
-                Err(error) => tracing::warn!(%error, model, "ACP model switch failed"),
-            }
+            settings
+                .discovery
+                .select_model(&session.client, &session.session_id, model)
+                .await?;
+            settings.default_effort = settings
+                .discovery
+                .reasoning
+                .as_ref()
+                .and_then(|control| control.current.clone());
         }
         let wanted_mode = match request.thread.interaction_mode {
             InteractionMode::Plan => settings.discovery.plan_mode().cloned(),
@@ -341,10 +472,60 @@ impl AcpProvider {
                 None => session.client.set_mode(&session.session_id, &mode).await,
             };
             match result {
-                Ok(_) => settings.mode = Some(mode),
+                Ok(response) => {
+                    settings.mode = Some(mode);
+                    if response.get("configOptions").is_some() {
+                        settings.discovery.reasoning =
+                            ReasoningControl::from_config(&response["configOptions"]);
+                    }
+                }
                 Err(error) => tracing::warn!(%error, mode, "ACP mode switch failed"),
             }
         }
+        let wanted_effort = selection
+            .options
+            .get("effort")
+            .or_else(|| selection.options.get("reasoningEffort"))
+            .and_then(Value::as_str);
+        let Some(target) = wanted_effort
+            .or(settings.default_effort.as_deref())
+            .map(str::to_owned)
+        else {
+            return Ok(());
+        };
+        let Some(control) = settings
+            .discovery
+            .reasoning
+            .as_mut()
+            .filter(|control| control.choices.iter().any(|choice| choice.id == target))
+        else {
+            return if wanted_effort.is_some() {
+                Err(ProviderError::Runtime(format!(
+                    "The active ACP model does not offer reasoning level {target}"
+                )))
+            } else {
+                Ok(())
+            };
+        };
+        if control.current.as_deref() == Some(&target) {
+            return Ok(());
+        }
+        let value = if control.boolean {
+            json!(target == "true")
+        } else {
+            json!(target)
+        };
+        let response = session
+            .client
+            .set_config_option(&session.session_id, &control.id, value)
+            .await
+            .map_err(|error| session.failure("reasoning setting failed", error))?;
+        control.current = Some(target);
+        if response.get("configOptions").is_some() {
+            settings.discovery.reasoning =
+                ReasoningControl::from_config(&response["configOptions"]);
+        }
+        Ok(())
     }
 }
 
@@ -407,7 +588,7 @@ impl ProviderDriver for AcpProvider {
                 plan_mode: discovered.plan_mode().is_some(),
                 model_selection: !discovered.models.is_empty(),
                 reasoning: true,
-                reasoning_effort: false,
+                reasoning_effort: discovered.reasoning.is_some(),
             },
         }
     }
@@ -417,12 +598,19 @@ impl ProviderDriver for AcpProvider {
             .discovered
             .lock()
             .expect("ACP discovery mutex poisoned")
-            .as_ref()
-            .map(|discovery| discovery.models.clone());
+            .clone();
         match cached {
-            Some(models) => Ok(models),
-            None => Ok(self.probe(cwd).await?.models),
+            Some(discovery) => Ok(discovery.catalog()),
+            None => Ok(self.probe(cwd, None).await?.catalog()),
         }
+    }
+
+    async fn models_for_selection(
+        &self,
+        cwd: &str,
+        model: &str,
+    ) -> Result<Vec<ModelOption>, ProviderError> {
+        Ok(self.probe(cwd, Some(model)).await?.catalog())
     }
 
     async fn start_turn(
@@ -432,7 +620,7 @@ impl ProviderDriver for AcpProvider {
     ) -> Result<(), ProviderError> {
         let session = self.session_for(&request).await?;
         let _turn_guard = session.turn_lock.lock().await;
-        self.apply_settings(&session, &request).await;
+        self.apply_settings(&session, &request).await?;
 
         let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
         *session.sink.lock().expect("ACP sink mutex poisoned") = Some(turn_tx);
@@ -593,6 +781,11 @@ impl TurnState {
 
     async fn on_update(&mut self, update: Value) -> Result<(), ProviderError> {
         match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("config_option_update") => {
+                self.session.settings.lock().await.discovery.reasoning =
+                    ReasoningControl::from_config(&update["configOptions"]);
+                Ok(())
+            }
             Some("agent_message_chunk") => {
                 let Some(text) = content_text(update.get("content")) else {
                     return Ok(());
@@ -958,23 +1151,27 @@ fn plan_text(entries: &Value) -> String {
         .unwrap_or_default()
 }
 
+fn option_values(options: &Value) -> impl Iterator<Item = &Value> {
+    options.as_array().into_iter().flatten().flat_map(|choice| {
+        choice["options"]
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(choice), Vec::as_slice)
+    })
+}
+
 fn options(list: Option<&Value>, id_key: &str, name_key: &str) -> Vec<ModelOption> {
-    list.and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let id = item.get(id_key).and_then(Value::as_str)?;
-                    let name = item.get(name_key).and_then(Value::as_str).unwrap_or(id);
-                    Some(ModelOption {
-                        id: id.to_owned(),
-                        name: name.to_owned(),
-                        ..ModelOption::default()
-                    })
-                })
-                .collect()
+    list.into_iter()
+        .flat_map(option_values)
+        .filter_map(|item| {
+            let id = item.get(id_key).and_then(Value::as_str)?;
+            let name = item.get(name_key).and_then(Value::as_str).unwrap_or(id);
+            Some(ModelOption {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                ..ModelOption::default()
+            })
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 fn str_at(value: &Value, pointer: &str) -> Option<String> {

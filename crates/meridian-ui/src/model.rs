@@ -104,7 +104,7 @@ pub struct AppModel {
     pub selected_thread: Option<ThreadId>,
     pub thread: Option<ThreadState>,
     pub errors: Vec<String>,
-    models: HashMap<String, ModelCatalog>,
+    models: HashMap<String, HashMap<Option<String>, ModelCatalog>>,
     loading: Option<PendingLoad>,
     activity: HashMap<ThreadId, Activity>,
 }
@@ -152,13 +152,17 @@ impl AppModel {
             ClientUpdate::Providers(providers) => self.providers = providers,
             ClientUpdate::Models {
                 provider_instance_id,
+                model,
                 result,
             } => {
                 let catalog = match result {
                     Ok(models) => ModelCatalog::Ready(models),
                     Err(error) => ModelCatalog::Failed(error),
                 };
-                self.models.insert(provider_instance_id, catalog);
+                self.models
+                    .entry(provider_instance_id)
+                    .or_default()
+                    .insert(model, catalog);
             }
             ClientUpdate::ThreadState { thread_id, state } => self.finish_load(thread_id, *state),
             ClientUpdate::Events(events) => {
@@ -232,22 +236,38 @@ impl AppModel {
     }
 
     pub fn models(&self, provider_instance_id: &str) -> Option<&ModelCatalog> {
-        self.models.get(provider_instance_id)
+        self.models.get(provider_instance_id)?.get(&None)
     }
 
-    /// Requests a provider's models once; later calls reuse the result.
+    pub fn selected_model_options(&self, provider: &str, model: &str) -> Option<&ModelCatalog> {
+        self.models.get(provider)?.get(&Some(model.to_owned()))
+    }
+
     pub fn ensure_models(
         &mut self,
         provider_instance_id: &str,
         cwd: Option<String>,
     ) -> Option<ClientCommand> {
-        if self.models.contains_key(provider_instance_id) {
+        self.ensure_model_catalog(provider_instance_id, None, cwd)
+    }
+
+    pub fn ensure_model_catalog(
+        &mut self,
+        provider_instance_id: &str,
+        model: Option<String>,
+        cwd: Option<String>,
+    ) -> Option<ClientCommand> {
+        let catalogs = self
+            .models
+            .entry(provider_instance_id.to_owned())
+            .or_default();
+        if catalogs.contains_key(&model) {
             return None;
         }
-        self.models
-            .insert(provider_instance_id.to_owned(), ModelCatalog::Loading);
+        catalogs.insert(model.clone(), ModelCatalog::Loading);
         Some(ClientCommand::LoadModels {
             provider_instance_id: provider_instance_id.to_owned(),
+            model,
             cwd,
         })
     }
@@ -588,6 +608,7 @@ mod tests {
         assert!(model.ensure_models("codex", None).is_none());
         assert_eq!(model.models("codex"), Some(&ModelCatalog::Loading));
         model.apply(ClientUpdate::Models {
+            model: None,
             provider_instance_id: "codex".to_owned(),
             result: Err("not installed".to_owned()),
         });

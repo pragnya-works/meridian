@@ -402,8 +402,13 @@ impl Runtime {
         &self,
         instance_id: &str,
         cwd: &str,
+        model: Option<&str>,
     ) -> RuntimeResult<Vec<ModelOption>> {
-        Ok(self.providers.get(instance_id)?.list_models(cwd).await?)
+        let provider = self.providers.get(instance_id)?;
+        Ok(match model {
+            Some(model) => provider.models_for_selection(cwd, model).await?,
+            None => provider.list_models(cwd).await?,
+        })
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<Vec<StoredEvent>> {

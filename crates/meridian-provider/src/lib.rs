@@ -159,6 +159,14 @@ pub struct ProviderDescriptor {
 pub struct ReasoningEffortOption {
     pub id: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl ReasoningEffortOption {
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +179,9 @@ pub struct ModelOption {
     pub default_reasoning_effort: Option<String>,
     #[serde(default)]
     pub is_default: bool,
+    /// The provider must select this model before it can report its options.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reasoning_discovery_pending: bool,
 }
 
 #[async_trait]
@@ -190,6 +201,14 @@ pub trait ProviderDriver: Send + Sync {
     /// agent briefly to discover them; results are cached by the driver.
     async fn list_models(&self, _cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
         Ok(vec![])
+    }
+
+    async fn models_for_selection(
+        &self,
+        cwd: &str,
+        _model: &str,
+    ) -> Result<Vec<ModelOption>, ProviderError> {
+        self.list_models(cwd).await
     }
 
     async fn start_turn(

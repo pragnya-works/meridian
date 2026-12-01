@@ -39,9 +39,26 @@ struct Agent {
     prompt: String,
     model: Option<String>,
     mode: String,
+    effort: Option<String>,
 }
 
 impl Agent {
+    fn config_options(&self) -> Value {
+        let (default, value, name) = if self.model.as_deref() == Some("smart") {
+            ("balanced", "deep", "Deep thinking")
+        } else {
+            ("quick", "extra", "Extra thinking")
+        };
+        json!([
+            {"id":"model","category":"model","type":"select","currentValue":self.model.as_deref().unwrap_or("fast"),
+             "options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"}]},
+            {"id":"mode","category":"mode","type":"select","currentValue":self.mode,
+             "options":[{"value":"build","name":"Build"},{"value":"plan","name":"Plan"}]},
+            {"id":"reasoning-custom","category":"thought_level","type":"select","currentValue":self.effort.as_deref().unwrap_or(default),
+             "options":[{"group":"levels","name":"Levels","options":[{"value":default,"name":"Default level"},{"value":value,"name":name}]}]}
+        ])
+    }
+
     fn completion(&self) {
         update(
             json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Planning "}}),
@@ -70,6 +87,9 @@ impl Agent {
         }
         if self.mode != "default" && self.mode != "build" {
             response.push_str(&format!(" [mode={}]", self.mode));
+        }
+        if let Some(effort) = &self.effort {
+            response.push_str(&format!(" [effort={effort}]"));
         }
         let split = response.len().div_ceil(2);
         for chunk in [&response[..split], &response[split..]] {
@@ -172,21 +192,22 @@ fn main() {
             }
             "session/new" if config_options => write(json!({"jsonrpc":"2.0","id":id,"result":{
                 "sessionId": SESSION,
-                "configOptions":[
-                    {"id":"model","category":"model","type":"select","currentValue":"fast",
-                     "options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"}]},
-                    {"id":"mode","category":"mode","type":"select","currentValue":"build",
-                     "options":[{"value":"build","name":"Build"},{"value":"plan","name":"Plan"}]}
-                ]
+                "configOptions":agent.config_options()
             }})),
             "session/set_config_option" => {
                 let value = params["value"].as_str().map(str::to_owned);
                 match params["configId"].as_str() {
-                    Some("model") => agent.model = value,
+                    Some("model") => {
+                        agent.model = value;
+                        agent.effort = None;
+                    }
                     Some("mode") => agent.mode = value.unwrap_or_default(),
+                    Some("reasoning-custom") => agent.effort = value,
                     _ => {}
                 }
-                write(json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":[]}}));
+                write(
+                    json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":agent.config_options()}}),
+                );
             }
             "session/new" => write(json!({"jsonrpc":"2.0","id":id,"result":{
                 "sessionId": SESSION,

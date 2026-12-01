@@ -35,6 +35,7 @@ pub enum ClientUpdate {
     Providers(Vec<ProviderDescriptor>),
     Models {
         provider_instance_id: String,
+        model: Option<String>,
         result: Result<Vec<ModelOption>, String>,
     },
     ThreadState {
@@ -63,6 +64,7 @@ pub enum ClientCommand {
     LoadThread(ThreadId),
     LoadModels {
         provider_instance_id: String,
+        model: Option<String>,
         cwd: Option<String>,
     },
     SendMessage {
@@ -153,7 +155,7 @@ enum Pending {
     Projects,
     Threads,
     Providers,
-    Models(String),
+    Models(String, Option<String>),
     Thread(ThreadId),
     ProjectCreated,
     Ack(&'static str),
@@ -249,12 +251,13 @@ where
             }
             ClientCommand::LoadModels {
                 provider_instance_id,
+                model,
                 cwd,
             } => {
                 self.call(
                     "provider.models",
-                    json!({ "provider_instance_id": provider_instance_id, "cwd": cwd }),
-                    Pending::Models(provider_instance_id),
+                    json!({ "provider_instance_id": provider_instance_id, "cwd": cwd, "model": model }),
+                    Pending::Models(provider_instance_id, model),
                 )
                 .await?;
             }
@@ -323,10 +326,11 @@ where
             None => Ok(result.unwrap_or(Value::Null)),
         };
         match (pending, result) {
-            (Pending::Models(provider_instance_id), result) => {
+            (Pending::Models(provider_instance_id, model), result) => {
                 let result = result.and_then(decode);
                 notifier.send(ClientUpdate::Models {
                     provider_instance_id,
+                    model,
                     result,
                 });
             }
@@ -364,7 +368,7 @@ impl Pending {
             Self::Projects => "project.list",
             Self::Threads => "thread.list",
             Self::Providers => "provider.list",
-            Self::Models(_) => "provider.models",
+            Self::Models(..) => "provider.models",
             Self::Thread(_) => "thread.get",
             Self::ProjectCreated => "project.create",
             Self::Ack(method) => method,

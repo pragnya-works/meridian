@@ -148,6 +148,8 @@ pub struct ProviderModelsInput {
     pub provider_instance_id: String,
     #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 struct AuthState {
@@ -318,7 +320,9 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
         }
     });
 
+    let mut model_requests = tokio::task::JoinSet::new();
     while let Some(message) = socket_receiver.next().await {
+        while model_requests.try_join_next().is_some() {}
         let Ok(message) = message else {
             break;
         };
@@ -328,6 +332,28 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
             Message::Ping(_) | Message::Pong(_) | Message::Binary(_) => continue,
         };
         let response = match serde_json::from_str::<WireRequest>(&text) {
+            Ok(request) if request.method == "provider.models" => {
+                // Discovery can start an agent. Keep this off the socket's
+                // ordered command path so Send and Stop can pass it.
+                if model_requests.len() >= 4 {
+                    ServerEnvelope::Response {
+                        id: request.id,
+                        result: None,
+                        error: Some(WireError {
+                            code: -32000,
+                            message: "Too many model queries in progress".to_owned(),
+                        }),
+                    }
+                } else {
+                    let runtime = runtime.clone();
+                    let outbound = outbound.clone();
+                    model_requests.spawn(async move {
+                        let response = handle_request(&runtime, request).await;
+                        let _ = outbound.send(response).await;
+                    });
+                    continue;
+                }
+            }
             Ok(request) => handle_request(&runtime, request).await,
             Err(error) => ServerEnvelope::Response {
                 id: String::new(),
@@ -492,7 +518,7 @@ async fn dispatch_request(
                 .cwd
                 .unwrap_or_else(|| std::env::temp_dir().display().to_string());
             let models = runtime
-                .provider_models(&input.provider_instance_id, &cwd)
+                .provider_models(&input.provider_instance_id, &cwd, input.model.as_deref())
                 .await
                 .map_err(WireError::internal)?;
             to_value(models)

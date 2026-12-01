@@ -394,6 +394,7 @@ impl ProviderDriver for CodexProvider {
                             .or_else(|| effort.get("id"))
                             .and_then(Value::as_str)?;
                         Some(crate::ReasoningEffortOption {
+                            name: None,
                             id: id.to_owned(),
                             description: effort
                                 .get("description")
@@ -412,6 +413,7 @@ impl ProviderDriver for CodexProvider {
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                     is_default: model.get("isDefault").and_then(Value::as_bool) == Some(true),
+                    reasoning_discovery_pending: false,
                 });
             }
             cursor = page.get("nextCursor").cloned().unwrap_or(Value::Null);

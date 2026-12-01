@@ -239,39 +239,28 @@ fn renaming_from_the_thread_menu_updates_the_title() {
 }
 
 #[test]
-fn choosing_reasoning_effort_updates_the_model_options() {
+fn choosing_advertised_reasoning_applies_the_opaque_effort_id() {
     let (mut shell, _, thread) = shell_with_thread("Effort thread");
-    shell.model.providers[1].capabilities.reasoning_effort = true;
-    shell.model.threads[0].model_selection.provider_instance_id = "codex".to_owned();
-    if let Some(state) = &mut shell.model.thread
-        && let Some(thread) = &mut state.thread
-    {
-        thread.model_selection.provider_instance_id = "codex".to_owned();
-    }
     shell.apply(ClientUpdate::Models {
-        provider_instance_id: "codex".to_owned(),
+        model: None,
+        provider_instance_id: thread.model_selection.provider_instance_id.clone(),
         result: Ok(vec![ModelOption {
             id: "test-model".to_owned(),
             name: "Test model".to_owned(),
-            reasoning_efforts: vec![
-                ReasoningEffortOption {
-                    id: "xhigh".to_owned(),
-                    description: "Model supplied extra-high effort".to_owned(),
-                },
-                ReasoningEffortOption {
-                    id: "ultra".to_owned(),
-                    description: "Model supplied ultra effort".to_owned(),
-                },
-            ],
-            default_reasoning_effort: Some("medium".to_owned()),
+            reasoning_efforts: vec![ReasoningEffortOption {
+                name: Some("Deep thinking".to_owned()),
+                id: "deep".to_owned(),
+                description: "Agent-supplied reasoning choice".to_owned(),
+            }],
             is_default: true,
+            ..Default::default()
         }]),
     });
     let mut harness = harness(shell);
 
     harness.get_by_label("Reasoning").click();
     steps(&mut harness, 5);
-    harness.get_by_label("xhigh").click();
+    harness.get_by_label("Deep thinking").click();
     steps(&mut harness, 5);
 
     let commands = harness.state_mut().take_commands();
@@ -281,7 +270,7 @@ fn choosing_reasoning_effort_updates_the_model_options() {
             ClientCommand::UpdateThread(input)
                 if input.thread_id == thread.id
                     && input.model_selection.as_ref().is_some_and(|selection| {
-                        selection.options.get("effort").and_then(|value| value.as_str()) == Some("xhigh")
+                        selection.options.get("effort").and_then(|value| value.as_str()) == Some("deep")
                     })
         )),
         "unexpected commands: {commands:?}"
