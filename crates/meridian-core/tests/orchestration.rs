@@ -444,3 +444,49 @@ fn turn_item_append_text_accumulates_reasoning_stream() {
         .unwrap();
     assert_eq!(item.text.as_deref(), Some("abc"));
 }
+
+#[test]
+fn interrupt_and_finish_cancel_open_approvals_for_the_run() {
+    use meridian_core::domain::{PermissionDecision, ProviderRequestKind};
+    use meridian_core::ids::RuntimeRequestId;
+    for interrupt in [true, false] {
+        let (mut state, thread_id, run_id) = started_thread();
+        let request_id = RuntimeRequestId::new();
+        let ask = Orchestrator::decide(
+            &state,
+            &OrchestrationCommand::ProviderPermissionRequest {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+                request_id: request_id.clone(),
+                kind: ProviderRequestKind::Command,
+                prompt: "rm -rf build".to_owned(),
+                payload: None,
+            },
+            now(),
+        )
+        .unwrap();
+        apply(&mut state, &ask);
+        let command = if interrupt {
+            OrchestrationCommand::RunInterrupt {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+                reason: None,
+            }
+        } else {
+            OrchestrationCommand::ProviderTurnFinished {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+                status: TerminalRunStatus::Failed,
+                error: Some("agent exited".to_owned()),
+            }
+        };
+        let decision = Orchestrator::decide(&state, &command, now()).unwrap();
+        apply(&mut state, &decision);
+        let request = &state.runtime_requests[0];
+        assert!(request.resolved_at.is_some(), "interrupt={interrupt}");
+        assert_eq!(request.decision, Some(PermissionDecision::Cancel));
+    }
+}

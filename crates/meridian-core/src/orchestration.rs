@@ -383,7 +383,7 @@ impl Orchestrator {
                     run.metadata
                         .insert("interrupt_reason".to_owned(), Value::String(reason.clone()));
                 }
-                Ok(CommandDecision {
+                let mut decision = CommandDecision {
                     events: vec![DomainEvent::new(
                         thread_id.clone(),
                         Some(run_id.clone()),
@@ -394,7 +394,9 @@ impl Orchestrator {
                         thread_id: thread_id.clone(),
                         run_id: run_id.clone(),
                     }],
-                })
+                };
+                cancel_open_requests(state, run_id, now, &mut decision);
+                Ok(decision)
             }
             OrchestrationCommand::ProviderTurnStarted {
                 thread_id, run_id, ..
@@ -639,6 +641,7 @@ impl Orchestrator {
                         run_id: run_id.clone(),
                     }],
                 };
+                cancel_open_requests(state, run_id, now, &mut decision);
 
                 for message in state.messages.iter().filter(|message| {
                     message.run_id.as_ref() == Some(run_id)
@@ -684,6 +687,30 @@ impl Orchestrator {
                 Ok(decision)
             }
         }
+    }
+}
+
+/// Approvals cannot outlive their run; settle any still open as cancelled.
+fn cancel_open_requests(
+    state: &ThreadState,
+    run_id: &RunId,
+    now: DateTime<Utc>,
+    decision: &mut CommandDecision,
+) {
+    for request in state
+        .runtime_requests
+        .iter()
+        .filter(|request| request.run_id.as_ref() == Some(run_id) && request.resolved_at.is_none())
+    {
+        let mut request = request.clone();
+        request.resolved_at = Some(now);
+        request.decision = Some(PermissionDecision::Cancel);
+        decision.events.push(DomainEvent::new(
+            request.thread_id.clone(),
+            Some(run_id.clone()),
+            now,
+            DomainEventKind::RuntimeRequestUpdated { request },
+        ));
     }
 }
 

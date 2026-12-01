@@ -21,27 +21,68 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+#[derive(Debug)]
+enum PermissionSlot {
+    Waiting(oneshot::Sender<PermissionDecision>),
+    /// The user answered before the provider started waiting. Providers
+    /// publish a request before awaiting it, so this ordering is possible.
+    Resolved(PermissionDecision),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PermissionBroker {
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<PermissionDecision>>>>,
+    slots: Arc<Mutex<HashMap<String, PermissionSlot>>>,
 }
 
 impl PermissionBroker {
-    fn register(&self, key: String) -> oneshot::Receiver<PermissionDecision> {
+    fn register(&self, key: &str) -> oneshot::Receiver<PermissionDecision> {
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .expect("permission broker poisoned")
-            .insert(key, tx);
+        let mut slots = self.slots.lock().expect("permission broker poisoned");
+        match slots.remove(key) {
+            Some(PermissionSlot::Resolved(decision)) => {
+                let _ = tx.send(decision);
+            }
+            _ => {
+                slots.insert(key.to_owned(), PermissionSlot::Waiting(tx));
+            }
+        }
         rx
     }
 
-    pub fn resolve(&self, key: &str, decision: PermissionDecision) -> bool {
-        self.pending
-            .lock()
-            .expect("permission broker poisoned")
-            .remove(key)
-            .is_some_and(|tx| tx.send(decision).is_ok())
+    pub fn resolve(&self, key: &str, decision: PermissionDecision) {
+        let mut slots = self.slots.lock().expect("permission broker poisoned");
+        match slots.remove(key) {
+            Some(PermissionSlot::Waiting(tx)) => {
+                let _ = tx.send(decision);
+            }
+            _ => {
+                slots.insert(key.to_owned(), PermissionSlot::Resolved(decision));
+            }
+        }
+    }
+
+    fn abandon(&self, key: &str) {
+        let mut slots = self.slots.lock().expect("permission broker poisoned");
+        if matches!(slots.get(key), Some(PermissionSlot::Waiting(_))) {
+            slots.remove(key);
+        }
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.slots.lock().expect("permission broker poisoned").len()
+    }
+}
+
+/// Drops the broker slot when a provider stops waiting, for example after
+/// the turn was cancelled.
+struct WaiterGuard<'a> {
+    broker: &'a PermissionBroker,
+    key: String,
+}
+
+impl Drop for WaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.broker.abandon(&self.key);
     }
 }
 
@@ -52,7 +93,8 @@ impl PermissionHandler for PermissionBroker {
         request: PermissionRequest,
     ) -> Result<PermissionDecision, meridian_provider::ProviderError> {
         let key = request.request_id.to_string();
-        let rx = self.register(key);
+        let rx = self.register(&key);
+        let _guard = WaiterGuard { broker: self, key };
         rx.await.map_err(|_| {
             meridian_provider::ProviderError::Runtime(
                 "permission waiter closed before resolution".to_owned(),
@@ -427,13 +469,33 @@ impl Runtime {
         thread_id: ThreadId,
         run_id: RunId,
     ) -> RuntimeResult<AcceptedCommand> {
-        self.submit(OrchestrationCommand::RunInterrupt {
-            command_id: CommandId::new(),
-            thread_id,
-            run_id,
-            reason: Some("user requested interruption".to_owned()),
-        })
-        .await
+        let open_requests = self
+            .load_thread(thread_id.clone())
+            .await?
+            .runtime_requests
+            .into_iter()
+            .filter(|request| {
+                request.run_id.as_ref() == Some(&run_id) && request.resolved_at.is_none()
+            })
+            .map(|request| request.id)
+            .collect::<Vec<_>>();
+        let accepted = self
+            .submit(OrchestrationCommand::RunInterrupt {
+                command_id: CommandId::new(),
+                thread_id,
+                run_id,
+                reason: Some("user requested interruption".to_owned()),
+            })
+            .await?;
+        for request_id in open_requests {
+            self.permissions
+                .resolve(&request_id.to_string(), PermissionDecision::Cancel);
+        }
+        Ok(accepted)
+    }
+
+    pub fn permission_broker(&self) -> &PermissionBroker {
+        &self.permissions
     }
 }
 
@@ -574,7 +636,17 @@ async fn execute_effect(
 
             let (provider_events, mut provider_rx) = mpsc::channel(256);
             let forwarder = tokio::spawn(async move {
-                while let Some(event) = provider_rx.recv().await {
+                let mut carry = None;
+                loop {
+                    let event = match carry.take() {
+                        Some(event) => event,
+                        None => match provider_rx.recv().await {
+                            Some(event) => event,
+                            None => break,
+                        },
+                    };
+                    let (event, next) = coalesce(event, &mut provider_rx);
+                    carry = next;
                     let Some(command) = provider_event_command(event) else {
                         continue;
                     };
@@ -597,6 +669,79 @@ async fn execute_effect(
             let _ = forwarder.await;
             result?;
             Ok(())
+        }
+    }
+}
+
+/// Merges provider events that queued up while the previous command was
+/// committing. Under load this turns hundreds of token deltas into a few
+/// commits; when the runtime keeps up, every event still commits on its own.
+/// Returns the merged event and the first event that could not be merged.
+fn coalesce(
+    mut event: ProviderEvent,
+    rx: &mut mpsc::Receiver<ProviderEvent>,
+) -> (ProviderEvent, Option<ProviderEvent>) {
+    const MAX_MERGED_BYTES: usize = 64 * 1024;
+    loop {
+        let size = match &event {
+            ProviderEvent::AssistantDelta { text, .. } => text.len(),
+            ProviderEvent::TurnItemUpdate { text, .. } => text.as_ref().map_or(0, String::len),
+            _ => return (event, None),
+        };
+        if size >= MAX_MERGED_BYTES {
+            return (event, None);
+        }
+        let Ok(next) = rx.try_recv() else {
+            return (event, None);
+        };
+        match (&mut event, next) {
+            (
+                ProviderEvent::AssistantDelta {
+                    message_id, text, ..
+                },
+                ProviderEvent::AssistantDelta {
+                    message_id: next_id,
+                    text: next_text,
+                    ..
+                },
+            ) if *message_id == next_id => text.push_str(&next_text),
+            (
+                ProviderEvent::TurnItemUpdate {
+                    item_id,
+                    status,
+                    title,
+                    text,
+                    payload,
+                    append_text,
+                    ..
+                },
+                ProviderEvent::TurnItemUpdate {
+                    item_id: next_id,
+                    status: next_status,
+                    title: next_title,
+                    text: next_text,
+                    payload: next_payload,
+                    append_text: next_append,
+                    ..
+                },
+            ) if *item_id == next_id && (*append_text == next_append || !next_append) => {
+                *status = next_status;
+                if next_title.is_some() {
+                    *title = next_title;
+                }
+                if next_payload.is_some() {
+                    *payload = next_payload;
+                }
+                match (text.as_mut(), next_text) {
+                    (Some(text), Some(next_text)) if next_append => text.push_str(&next_text),
+                    (_, Some(next_text)) => *text = Some(next_text),
+                    (_, None) => {}
+                }
+                if !next_append {
+                    *append_text = false;
+                }
+            }
+            (_, next) => return (event, Some(next)),
         }
     }
 }
@@ -678,5 +823,103 @@ fn provider_event_command(event: ProviderEvent) -> Option<OrchestrationCommand> 
             },
             error,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meridian_core::domain::{TurnItemKind, TurnItemStatus};
+    use meridian_core::ids::TurnItemId;
+
+    fn delta(message_id: &MessageId, text: &str) -> ProviderEvent {
+        ProviderEvent::AssistantDelta {
+            thread_id: ThreadId::parse("thr_test").unwrap(),
+            run_id: RunId::parse("run_test").unwrap(),
+            message_id: message_id.clone(),
+            text: text.to_owned(),
+        }
+    }
+
+    fn item(item_id: &TurnItemId, text: &str, append_text: bool) -> ProviderEvent {
+        ProviderEvent::TurnItemUpdate {
+            thread_id: ThreadId::parse("thr_test").unwrap(),
+            run_id: RunId::parse("run_test").unwrap(),
+            item_id: item_id.clone(),
+            kind: TurnItemKind::Reasoning,
+            status: TurnItemStatus::Streaming,
+            title: None,
+            text: Some(text.to_owned()),
+            payload: None,
+            append_text,
+        }
+    }
+
+    #[test]
+    fn queued_deltas_for_one_message_merge_and_stop_at_other_events() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let first = MessageId::new();
+        let second = MessageId::new();
+        for text in ["b", "c"] {
+            tx.try_send(delta(&first, text)).unwrap();
+        }
+        tx.try_send(delta(&second, "x")).unwrap();
+        let (merged, next) = coalesce(delta(&first, "a"), &mut rx);
+        assert!(matches!(merged, ProviderEvent::AssistantDelta { ref text, .. } if text == "abc"));
+        assert!(
+            matches!(next, Some(ProviderEvent::AssistantDelta { ref message_id, .. }) if *message_id == second)
+        );
+    }
+
+    #[test]
+    fn appended_item_text_merges_and_a_replacement_wins() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let id = TurnItemId::new();
+        tx.try_send(item(&id, "2", true)).unwrap();
+        tx.try_send(item(&id, "3", true)).unwrap();
+        let (merged, next) = coalesce(item(&id, "1", true), &mut rx);
+        assert!(next.is_none());
+        assert!(matches!(
+            merged,
+            ProviderEvent::TurnItemUpdate { ref text, append_text: true, .. } if text.as_deref() == Some("123")
+        ));
+
+        tx.try_send(item(&id, "final", false)).unwrap();
+        let (merged, _) = coalesce(item(&id, "x", true), &mut rx);
+        assert!(matches!(
+            merged,
+            ProviderEvent::TurnItemUpdate { ref text, append_text: false, .. } if text.as_deref() == Some("final")
+        ));
+    }
+
+    #[test]
+    fn a_replacement_followed_by_appends_keeps_replace_semantics() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let id = TurnItemId::new();
+        tx.try_send(item(&id, "+more", true)).unwrap();
+        let (merged, next) = coalesce(item(&id, "base", false), &mut rx);
+        assert!(next.is_some(), "append after replace must not merge");
+        assert!(matches!(
+            merged,
+            ProviderEvent::TurnItemUpdate { ref text, append_text: false, .. } if text.as_deref() == Some("base")
+        ));
+    }
+
+    #[test]
+    fn broker_keeps_a_decision_that_arrives_before_the_waiter() {
+        let broker = PermissionBroker::default();
+        broker.resolve("req_early", PermissionDecision::Decline);
+        let mut rx = broker.register("req_early");
+        assert_eq!(rx.try_recv().unwrap(), PermissionDecision::Decline);
+        assert_eq!(broker.pending_count(), 0);
+    }
+
+    #[test]
+    fn abandoned_waiters_are_removed() {
+        let broker = PermissionBroker::default();
+        let rx = broker.register("req_gone");
+        drop(rx);
+        broker.abandon("req_gone");
+        assert_eq!(broker.pending_count(), 0);
     }
 }
