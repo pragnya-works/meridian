@@ -262,7 +262,62 @@ fn worktree_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOu
     }
 }
 
+enum PickerMark {
+    Glyph(Icon),
+    Logo(egui::ImageSource<'static>),
+}
+
+impl PickerMark {
+    fn paint(self, ui: &Ui, rect: egui::Rect, color: egui::Color32) {
+        match self {
+            Self::Glyph(icon) => widgets::paint_icon(ui, rect.shrink(1.0), icon, color),
+            Self::Logo(source) => {
+                let image = egui::Image::new(source).fit_to_exact_size(rect.size());
+                match image.load_for_size(ui.ctx(), rect.size()) {
+                    Ok(egui::load::TexturePoll::Ready { texture }) => {
+                        let size = image.calc_size(rect.size(), Some(texture.size));
+                        ui.painter().image(
+                            texture.id,
+                            egui::Rect::from_center_size(rect.center(), size),
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                    _ => widgets::paint_icon(ui, rect.shrink(1.0), Icon::Sparkle, color),
+                }
+            }
+        }
+    }
+}
+
+fn provider_mark(id: &str) -> PickerMark {
+    let source = match id {
+        "claude" => egui::include_image!("../assets/providers/claude.svg"),
+        "codex" => egui::include_image!("../assets/providers/codex.svg"),
+        "opencode" => egui::include_image!("../assets/providers/opencode.svg"),
+        "kiro" => egui::include_image!("../assets/providers/kiro.svg"),
+        "devin" => egui::include_image!("../assets/providers/devin.svg"),
+        "factory-droid" => egui::include_image!("../assets/providers/factory-droid.svg"),
+        "gemini" => egui::include_image!("../assets/providers/gemini.svg"),
+        "qwen" => egui::include_image!("../assets/providers/qwen.svg"),
+        "kilo" => egui::include_image!("../assets/providers/kilo.svg"),
+        "goose" => egui::include_image!("../assets/providers/goose.svg"),
+        "auggie" => egui::include_image!("../assets/providers/auggie.svg"),
+        _ => return PickerMark::Glyph(Icon::Sparkle),
+    };
+    PickerMark::Logo(source)
+}
+
 fn picker_button(ui: &mut Ui, leading: Option<Icon>, label: &str, enabled: bool) -> egui::Response {
+    picker_button_with_mark(ui, leading.map(PickerMark::Glyph), label, enabled)
+}
+
+fn picker_button_with_mark(
+    ui: &mut Ui,
+    leading: Option<PickerMark>,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
     let color = if enabled {
         theme::TEXT_MUTED
     } else {
@@ -293,10 +348,9 @@ fn picker_button(ui: &mut Ui, leading: Option<Icon>, label: &str, enabled: bool)
     let color = if hovered { theme::TEXT_STRONG } else { color };
     let mut x = rect.left() + 8.0;
     if let Some(leading) = leading {
-        widgets::paint_icon(
+        leading.paint(
             ui,
-            egui::Rect::from_center_size(egui::pos2(x + 6.0, rect.center().y), Vec2::splat(12.0)),
-            leading,
+            egui::Rect::from_center_size(egui::pos2(x + 6.0, rect.center().y), Vec2::splat(14.0)),
             color,
         );
         x += leading_width;
@@ -325,6 +379,16 @@ fn picker_button(ui: &mut Ui, leading: Option<Icon>, label: &str, enabled: bool)
 
 /// One option in a picker menu: check mark, title, optional description.
 fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -> bool {
+    menu_option_with_mark(ui, selected, title, detail, None)
+}
+
+fn menu_option_with_mark(
+    ui: &mut Ui,
+    selected: bool,
+    title: &str,
+    detail: Option<&str>,
+    mark: Option<PickerMark>,
+) -> bool {
     let height = if detail.is_some() { 44.0 } else { 30.0 };
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
@@ -338,10 +402,24 @@ fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -
             theme::SURFACE_HOVER,
         );
     }
-    let check = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 14.0, rect.top() + 15.0),
-        Vec2::splat(11.0),
-    );
+    let branded = mark.is_some();
+    if let Some(mark) = mark {
+        mark.paint(
+            ui,
+            egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 16.0, rect.center().y),
+                Vec2::splat(16.0),
+            ),
+            theme::TEXT_MUTED,
+        );
+    }
+    let check_x = if branded {
+        rect.right() - 14.0
+    } else {
+        rect.left() + 14.0
+    };
+    let check =
+        egui::Rect::from_center_size(egui::pos2(check_x, rect.top() + 15.0), Vec2::splat(11.0));
     if selected {
         widgets::paint_icon(ui, check, Icon::Check, theme::ACCENT_STRONG);
     }
@@ -350,16 +428,14 @@ fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -
     } else {
         theme::TEXT
     };
-    let text_width = rect.width() - 38.0;
+    let text_x = rect.left() + if branded { 34.0 } else { 28.0 };
+    let text_width = rect.right() - text_x - if branded { 28.0 } else { 10.0 };
     let painter = ui.painter().with_clip_rect(rect);
     let title_galley =
         widgets::single_line(ui, title, theme::medium(13.0), title_color, text_width);
     let mut elided = title_galley.elided;
     painter.galley(
-        egui::pos2(
-            rect.left() + 28.0,
-            rect.top() + 15.0 - title_galley.size().y / 2.0,
-        ),
+        egui::pos2(text_x, rect.top() + 15.0 - title_galley.size().y / 2.0),
         title_galley,
         title_color,
     );
@@ -368,10 +444,7 @@ fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -
             widgets::single_line(ui, detail, theme::body(11.5), theme::TEXT_FAINT, text_width);
         elided |= galley.elided;
         painter.galley(
-            egui::pos2(
-                rect.left() + 28.0,
-                rect.top() + 32.0 - galley.size().y / 2.0,
-            ),
+            egui::pos2(text_x, rect.top() + 32.0 - galley.size().y / 2.0),
             galley,
             theme::TEXT_FAINT,
         );
@@ -410,20 +483,33 @@ fn provider_picker(
         .map_or(settings.provider.as_str(), |provider| {
             provider.display_name.as_str()
         });
-    let response = picker_button(ui, Some(Icon::Sparkle), label, true);
+    let response =
+        picker_button_with_mark(ui, Some(provider_mark(&settings.provider)), label, true);
+    let screen = ui.ctx().screen_rect();
+    let room = (response.rect.top() - screen.top()).max(screen.bottom() - response.rect.bottom());
     Popup::menu(&response)
         .frame(menu_frame())
-        .width(220.0)
+        .width(248.0)
         .gap(6.0)
         .show(|ui| {
-            for provider in &model.providers {
-                let selected = provider.instance_id == settings.provider;
-                if menu_option(ui, selected, &provider.display_name, Some(&provider.driver))
-                    && !selected
-                {
-                    output.change = Some(SettingChange::Provider(provider.instance_id.clone()));
-                }
-            }
+            egui::ScrollArea::vertical()
+                .max_height((room - 26.0).clamp(72.0, 320.0))
+                .show(ui, |ui| {
+                    for provider in &model.providers {
+                        let selected = provider.instance_id == settings.provider;
+                        if menu_option_with_mark(
+                            ui,
+                            selected,
+                            &provider.display_name,
+                            Some(&provider.driver),
+                            Some(provider_mark(&provider.instance_id)),
+                        ) && !selected
+                        {
+                            output.change =
+                                Some(SettingChange::Provider(provider.instance_id.clone()));
+                        }
+                    }
+                });
         });
 }
 

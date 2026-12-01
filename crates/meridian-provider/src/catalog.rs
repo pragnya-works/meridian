@@ -93,6 +93,15 @@ pub const PRESETS: &[AgentPreset] = &[
         install_hint: "Install Devin CLI from https://devin.ai",
     },
     AgentPreset {
+        id: "factory-droid",
+        name: "Factory Droid",
+        program: "droid",
+        args: &["exec", "--output-format", "acp"],
+        npx: None,
+        protocol: Protocol::Acp,
+        install_hint: "Install Droid CLI from https://docs.factory.com/ide-integrations",
+    },
+    AgentPreset {
         id: "gemini",
         name: "Gemini CLI",
         program: "gemini",
@@ -447,6 +456,23 @@ mod tests {
         assert_eq!(codex.command.as_ref().unwrap()[1..], ["app-server"]);
         let driver = catalog.driver(codex, &ProvidersFile::default()).unwrap();
         assert_eq!(driver.descriptor().driver, "codex");
+    }
+
+    #[test]
+    fn factory_droid_uses_the_installed_cli_in_acp_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let droid = executable(dir.path(), "droid");
+        let catalog = isolated(dir.path());
+        let file = ProvidersFile::default();
+        let agents = catalog.resolve_all(&file);
+        let factory = agents
+            .iter()
+            .find(|agent| agent.id == "factory-droid")
+            .unwrap();
+        assert_eq!(factory.protocol, Protocol::Acp);
+        let config = catalog.acp_config(factory, &file).unwrap();
+        assert_eq!(config.program, droid.to_string_lossy());
+        assert_eq!(config.args, ["exec", "--output-format", "acp"]);
     }
 
     #[test]

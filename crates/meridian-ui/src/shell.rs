@@ -130,6 +130,7 @@ impl Shell {
     pub fn ui(&mut self, context: &Context) {
         if !self.styled {
             theme::install(context);
+            egui_extras::install_image_loaders(context);
             self.styled = true;
             context.request_discard("fonts become active on the next pass");
             return;

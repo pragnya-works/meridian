@@ -193,6 +193,43 @@ fn switching_the_provider_updates_the_thread() {
 }
 
 #[test]
+fn provider_picker_renders_bundled_marks_and_selects_factory_droid() {
+    let (mut shell, _, thread) = shell_with_thread("Agent thread");
+    shell.apply(ClientUpdate::Providers(vec![
+        provider("replay", "Replay (offline)"),
+        provider("codex", "Codex"),
+        provider("devin", "Devin"),
+        provider("kiro", "Kiro"),
+        provider("factory-droid", "Factory Droid"),
+    ]));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(860.0, 560.0))
+        .build_state(|ctx, shell| shell.ui(ctx), shell);
+    harness.get_by_label("Replay (offline)").click();
+    harness.run_steps(5);
+
+    let logos = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                Some(mesh.texture_id)
+            }
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(logos.len(), 4, "each named provider draws a bundled SVG");
+    harness.get_by_label("Factory Droid").click();
+    harness.run_steps(5);
+    assert!(harness.state_mut().take_commands().iter().any(|command| matches!(
+        command,
+        ClientCommand::UpdateThread(input)
+            if input.thread_id == thread.id && input.model_selection.as_ref().is_some_and(|selection| selection.provider_instance_id == "factory-droid")
+    )));
+}
+
+#[test]
 fn the_thread_menu_archives_the_thread() {
     let (shell, _, thread) = shell_with_thread("Archive me");
     let mut harness = harness(shell);

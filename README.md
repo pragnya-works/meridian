@@ -84,6 +84,7 @@ Codex is special: Meridian speaks directly to `codex app-server` using its JSON-
 | OpenCode | ACP | `opencode acp` | Tested with real prompts; default model may require a paid account |
 | Kiro | ACP | `kiro-cli acp` | Tested with real prompts |
 | Devin | ACP | `devin acp` | Tested with real prompts |
+| Factory Droid | ACP | `droid exec --output-format acp` | Detected when the Droid CLI is installed |
 | Claude Code | ACP bridge | `claude-code-acp` or the Zed npm bridge | Configured, untested here because the binary is absent |
 | Gemini CLI | ACP | `gemini --experimental-acp` | Configured, untested here because the binary is absent |
 | Qwen Code | ACP | `qwen --experimental-acp` | Configured, untested here because the binary is absent |
@@ -95,7 +96,7 @@ Claude Code currently uses the ACP bridge preset. A direct adapter for Claude's 
 
 ## `providers.json`
 
-Meridian reads optional provider configuration from `<data-dir>/providers.json`. Missing file means defaults. Example:
+For a custom ACP agent, add it to `<data-dir>/providers.json` and restart the Meridian process hosting the workspace. The default path on macOS and Linux is `~/.meridian/providers.json`. The `disabled` array hides built-in agents by ID. You can also pass `--acp id=command,arg1,arg2` for a single launch.
 
 ```json
 {
