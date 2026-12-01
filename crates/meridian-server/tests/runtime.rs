@@ -639,6 +639,13 @@ async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
         meridian_core::domain::CheckpointStatus::Completed
     );
     assert!(checkpoint.commit_id.is_some());
+    assert!(checkpoint.parent_commit_id.is_some());
+    assert!(
+        !checkpoint
+            .files
+            .iter()
+            .any(|file| file.path == ".gitignore")
+    );
     assert!(
         checkpoint
             .files
