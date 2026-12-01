@@ -124,9 +124,9 @@ fn build_providers(
     let catalog = Catalog::from_env();
     let file = ProvidersFile::load(&data_dir.join("providers.json"))?;
     for agent in catalog.resolve_all(&file) {
-        if let Some(config) = catalog.acp_config(&agent, &file) {
-            tracing::info!(instance = %config.instance_id, program = %config.program, "registered ACP agent");
-            providers.register(Arc::new(AcpProvider::new(config)));
+        if let Some(driver) = catalog.driver(&agent, &file) {
+            tracing::info!(instance = %agent.id, protocol = ?agent.protocol, "registered agent");
+            providers.register(driver);
         }
     }
     for spec in acp_providers {
@@ -165,8 +165,11 @@ fn doctor_command(data_dir: Option<PathBuf>) -> Result<(), Box<dyn std::error::E
     for agent in catalog.resolve_all(&file) {
         let mark = if agent.command.is_some() { "ok" } else { "--" };
         println!(
-            "  [{mark}] {:<10} {:<14} {}",
-            agent.id, agent.name, agent.status
+            "  [{mark}] {:<10} {:<14} {:<16} {}",
+            agent.id,
+            agent.name,
+            format!("{:?}", agent.protocol),
+            agent.status
         );
     }
     Ok(())

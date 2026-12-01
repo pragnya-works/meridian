@@ -1,0 +1,340 @@
+//! Scripted `codex app-server` used by provider tests.
+//!
+//! Prompt keywords select behavior: `approve` and `patch` request command and
+//! file-change approval, `wait` streams one delta and blocks until
+//! `turn/interrupt`, `fail` ends the turn with an error, `early` completes the
+//! turn before answering `turn/start`, `unknown` sends an unsupported request,
+//! and `crash` exits mid-turn. Replies echo the policy, model, and thread so
+//! tests can see what the client sent.
+
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::io::{self, BufRead, Write};
+
+fn write(value: Value) {
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &value).unwrap();
+    stdout.write_all(b"\n").unwrap();
+    stdout.flush().unwrap();
+}
+
+fn notify(method: &str, params: Value) {
+    write(json!({ "method": method, "params": params }));
+}
+
+struct Turn {
+    thread: String,
+    id: String,
+    suffix: String,
+}
+
+impl Turn {
+    fn params(&self, extra: Value) -> Value {
+        let mut params = json!({ "threadId": self.thread, "turnId": self.id });
+        if let (Some(params), Value::Object(extra)) = (params.as_object_mut(), extra) {
+            params.extend(extra);
+        }
+        params
+    }
+
+    fn started(&self) {
+        notify(
+            "turn/started",
+            json!({ "threadId": self.thread, "turn": { "id": self.id, "status": "inProgress", "items": [] } }),
+        );
+    }
+
+    fn completed(&self, status: &str, error: Value) {
+        notify(
+            "turn/completed",
+            json!({ "threadId": self.thread, "turn": {
+                "id": self.id, "status": status, "error": error, "items": []
+            }}),
+        );
+    }
+
+    fn message(&self, id: &str, text: &str) {
+        notify(
+            "item/started",
+            self.params(json!({ "item": { "type": "agentMessage", "id": id, "text": "" } })),
+        );
+        let split = text.len().div_ceil(2);
+        notify(
+            "item/agentMessage/delta",
+            self.params(json!({ "itemId": id, "delta": &text[..split] })),
+        );
+        notify(
+            "item/completed",
+            self.params(json!({ "item": { "type": "agentMessage", "id": id, "text": text } })),
+        );
+    }
+
+    fn command(&self, id: &str, command: &str, status: &str, output: Option<&str>) {
+        let method = if status == "inProgress" {
+            "item/started"
+        } else {
+            "item/completed"
+        };
+        notify(
+            method,
+            self.params(json!({ "item": {
+                "type": "commandExecution", "id": id, "command": command, "cwd": "/work",
+                "status": status, "commandActions": [], "aggregatedOutput": output,
+                "exitCode": if status == "completed" { json!(0) } else { Value::Null },
+            }})),
+        );
+    }
+
+    fn completion(&self, prompt: &str) {
+        let reasoning = self.params(json!({ "itemId": "r-1" }));
+        notify(
+            "item/started",
+            self.params(json!({ "item": { "type": "reasoning", "id": "r-1" } })),
+        );
+        for (method, delta) in [
+            ("item/reasoning/summaryTextDelta", "Planning"),
+            ("item/reasoning/textDelta", "raw thoughts"),
+            ("item/reasoning/summaryPartAdded", ""),
+            ("item/reasoning/summaryTextDelta", "carefully"),
+        ] {
+            let mut params = reasoning.clone();
+            params["delta"] = json!(delta);
+            notify(method, params);
+        }
+        notify(
+            "item/completed",
+            self.params(json!({ "item": {
+                "type": "reasoning", "id": "r-1",
+                "summary": ["Planning", "carefully"], "content": ["raw thoughts"]
+            }})),
+        );
+        notify(
+            "turn/plan/updated",
+            self.params(json!({ "plan": [
+                { "step": "Inspect workspace", "status": "completed" },
+                { "step": "Answer", "status": "inProgress" }
+            ]})),
+        );
+        self.command("cmd-ls", "ls", "inProgress", None);
+        notify(
+            "item/commandExecution/outputDelta",
+            self.params(json!({ "itemId": "cmd-ls", "delta": "Cargo.toml\n" })),
+        );
+        self.command("cmd-ls", "ls", "completed", Some("Cargo.toml\n"));
+        // Traffic for a thread with no active turn must be dropped.
+        notify(
+            "item/agentMessage/delta",
+            json!({ "threadId": "thr-other", "turnId": "turn-x", "itemId": "m", "delta": "LEAK" }),
+        );
+        self.message("msg-1", &format!("codex mock: {prompt}{}", self.suffix));
+        self.completed("completed", Value::Null);
+    }
+}
+
+enum Pending {
+    Approval(Turn, &'static str),
+    Unknown(Turn),
+}
+
+#[derive(Default)]
+struct Server {
+    initialized: bool,
+    next_thread: u32,
+    next_turn: u32,
+    resumed: HashSet<String>,
+    pending: Option<Pending>,
+    waiting: Option<Turn>,
+}
+
+impl Server {
+    fn on_turn_start(&mut self, id: Value, params: &Value) {
+        self.next_turn += 1;
+        let thread = params["threadId"].as_str().unwrap_or("").to_owned();
+        let prompt = params["input"][0]["text"].as_str().unwrap_or("").to_owned();
+        let mut suffix = format!(
+            " [approval={} sandbox={}",
+            params["approvalPolicy"].as_str().unwrap_or("-"),
+            params["sandboxPolicy"]["type"].as_str().unwrap_or("-"),
+        );
+        for key in ["model", "effort"] {
+            if let Some(value) = params[key].as_str() {
+                suffix.push_str(&format!(" {key}={value}"));
+            }
+        }
+        if self.resumed.contains(&thread) {
+            suffix.push_str(" resumed");
+        }
+        suffix.push_str(&format!(" thread={thread}]"));
+        let turn = Turn {
+            thread,
+            id: format!("turn-{}", self.next_turn),
+            suffix,
+        };
+        let respond = |turn: &Turn| {
+            write(
+                json!({ "id": id, "result": { "turn": { "id": turn.id, "status": "inProgress", "items": [] } } }),
+            );
+        };
+        if prompt.contains("early") {
+            turn.started();
+            turn.message("msg-early", "early bird");
+            turn.completed("completed", Value::Null);
+            respond(&turn);
+            return;
+        }
+        respond(&turn);
+        turn.started();
+        if prompt.contains("crash") {
+            std::process::exit(3);
+        } else if prompt.contains("approve") {
+            turn.command("cmd-rm", "rm -rf build", "inProgress", None);
+            write(
+                json!({ "id": 900, "method": "item/commandExecution/requestApproval", "params":
+                turn.params(json!({ "itemId": "cmd-rm", "command": "rm -rf build",
+                    "reason": "cleans the build", "startedAtMs": 0 })) }),
+            );
+            self.pending = Some(Pending::Approval(turn, "command"));
+        } else if prompt.contains("patch") {
+            notify(
+                "item/started",
+                turn.params(json!({ "item": {
+                    "type": "fileChange", "id": "patch-1", "status": "inProgress",
+                    "changes": [{ "path": "src/lib.rs", "kind": { "type": "update" }, "diff": "-a\n+b\n" }]
+                }})),
+            );
+            write(
+                json!({ "id": 901, "method": "item/fileChange/requestApproval", "params":
+                turn.params(json!({ "itemId": "patch-1", "startedAtMs": 0 })) }),
+            );
+            self.pending = Some(Pending::Approval(turn, "patch"));
+        } else if prompt.contains("unknown") {
+            write(
+                json!({ "id": 902, "method": "x/unsupported", "params": turn.params(json!({})) }),
+            );
+            self.pending = Some(Pending::Unknown(turn));
+        } else if prompt.contains("wait") {
+            notify(
+                "item/started",
+                turn.params(
+                    json!({ "item": { "type": "agentMessage", "id": "msg-wait", "text": "" } }),
+                ),
+            );
+            notify(
+                "item/agentMessage/delta",
+                turn.params(json!({ "itemId": "msg-wait", "delta": "waiting" })),
+            );
+            turn.command("cmd-sleep", "sleep 100", "inProgress", None);
+            self.waiting = Some(turn);
+        } else if prompt.contains("fail") {
+            let error = json!({ "message": "model exploded" });
+            notify(
+                "error",
+                turn.params(json!({ "error": { "message": "retrying" }, "willRetry": true })),
+            );
+            notify(
+                "error",
+                turn.params(json!({ "error": error, "willRetry": false })),
+            );
+            turn.completed("failed", Value::Null);
+        } else {
+            turn.completion(&prompt);
+        }
+    }
+
+    fn on_response(&mut self, value: &Value) {
+        match self.pending.take() {
+            Some(Pending::Approval(turn, what)) => {
+                let decision = value["result"]["decision"]
+                    .as_str()
+                    .unwrap_or("?")
+                    .to_owned();
+                if decision == "cancel" {
+                    turn.completed("interrupted", Value::Null);
+                    return;
+                }
+                if what == "command" {
+                    let status = if decision.starts_with("accept") {
+                        "completed"
+                    } else {
+                        "declined"
+                    };
+                    turn.command("cmd-rm", "rm -rf build", status, None);
+                }
+                turn.message("msg-2", &format!("decision={decision}{}", turn.suffix));
+                turn.completed("completed", Value::Null);
+            }
+            Some(Pending::Unknown(turn)) => {
+                turn.message(
+                    "msg-3",
+                    &format!("unknown rejected: {}", value["error"]["code"]),
+                );
+                turn.completed("completed", Value::Null);
+            }
+            None => {}
+        }
+    }
+
+    fn on_request(&mut self, id: Value, method: &str, params: &Value) {
+        if method != "initialize" && !self.initialized {
+            write(json!({ "id": id, "error": { "code": -32002, "message": "Not initialized" } }));
+            return;
+        }
+        match method {
+            "initialize" => write(json!({ "id": id, "result": { "userAgent": "codex-mock/0.1" } })),
+            "model/list" => {
+                let page = if params["cursor"].as_str() == Some("page-2") {
+                    json!({ "data": [{ "id": "gpt-smart", "model": "gpt-smart", "displayName": "GPT Smart", "hidden": false }], "nextCursor": null })
+                } else {
+                    json!({ "data": [
+                        { "id": "gpt-fast", "model": "gpt-fast", "displayName": "GPT Fast", "hidden": false },
+                        { "id": "gpt-secret", "model": "gpt-secret", "displayName": "Secret", "hidden": true }
+                    ], "nextCursor": "page-2" })
+                };
+                write(json!({ "id": id, "result": page }));
+            }
+            "thread/start" => {
+                self.next_thread += 1;
+                let thread = format!("thr-{}", self.next_thread);
+                write(json!({ "id": id, "result": {
+                    "thread": { "id": thread }, "model": params["model"].as_str().unwrap_or("gpt-fast"),
+                    "approvalPolicy": params["approvalPolicy"], "cwd": params["cwd"]
+                }}));
+            }
+            "thread/resume" => {
+                let thread = params["threadId"].as_str().unwrap_or("").to_owned();
+                self.resumed.insert(thread.clone());
+                write(json!({ "id": id, "result": { "thread": { "id": thread } } }));
+            }
+            "thread/unsubscribe" => write(json!({ "id": id, "result": {} })),
+            "turn/start" => self.on_turn_start(id, params),
+            "turn/interrupt" => {
+                write(json!({ "id": id, "result": {} }));
+                if let Some(turn) = self.waiting.take()
+                    && params["turnId"].as_str() == Some(turn.id.as_str())
+                {
+                    turn.completed("interrupted", Value::Null);
+                }
+            }
+            _ => write(
+                json!({ "id": id, "error": { "code": -32601, "message": "method not found" } }),
+            ),
+        }
+    }
+}
+
+fn main() {
+    let mut server = Server::default();
+    for line in io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let params = value.get("params").cloned().unwrap_or(Value::Null);
+        match (value.get("method").and_then(Value::as_str), value.get("id")) {
+            (Some("initialized"), None) => server.initialized = true,
+            (Some(method), Some(id)) => server.on_request(id.clone(), method, &params),
+            (None, Some(_)) => server.on_response(&value),
+            _ => {}
+        }
+    }
+}

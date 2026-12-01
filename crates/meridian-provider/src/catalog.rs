@@ -4,11 +4,24 @@
 //! directories agent installers commonly use, and spawned agents receive the
 //! same search path.
 
-use crate::acp::AcpProviderConfig;
+use crate::ProviderDriver;
+use crate::acp::{AcpProvider, AcpProviderConfig};
+use crate::codex::{CodexConfig, CodexProvider};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Wire protocol an agent speaks over stdio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Protocol {
+    #[default]
+    Acp,
+    /// `codex app-server` JSON-RPC.
+    CodexAppServer,
+}
 
 /// How an agent is reached when its preferred ACP binary is missing.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +39,7 @@ pub struct AgentPreset {
     pub program: &'static str,
     pub args: &'static [&'static str],
     pub npx: Option<NpxFallback>,
+    pub protocol: Protocol,
     pub install_hint: &'static str,
 }
 
@@ -39,18 +53,17 @@ pub const PRESETS: &[AgentPreset] = &[
             package: "@zed-industries/claude-code-acp",
             requires: "claude",
         }),
+        protocol: Protocol::Acp,
         install_hint: "npm i -g @anthropic-ai/claude-code @zed-industries/claude-code-acp",
     },
     AgentPreset {
         id: "codex",
         name: "Codex",
-        program: "codex-acp",
-        args: &[],
-        npx: Some(NpxFallback {
-            package: "@zed-industries/codex-acp",
-            requires: "codex",
-        }),
-        install_hint: "npm i -g @openai/codex @zed-industries/codex-acp",
+        program: "codex",
+        args: &["app-server"],
+        npx: None,
+        protocol: Protocol::CodexAppServer,
+        install_hint: "npm i -g @openai/codex",
     },
     AgentPreset {
         id: "opencode",
@@ -58,6 +71,7 @@ pub const PRESETS: &[AgentPreset] = &[
         program: "opencode",
         args: &["acp"],
         npx: None,
+        protocol: Protocol::Acp,
         install_hint: "curl -fsSL https://opencode.ai/install | bash",
     },
     AgentPreset {
@@ -66,6 +80,7 @@ pub const PRESETS: &[AgentPreset] = &[
         program: "kiro-cli",
         args: &["acp"],
         npx: None,
+        protocol: Protocol::Acp,
         install_hint: "Install Kiro CLI from https://kiro.dev",
     },
     AgentPreset {
@@ -74,6 +89,7 @@ pub const PRESETS: &[AgentPreset] = &[
         program: "devin",
         args: &["acp"],
         npx: None,
+        protocol: Protocol::Acp,
         install_hint: "Install Devin CLI from https://devin.ai",
     },
     AgentPreset {
@@ -82,6 +98,7 @@ pub const PRESETS: &[AgentPreset] = &[
         program: "gemini",
         args: &["--experimental-acp"],
         npx: None,
+        protocol: Protocol::Acp,
         install_hint: "npm i -g @google/gemini-cli",
     },
     AgentPreset {
@@ -90,6 +107,7 @@ pub const PRESETS: &[AgentPreset] = &[
         program: "qwen",
         args: &["--experimental-acp"],
         npx: None,
+        protocol: Protocol::Acp,
         install_hint: "npm i -g @qwen-code/qwen-code",
     },
     AgentPreset {
@@ -98,6 +116,7 @@ pub const PRESETS: &[AgentPreset] = &[
         program: "kilo",
         args: &["acp"],
         npx: None,
+        protocol: Protocol::Acp,
         install_hint: "npm i -g @kilocode/cli",
     },
     AgentPreset {
@@ -106,6 +125,7 @@ pub const PRESETS: &[AgentPreset] = &[
         program: "goose",
         args: &["acp"],
         npx: None,
+        protocol: Protocol::Acp,
         install_hint: "Install Goose from https://block.github.io/goose",
     },
     AgentPreset {
@@ -114,6 +134,7 @@ pub const PRESETS: &[AgentPreset] = &[
         program: "auggie",
         args: &["--acp"],
         npx: None,
+        protocol: Protocol::Acp,
         install_hint: "npm i -g @augmentcode/auggie",
     },
 ];
@@ -140,6 +161,8 @@ pub struct CustomProvider {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub mcp_servers: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub protocol: Protocol,
 }
 
 impl ProvidersFile {
@@ -161,6 +184,7 @@ pub struct ResolvedAgent {
     /// Launch command when available, otherwise `None` with a reason.
     pub command: Option<Vec<String>>,
     pub source: AgentSource,
+    pub protocol: Protocol,
     pub status: String,
 }
 
@@ -236,6 +260,7 @@ impl Catalog {
             name: preset.name.to_owned(),
             command: Some(command),
             source: AgentSource::Preset,
+            protocol: preset.protocol,
             status,
         };
         if let Some(path) = self.which(preset.program) {
@@ -261,6 +286,7 @@ impl Catalog {
             name: preset.name.to_owned(),
             command: None,
             source: AgentSource::Preset,
+            protocol: preset.protocol,
             status: format!("not installed; {}", preset.install_hint),
         }
     }
@@ -289,12 +315,32 @@ impl Catalog {
                 },
                 command,
                 source: AgentSource::Config,
+                protocol: custom.protocol,
             });
         }
         agents
     }
 
-    /// Builds the ACP launch config for an available agent.
+    /// Builds the driver for an available agent, speaking its protocol.
+    pub fn driver(
+        &self,
+        agent: &ResolvedAgent,
+        file: &ProvidersFile,
+    ) -> Option<Arc<dyn ProviderDriver>> {
+        let config = self.acp_config(agent, file)?;
+        Some(match agent.protocol {
+            Protocol::Acp => Arc::new(AcpProvider::new(config)),
+            Protocol::CodexAppServer => Arc::new(CodexProvider::new(CodexConfig {
+                instance_id: config.instance_id,
+                display_name: config.display_name,
+                program: config.program,
+                args: config.args,
+                env: config.env,
+            })),
+        })
+    }
+
+    /// Builds the launch config for an available agent.
     pub fn acp_config(
         &self,
         agent: &ResolvedAgent,
@@ -376,18 +422,31 @@ mod tests {
     #[test]
     fn preset_prefers_native_binary_then_npx_fallback() {
         let dir = tempfile::tempdir().unwrap();
-        executable(dir.path(), "codex");
+        executable(dir.path(), "claude");
         executable(dir.path(), "npx");
         let catalog = isolated(dir.path());
-        let codex = PRESETS.iter().find(|preset| preset.id == "codex").unwrap();
-        let resolved = catalog.resolve_preset(codex);
+        let claude = PRESETS.iter().find(|preset| preset.id == "claude").unwrap();
+        let resolved = catalog.resolve_preset(claude);
         let command = resolved.command.unwrap();
         assert!(command[0].ends_with("npx"));
-        assert_eq!(command[1..], ["-y", "@zed-industries/codex-acp"]);
+        assert_eq!(command[1..], ["-y", "@zed-industries/claude-code-acp"]);
 
-        executable(dir.path(), "codex-acp");
-        let resolved = catalog.resolve_preset(codex);
-        assert!(resolved.command.unwrap()[0].ends_with("codex-acp"));
+        executable(dir.path(), "claude-code-acp");
+        let resolved = catalog.resolve_preset(claude);
+        assert!(resolved.command.unwrap()[0].ends_with("claude-code-acp"));
+    }
+
+    #[test]
+    fn codex_uses_the_native_app_server() {
+        let dir = tempfile::tempdir().unwrap();
+        executable(dir.path(), "codex");
+        let catalog = isolated(dir.path());
+        let agents = catalog.resolve_all(&ProvidersFile::default());
+        let codex = agents.iter().find(|agent| agent.id == "codex").unwrap();
+        assert_eq!(codex.protocol, Protocol::CodexAppServer);
+        assert_eq!(codex.command.as_ref().unwrap()[1..], ["app-server"]);
+        let driver = catalog.driver(codex, &ProvidersFile::default()).unwrap();
+        assert_eq!(driver.descriptor().driver, "codex");
     }
 
     #[test]

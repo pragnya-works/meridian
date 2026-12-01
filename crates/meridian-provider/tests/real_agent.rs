@@ -1,10 +1,13 @@
-//! Opt-in smoke test against a real ACP agent installed on this machine.
+//! Opt-in smoke tests against real agents installed on this machine.
 //!
 //! MERIDIAN_ACP_SMOKE="opencode acp" cargo test -p meridian-provider --test real_agent -- --ignored --nocapture
+//! cargo test -p meridian-provider --test real_agent real_codex -- --ignored --nocapture
 //!
-//! Set MERIDIAN_ACP_SMOKE_MODEL to exercise the agent's model switch.
+//! Set MERIDIAN_ACP_SMOKE_MODEL to exercise the agent's model switch, and
+//! MERIDIAN_CODEX_SMOKE to point at a specific `codex` binary.
 
 use chrono::Utc;
+use meridian_core::domain::PermissionDecision;
 use meridian_core::domain::{
     InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, Run, RunStatus,
     RuntimeMode, Thread,
@@ -12,10 +15,12 @@ use meridian_core::domain::{
 use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
+use meridian_provider::codex::{CodexConfig, CodexProvider};
 use meridian_provider::{
-    AutoPermissionHandler, ProviderDriver, ProviderEvent, ProviderTurnRequest,
+    AutoPermissionHandler, PermissionHandler, PermissionRequest, ProviderDriver, ProviderError,
+    ProviderEvent, ProviderTurnRequest,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
@@ -33,12 +38,92 @@ async fn real_agent_answers_a_prompt() {
         env: vec![],
         mcp_servers: serde_json::json!([]),
     });
-    let workspace = tempfile::tempdir().unwrap();
+    let request = smoke_request("Reply with exactly the single word: pong. Do not use any tools.");
+    smoke(&provider, request).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an installed, signed-in Codex CLI"]
+async fn real_codex_answers_a_prompt() {
+    let provider = codex_provider();
+    let models = timeout(Duration::from_secs(60), provider.list_models("/tmp"))
+        .await
+        .expect("model/list timed out")
+        .expect("model/list failed");
+    eprintln!(
+        "models={:?}",
+        models.iter().map(|model| &model.id).collect::<Vec<_>>()
+    );
+    assert!(!models.is_empty());
+    let request = smoke_request("Reply with exactly the single word: pong. Do not use any tools.");
+    smoke(&provider, request).await;
+}
+
+#[derive(Debug, Default)]
+struct DeclineAll(Mutex<Vec<PermissionRequest>>);
+
+#[async_trait::async_trait]
+impl PermissionHandler for DeclineAll {
+    async fn request_permission(
+        &self,
+        request: PermissionRequest,
+    ) -> Result<PermissionDecision, ProviderError> {
+        self.0.lock().unwrap().push(request);
+        Ok(PermissionDecision::Decline)
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an installed, signed-in Codex CLI"]
+async fn real_codex_asks_before_writing() {
+    let provider = codex_provider();
+    let handler = Arc::new(DeclineAll::default());
+    let mut request = smoke_request(
+        "Create a file named approval.txt containing hi in the current directory, then reply done.",
+    );
+    request.permission_handler = handler.clone();
+    let workspace = std::path::PathBuf::from(&request.workspace_root);
+    let thread_id = request.thread.id.clone();
+    let (events, mut rx) = mpsc::channel(4096);
+    timeout(
+        Duration::from_secs(180),
+        provider.start_turn(request, events),
+    )
+    .await
+    .expect("turn timed out")
+    .expect("turn failed");
+    let mut surfaced = 0;
+    while let Ok(event) = rx.try_recv() {
+        if let ProviderEvent::PermissionRequested { kind, prompt, .. } = event {
+            eprintln!("permission {kind:?}: {prompt}");
+            surfaced += 1;
+        }
+    }
+    provider.close_thread(thread_id).await.unwrap();
+    assert!(surfaced > 0, "codex wrote without asking");
+    assert_eq!(handler.0.lock().unwrap().len(), surfaced);
+    assert!(!workspace.join("approval.txt").exists());
+}
+
+fn codex_provider() -> CodexProvider {
+    let program = std::env::var("MERIDIAN_CODEX_SMOKE").unwrap_or_else(|_| "codex".to_owned());
+    CodexProvider::new(CodexConfig {
+        instance_id: "codex".to_owned(),
+        display_name: "Codex".to_owned(),
+        program,
+        args: vec!["app-server".to_owned()],
+        env: vec![],
+    })
+}
+
+/// A turn request in a fresh workspace that lives as long as the process.
+fn smoke_request(prompt: &str) -> ProviderTurnRequest {
+    let workspace = tempfile::tempdir().unwrap().keep();
     let now = Utc::now();
     let thread_id = ThreadId::new();
     let run_id = RunId::new();
     let message_id = MessageId::new();
-    let request = ProviderTurnRequest {
+    ProviderTurnRequest {
         thread: Thread {
             id: thread_id.clone(),
             project_id: ProjectId::new(),
@@ -75,15 +160,19 @@ async fn real_agent_answers_a_prompt() {
             thread_id: thread_id.clone(),
             run_id: Some(run_id),
             role: MessageRole::User,
-            text: "Reply with exactly the single word: pong. Do not use any tools.".to_owned(),
+            text: prompt.to_owned(),
             attachments: vec![],
             status: MessageStatus::Completed,
             created_at: now,
             updated_at: now,
         },
-        workspace_root: workspace.path().display().to_string(),
+        workspace_root: workspace.display().to_string(),
         permission_handler: Arc::new(AutoPermissionHandler),
-    };
+    }
+}
+
+async fn smoke(provider: &dyn ProviderDriver, request: ProviderTurnRequest) {
+    let thread_id = request.thread.id.clone();
     let (events, mut rx) = mpsc::channel(4096);
     let started = std::time::Instant::now();
     timeout(

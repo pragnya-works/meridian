@@ -24,7 +24,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::{
     ModelOption, PermissionRequest, ProviderCapabilities, ProviderDescriptor, ProviderDriver,
-    ProviderError, ProviderEvent, ProviderTurnRequest,
+    ProviderError, ProviderEvent, ProviderTurnRequest, auto_approves, turn_cwd,
 };
 
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
@@ -863,25 +863,6 @@ impl TurnState {
         }
         tokio::fs::write(&path, content).await.map_err(io_error)?;
         Ok(Value::Null)
-    }
-}
-
-fn turn_cwd(request: &ProviderTurnRequest) -> String {
-    request
-        .thread
-        .worktree_path
-        .clone()
-        .unwrap_or_else(|| request.workspace_root.clone())
-}
-
-fn auto_approves(mode: &RuntimeMode, kind: &ProviderRequestKind) -> bool {
-    match mode {
-        RuntimeMode::FullAccess | RuntimeMode::Auto => true,
-        RuntimeMode::AutoAcceptEdits => matches!(
-            kind,
-            ProviderRequestKind::FileRead | ProviderRequestKind::FileChange
-        ),
-        RuntimeMode::ApprovalRequired => matches!(kind, ProviderRequestKind::FileRead),
     }
 }
 

@@ -2,10 +2,12 @@
 
 pub mod acp;
 pub mod catalog;
+pub mod codex;
 
 use async_trait::async_trait;
 use meridian_core::domain::{
-    Message, PermissionDecision, ProviderRequestKind, Run, Thread, TurnItemKind, TurnItemStatus,
+    Message, PermissionDecision, ProviderRequestKind, Run, RuntimeMode, Thread, TurnItemKind,
+    TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -32,6 +34,28 @@ pub struct ProviderTurnRequest {
     pub prompt: Message,
     pub workspace_root: String,
     pub permission_handler: Arc<dyn PermissionHandler>,
+}
+
+/// Directory the agent works in for a turn: the thread's worktree when it
+/// has one, otherwise the project root.
+pub(crate) fn turn_cwd(request: &ProviderTurnRequest) -> String {
+    request
+        .thread
+        .worktree_path
+        .clone()
+        .unwrap_or_else(|| request.workspace_root.clone())
+}
+
+/// Whether a runtime mode grants a request kind without asking the user.
+pub(crate) fn auto_approves(mode: &RuntimeMode, kind: &ProviderRequestKind) -> bool {
+    match mode {
+        RuntimeMode::FullAccess | RuntimeMode::Auto => true,
+        RuntimeMode::AutoAcceptEdits => matches!(
+            kind,
+            ProviderRequestKind::FileRead | ProviderRequestKind::FileChange
+        ),
+        RuntimeMode::ApprovalRequired => matches!(kind, ProviderRequestKind::FileRead),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
