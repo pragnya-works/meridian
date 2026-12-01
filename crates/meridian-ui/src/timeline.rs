@@ -11,6 +11,7 @@ use meridian_core::domain::{
     AssistantStreamTiming, Checkpoint, CheckpointStatus, PermissionDecision, ProviderRequestKind,
     Run, RunStatus, RuntimeRequest, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
+use meridian_core::ids::TurnItemId;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -177,7 +178,7 @@ fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
             if text.is_empty() && item.status == TurnItemStatus::Streaming {
                 ui.label(RichText::new("…").color(theme::TEXT_MUTED));
             } else {
-                show_markdown(ui, cx.markdown, text);
+                show_markdown(ui, cx.markdown, &item.id, text);
             }
             if !text.is_empty() {
                 ui.horizontal(|ui| {
@@ -194,7 +195,7 @@ fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
         TurnItemKind::ProposedPlan => card(ui, theme::SURFACE, theme::BORDER, |ui| {
             header(ui, Icon::List, theme::ACCENT, "Proposed plan");
             ui.add_space(6.0);
-            show_markdown(ui, cx.markdown, text);
+            show_markdown(ui, cx.markdown, &item.id, text);
             if !text.is_empty() {
                 copy_message(ui, item, text, "Copy plan");
             }
@@ -286,8 +287,10 @@ fn response_rate(ui: &Ui, item: &TurnItem, text: &str) -> Option<f64> {
     Some(rate)
 }
 
-fn show_markdown(ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) {
-    ui.scope(|ui| {
+fn show_markdown(ui: &mut Ui, cache: &mut CommonMarkCache, item_id: &TurnItemId, text: &str) {
+    // CommonMark numbers tables from zero in each document. Scope their widget
+    // IDs to the item so layout and scroll state stay separate as text streams.
+    ui.push_id(("markdown", item_id), |ui| {
         // CommonMark aligns markers to a body line and centers item text
         // inside a horizontal row sized by interact_size.
         ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);

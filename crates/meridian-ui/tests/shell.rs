@@ -1,12 +1,14 @@
 use chrono::{TimeZone, Utc};
 use egui::accesskit::Role;
+use egui::epaint::{Shape, TextShape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{
     InteractionMode, ModelSelection, PermissionDecision, Project, ProviderRequestKind, Run,
-    RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
+    RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState, TurnItem, TurnItemKind,
+    TurnItemStatus,
 };
-use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId};
+use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_provider::{
     ModelOption, ProviderCapabilities, ProviderDescriptor, ReasoningEffortOption,
 };
@@ -100,6 +102,154 @@ fn steps(harness: &mut Harness<'_, Shell>, count: usize) {
     for _ in 0..count {
         harness.step();
     }
+}
+
+fn markdown_item(thread: &Thread, ordinal: u32, text: impl Into<String>) -> TurnItem {
+    TurnItem {
+        id: TurnItemId::new(),
+        thread_id: thread.id.clone(),
+        run_id: None,
+        ordinal,
+        kind: TurnItemKind::AssistantMessage,
+        status: TurnItemStatus::Completed,
+        title: None,
+        text: Some(text.into()),
+        payload: None,
+        created_at: now(),
+        updated_at: now(),
+    }
+}
+
+fn painted_text<'a>(
+    harness: &'a Harness<'_, Shell>,
+) -> impl Iterator<Item = (&'a TextShape, egui::Rect)> + 'a {
+    harness.output().shapes.iter().filter_map(|entry| {
+        let Shape::Text(text) = &entry.shape else {
+            return None;
+        };
+        Some((text, entry.clip_rect))
+    })
+}
+
+#[test]
+fn markdown_tables_do_not_share_widget_ids_between_timeline_items() {
+    const TABLE: &str = "| Component | Status |\n| --- | --- |\n| Desktop | Ready |";
+    let (mut shell, _, thread) = shell_with_thread("Markdown tables");
+    let state = shell.model.thread.as_mut().unwrap();
+    let first = markdown_item(&thread, 1, format!("## First reply\n\n{TABLE}\n\n{TABLE}"));
+    let mut reply = markdown_item(&thread, 2, "");
+    reply.status = TurnItemStatus::Streaming;
+    state.turn_items = vec![first, reply];
+
+    let mut harness = harness(shell);
+    harness.set_size(egui::vec2(1280.0, 1040.0));
+    harness.ctx.options_mut(|opt| opt.warn_on_id_clash = true);
+    let check_frame = |harness: &Harness<'_, Shell>, expected_tables| {
+        let labels = || painted_text(harness).map(|(text, _)| text.galley.job.text.as_str());
+        let clashes: Vec<_> = labels()
+            .filter(|label| label.contains(" use of ") && label.contains(" ID "))
+            .collect();
+        assert_eq!(
+            labels().filter(|&label| label == "Component").count(),
+            expected_tables,
+            "every table header should be rendered"
+        );
+        assert!(clashes.is_empty(), "egui painted ID clashes: {clashes:?}");
+    };
+    harness.run();
+    check_frame(&harness, 2);
+
+    harness
+        .state_mut()
+        .model
+        .thread
+        .as_mut()
+        .unwrap()
+        .turn_items[1]
+        .text = Some(format!("## Follow-up\n\n{TABLE}"));
+    harness.run();
+    check_frame(&harness, 3);
+
+    let state = harness.state_mut().model.thread.as_mut().unwrap();
+    let reply = &mut state.turn_items[1];
+    reply.status = TurnItemStatus::Completed;
+    reply.text = Some(format!("## Follow-up\n\n{TABLE}\n\nDone."));
+    state.turn_items.push(TurnItem {
+        kind: TurnItemKind::ProposedPlan,
+        ..markdown_item(&thread, 3, TABLE)
+    });
+    harness.run();
+    check_frame(&harness, 4);
+}
+
+#[test]
+fn markdown_tables_scroll_independently_as_the_timeline_changes() {
+    let (mut shell, _, thread) = shell_with_thread("Wide Markdown tables");
+    let wide_table = |name| {
+        format!(
+            "| {name} | {} | {name} end |\n| --- | --- | --- |\n| Row | Value | Done |",
+            "A wide column ".repeat(14)
+        )
+    };
+    let state = shell.model.thread.as_mut().unwrap();
+    state.turn_items = vec![
+        markdown_item(&thread, 1, wide_table("First table")),
+        markdown_item(&thread, 2, wide_table("Second table")),
+    ];
+    state.turn_items[0].status = TurnItemStatus::Streaming;
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 820.0))
+        .with_max_steps(12)
+        .build_ui_state(|ui, shell| shell.ui(ui), shell);
+    let header_pos = |harness: &Harness<'_, Shell>, name| {
+        painted_text(harness)
+            .find_map(|(text, _)| (text.galley.job.text == name).then_some(text.pos))
+            .unwrap_or_else(|| panic!("table header {name} is missing"))
+    };
+    let visible = |harness: &Harness<'_, Shell>, name| {
+        painted_text(harness).any(|(text, clip)| {
+            text.galley.job.text == name
+                && clip.expand(1.0).contains_rect(text.visual_bounding_rect())
+        })
+    };
+    let scroll = |harness: &mut Harness<'_, Shell>, pointer, delta| {
+        harness.event(egui::Event::PointerMoved(pointer));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(delta, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+    };
+    let first = header_pos(&harness, "First table");
+    let second = header_pos(&harness, "Second table");
+    assert!(!visible(&harness, "First table end"));
+    scroll(&mut harness, first + egui::vec2(30.0, 5.0), -32.0);
+    let scrolled = header_pos(&harness, "First table");
+    assert!(scrolled.x < first.x - 5.0, "the first table did not scroll");
+    assert_eq!(header_pos(&harness, "Second table"), second);
+
+    let state = harness.state_mut().model.thread.as_mut().unwrap();
+    state.turn_items[0]
+        .text
+        .as_mut()
+        .unwrap()
+        .push_str("\n| Another row | More details | Done |");
+    state
+        .turn_items
+        .insert(0, markdown_item(&thread, 0, wide_table("Inserted table")));
+    harness.run();
+    assert_eq!(header_pos(&harness, "First table").x, scrolled.x);
+    assert_eq!(header_pos(&harness, "Second table").x, second.x);
+    assert_eq!(header_pos(&harness, "Inserted table").x, first.x);
+
+    let first = header_pos(&harness, "First table");
+    scroll(&mut harness, first + egui::vec2(100.0, 5.0), -2_000.0);
+    assert!(visible(&harness, "First table end"));
+    assert!(!visible(&harness, "Second table end"));
 }
 
 #[test]
