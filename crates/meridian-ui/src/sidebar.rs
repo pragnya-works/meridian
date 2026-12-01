@@ -40,7 +40,7 @@ pub fn show(
 
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "New thread")
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "New thread")
     });
     let fill = if response.hovered() {
         theme::SURFACE_HOVER

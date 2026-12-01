@@ -10,7 +10,7 @@ rust-version.workspace = true
 chrono.workspace = true
 eframe.workspace = true
 egui.workspace = true
-egui_extras = { version = "0.32", features = ["svg"] }
+egui_extras = { version = "0.37", features = ["svg"] }
 egui_commonmark.workspace = true
 futures-util.workspace = true
 meridian-core = { path = "../meridian-core" }

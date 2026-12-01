@@ -33,15 +33,16 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
     let mut styled = false;
     let mut harness = Harness::builder()
         .with_wait_for_pending_images(false)
-        .build_state(
-            move |ctx, state| {
+        .build_ui_state(
+            move |ui, state| {
+                let ctx = ui.ctx();
                 if !styled {
                     meridian_ui::theme::install(ctx);
                     styled = true;
                     ctx.request_discard("fonts become active on the next pass");
                     return;
                 }
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     timeline::show(
                         ui,
                         state,
@@ -181,4 +182,74 @@ fn markdown_list_markers_align_with_the_first_line_at_both_display_scales() {
             assert!(offset <= 1.5, "{title} at {scale}×: {offset} points");
         }
     }
+}
+
+#[test]
+fn markdown_shapes_bengali_in_mixed_language_messages() {
+    use egui::epaint::Shape;
+    use meridian_core::domain::{TurnItem, TurnItemKind, TurnItemStatus};
+    use meridian_core::ids::TurnItemId;
+
+    let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+    let state = ThreadState {
+        turn_items: vec![TurnItem {
+            id: TurnItemId::new(),
+            thread_id: ThreadId::new(),
+            run_id: None,
+            ordinal: 1,
+            kind: TurnItemKind::AssistantMessage,
+            status: TurnItemStatus::Completed,
+            title: None,
+            text: Some(
+                "**আমি তোমাকে ভালোবাসি** — I love you.\n\n- ক্ষ (a Bengali conjunct)".to_owned(),
+            ),
+            payload: None,
+            created_at: now,
+            updated_at: now,
+        }],
+        ..Default::default()
+    };
+    let mut styled = false;
+    let mut toggled = Default::default();
+    let mut markdown = Default::default();
+    let mut commands = Vec::new();
+    let harness = Harness::builder()
+        .with_size(egui::vec2(540.0, 160.0))
+        .with_pixels_per_point(2.0)
+        .build_ui(move |ui| {
+            if !styled {
+                meridian_ui::theme::install(ui.ctx());
+                styled = true;
+                ui.ctx().request_discard("installing fonts");
+                return;
+            }
+            assert!(ui.fonts_mut(|fonts| {
+                fonts.has_glyphs(&meridian_ui::theme::body(14.0), "আমি তোমাকে ভালোবাসি ক্ষ")
+            }));
+            timeline::show(
+                ui,
+                &state,
+                &mut TimelineContext {
+                    toggled: &mut toggled,
+                    markdown: &mut markdown,
+                    commands: &mut commands,
+                    now,
+                },
+            );
+        });
+    let conjunct = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|entry| match &entry.shape {
+            Shape::Text(text) if text.galley.job.text.starts_with("ক্ষ") => Some(text),
+            _ => None,
+        })
+        .expect("the list item renders as text");
+    let painted_glyphs = conjunct.galley.rows[0]
+        .glyphs
+        .iter()
+        .filter(|glyph| matches!(glyph.chr, 'ক' | '্' | 'ষ') && !glyph.uv_rect.is_nothing())
+        .count();
+    assert_eq!(painted_glyphs, 1, "ক্ষ should render as a single conjunct");
 }

@@ -49,6 +49,7 @@ const REGULAR: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
 const MEDIUM: &[u8] = include_bytes!("../assets/fonts/Geist-Medium.ttf");
 const SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
 const MONO: &[u8] = include_bytes!("../assets/fonts/GeistMono-Regular.ttf");
+const BENGALI: &[u8] = include_bytes!("../assets/fonts/NotoSansBengali.ttf");
 
 pub fn body(size: f32) -> FontId {
     FontId::proportional(size)
@@ -101,6 +102,7 @@ fn fonts() -> FontDefinitions {
         ("geist-medium", MEDIUM),
         ("geist-semibold", SEMIBOLD),
         ("geist-mono", MONO),
+        ("noto-bengali", BENGALI),
     ] {
         fonts
             .font_data
@@ -136,6 +138,9 @@ fn fonts() -> FontDefinitions {
     fonts
         .families
         .insert(FontFamily::Monospace, family("geist-mono", &mono_fallback));
+    for family in fonts.families.values_mut() {
+        family.push("noto-bengali".to_owned());
+    }
     fonts
 }
 

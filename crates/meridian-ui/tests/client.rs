@@ -522,7 +522,7 @@ fn switching_live_threads_preserves_both_runs_and_stop_targets_only_the_current_
     let mut desktop = Desktop {
         window: egui_kittest::Harness::builder()
             .with_size(egui::vec2(860.0, 560.0))
-            .build_state(|ctx, shell| shell.ui(ctx), Shell::default()),
+            .build_ui_state(|ui, shell| shell.ui(ui), Shell::default()),
         client: UiClient::connect(
             format!("http://{}", server.local_addr()),
             "navigation-test-token".to_owned(),

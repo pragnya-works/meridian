@@ -11,8 +11,8 @@ use crate::timeline::{self, TimelineContext};
 use crate::widgets::{self, ButtonKind, Icon};
 use chrono::{DateTime, Utc};
 use egui::{
-    Align, CentralPanel, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Popup,
-    RichText, Sense, SidePanel, Stroke, TopBottomPanel, Ui, ViewportCommand, vec2,
+    Align, CentralPanel, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Panel,
+    Popup, RichText, Sense, Stroke, Ui, ViewportCommand, vec2,
 };
 use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode, Thread};
@@ -127,10 +127,11 @@ impl Shell {
             .map(String::as_str)
     }
 
-    pub fn ui(&mut self, context: &Context) {
+    pub fn ui(&mut self, ui: &mut Ui) {
+        let context = ui.ctx().clone();
         if !self.styled {
-            theme::install(context);
-            egui_extras::install_image_loaders(context);
+            theme::install(&context);
+            egui_extras::install_image_loaders(&context);
             self.styled = true;
             context.request_discard("fonts become active on the next pass");
             return;
@@ -141,8 +142,8 @@ impl Shell {
         }
 
         let mut action = None;
-        SidePanel::left("sidebar")
-            .exact_width(SIDEBAR_WIDTH)
+        Panel::left("sidebar")
+            .exact_size(SIDEBAR_WIDTH)
             .resizable(false)
             .frame(Frame::new().fill(theme::SIDEBAR).inner_margin(Margin {
                 left: 10,
@@ -150,7 +151,7 @@ impl Shell {
                 top: 0,
                 bottom: 10,
             }))
-            .show(context, |ui| {
+            .show(ui, |ui| {
                 action = sidebar::show(
                     ui,
                     &mut self.model,
@@ -166,8 +167,8 @@ impl Shell {
 
         CentralPanel::default()
             .frame(Frame::new().fill(theme::BG))
-            .show(context, |ui| self.main(ui, now));
-        self.toasts(context);
+            .show(ui, |ui| self.main(ui, now));
+        self.toasts(&context);
 
         let animating = self
             .model
@@ -296,12 +297,12 @@ impl Shell {
         summary: Option<&Thread>,
         now: DateTime<Utc>,
     ) {
-        TopBottomPanel::top("thread-header")
-            .exact_height(HEADER_HEIGHT)
+        Panel::top("thread-header")
+            .exact_size(HEADER_HEIGHT)
             .frame(Frame::new())
-            .show_inside(ui, |ui| self.header(ui, summary));
+            .show(ui, |ui| self.header(ui, summary));
 
-        TopBottomPanel::bottom("thread-composer")
+        Panel::bottom("thread-composer")
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(Margin {
                 left: 24,
@@ -309,7 +310,7 @@ impl Shell {
                 top: 8,
                 bottom: 14,
             }))
-            .show_inside(ui, |ui| {
+            .show(ui, |ui| {
                 let Some(thread) = summary else { return };
                 let Some(state) = self.model.thread.as_ref() else {
                     return;
@@ -387,43 +388,41 @@ impl Shell {
                 }
             });
 
-        CentralPanel::default()
-            .frame(Frame::new())
-            .show_inside(ui, |ui| {
-                let Some(state) = self.model.thread.as_ref() else {
-                    ui.centered_and_justified(|ui| {
-                        ui.add(egui::Spinner::new().size(18.0).color(theme::TEXT_FAINT));
+        CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
+            let Some(state) = self.model.thread.as_ref() else {
+                ui.centered_and_justified(|ui| {
+                    ui.add(egui::Spinner::new().size(18.0).color(theme::TEXT_FAINT));
+                });
+                return;
+            };
+            if state.turn_items.is_empty() && state.runtime_requests.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        RichText::new("Send a message to start")
+                            .font(theme::body(13.0))
+                            .color(theme::TEXT_FAINT),
+                    );
+                });
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .id_salt(("timeline", thread_id.to_string()))
+                .stick_to_bottom(true)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(24.0);
+                    column(ui, theme::COLUMN_WIDTH, |ui| {
+                        let mut cx = TimelineContext {
+                            toggled: &mut self.view.toggled,
+                            markdown: &mut self.view.markdown,
+                            commands: &mut self.outbox,
+                            now,
+                        };
+                        timeline::show(ui, state, &mut cx);
                     });
-                    return;
-                };
-                if state.turn_items.is_empty() && state.runtime_requests.is_empty() {
-                    ui.centered_and_justified(|ui| {
-                        ui.label(
-                            RichText::new("Send a message to start")
-                                .font(theme::body(13.0))
-                                .color(theme::TEXT_FAINT),
-                        );
-                    });
-                    return;
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt(("timeline", thread_id.to_string()))
-                    .stick_to_bottom(true)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add_space(24.0);
-                        column(ui, theme::COLUMN_WIDTH, |ui| {
-                            let mut cx = TimelineContext {
-                                toggled: &mut self.view.toggled,
-                                markdown: &mut self.view.markdown,
-                                commands: &mut self.outbox,
-                                now,
-                            };
-                            timeline::show(ui, state, &mut cx);
-                        });
-                        ui.add_space(24.0);
-                    });
-            });
+                    ui.add_space(24.0);
+                });
+        });
     }
 
     fn header(&mut self, ui: &mut Ui, thread: Option<&Thread>) {
@@ -748,7 +747,7 @@ impl Shell {
             return;
         }
         let mut dismiss = None;
-        egui::Area::new(Id::new("toasts"))
+        egui::Area::new(Id::unique("toasts"))
             .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -20.0))
             .order(egui::Order::Foreground)
             .show(context, |ui| {
@@ -915,7 +914,7 @@ pub(crate) fn drag_region(ui: &mut Ui, height: f32) {
 }
 
 fn drag_area(ui: &mut Ui, rect: egui::Rect, id: &str) {
-    let response = ui.interact(rect, Id::new(id), Sense::click_and_drag());
+    let response = ui.interact(rect, ui.make_persistent_id(id), Sense::click_and_drag());
     if response.drag_started() {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
     }

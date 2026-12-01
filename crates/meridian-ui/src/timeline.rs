@@ -333,7 +333,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
             if can_expand {
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
+                        egui::Role::Button,
                         ui.is_enabled(),
                         format!("{category}: {title}"),
                     )

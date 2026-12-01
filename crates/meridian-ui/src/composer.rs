@@ -142,7 +142,7 @@ pub fn show(
                 let response = ui.add(
                     egui::TextEdit::multiline(input.text)
                         .id(id)
-                        .frame(false)
+                        .frame(Frame::NONE)
                         .hint_text(RichText::new(input.hint).color(theme::TEXT_FAINT))
                         .font(theme::body(14.0))
                         .text_color(theme::TEXT_STRONG)
@@ -224,7 +224,7 @@ fn round_button(
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), sense);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled() && enabled, label)
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled() && enabled, label)
     });
     let fill = if enabled && response.hovered() {
         if bg == theme::ACCENT {
@@ -334,7 +334,7 @@ fn picker_button_with_mark(
     };
     let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), sense);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled() && enabled, label)
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled() && enabled, label)
     });
     let hovered = enabled && response.hovered();
     if hovered {
@@ -392,9 +392,7 @@ fn menu_option_with_mark(
     let height = if detail.is_some() { 44.0 } else { 30.0 };
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(
             rect,
@@ -485,7 +483,7 @@ fn provider_picker(
         });
     let response =
         picker_button_with_mark(ui, Some(provider_mark(&settings.provider)), label, true);
-    let screen = ui.ctx().screen_rect();
+    let screen = ui.ctx().content_rect();
     let room = (response.rect.top() - screen.top()).max(screen.bottom() - response.rect.bottom());
     Popup::menu(&response)
         .frame(menu_frame())
@@ -559,7 +557,7 @@ fn model_menu(
             .unwrap_or_default()
     };
     const WIDTH: f32 = 320.0;
-    let screen = ui.ctx().screen_rect();
+    let screen = ui.ctx().content_rect();
     let room = (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom());
     Popup::menu(button)
         .frame(menu_frame().inner_margin(Margin::same(8)))
@@ -649,13 +647,13 @@ fn model_search(ui: &mut Ui, query: &mut String, autofocus: bool) -> bool {
                 let search = ui.add(
                     egui::TextEdit::singleline(query)
                         .id(id)
-                        .frame(false)
+                        .frame(Frame::NONE)
                         .margin(Margin::ZERO)
                         .font(theme::body(13.0))
                         .hint_text(RichText::new("Search models").color(theme::TEXT_MUTED))
                         .desired_width((ui.available_width() - clear_space).max(0.0))
                         .min_size(vec2(0.0, CLEAR_SIZE))
-                        .vertical_align(Align::Center),
+                        .align(egui::Align2::LEFT_CENTER),
                 );
                 let cleared = clear_space > 0.0
                     && widgets::icon_button(ui, Icon::Cross, CLEAR_SIZE, "Clear search").clicked();

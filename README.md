@@ -32,6 +32,8 @@ The important invariant is that `meridian-core` is pure. A client command is fir
 
 ## Running
 
+Building from source requires Rust 1.95 or newer. The desktop renderer uses system fonts for additional scripts and bundles [Noto Sans Bengali](https://github.com/google/fonts/tree/main/ofl/notosansbengali).
+
 ### Desktop app with an embedded server
 
 ```sh

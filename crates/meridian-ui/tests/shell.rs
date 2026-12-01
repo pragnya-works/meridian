@@ -91,7 +91,7 @@ fn shell_with_thread(thread_title: &str) -> (Shell, Project, Thread) {
 fn harness(shell: Shell) -> Harness<'static, Shell> {
     Harness::builder()
         .with_size(egui::vec2(1280.0, 820.0))
-        .build_state(|ctx, shell| shell.ui(ctx), shell)
+        .build_ui_state(|ui, shell| shell.ui(ui), shell)
 }
 
 fn steps(harness: &mut Harness<'_, Shell>, count: usize) {
@@ -204,7 +204,7 @@ fn provider_picker_renders_bundled_marks_and_selects_factory_droid() {
     ]));
     let mut harness = Harness::builder()
         .with_size(egui::vec2(860.0, 560.0))
-        .build_state(|ctx, shell| shell.ui(ctx), shell);
+        .build_ui_state(|ui, shell| shell.ui(ui), shell);
     harness.get_by_label("Replay (offline)").click();
     harness.run_steps(5);
 
@@ -339,7 +339,7 @@ fn model_menu_keeps_long_labels_inside_the_popup_and_searches_the_full_catalog()
     });
     let mut harness = Harness::builder()
         .with_size(egui::vec2(860.0, 560.0))
-        .build_state(|ctx, shell| shell.ui(ctx), shell);
+        .build_ui_state(|ui, shell| shell.ui(ui), shell);
     harness.get_by_label("Default model").click();
     harness.run();
 
@@ -495,7 +495,7 @@ fn compact_thread_keeps_tool_details_and_composer_controls_inside_the_window() {
     });
     let mut harness = Harness::builder()
         .with_size(egui::vec2(860.0, 560.0))
-        .build_state(|ctx, shell| shell.ui(ctx), shell);
+        .build_ui_state(|ui, shell| shell.ui(ui), shell);
     let tool_label = format!("Command: {command}");
 
     let in_window = |node: egui_kittest::Node<'_>| {

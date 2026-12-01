@@ -80,9 +80,9 @@ impl MeridianApp {
 }
 
 impl eframe::App for MeridianApp {
-    fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_updates();
-        self.shell.ui(context);
+        self.shell.ui(ui);
         self.flush_commands();
     }
 }

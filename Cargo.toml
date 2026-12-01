@@ -16,7 +16,7 @@ members = [
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/shubho0908/meridian"
-rust-version = "1.88"
+rust-version = "1.95"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -24,10 +24,10 @@ async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive"] }
-eframe = "0.32"
-egui = "0.32"
-egui_commonmark = "0.21.1"
-egui_kittest = "0.32.3"
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
+egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+egui_commonmark = "0.26"
+egui_kittest = "0.37"
 futures-util = "0.3"
 hex = "0.4"
 parking_lot = "0.12"
