@@ -402,6 +402,7 @@ mod tests {
                 interaction_mode: InteractionMode::Default,
                 branch: None,
                 worktree_path: None,
+                worktree_isolation: false,
                 initial_message: Some(MessageInput {
                     message_id: MessageId::new(),
                     text: text.to_owned(),

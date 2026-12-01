@@ -69,6 +69,7 @@ fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
             interaction_mode: spec.interaction_mode.clone(),
             branch: None,
             worktree_path: None,
+            worktree_isolation: false,
             created_at: now,
             updated_at: now,
             archived_at: None,

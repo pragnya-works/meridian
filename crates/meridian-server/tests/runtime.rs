@@ -80,6 +80,7 @@ async fn replay_prompt_streams_through_durable_runtime_end_to_end() {
             interaction_mode: InteractionMode::Default,
             branch: None,
             worktree_path: None,
+            worktree_isolation: false,
             initial_message: Some(MessageInput {
                 message_id,
                 text: "build the harness".to_owned(),
@@ -139,6 +140,7 @@ async fn second_message_creates_second_run_and_completes_in_order() {
             interaction_mode: InteractionMode::Default,
             branch: None,
             worktree_path: None,
+            worktree_isolation: false,
             initial_message: None,
         })
         .await
@@ -233,6 +235,7 @@ async fn provider_start_failure_marks_run_failed_instead_of_leaving_it_open() {
             interaction_mode: InteractionMode::Default,
             branch: None,
             worktree_path: None,
+            worktree_isolation: false,
             initial_message: Some(MessageInput {
                 message_id: MessageId::new(),
                 text: "fail".to_owned(),
@@ -349,6 +352,7 @@ async fn approval_required_permission_is_durable_and_resolves_the_waiting_provid
             interaction_mode: InteractionMode::Default,
             branch: None,
             worktree_path: None,
+            worktree_isolation: false,
             initial_message: Some(MessageInput {
                 message_id: MessageId::new(),
                 text: "needs permission".to_owned(),
@@ -465,6 +469,7 @@ async fn provider_switch_releases_the_old_session_and_runs_on_the_new_provider()
             interaction_mode: InteractionMode::Default,
             branch: None,
             worktree_path: None,
+            worktree_isolation: false,
             initial_message: None,
         })
         .await
@@ -481,6 +486,7 @@ async fn provider_switch_releases_the_old_session_and_runs_on_the_new_provider()
             }),
             runtime_mode: None,
             interaction_mode: None,
+            worktree_isolation: None,
         })
         .await
         .unwrap();
@@ -607,6 +613,7 @@ async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
             interaction_mode: InteractionMode::Default,
             branch: None,
             worktree_path: None,
+            worktree_isolation: false,
             initial_message: Some(MessageInput {
                 message_id: MessageId::new(),
                 text: "write the file".to_owned(),
@@ -665,4 +672,121 @@ async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
     let diff = checkpoint.diff.as_deref().unwrap_or_default();
     assert!(diff.contains("diff --git"));
     assert!(diff.contains("+pub fn generated() -> u32 { 42 }"));
+}
+
+#[tokio::test]
+async fn isolated_thread_uses_a_git_worktree_end_to_end() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("repo");
+    std::fs::create_dir_all(&workspace).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["config", "user.email", "test@example.com"],
+        vec!["config", "user.name", "Test"],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&workspace)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    std::fs::write(workspace.join("base.txt"), "base").unwrap();
+    for args in [vec!["add", "base.txt"], vec!["commit", "-qm", "base"]] {
+        let status = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&workspace)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    let store = Store::open_in_memory().await.unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(FileWritingProvider));
+    let runtime =
+        Runtime::with_checkpointing(store, providers, Some(temp.path().join("checkpoints")))
+            .await
+            .unwrap();
+    let mut events = runtime.subscribe_events();
+    let project_id = ProjectId::new();
+    runtime
+        .create_project(CreateProjectInput {
+            project_id: project_id.clone(),
+            title: "Worktree test".to_owned(),
+            workspace_root: workspace.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap();
+    let thread_id = ThreadId::new();
+    runtime
+        .create_thread(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id,
+            title: "Isolated turn".to_owned(),
+            model_selection: ModelSelection {
+                provider_instance_id: "file-writing".to_owned(),
+                model: None,
+                options: Default::default(),
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            worktree_isolation: true,
+            initial_message: Some(MessageInput {
+                message_id: MessageId::new(),
+                text: "write the file".to_owned(),
+                attachments: vec![],
+                output_schema: None,
+            }),
+        })
+        .await
+        .unwrap();
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await {
+                Ok(batch)
+                    if batch.iter().any(|stored| {
+                        matches!(
+                            &stored.event.kind,
+                            DomainEventKind::CheckpointUpdated { checkpoint }
+                                if checkpoint.thread_id == thread_id
+                        )
+                    }) =>
+                {
+                    return;
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => panic!("event stream closed"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for checkpoint");
+
+    let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+    let thread = state.thread.unwrap();
+    let worktree = thread.worktree_path.expect("worktree path missing");
+    assert_eq!(thread.branch, Some(format!("meridian/{thread_id}")));
+    assert!(!workspace.join("nested-repo/src/lib.rs").exists());
+    assert!(
+        std::path::Path::new(&worktree)
+            .join("nested-repo/src/lib.rs")
+            .exists()
+    );
+    assert!(std::path::Path::new(&worktree).starts_with(temp.path()));
+    let checkpoint = &state.checkpoints[0];
+    assert_eq!(
+        checkpoint.status,
+        meridian_core::domain::CheckpointStatus::Completed
+    );
+    assert!(
+        checkpoint
+            .files
+            .iter()
+            .any(|file| file.path == "nested-repo/src/lib.rs")
+    );
 }

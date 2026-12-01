@@ -50,6 +50,8 @@ pub enum OrchestrationCommand {
         branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worktree_path: Option<String>,
+        #[serde(default)]
+        worktree_isolation: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         initial_message: Option<MessageInput>,
     },
@@ -66,6 +68,12 @@ pub enum OrchestrationCommand {
         runtime_mode: Option<RuntimeMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interaction_mode: Option<InteractionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_isolation: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_path: Option<String>,
     },
     ThreadArchive {
         command_id: CommandId,
@@ -385,6 +393,7 @@ impl Orchestrator {
                 interaction_mode,
                 branch,
                 worktree_path,
+                worktree_isolation,
                 initial_message,
                 ..
             } => {
@@ -401,6 +410,7 @@ impl Orchestrator {
                     interaction_mode: interaction_mode.clone(),
                     branch: branch.clone(),
                     worktree_path: worktree_path.clone(),
+                    worktree_isolation: *worktree_isolation,
                     created_at: now,
                     updated_at: now,
                     archived_at: None,
@@ -436,6 +446,9 @@ impl Orchestrator {
                 model_selection,
                 runtime_mode,
                 interaction_mode,
+                worktree_isolation,
+                branch,
+                worktree_path,
                 ..
             } => {
                 let current = existing_thread(state, thread_id)?;
@@ -470,6 +483,15 @@ impl Orchestrator {
                 }
                 if let Some(mode) = interaction_mode {
                     thread.interaction_mode = mode.clone();
+                }
+                if let Some(isolation) = worktree_isolation {
+                    thread.worktree_isolation = *isolation;
+                }
+                if let Some(branch) = branch {
+                    thread.branch = Some(branch.clone());
+                }
+                if let Some(path) = worktree_path {
+                    thread.worktree_path = Some(path.clone());
                 }
                 if thread == *current {
                     return Ok(CommandDecision::default());

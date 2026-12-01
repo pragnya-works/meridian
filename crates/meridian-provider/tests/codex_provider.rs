@@ -86,6 +86,7 @@ fn request(spec: &Spec<'_>, thread_id: ThreadId, handler: Arc<Recorded>) -> Prov
             interaction_mode: InteractionMode::Default,
             branch: None,
             worktree_path: None,
+            worktree_isolation: false,
             created_at: now,
             updated_at: now,
             archived_at: None,

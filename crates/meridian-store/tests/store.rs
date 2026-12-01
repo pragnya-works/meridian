@@ -31,6 +31,7 @@ fn create_command(thread_id: ThreadId) -> OrchestrationCommand {
         interaction_mode: InteractionMode::Default,
         branch: None,
         worktree_path: None,
+        worktree_isolation: false,
         initial_message: Some(MessageInput {
             message_id: MessageId::new(),
             text: "write durable state".to_owned(),

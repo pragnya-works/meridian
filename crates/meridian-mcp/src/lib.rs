@@ -179,6 +179,7 @@ impl McpServer {
                 interaction_mode: InteractionMode::Default,
                 branch: None,
                 worktree_path: None,
+                worktree_isolation: false,
                 initial_message,
             })
             .await

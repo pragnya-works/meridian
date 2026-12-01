@@ -118,6 +118,7 @@ fn native_ui_model_tracks_a_replay_turn_from_live_events() {
         interaction_mode: InteractionMode::Default,
         branch: None,
         worktree_path: None,
+        worktree_isolation: false,
         initial_message: None,
     }))]);
     let load = harness.model.select_thread(thread_id.clone());

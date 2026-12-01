@@ -148,6 +148,7 @@ async fn authenticated_websocket_executes_a_replay_turn_end_to_end() {
             interaction_mode: InteractionMode::Default,
             branch: None,
             worktree_path: None,
+            worktree_isolation: false,
             initial_message: Some(MessageInput {
                 message_id: MessageId::new(),
                 text: "over the wire".to_owned(),

@@ -33,6 +33,7 @@ fn create_command(
         interaction_mode: InteractionMode::Default,
         branch: None,
         worktree_path: None,
+        worktree_isolation: false,
         initial_message,
     }
 }
@@ -474,6 +475,9 @@ fn update(thread_id: &ThreadId) -> OrchestrationCommand {
         model_selection: None,
         runtime_mode: None,
         interaction_mode: None,
+        worktree_isolation: None,
+        branch: None,
+        worktree_path: None,
     }
 }
 
@@ -493,6 +497,7 @@ fn with_update(
         mut model_selection,
         mut runtime_mode,
         mut interaction_mode,
+        ..
     } = command
     else {
         unreachable!()
@@ -510,6 +515,9 @@ fn with_update(
         model_selection,
         runtime_mode,
         interaction_mode,
+        worktree_isolation: None,
+        branch: None,
+        worktree_path: None,
     }
 }
 

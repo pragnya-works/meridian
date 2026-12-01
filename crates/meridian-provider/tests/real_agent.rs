@@ -55,6 +55,12 @@ async fn real_codex_answers_a_prompt() {
         models.iter().map(|model| &model.id).collect::<Vec<_>>()
     );
     assert!(!models.is_empty());
+    assert!(
+        models
+            .iter()
+            .any(|model| !model.reasoning_efforts.is_empty()),
+        "codex did not advertise model reasoning efforts"
+    );
     let request = smoke_request("Reply with exactly the single word: pong. Do not use any tools.");
     smoke(&provider, request).await;
 }
@@ -137,6 +143,7 @@ fn smoke_request(prompt: &str) -> ProviderTurnRequest {
             interaction_mode: InteractionMode::Default,
             branch: None,
             worktree_path: None,
+            worktree_isolation: false,
             created_at: now,
             updated_at: now,
             archived_at: None,

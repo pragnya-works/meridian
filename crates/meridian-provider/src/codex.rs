@@ -481,7 +481,25 @@ impl ProviderDriver for CodexProvider {
             .or_else(|| selection.options.get("reasoningEffort"))
             .and_then(Value::as_str)
         {
-            params["effort"] = json!(effort);
+            let supported = match self.list_models(&turn_cwd(&request)).await {
+                Ok(models) => {
+                    let model = selection
+                        .model
+                        .as_ref()
+                        .and_then(|selected| models.iter().find(|model| &model.id == selected))
+                        .or_else(|| models.iter().find(|model| model.is_default));
+                    model.is_some_and(|model| {
+                        model
+                            .reasoning_efforts
+                            .iter()
+                            .any(|option| option.id == effort)
+                    })
+                }
+                Err(_) => false,
+            };
+            if supported {
+                params["effort"] = json!(effort);
+            }
         }
 
         let start = thread.server.client.request("turn/start", params);

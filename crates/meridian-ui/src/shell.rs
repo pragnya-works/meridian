@@ -242,6 +242,7 @@ impl Shell {
             provider,
             model: None,
             effort: None,
+            worktree_isolation: false,
             runtime_mode: RuntimeMode::Auto,
             interaction_mode: InteractionMode::Default,
         }
@@ -305,6 +306,7 @@ impl Shell {
                         .options
                         .get("effort")
                         .and_then(|value| value.as_str().map(str::to_owned)),
+                    worktree_isolation: thread.worktree_isolation,
                     runtime_mode: thread.runtime_mode.clone(),
                     interaction_mode: thread.interaction_mode.clone(),
                 };
@@ -496,6 +498,7 @@ impl Shell {
                             model_selection: None,
                             runtime_mode: None,
                             interaction_mode: None,
+                            worktree_isolation: None,
                         })));
                 }
                 self.view.rename = None;
@@ -605,8 +608,12 @@ impl Shell {
                     next.provider = provider;
                     next.model = None;
                 }
-                SettingChange::Model(model) => next.model = model,
+                SettingChange::Model(model) => {
+                    next.model = model;
+                    next.effort = None;
+                }
                 SettingChange::Effort(effort) => next.effort = effort,
+                SettingChange::WorktreeIsolation(isolate) => next.worktree_isolation = isolate,
                 SettingChange::RuntimeMode(mode) => next.runtime_mode = mode,
                 SettingChange::InteractionMode(mode) => next.interaction_mode = mode,
             }
@@ -636,6 +643,7 @@ impl Shell {
                     interaction_mode: settings.interaction_mode.clone(),
                     branch: None,
                     worktree_path: None,
+                    worktree_isolation: settings.worktree_isolation,
                     initial_message: Some(MessageInput {
                         message_id: MessageId::new(),
                         text,
@@ -778,6 +786,7 @@ fn update_for(thread: &Thread, change: SettingChange) -> UpdateThreadInput {
         model_selection: None,
         runtime_mode: None,
         interaction_mode: None,
+        worktree_isolation: None,
     };
     match change {
         SettingChange::Provider(provider) => {
@@ -788,10 +797,13 @@ fn update_for(thread: &Thread, change: SettingChange) -> UpdateThreadInput {
             });
         }
         SettingChange::Model(model) => {
-            update.model_selection = Some(ModelSelection {
+            let mut selection = ModelSelection {
                 model,
                 ..thread.model_selection.clone()
-            });
+            };
+            selection.options.remove("effort");
+            selection.options.remove("reasoningEffort");
+            update.model_selection = Some(selection);
         }
         SettingChange::Effort(effort) => {
             let mut selection = thread.model_selection.clone();
@@ -805,6 +817,7 @@ fn update_for(thread: &Thread, change: SettingChange) -> UpdateThreadInput {
             }
             update.model_selection = Some(selection);
         }
+        SettingChange::WorktreeIsolation(isolate) => update.worktree_isolation = Some(isolate),
         SettingChange::RuntimeMode(mode) => update.runtime_mode = Some(mode),
         SettingChange::InteractionMode(mode) => update.interaction_mode = Some(mode),
     }

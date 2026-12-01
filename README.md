@@ -140,7 +140,7 @@ After a run reaches a terminal state, the runtime emits a durable `CaptureCheckp
 
 The timeline shows one checkpoint row per turn. Expand it to see changed files and the full diff. Capture failures are also durable and visible instead of disappearing into worker logs.
 
-Per-thread Git worktrees are designed into the domain (`Thread::branch` and `Thread::worktree_path`) and provider execution already prefers a worktree when one is assigned, but automatic worktree provisioning is not implemented yet. Concurrent threads still share the project directory unless the caller supplies separate worktree paths.
+Threads can opt into per-thread Git worktree isolation with the composer's **Worktree** control. On the first turn Meridian creates or reuses `<data-dir>/worktrees/<thread-id>` on a deterministic `meridian/<thread-id>` branch based on the project repository's current `HEAD`. Provider processes, filesystem access, baselines, and post-turn checkpoints then all use that isolated worktree. Agent edits do not appear in the original checkout. Worktree isolation requires the project root to be inside a Git repository with a commit; non-Git projects can still run with the control off. A worktree starts from committed `HEAD`, so uncommitted changes in the original checkout are not copied into it.
 
 ## Tests
 
@@ -188,7 +188,6 @@ cargo test -p meridian-provider --test real_agent real_codex_asks_before_writing
 - The desktop client does not reconnect after losing the server; it shows a banner and asks for a restart.
 - Codex MCP tool prompts and custom tool calls are only partly handled.
 - Codex plan mode is disabled because upstream support is experimental.
-- Automatic per-thread Git worktrees are not yet implemented.
 - CI currently runs on macOS only.
 - There is no signed `.app`, installer, or auto-updater yet.
 

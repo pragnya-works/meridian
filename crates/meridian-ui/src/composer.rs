@@ -19,6 +19,7 @@ pub struct TurnSettings {
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub worktree_isolation: bool,
     pub runtime_mode: RuntimeMode,
     pub interaction_mode: InteractionMode,
 }
@@ -28,6 +29,7 @@ pub enum SettingChange {
     Provider(String),
     Model(Option<String>),
     Effort(Option<String>),
+    WorktreeIsolation(bool),
     RuntimeMode(RuntimeMode),
     InteractionMode(InteractionMode),
 }
@@ -151,6 +153,7 @@ pub fn show(
                 .is_some_and(|provider| provider.capabilities.plan_mode);
             if plan_capable {
                 plan_toggle(ui, input.settings, &mut output);
+                worktree_toggle(ui, input.settings, &mut output);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let empty = input.text.trim().is_empty();
@@ -232,6 +235,19 @@ fn round_button(
 }
 
 /// Borderless picker button: label plus chevron, highlighted on hover.
+fn worktree_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
+    let label = if settings.worktree_isolation {
+        "Worktree on"
+    } else {
+        "Worktree off"
+    };
+    if picker_button(ui, None, label, true).clicked() {
+        output.change = Some(SettingChange::WorktreeIsolation(
+            !settings.worktree_isolation,
+        ));
+    }
+}
+
 fn picker_button(ui: &mut Ui, leading: Option<Icon>, label: &str, enabled: bool) -> egui::Response {
     let color = if enabled {
         theme::TEXT_MUTED

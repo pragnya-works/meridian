@@ -42,6 +42,7 @@ fn thread(project_id: &ProjectId, title: &str, provider: &str) -> Thread {
         interaction_mode: InteractionMode::Default,
         branch: None,
         worktree_path: None,
+        worktree_isolation: false,
         created_at: now(),
         updated_at: now(),
         archived_at: None,

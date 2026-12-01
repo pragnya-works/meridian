@@ -2,6 +2,7 @@
 
 pub mod checkpoint;
 pub mod transport;
+pub mod worktree;
 
 use async_trait::async_trait;
 use checkpoint::CheckpointStore;
@@ -24,6 +25,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc, oneshot};
+use worktree::PreparedWorktree;
 
 #[derive(Debug)]
 enum PermissionSlot {
@@ -121,6 +123,8 @@ pub enum RuntimeError {
     RunMissing,
     #[error("message is missing from projection")]
     MessageMissing,
+    #[error("worktree error: {0}")]
+    Worktree(String),
     #[error("provider error: {0}")]
     Provider(#[from] meridian_provider::ProviderError),
 }
@@ -144,6 +148,8 @@ pub struct CreateThreadInput {
     pub interaction_mode: InteractionMode,
     pub branch: Option<String>,
     pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub worktree_isolation: bool,
     pub initial_message: Option<MessageInput>,
 }
 
@@ -159,6 +165,8 @@ pub struct UpdateThreadInput {
     pub runtime_mode: Option<RuntimeMode>,
     #[serde(default)]
     pub interaction_mode: Option<InteractionMode>,
+    #[serde(default)]
+    pub worktree_isolation: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -470,6 +478,7 @@ impl Runtime {
             interaction_mode: input.interaction_mode,
             branch: input.branch,
             worktree_path: input.worktree_path,
+            worktree_isolation: input.worktree_isolation,
             initial_message: input.initial_message,
         })
         .await
@@ -483,6 +492,9 @@ impl Runtime {
             model_selection: input.model_selection,
             runtime_mode: input.runtime_mode,
             interaction_mode: input.interaction_mode,
+            worktree_isolation: input.worktree_isolation,
+            branch: None,
+            worktree_path: None,
         })
         .await
     }
@@ -681,6 +693,21 @@ async fn submit_checkpoint(
     Ok(())
 }
 
+async fn submit_command(
+    tx: mpsc::Sender<RuntimeRequest>,
+    command: OrchestrationCommand,
+) -> RuntimeResult<()> {
+    let (reply, rx) = oneshot::channel();
+    tx.send(RuntimeRequest::Submit {
+        command: Box::new(command),
+        reply,
+    })
+    .await
+    .map_err(|_| RuntimeError::WorkerStopped)?;
+    rx.await.map_err(|_| RuntimeError::WorkerStopped)??;
+    Ok(())
+}
+
 async fn execute_effect(
     effect: EffectIntent,
     store: Store,
@@ -705,7 +732,10 @@ async fn execute_effect(
             let capture = tokio::task::spawn_blocking(move || {
                 CheckpointStore::new(checkpoint_root).capture(
                     &thread.project_id,
-                    &project.workspace_root,
+                    thread
+                        .worktree_path
+                        .as_deref()
+                        .unwrap_or(&project.workspace_root),
                     &thread_id,
                     &capture_run_id,
                 )
@@ -736,7 +766,7 @@ async fn execute_effect(
             message_id,
         } => {
             let state = store.load_thread(thread_id.clone()).await?;
-            let thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;
+            let mut thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;
             let run = state
                 .runs
                 .iter()
@@ -753,9 +783,50 @@ async fn execute_effect(
                 .get_project(thread.project_id.clone())
                 .await?
                 .ok_or(RuntimeError::ProjectMissing)?;
+            if thread.worktree_isolation && thread.worktree_path.is_none() {
+                let Some(root) = checkpoint_root
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(|path| path.join("worktrees"))
+                else {
+                    return Err(RuntimeError::Worktree(
+                        "worktree isolation requires a configured data directory".to_owned(),
+                    ));
+                };
+                let workspace = project.workspace_root.clone();
+                let prepare_thread = thread_id.clone();
+                let prepared = tokio::task::spawn_blocking(move || {
+                    worktree::prepare(&workspace, &prepare_thread, &root)
+                })
+                .await
+                .map_err(|error| RuntimeError::Worktree(error.to_string()))?
+                .map_err(RuntimeError::Worktree)?;
+                let PreparedWorktree { branch, path } = prepared;
+                let path = path.to_string_lossy().into_owned();
+                submit_command(
+                    tx.clone(),
+                    OrchestrationCommand::ThreadUpdate {
+                        command_id: CommandId::new(),
+                        thread_id: thread_id.clone(),
+                        title: None,
+                        model_selection: None,
+                        runtime_mode: None,
+                        interaction_mode: None,
+                        worktree_isolation: None,
+                        branch: Some(branch.clone()),
+                        worktree_path: Some(path.clone()),
+                    },
+                )
+                .await?;
+                thread.branch = Some(branch);
+                thread.worktree_path = Some(path);
+            }
             if let Some(checkpoint_root) = checkpoint_root.clone() {
                 let baseline_project_id = thread.project_id.clone();
-                let baseline_workspace = project.workspace_root.clone();
+                let baseline_workspace = thread
+                    .worktree_path
+                    .clone()
+                    .unwrap_or_else(|| project.workspace_root.clone());
                 let baseline_thread_id = thread_id.clone();
                 let baseline_run_id = run_id.clone();
                 let baseline = tokio::task::spawn_blocking(move || {
@@ -774,11 +845,15 @@ async fn execute_effect(
                 }
             }
             let provider = providers.get(&thread.model_selection.provider_instance_id)?;
+            let workspace_root = thread
+                .worktree_path
+                .clone()
+                .unwrap_or_else(|| project.workspace_root.clone());
             let request = ProviderTurnRequest {
                 thread,
                 run,
                 prompt,
-                workspace_root: project.workspace_root,
+                workspace_root,
                 permission_handler: Arc::new(permissions),
             };
 
