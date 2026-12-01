@@ -53,6 +53,9 @@ fn apply(state: &mut ThreadState, decision: &CommandDecision) {
             DomainEventKind::RuntimeRequestUpdated { request } => {
                 state.runtime_requests.push(request.clone())
             }
+            DomainEventKind::CheckpointUpdated { checkpoint } => {
+                state.checkpoints.push(checkpoint.clone())
+            }
         }
     }
 }

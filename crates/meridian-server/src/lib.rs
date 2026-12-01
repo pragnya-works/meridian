@@ -1,16 +1,18 @@
 //! Orchestration runtime and client-facing server services.
 
+pub mod checkpoint;
 pub mod transport;
 
 use async_trait::async_trait;
+use checkpoint::CheckpointStore;
 use chrono::Utc;
 use meridian_core::domain::{
     InteractionMode, ModelSelection, PermissionDecision, Project, RuntimeMode, ThreadState,
 };
 use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::{
-    CommandRejection, EffectIntent, MessageInput, OrchestrationCommand, Orchestrator,
-    TerminalRunStatus,
+    CheckpointCapture, CommandRejection, EffectIntent, MessageInput, OrchestrationCommand,
+    Orchestrator, TerminalRunStatus,
 };
 use meridian_provider::{
     ModelOption, PermissionHandler, PermissionRequest, ProviderDescriptor, ProviderEvent,
@@ -19,6 +21,7 @@ use meridian_provider::{
 use meridian_store::{OutboxEffect, Store, StoreError, StoredEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -209,6 +212,7 @@ struct RuntimeActor {
     tx: mpsc::Sender<RuntimeRequest>,
     notifications: broadcast::Sender<Vec<StoredEvent>>,
     permissions: PermissionBroker,
+    checkpoint_root: Option<PathBuf>,
 }
 
 impl RuntimeActor {
@@ -291,6 +295,7 @@ impl RuntimeActor {
                 self.providers.clone(),
                 self.tx.clone(),
                 self.permissions.clone(),
+                self.checkpoint_root.clone(),
             );
         }
         Ok(accepted)
@@ -310,6 +315,14 @@ pub struct Runtime {
 
 impl Runtime {
     pub async fn new(store: Store, providers: ProviderRegistry) -> RuntimeResult<Self> {
+        Self::with_checkpointing(store, providers, None).await
+    }
+
+    pub async fn with_checkpointing(
+        store: Store,
+        providers: ProviderRegistry,
+        checkpoint_root: Option<PathBuf>,
+    ) -> RuntimeResult<Self> {
         let providers = Arc::new(providers);
         let (tx, rx) = mpsc::channel(1024);
         let (notifications, _) = broadcast::channel(1024);
@@ -321,6 +334,7 @@ impl Runtime {
             tx: tx.clone(),
             notifications: notifications.clone(),
             permissions: permissions.clone(),
+            checkpoint_root: checkpoint_root.clone(),
         };
         tokio::spawn(actor.run());
 
@@ -330,6 +344,7 @@ impl Runtime {
             providers.clone(),
             tx.clone(),
             permissions.clone(),
+            checkpoint_root.clone(),
         );
 
         Ok(Self {
@@ -558,6 +573,7 @@ fn spawn_outbox_drain(
     providers: Arc<ProviderRegistry>,
     tx: mpsc::Sender<RuntimeRequest>,
     permissions: PermissionBroker,
+    checkpoint_root: Option<PathBuf>,
 ) {
     tokio::spawn(async move {
         loop {
@@ -578,6 +594,7 @@ fn spawn_outbox_drain(
                     providers.clone(),
                     tx.clone(),
                     permissions.clone(),
+                    checkpoint_root.clone(),
                 );
             }
         }
@@ -590,6 +607,7 @@ fn spawn_outbox_effect(
     providers: Arc<ProviderRegistry>,
     tx: mpsc::Sender<RuntimeRequest>,
     permissions: PermissionBroker,
+    checkpoint_root: Option<PathBuf>,
 ) {
     let effect_id = effect.effect_id.clone();
     tokio::spawn(async move {
@@ -605,6 +623,7 @@ fn spawn_outbox_effect(
             providers,
             tx.clone(),
             permissions,
+            checkpoint_root,
         )
         .await;
         let error = result.as_ref().err().map(ToString::to_string);
@@ -640,15 +659,61 @@ fn submit_fire_and_forget(tx: mpsc::Sender<RuntimeRequest>, command: Orchestrati
     });
 }
 
+async fn submit_checkpoint(
+    tx: mpsc::Sender<RuntimeRequest>,
+    thread_id: ThreadId,
+    run_id: RunId,
+    capture: CheckpointCapture,
+) -> RuntimeResult<()> {
+    let (reply, rx) = oneshot::channel();
+    tx.send(RuntimeRequest::Submit {
+        command: Box::new(OrchestrationCommand::CheckpointCaptured {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id,
+            capture,
+        }),
+        reply,
+    })
+    .await
+    .map_err(|_| RuntimeError::WorkerStopped)?;
+    rx.await.map_err(|_| RuntimeError::WorkerStopped)??;
+    Ok(())
+}
+
 async fn execute_effect(
     effect: EffectIntent,
     store: Store,
     providers: Arc<ProviderRegistry>,
     tx: mpsc::Sender<RuntimeRequest>,
     permissions: PermissionBroker,
+    checkpoint_root: Option<PathBuf>,
 ) -> RuntimeResult<()> {
     match effect {
-        EffectIntent::OpenProviderSession { .. } | EffectIntent::CaptureCheckpoint { .. } => Ok(()),
+        EffectIntent::OpenProviderSession { .. } => Ok(()),
+        EffectIntent::CaptureCheckpoint { thread_id, run_id } => {
+            let Some(checkpoint_root) = checkpoint_root else {
+                return Ok(());
+            };
+            let state = store.load_thread(thread_id.clone()).await?;
+            let thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;
+            let project = store
+                .get_project(thread.project_id.clone())
+                .await?
+                .ok_or(RuntimeError::ProjectMissing)?;
+            let capture_run_id = run_id.clone();
+            let capture = tokio::task::spawn_blocking(move || {
+                CheckpointStore::new(checkpoint_root).capture(
+                    &thread.project_id,
+                    &project.workspace_root,
+                    &thread_id,
+                    &capture_run_id,
+                )
+            })
+            .await
+            .map_err(|_| RuntimeError::WorkerStopped)?;
+            submit_checkpoint(tx, thread.id, run_id, capture).await
+        }
         EffectIntent::CloseProviderSession {
             thread_id,
             provider_instance_id,

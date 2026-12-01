@@ -1,6 +1,6 @@
 use crate::ids::{
-    CommandId, MessageId, NodeId, ProjectId, ProviderSessionId, ProviderThreadId, ProviderTurnId,
-    RunId, RuntimeRequestId, ThreadId, TurnItemId,
+    CheckpointId, CommandId, MessageId, NodeId, ProjectId, ProviderSessionId, ProviderThreadId,
+    ProviderTurnId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -226,6 +226,50 @@ pub enum ProviderSessionStatus {
     Error,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckpointStatus {
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointFile {
+    pub path: String,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub id: CheckpointId,
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+    pub ordinal: u32,
+    pub status: CheckpointStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_commit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<CheckpointFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Checkpoint {
+    pub fn added_lines(&self) -> u32 {
+        self.files.iter().map(|file| file.added_lines).sum()
+    }
+
+    pub fn removed_lines(&self) -> u32 {
+        self.files.iter().map(|file| file.removed_lines).sum()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderSession {
     pub id: ProviderSessionId,
@@ -309,6 +353,8 @@ pub struct ThreadState {
     pub turn_items: Vec<TurnItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runtime_requests: Vec<RuntimeRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checkpoints: Vec<Checkpoint>,
 }
 
 impl ThreadState {
@@ -318,6 +364,15 @@ impl ThreadState {
 
     pub fn next_run_ordinal(&self) -> u32 {
         self.runs.iter().map(|run| run.ordinal).max().unwrap_or(0) + 1
+    }
+
+    pub fn next_checkpoint_ordinal(&self) -> u32 {
+        self.checkpoints
+            .iter()
+            .map(|checkpoint| checkpoint.ordinal)
+            .max()
+            .unwrap_or(0)
+            + 1
     }
 
     pub fn next_item_ordinal(&self) -> u32 {

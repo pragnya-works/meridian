@@ -8,8 +8,8 @@ use chrono::{DateTime, Utc};
 use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use meridian_core::domain::{
-    PermissionDecision, ProviderRequestKind, Run, RunStatus, RuntimeRequest, ThreadState, TurnItem,
-    TurnItemKind, TurnItemStatus,
+    Checkpoint, CheckpointStatus, PermissionDecision, ProviderRequestKind, Run, RunStatus,
+    RuntimeRequest, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -42,6 +42,7 @@ enum Entry<'a> {
     Item(&'a TurnItem),
     Request(&'a RuntimeRequest),
     Outcome(&'a Run),
+    Checkpoint(&'a Checkpoint),
 }
 
 impl Entry<'_> {
@@ -50,6 +51,7 @@ impl Entry<'_> {
             Self::Item(item) => item.run_id.as_ref(),
             Self::Request(request) => request.run_id.as_ref(),
             Self::Outcome(run) => Some(&run.id),
+            Self::Checkpoint(checkpoint) => Some(&checkpoint.run_id),
         }
     }
 
@@ -84,6 +86,13 @@ fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
             .map_or(entries.len(), |index| index + 1);
         entries.insert(index, Entry::Outcome(run));
     }
+    for checkpoint in &state.checkpoints {
+        let index = entries
+            .iter()
+            .rposition(|entry| entry.run_id() == Some(&checkpoint.run_id))
+            .map_or(entries.len(), |index| index + 1);
+        entries.insert(index, Entry::Checkpoint(checkpoint));
+    }
     entries
 }
 
@@ -103,6 +112,7 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
             Entry::Item(item) => show_item(ui, item, cx),
             Entry::Request(request) => show_request(ui, request, cx),
             Entry::Outcome(run) => show_outcome(ui, run),
+            Entry::Checkpoint(checkpoint) => show_checkpoint(ui, checkpoint, cx),
         }
     }
     if let Some(run) = state.active_run() {
@@ -567,6 +577,106 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
             });
         }
     });
+}
+
+fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContext<'_>) {
+    let id = format!("checkpoint:{}", checkpoint.id);
+    let default_open = checkpoint.status == CheckpointStatus::Failed;
+    let open = cx.is_open(&id, default_open);
+    let title = format!("Checkpoint {}", checkpoint.ordinal);
+    let (response, _) = widgets::row(ui, false, 38.0, &title, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            widgets::icon(
+                ui,
+                if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                11.0,
+                theme::TEXT_FAINT,
+            );
+            widgets::icon(ui, Icon::File, 13.0, theme::ACCENT);
+            ui.label(
+                RichText::new(&title)
+                    .font(theme::medium(13.0))
+                    .color(theme::TEXT_STRONG),
+            );
+            match checkpoint.status {
+                CheckpointStatus::Completed => {
+                    widgets::pill(
+                        ui,
+                        &format!("{} files", checkpoint.files.len()),
+                        theme::TEXT_MUTED,
+                        theme::SURFACE_HOVER,
+                    );
+                    ui.label(
+                        RichText::new(format!("+{}", checkpoint.added_lines()))
+                            .font(theme::mono(12.0))
+                            .color(theme::DIFF_ADD),
+                    );
+                    ui.label(
+                        RichText::new(format!("−{}", checkpoint.removed_lines()))
+                            .font(theme::mono(12.0))
+                            .color(theme::DIFF_DEL),
+                    );
+                }
+                CheckpointStatus::Failed => {
+                    widgets::pill(ui, "capture failed", theme::DANGER, theme::DANGER_WASH);
+                }
+            }
+        });
+    });
+    if response.clicked() {
+        cx.toggle(&id);
+    }
+    if !open {
+        return;
+    }
+    ui.add_space(6.0);
+    if checkpoint.status == CheckpointStatus::Failed {
+        ui.label(
+            RichText::new(
+                checkpoint
+                    .error
+                    .as_deref()
+                    .unwrap_or("Checkpoint capture failed"),
+            )
+            .color(theme::DANGER),
+        );
+        return;
+    }
+    if !checkpoint.files.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for file in checkpoint.files.iter().take(12) {
+                widgets::pill(
+                    ui,
+                    &format!(
+                        "{} +{} −{}",
+                        file.path, file.added_lines, file.removed_lines
+                    ),
+                    theme::TEXT_MUTED,
+                    theme::SURFACE_HOVER,
+                );
+            }
+            if checkpoint.files.len() > 12 {
+                widgets::pill(
+                    ui,
+                    &format!("{} more", checkpoint.files.len() - 12),
+                    theme::TEXT_MUTED,
+                    theme::SURFACE_HOVER,
+                );
+            }
+        });
+        ui.add_space(6.0);
+    }
+    let diff = checkpoint.diff.as_deref().unwrap_or("");
+    if diff.trim().is_empty() {
+        ui.label(RichText::new("No file changes in this turn.").color(theme::TEXT_MUTED));
+    } else {
+        code_block(ui, &id, diff, 560.0);
+    }
 }
 
 fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<'_>) {

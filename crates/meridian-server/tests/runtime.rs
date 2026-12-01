@@ -518,3 +518,135 @@ async fn provider_switch_releases_the_old_session_and_runs_on_the_new_provider()
         .await;
     assert!(refused.unwrap_err().to_string().contains("archived"));
 }
+
+struct FileWritingProvider;
+
+#[async_trait::async_trait]
+impl meridian_provider::ProviderDriver for FileWritingProvider {
+    fn instance_id(&self) -> &str {
+        "file-writing"
+    }
+
+    async fn start_turn(
+        &self,
+        request: meridian_provider::ProviderTurnRequest,
+        events: tokio::sync::mpsc::Sender<meridian_provider::ProviderEvent>,
+    ) -> Result<(), meridian_provider::ProviderError> {
+        let thread_id = request.thread.id.clone();
+        let run_id = request.run.id.clone();
+        events
+            .send(meridian_provider::ProviderEvent::TurnStarted {
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+            })
+            .await
+            .map_err(|_| meridian_provider::ProviderError::EventConsumerStopped)?;
+        let path = std::path::Path::new(&request.workspace_root).join("src/lib.rs");
+        std::fs::create_dir_all(path.parent().unwrap())
+            .map_err(|error| meridian_provider::ProviderError::Runtime(error.to_string()))?;
+        std::fs::write(&path, "pub fn generated() -> u32 { 42 }\n")
+            .map_err(|error| meridian_provider::ProviderError::Runtime(error.to_string()))?;
+        events
+            .send(meridian_provider::ProviderEvent::TurnFinished {
+                thread_id,
+                run_id,
+                status: meridian_core::orchestration::TerminalRunStatus::Completed,
+                error: None,
+            })
+            .await
+            .map_err(|_| meridian_provider::ProviderError::EventConsumerStopped)?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join(".gitignore"), "target/\n").unwrap();
+    let store = Store::open_in_memory().await.unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(FileWritingProvider));
+    let runtime =
+        Runtime::with_checkpointing(store, providers, Some(temp.path().join("checkpoints")))
+            .await
+            .unwrap();
+    let mut events = runtime.subscribe_events();
+
+    let project_id = ProjectId::new();
+    runtime
+        .create_project(CreateProjectInput {
+            project_id: project_id.clone(),
+            title: "Checkpoint test".to_owned(),
+            workspace_root: workspace.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap();
+    let thread_id = ThreadId::new();
+    runtime
+        .create_thread(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id,
+            title: "Checkpoint turn".to_owned(),
+            model_selection: ModelSelection {
+                provider_instance_id: "file-writing".to_owned(),
+                model: None,
+                options: Default::default(),
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            initial_message: Some(MessageInput {
+                message_id: MessageId::new(),
+                text: "write the file".to_owned(),
+                attachments: vec![],
+                output_schema: None,
+            }),
+        })
+        .await
+        .unwrap();
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await {
+                Ok(batch)
+                    if batch.iter().any(|stored| {
+                        matches!(
+                            &stored.event.kind,
+                            DomainEventKind::CheckpointUpdated { checkpoint }
+                                if checkpoint.thread_id == thread_id
+                        )
+                    }) =>
+                {
+                    return;
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => panic!("event stream closed"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for checkpoint");
+
+    let state = runtime.load_thread(thread_id).await.unwrap();
+    assert_eq!(state.checkpoints.len(), 1);
+    let checkpoint = &state.checkpoints[0];
+    assert_eq!(
+        checkpoint.status,
+        meridian_core::domain::CheckpointStatus::Completed
+    );
+    assert!(checkpoint.commit_id.is_some());
+    assert!(
+        checkpoint
+            .files
+            .iter()
+            .any(|file| file.path == "src/lib.rs" && file.added_lines == 1)
+    );
+    assert!(!checkpoint.files.iter().any(|file| file.path == "target/"));
+    let diff = checkpoint.diff.as_deref().unwrap_or_default();
+    assert!(diff.contains("diff --git"));
+    assert!(diff.contains("+pub fn generated() -> u32 { 42 }"));
+}

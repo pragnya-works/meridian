@@ -1,7 +1,9 @@
 //! SQLite-backed durable event store, projections, receipts, and outbox intents.
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use meridian_core::domain::{Message, Project, Run, RuntimeRequest, Thread, ThreadState, TurnItem};
+use meridian_core::domain::{
+    Checkpoint, Message, Project, Run, RuntimeRequest, Thread, ThreadState, TurnItem,
+};
 use meridian_core::ids::{ProjectId, ThreadId};
 use meridian_core::orchestration::{
     CommandDecision, DomainEvent, DomainEventKind, EffectIntent, OrchestrationCommand,
@@ -420,6 +422,19 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_projection_requests_thread ON projection_runtime_requests(thread_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_projection_requests_open ON projection_runtime_requests(thread_id) WHERE resolved_at IS NULL;
+
+        CREATE TABLE IF NOT EXISTS projection_checkpoints (
+          checkpoint_id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          ordinal INTEGER NOT NULL,
+          status TEXT NOT NULL,
+          commit_id TEXT,
+          created_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          UNIQUE(thread_id, ordinal)
+        );
+        CREATE INDEX IF NOT EXISTS idx_projection_checkpoints_thread ON projection_checkpoints(thread_id, ordinal);
         "#,
     )?;
     connection.execute(
@@ -546,6 +561,7 @@ fn event_type(kind: &DomainEventKind) -> &'static str {
         DomainEventKind::RunUpdated { .. } => "run.updated",
         DomainEventKind::TurnItemUpdated { .. } => "turn-item.updated",
         DomainEventKind::RuntimeRequestUpdated { .. } => "runtime-request.updated",
+        DomainEventKind::CheckpointUpdated { .. } => "checkpoint.updated",
     }
 }
 
@@ -560,6 +576,7 @@ fn apply_projection(tx: &rusqlite::Transaction<'_>, event: &DomainEvent) -> Stor
         DomainEventKind::RuntimeRequestUpdated { request } => {
             upsert_runtime_request_tx(tx, request)?
         }
+        DomainEventKind::CheckpointUpdated { checkpoint } => upsert_checkpoint_tx(tx, checkpoint)?,
     }
     Ok(())
 }
@@ -675,6 +692,23 @@ fn upsert_runtime_request_tx(
     Ok(())
 }
 
+fn upsert_checkpoint_tx(
+    tx: &rusqlite::Transaction<'_>,
+    checkpoint: &Checkpoint,
+) -> StoreResult<()> {
+    tx.execute(
+        "INSERT INTO projection_checkpoints(checkpoint_id,thread_id,run_id,ordinal,status,commit_id,created_at,payload_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+         ON CONFLICT(checkpoint_id) DO UPDATE SET status=excluded.status,commit_id=excluded.commit_id,payload_json=excluded.payload_json",
+        params![
+            checkpoint.id.to_string(), checkpoint.thread_id.to_string(), checkpoint.run_id.to_string(),
+            checkpoint.ordinal, serde_json::to_string(&checkpoint.status)?, checkpoint.commit_id,
+            rfc3339(checkpoint.created_at), serde_json::to_string(checkpoint)?
+        ],
+    )?;
+    Ok(())
+}
+
 fn load_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<ThreadState> {
     let thread_payload: Option<String> = connection
         .query_row(
@@ -732,12 +766,25 @@ fn load_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<Thr
         .map(|payload| serde_json::from_str(&payload))
         .collect::<Result<Vec<RuntimeRequest>, _>>()?;
 
+    let mut statement = connection.prepare(
+        "SELECT payload_json FROM projection_checkpoints WHERE thread_id=?1 ORDER BY ordinal",
+    )?;
+    let checkpoints = statement
+        .query_map(params![thread_id.to_string()], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|payload| serde_json::from_str(&payload))
+        .collect::<Result<Vec<Checkpoint>, _>>()?;
+
     Ok(ThreadState {
         thread,
         messages,
         runs,
         turn_items,
         runtime_requests,
+        checkpoints,
     })
 }
 

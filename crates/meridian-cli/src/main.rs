@@ -191,7 +191,10 @@ async fn build_runtime(
     let database = data_dir.join("state.sqlite");
     let store = Store::open(&database).await?;
     let providers = build_providers(&data_dir, acp_providers)?;
-    Ok((Runtime::new(store, providers).await?, database))
+    Ok((
+        Runtime::with_checkpointing(store, providers, Some(data_dir.join("checkpoints"))).await?,
+        database,
+    ))
 }
 
 fn build_providers(

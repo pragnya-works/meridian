@@ -1,10 +1,11 @@
 use crate::domain::{
-    InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision,
-    ProviderRequestKind, Run, RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
-    TurnItem, TurnItemKind, TurnItemStatus,
+    Checkpoint, CheckpointFile, CheckpointStatus, InteractionMode, Message, MessageRole,
+    MessageStatus, ModelSelection, PermissionDecision, ProviderRequestKind, Run, RunStatus,
+    RuntimeMode, RuntimeRequest, Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use crate::ids::{
-    CommandId, EventId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
+    CheckpointId, CommandId, EventId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
+    TurnItemId,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,20 @@ pub struct MessageInput {
     pub attachments: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CheckpointCapture {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_commit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<CheckpointFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -129,6 +144,12 @@ pub enum OrchestrationCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    CheckpointCaptured {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        capture: CheckpointCapture,
+    },
 }
 
 impl OrchestrationCommand {
@@ -144,7 +165,8 @@ impl OrchestrationCommand {
             | Self::ProviderPermissionRequest { command_id, .. }
             | Self::PermissionResolve { command_id, .. }
             | Self::ProviderTurnItemUpdate { command_id, .. }
-            | Self::ProviderTurnFinished { command_id, .. } => command_id,
+            | Self::ProviderTurnFinished { command_id, .. }
+            | Self::CheckpointCaptured { command_id, .. } => command_id,
         }
     }
 
@@ -160,7 +182,8 @@ impl OrchestrationCommand {
             | Self::ProviderPermissionRequest { thread_id, .. }
             | Self::PermissionResolve { thread_id, .. }
             | Self::ProviderTurnItemUpdate { thread_id, .. }
-            | Self::ProviderTurnFinished { thread_id, .. } => thread_id,
+            | Self::ProviderTurnFinished { thread_id, .. }
+            | Self::CheckpointCaptured { thread_id, .. } => thread_id,
         }
     }
 
@@ -180,6 +203,7 @@ impl OrchestrationCommand {
             Self::PermissionResolve { .. } => "permission.resolve",
             Self::ProviderTurnItemUpdate { .. } => "provider.turn-item-update",
             Self::ProviderTurnFinished { .. } => "provider.turn-finished",
+            Self::CheckpointCaptured { .. } => "checkpoint.captured",
         }
     }
 }
@@ -213,6 +237,7 @@ pub enum DomainEventKind {
     RunUpdated { run: Run },
     TurnItemUpdated { item: TurnItem },
     RuntimeRequestUpdated { request: RuntimeRequest },
+    CheckpointUpdated { checkpoint: Checkpoint },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -327,6 +352,9 @@ impl ThreadState {
             }
             DomainEventKind::RuntimeRequestUpdated { request } => {
                 upsert_by(&mut self.runtime_requests, request, |item| &item.id);
+            }
+            DomainEventKind::CheckpointUpdated { checkpoint } => {
+                upsert_by(&mut self.checkpoints, checkpoint, |item| &item.id);
             }
         }
     }
@@ -851,6 +879,41 @@ impl Orchestrator {
                 }
 
                 Ok(decision)
+            }
+            OrchestrationCommand::CheckpointCaptured {
+                thread_id,
+                run_id,
+                capture,
+                ..
+            } => {
+                find_run(state, thread_id, run_id)?;
+                let status = if capture.error.is_some() {
+                    CheckpointStatus::Failed
+                } else {
+                    CheckpointStatus::Completed
+                };
+                let checkpoint = Checkpoint {
+                    id: CheckpointId::new(),
+                    thread_id: thread_id.clone(),
+                    run_id: run_id.clone(),
+                    ordinal: state.next_checkpoint_ordinal(),
+                    status,
+                    commit_id: capture.commit_id.clone(),
+                    parent_commit_id: capture.parent_commit_id.clone(),
+                    files: capture.files.clone(),
+                    diff: capture.diff.clone(),
+                    error: capture.error.clone(),
+                    created_at: now,
+                };
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        Some(run_id.clone()),
+                        now,
+                        DomainEventKind::CheckpointUpdated { checkpoint },
+                    )],
+                    effects: vec![],
+                })
             }
         }
     }
