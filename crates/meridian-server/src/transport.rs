@@ -125,6 +125,20 @@ pub struct RunInterruptInput {
     pub run_id: RunId,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SteerMessageInput {
+    #[serde(flatten)]
+    pub message: DispatchMessageInput,
+    pub target_run_id: RunId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteerQueuedRunInput {
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+    pub target_run_id: RunId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionResolveInput {
     pub thread_id: ThreadId,
@@ -478,6 +492,18 @@ async fn dispatch_request(
                 message: error.to_string(),
             })
         }
+        "message.steer" => {
+            let input: SteerMessageInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let accepted = runtime
+                .steer_message(input.message, input.target_run_id)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(accepted).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
         "permission.resolve" => {
             let input: PermissionResolveInput =
                 serde_json::from_value(params).map_err(WireError::invalid_params)?;
@@ -490,11 +516,39 @@ async fn dispatch_request(
                 message: error.to_string(),
             })
         }
-        "run.interrupt" => {
+        "run.interrupt" | "run.cancel-queued" => {
             let input: RunInterruptInput =
                 serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let accepted = if method == "run.cancel-queued" {
+                runtime
+                    .cancel_queued_run(input.thread_id, input.run_id)
+                    .await
+            } else {
+                runtime.interrupt_run(input.thread_id, input.run_id).await
+            }
+            .map_err(WireError::internal)?;
+            serde_json::to_value(accepted).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "queue.resume" => {
+            let input: ThreadGetInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
             let accepted = runtime
-                .interrupt_run(input.thread_id, input.run_id)
+                .resume_queue(input.thread_id)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(accepted).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "run.steer-queued" => {
+            let input: SteerQueuedRunInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let accepted = runtime
+                .steer_queued_run(input.thread_id, input.run_id, input.target_run_id)
                 .await
                 .map_err(WireError::internal)?;
             serde_json::to_value(accepted).map_err(|error| WireError {

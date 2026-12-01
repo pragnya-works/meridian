@@ -4,7 +4,8 @@ use meridian_core::domain::{
 };
 use meridian_core::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
-    CommandDecision, DomainEventKind, MessageInput, OrchestrationCommand, Orchestrator,
+    CommandDecision, DomainEventKind, EffectIntent, MessageInput, OrchestrationCommand,
+    Orchestrator, TerminalRunStatus,
 };
 use meridian_store::Store;
 
@@ -106,6 +107,76 @@ async fn command_events_projections_and_outbox_commit_atomically() {
         .await
         .unwrap();
     assert!(store.claim_effects(10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn outbox_holds_the_next_turn_through_provider_cleanup_and_checkpoint_capture() {
+    let store = Store::open_in_memory().await.unwrap();
+    let thread_id = ThreadId::new();
+    let unrelated_thread = ThreadId::new();
+    let append = async |command: OrchestrationCommand| {
+        let state = store
+            .load_thread(command.thread_id().clone())
+            .await
+            .unwrap();
+        let decision = Orchestrator::decide(&state, &command, now()).unwrap();
+        store.append_command(command, decision).await.unwrap();
+    };
+    append(create_command(thread_id.clone())).await;
+    append(OrchestrationCommand::MessageDispatch {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        message_id: MessageId::new(),
+        text: "second".into(),
+        attachments: vec![],
+        output_schema: None,
+    })
+    .await;
+    append(create_command(unrelated_thread.clone())).await;
+    let state = store.load_thread(thread_id.clone()).await.unwrap();
+    let first_id = &state.runs[0].id;
+    let second_id = &state.runs[1].id;
+
+    let claimed = store.claim_effects(10).await.unwrap();
+    assert_eq!(claimed.len(), 2);
+    assert!(claimed.iter().any(|job| job.thread_id == unrelated_thread));
+    let first = claimed
+        .iter()
+        .find(|job| job.thread_id == thread_id)
+        .unwrap();
+    assert_eq!(first.run_id.as_ref(), Some(first_id));
+    append(OrchestrationCommand::ProviderTurnFinished {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        run_id: first_id.clone(),
+        status: TerminalRunStatus::Completed,
+        error: None,
+    })
+    .await;
+    assert!(store.claim_effects(10).await.unwrap().is_empty());
+    store
+        .complete_effect(first.effect_id.clone(), None)
+        .await
+        .unwrap();
+    let claimed = store.claim_effects(10).await.unwrap();
+    let [checkpoint] = claimed.as_slice() else {
+        panic!("expected only the first turn's checkpoint")
+    };
+    assert!(matches!(
+        checkpoint.intent,
+        EffectIntent::CaptureCheckpoint { .. }
+    ));
+    assert_eq!(checkpoint.run_id.as_ref(), Some(first_id));
+    assert!(store.claim_effects(10).await.unwrap().is_empty());
+    store
+        .complete_effect(checkpoint.effect_id.clone(), None)
+        .await
+        .unwrap();
+    let claimed = store.claim_effects(10).await.unwrap();
+    let [second] = claimed.as_slice() else {
+        panic!("expected the second turn")
+    };
+    assert_eq!(second.run_id.as_ref(), Some(second_id));
 }
 
 #[tokio::test]

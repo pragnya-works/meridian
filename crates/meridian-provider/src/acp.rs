@@ -68,7 +68,7 @@ struct AcpSession {
     agent_name: String,
     turn_lock: Mutex<()>,
     sink: TurnSink,
-    cancel: std::sync::Mutex<Option<watch::Sender<bool>>>,
+    cancel: std::sync::Mutex<Option<(RunId, watch::Sender<bool>)>>,
     child: Mutex<Child>,
     stderr: StderrTail,
     settings: Mutex<SessionSettings>,
@@ -704,6 +704,7 @@ impl ProviderDriver for AcpProvider {
             driver: "acp".to_owned(),
             capabilities: ProviderCapabilities {
                 interrupt: true,
+                steer: false,
                 approvals: true,
                 plan_mode: discovered.plan_mode().is_some(),
                 model_selection: profile.fixed_model.is_some() || !discovered.models.is_empty(),
@@ -747,7 +748,8 @@ impl ProviderDriver for AcpProvider {
         *session.sink.lock().expect("ACP sink mutex poisoned") = Some(turn_tx);
         let _sink_guard = SinkGuard(session.sink.clone());
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        *session.cancel.lock().expect("ACP cancel mutex poisoned") = Some(cancel_tx);
+        *session.cancel.lock().expect("ACP cancel mutex poisoned") =
+            Some((request.run.id.clone(), cancel_tx));
 
         let mut turn = TurnState {
             session: session.clone(),
@@ -763,14 +765,19 @@ impl ProviderDriver for AcpProvider {
             plan: None,
             tools: HashMap::new(),
         };
+        let prompt = json!([{ "type": "text", "text": request.prompt.text }]);
+        let prompt = session
+            .client
+            .start_prompt(&session.session_id, prompt)
+            .await
+            .map_err(|error| session.failure("session/prompt failed", error))?;
         turn.emit(ProviderEvent::TurnStarted {
             thread_id: turn.thread_id.clone(),
             run_id: turn.run_id.clone(),
         })
         .await?;
 
-        let prompt = json!([{ "type": "text", "text": request.prompt.text }]);
-        let prompt_future = session.client.prompt(&session.session_id, prompt);
+        let prompt_future = prompt.response();
         tokio::pin!(prompt_future);
         let result = loop {
             tokio::select! {
@@ -815,18 +822,21 @@ impl ProviderDriver for AcpProvider {
     async fn interrupt_turn(
         &self,
         thread_id: ThreadId,
-        _run_id: RunId,
+        run_id: RunId,
     ) -> Result<(), ProviderError> {
         let Some(session) = self.sessions.lock().await.get(&thread_id).cloned() else {
             return Ok(());
         };
-        if let Some(cancel) = session
+        if let Some((_, cancel)) = session
             .cancel
             .lock()
             .expect("ACP cancel mutex poisoned")
             .as_ref()
+            .filter(|(active, cancel)| *active == run_id && !cancel.is_closed())
         {
             cancel.send_replace(true);
+        } else {
+            return Ok(());
         }
         session
             .client

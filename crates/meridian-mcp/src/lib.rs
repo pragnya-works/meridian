@@ -115,6 +115,7 @@ impl McpServer {
             "meridian_thread_read" => self.thread_read(arguments).await,
             "meridian_message_send" => self.message_send(arguments).await,
             "meridian_run_interrupt" => self.run_interrupt(arguments).await,
+            "meridian_queue_resume" => self.queue_resume(arguments).await,
             _ => Err(format!("unknown tool: {name}")),
         };
         match result {
@@ -292,6 +293,16 @@ impl McpServer {
             .map_err(|error| error.to_string())?;
         Ok(json!({ "accepted": true }))
     }
+
+    async fn queue_resume(&self, arguments: Value) -> Result<Value, String> {
+        let thread_id = ThreadId::parse(required_string(&arguments, "threadId")?)
+            .map_err(|error| error.to_string())?;
+        self.runtime
+            .resume_queue(thread_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(json!({ "accepted": true }))
+    }
 }
 
 fn success(id: Value, result: Value) -> Value {
@@ -374,7 +385,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "meridian_run_interrupt",
-            "description": "Interrupt an active run in a thread.",
+            "description": "Interrupt a running turn or cancel a queued message.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -382,6 +393,15 @@ fn tool_definitions() -> Value {
                     "runId": { "type": "string" }
                 },
                 "required": ["threadId", "runId"]
+            }
+        },
+        {
+            "name": "meridian_queue_resume",
+            "description": "Resume a thread's paused queue.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "threadId": { "type": "string" } },
+                "required": ["threadId"]
             }
         }
     ])

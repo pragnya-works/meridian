@@ -158,6 +158,8 @@ impl AssistantStream {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderCapabilities {
     pub interrupt: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steer: bool,
     pub approvals: bool,
     pub plan_mode: bool,
     pub model_selection: bool,
@@ -165,6 +167,13 @@ pub struct ProviderCapabilities {
     /// The provider accepts a per-turn reasoning effort option.
     #[serde(default)]
     pub reasoning_effort: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteerDelivery {
+    Accepted,
+    /// The provider definitively did not accept the input.
+    Unavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +246,15 @@ pub trait ProviderDriver: Send + Sync {
         request: ProviderTurnRequest,
         events: mpsc::Sender<ProviderEvent>,
     ) -> Result<(), ProviderError>;
+
+    async fn steer_turn(
+        &self,
+        _thread_id: &ThreadId,
+        _run_id: &RunId,
+        _message: &Message,
+    ) -> Result<SteerDelivery, ProviderError> {
+        Ok(SteerDelivery::Unavailable)
+    }
 
     async fn interrupt_turn(
         &self,

@@ -4,12 +4,13 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use meridian_core::domain::{
     Checkpoint, Message, Project, Run, RuntimeRequest, Thread, ThreadState, TurnItem,
 };
-use meridian_core::ids::{ProjectId, ThreadId};
+use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
     CommandDecision, DomainEvent, DomainEventKind, EffectIntent, OrchestrationCommand,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, oneshot};
 
@@ -27,6 +28,10 @@ pub enum StoreError {
     InvalidId(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("this database is already in use by another Meridian runtime")]
+    RuntimeAlreadyRunning,
+    #[error("message ID is already in use")]
+    MessageIdConflict,
 }
 
 type StoreResult<T> = Result<T, StoreError>;
@@ -62,6 +67,12 @@ enum StoreRequest {
     LoadThread {
         thread_id: ThreadId,
         reply: oneshot::Sender<StoreResult<ThreadState>>,
+    },
+    SubmittedMessage {
+        thread_id: ThreadId,
+        message_id: MessageId,
+        text: String,
+        reply: oneshot::Sender<StoreResult<Option<AppendOutcome>>>,
     },
     ListThreads {
         reply: oneshot::Sender<StoreResult<Vec<Thread>>>,
@@ -99,6 +110,7 @@ enum StoreRequest {
 #[derive(Clone)]
 pub struct Store {
     tx: mpsc::Sender<StoreRequest>,
+    path: Option<PathBuf>,
 }
 
 impl Store {
@@ -111,13 +123,16 @@ impl Store {
     }
 
     async fn open_with_worker(path: PathBuf) -> StoreResult<Self> {
-        Self::spawn(move || {
+        let database = path.clone();
+        let mut store = Self::spawn(move || {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             Ok(Connection::open(path)?)
         })
-        .await
+        .await?;
+        store.path = Some(database.canonicalize()?);
+        Ok(store)
     }
 
     /// SQLite calls block, so the connection lives on its own OS thread and
@@ -146,7 +161,7 @@ impl Store {
                 Self::serve(&mut connection, &mut rx);
             })?;
         ready_rx.await.map_err(|_| StoreError::WorkerStopped)??;
-        Ok(Self { tx })
+        Ok(Self { tx, path: None })
     }
 
     fn serve(connection: &mut Connection, rx: &mut mpsc::Receiver<StoreRequest>) {
@@ -161,6 +176,19 @@ impl Store {
                 }
                 StoreRequest::LoadThread { thread_id, reply } => {
                     let _ = reply.send(load_thread(connection, &thread_id));
+                }
+                StoreRequest::SubmittedMessage {
+                    thread_id,
+                    message_id,
+                    text,
+                    reply,
+                } => {
+                    let _ = reply.send(submitted_message(
+                        connection,
+                        &thread_id,
+                        &message_id,
+                        &text,
+                    ));
                 }
                 StoreRequest::ListThreads { reply } => {
                     let _ = reply.send(list_threads(connection));
@@ -226,6 +254,40 @@ impl Store {
     pub async fn load_thread(&self, thread_id: ThreadId) -> StoreResult<ThreadState> {
         self.send(|reply| StoreRequest::LoadThread { thread_id, reply })
             .await
+    }
+
+    pub fn lock_runtime(&self) -> StoreResult<Option<File>> {
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        let mut name = path.as_os_str().to_owned();
+        name.push(".runtime-lock");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(name)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Err(StoreError::RuntimeAlreadyRunning),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    pub async fn submitted_message(
+        &self,
+        thread_id: ThreadId,
+        message_id: MessageId,
+        text: String,
+    ) -> StoreResult<Option<AppendOutcome>> {
+        self.send(|reply| StoreRequest::SubmittedMessage {
+            thread_id,
+            message_id,
+            text,
+            reply,
+        })
+        .await
     }
 
     pub async fn list_threads(&self) -> StoreResult<Vec<Thread>> {
@@ -304,6 +366,7 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         CREATE INDEX IF NOT EXISTS idx_events_thread_sequence ON events(thread_id, sequence);
         CREATE INDEX IF NOT EXISTS idx_events_command ON events(command_id);
         CREATE INDEX IF NOT EXISTS idx_events_type_sequence ON events(event_type, sequence);
+        CREATE INDEX IF NOT EXISTS idx_message_events_run ON events(run_id, sequence) WHERE event_type='message.updated';
 
         CREATE TABLE IF NOT EXISTS command_receipts (
           command_id TEXT PRIMARY KEY,
@@ -332,6 +395,10 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_outbox_status_created ON outbox_effects(status, created_at);
         CREATE INDEX IF NOT EXISTS idx_outbox_thread ON outbox_effects(thread_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_outbox_unfinished_run ON outbox_effects(thread_id, run_id, effect_type)
+          WHERE status IN ('pending', 'running');
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_one_steer_per_run ON outbox_effects(run_id)
+          WHERE effect_type='steer_provider_turn' AND status IN ('pending', 'running');
 
         CREATE TABLE IF NOT EXISTS projection_projects (
           project_id TEXT PRIMARY KEY,
@@ -389,6 +456,7 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
           UNIQUE(thread_id, ordinal)
         );
         CREATE INDEX IF NOT EXISTS idx_projection_runs_thread ON projection_runs(thread_id, ordinal);
+        CREATE INDEX IF NOT EXISTS idx_projection_runs_trigger ON projection_runs(trigger_message_id);
         CREATE INDEX IF NOT EXISTS idx_projection_runs_active ON projection_runs(thread_id, status) WHERE completed_at IS NULL;
 
         CREATE TABLE IF NOT EXISTS projection_turn_items (
@@ -442,6 +510,37 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         params![rfc3339(Utc::now())],
     )?;
     Ok(())
+}
+
+fn submitted_message(
+    connection: &Connection,
+    thread_id: &ThreadId,
+    message_id: &MessageId,
+    text: &str,
+) -> StoreResult<Option<AppendOutcome>> {
+    let previous = connection.query_row(
+        "SELECT message.thread_id,message.text,message.role,receipt.first_sequence,receipt.last_sequence
+           FROM projection_messages message
+           LEFT JOIN projection_runs run ON run.trigger_message_id=message.message_id
+           LEFT JOIN events event ON event.run_id=run.run_id AND event.event_type='message.updated'
+           LEFT JOIN command_receipts receipt ON receipt.command_id=event.command_id
+          WHERE message.message_id=?1 ORDER BY event.sequence LIMIT 1",
+        params![message_id.as_str()],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, Option<i64>>(4)?)),
+    ).optional()?;
+    match previous {
+        None => Ok(None),
+        Some((thread, previous_text, role, Some(first_sequence), Some(last_sequence)))
+            if thread == thread_id.as_str() && previous_text == text && role == "\"user\"" =>
+        {
+            Ok(Some(AppendOutcome {
+                duplicate: true,
+                first_sequence,
+                last_sequence,
+            }))
+        }
+        Some(_) => Err(StoreError::MessageIdConflict),
+    }
 }
 
 fn append_command(
@@ -498,6 +597,9 @@ fn append_command(
             EffectIntent::StartProviderTurn { run_id, .. } => {
                 (Some(run_id.to_string()), "start_provider_turn")
             }
+            EffectIntent::SteerProviderTurn { run_id, .. } => {
+                (Some(run_id.to_string()), "steer_provider_turn")
+            }
             EffectIntent::InterruptProviderTurn { run_id, .. } => {
                 (Some(run_id.to_string()), "interrupt_provider_turn")
             }
@@ -509,13 +611,15 @@ fn append_command(
         let thread_id = match effect {
             EffectIntent::OpenProviderSession { thread_id }
             | EffectIntent::StartProviderTurn { thread_id, .. }
+            | EffectIntent::SteerProviderTurn { thread_id, .. }
             | EffectIntent::InterruptProviderTurn { thread_id, .. }
             | EffectIntent::CaptureCheckpoint { thread_id, .. }
             | EffectIntent::CloseProviderSession { thread_id, .. } => thread_id.to_string(),
         };
         tx.execute(
             "INSERT INTO outbox_effects(effect_id,command_id,thread_id,run_id,effect_type,status,input_json,created_at)
-             VALUES (?1,?2,?3,?4,?5,'pending',?6,?7)",
+             VALUES (?1,?2,?3,?4,?5,'pending',?6,?7)
+             ON CONFLICT(run_id) WHERE effect_type='steer_provider_turn' AND status IN ('pending','running') DO NOTHING",
             params![
                 uuid::Uuid::new_v4().simple().to_string(),
                 command_id,
@@ -661,7 +765,7 @@ fn upsert_item_tx(tx: &rusqlite::Transaction<'_>, item: &TurnItem) -> StoreResul
     tx.execute(
         "INSERT INTO projection_turn_items(item_id,thread_id,run_id,ordinal,kind,status,title,text,created_at,updated_at,payload_json)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
-         ON CONFLICT(item_id) DO UPDATE SET ordinal=excluded.ordinal,kind=excluded.kind,status=excluded.status,title=excluded.title,
+         ON CONFLICT(item_id) DO UPDATE SET run_id=excluded.run_id,ordinal=excluded.ordinal,kind=excluded.kind,status=excluded.status,title=excluded.title,
            text=excluded.text,updated_at=excluded.updated_at,payload_json=excluded.payload_json",
         params![
             item.id.to_string(), item.thread_id.to_string(), item.run_id.as_ref().map(ToString::to_string), item.ordinal,
@@ -834,10 +938,36 @@ fn events_after(
 }
 
 fn claim_effects(connection: &mut Connection, limit: usize) -> StoreResult<Vec<OutboxEffect>> {
-    let tx = connection.transaction()?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let rows = {
         let mut statement = tx.prepare(
-            "SELECT effect_id,thread_id,run_id,input_json FROM outbox_effects WHERE status='pending' ORDER BY created_at LIMIT ?1",
+            // A turn owns the thread through provider cleanup and checkpoint capture.
+            // Interrupts are eligible alongside the turn they are stopping.
+            "SELECT job.effect_id,job.thread_id,job.run_id,job.input_json
+               FROM outbox_effects job LEFT JOIN projection_runs run ON run.run_id=job.run_id
+               LEFT JOIN projection_threads thread ON thread.thread_id=job.thread_id
+              WHERE job.status='pending'
+                AND (job.effect_type <> 'start_provider_turn' OR run.status <> '\"queued\"'
+                     OR COALESCE(json_extract(thread.payload_json,'$.queue_paused'),0)=0)
+                AND (job.effect_type <> 'start_provider_turn' OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects closing WHERE closing.thread_id=job.thread_id
+                    AND closing.effect_type='close_provider_session' AND closing.status IN ('pending','running')
+                ))
+                AND (job.effect_type NOT IN ('start_provider_turn','capture_checkpoint') OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects earlier JOIN projection_runs prior ON prior.run_id=earlier.run_id
+                   WHERE earlier.thread_id=job.thread_id AND earlier.status IN ('pending','running')
+                     AND (earlier.effect_type='steer_provider_turn' OR (
+                       earlier.effect_type IN ('start_provider_turn','interrupt_provider_turn','capture_checkpoint')
+                       AND (prior.ordinal < run.ordinal OR (prior.ordinal = run.ordinal AND job.effect_type='capture_checkpoint'))
+                     ))
+                     AND earlier.effect_id <> job.effect_id
+                ))
+                AND (job.effect_type <> 'steer_provider_turn' OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects earlier JOIN projection_runs prior ON prior.run_id=earlier.run_id
+                   WHERE earlier.thread_id=job.thread_id AND earlier.status IN ('pending','running')
+                     AND earlier.effect_type='steer_provider_turn' AND prior.ordinal < run.ordinal
+                ))
+              ORDER BY job.created_at,job.rowid LIMIT ?1",
         )?;
         statement
             .query_map(params![limit as i64], |row| {

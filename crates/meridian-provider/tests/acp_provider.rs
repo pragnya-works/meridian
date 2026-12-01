@@ -79,6 +79,7 @@ fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
             created_at: now,
             updated_at: now,
             archived_at: None,
+            queue_paused: false,
             settled_at: None,
         },
         run: Run {

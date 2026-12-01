@@ -55,6 +55,221 @@ async fn replay_runtime() -> (Runtime, Store) {
 }
 
 #[tokio::test]
+async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
+    use chrono::Utc;
+    use meridian_core::domain::Project;
+    use meridian_core::ids::CommandId;
+    use meridian_core::orchestration::{OrchestrationCommand, Orchestrator};
+
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("state.sqlite");
+    let store = Store::open(&path).await.unwrap();
+    let project_id = ProjectId::new();
+    let thread_id = ThreadId::new();
+    let now = Utc::now();
+    store
+        .upsert_project(Project {
+            id: project_id.clone(),
+            title: "Recovery".into(),
+            workspace_root: data.path().display().to_string(),
+            created_at: now,
+            updated_at: now,
+            archived_at: None,
+        })
+        .await
+        .unwrap();
+    let seed = async |command: OrchestrationCommand| {
+        let state = store.load_thread(thread_id.clone()).await.unwrap();
+        let decision = Orchestrator::decide(&state, &command, Utc::now()).unwrap();
+        store.append_command(command, decision).await.unwrap()
+    };
+    seed(OrchestrationCommand::ThreadCreate {
+        command_id: CommandId::new(),
+        project_id,
+        thread_id: thread_id.clone(),
+        title: "After restart".into(),
+        model_selection: selection(),
+        runtime_mode: RuntimeMode::FullAccess,
+        interaction_mode: InteractionMode::Default,
+        branch: None,
+        worktree_path: None,
+        worktree_isolation: false,
+        initial_message: Some(MessageInput {
+            message_id: MessageId::new(),
+            text: "already sent to provider".into(),
+            attachments: vec![],
+            output_schema: None,
+        }),
+    })
+    .await;
+    let queued = DispatchMessageInput {
+        thread_id: thread_id.clone(),
+        message_id: MessageId::new(),
+        text: "still waiting".into(),
+    };
+    let receipt = seed(OrchestrationCommand::MessageDispatch {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        message_id: queued.message_id.clone(),
+        text: queued.text.clone(),
+        attachments: vec![],
+        output_schema: None,
+    })
+    .await;
+    let state = store.load_thread(thread_id.clone()).await.unwrap();
+    let first = state.runs[0].id.clone();
+    let second = state.runs[1].id.clone();
+    let claimed = store.claim_effects(64).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].run_id.as_ref(), Some(&first));
+    seed(OrchestrationCommand::ProviderTurnPreparing {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        run_id: first.clone(),
+    })
+    .await;
+    seed(OrchestrationCommand::ProviderTurnStarted {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        run_id: first.clone(),
+    })
+    .await;
+    let uncertain_message = MessageId::new();
+    seed(OrchestrationCommand::MessageSteer {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        message_id: uncertain_message.clone(),
+        text: "unconfirmed steer".into(),
+        target_run_id: first.clone(),
+    })
+    .await;
+    let claimed = store.claim_effects(64).await.unwrap();
+    let [steer_job] = claimed.as_slice() else {
+        panic!("expected only the steering request")
+    };
+    let steering_run = steer_job.run_id.clone().unwrap();
+    seed(OrchestrationCommand::ProviderSteerStarted {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        run_id: steering_run.clone(),
+        target_run_id: first.clone(),
+    })
+    .await;
+    seed(OrchestrationCommand::RunInterrupt {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        run_id: first.clone(),
+        reason: None,
+    })
+    .await;
+    drop(store);
+
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(ReplayProvider::default()));
+    let recovered = Runtime::new(Store::open(&path).await.unwrap(), providers)
+        .await
+        .unwrap();
+    let mut events = recovered.subscribe_events();
+    let competitor = Runtime::new(
+        Store::open(&path).await.unwrap(),
+        ProviderRegistry::default(),
+    )
+    .await;
+    assert!(matches!(
+        competitor,
+        Err(meridian_server::RuntimeError::Store(
+            meridian_store::StoreError::RuntimeAlreadyRunning
+        ))
+    ));
+    if recovered.load_thread(thread_id.clone()).await.unwrap().runs[0].status
+        != RunStatus::Interrupted
+    {
+        wait_for_run_status(&mut events, &first, RunStatus::Interrupted).await;
+    }
+    let state = recovered.load_thread(thread_id.clone()).await.unwrap();
+    assert!(state.thread.unwrap().queue_paused);
+    assert_eq!(state.runs[1].status, RunStatus::Queued);
+    assert_eq!(
+        state
+            .runs
+            .iter()
+            .find(|run| run.id == steering_run)
+            .unwrap()
+            .status,
+        RunStatus::Failed
+    );
+    assert!(
+        state
+            .messages
+            .iter()
+            .any(|message| message.id == uncertain_message
+                && message.status == meridian_core::domain::MessageStatus::Failed)
+    );
+    assert!(
+        state
+            .messages
+            .iter()
+            .all(|message| message.role == MessageRole::User)
+    );
+
+    let duplicate = recovered.dispatch_message(queued.clone()).await.unwrap();
+    assert!(duplicate.duplicate);
+    assert_eq!(
+        (duplicate.first_sequence, duplicate.last_sequence),
+        (receipt.first_sequence, receipt.last_sequence)
+    );
+    let conflict = recovered
+        .dispatch_message(DispatchMessageInput {
+            text: "changed payload".into(),
+            ..queued
+        })
+        .await;
+    assert!(matches!(
+        conflict,
+        Err(meridian_server::RuntimeError::Store(
+            meridian_store::StoreError::MessageIdConflict
+        ))
+    ));
+    let simultaneous = DispatchMessageInput {
+        thread_id: thread_id.clone(),
+        message_id: MessageId::new(),
+        text: "same client retry".into(),
+    };
+    let (left, right) = tokio::join!(
+        recovered.dispatch_message(simultaneous.clone()),
+        recovered.dispatch_message(simultaneous.clone())
+    );
+    let (left, right) = (left.unwrap(), right.unwrap());
+    assert_ne!(left.duplicate, right.duplicate);
+    assert_eq!(left.first_sequence, right.first_sequence);
+    let state = recovered.load_thread(thread_id.clone()).await.unwrap();
+    assert_eq!(
+        state
+            .runs
+            .iter()
+            .filter(|run| run.trigger_message_id.as_ref() == Some(&simultaneous.message_id))
+            .count(),
+        1
+    );
+    let duplicate_run = state.runs.last().unwrap().id.clone();
+    recovered
+        .cancel_queued_run(thread_id.clone(), duplicate_run)
+        .await
+        .unwrap();
+    recovered.resume_queue(thread_id.clone()).await.unwrap();
+    wait_for_run_status(&mut events, &second, RunStatus::Completed).await;
+    let state = recovered.load_thread(thread_id).await.unwrap();
+    assert_eq!(state.runs.len(), 4);
+    let answers = state
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::Assistant)
+        .collect::<Vec<_>>();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].run_id.as_ref(), Some(&second));
+}
+
+#[tokio::test]
 async fn replay_prompt_streams_through_durable_runtime_end_to_end() {
     let (runtime, _store) = replay_runtime().await;
     let mut events = runtime.subscribe_events();
@@ -389,6 +604,21 @@ async fn approval_required_permission_is_durable_and_resolves_the_waiting_provid
     let pending = runtime.load_thread(thread_id.clone()).await.unwrap();
     assert_eq!(pending.runtime_requests.len(), 1);
     assert!(pending.runtime_requests[0].resolved_at.is_none());
+    runtime
+        .dispatch_message(DispatchMessageInput {
+            thread_id: thread_id.clone(),
+            message_id: MessageId::new(),
+            text: "Follow up after approval".into(),
+        })
+        .await
+        .unwrap();
+    let pending = runtime.load_thread(thread_id.clone()).await.unwrap();
+    assert_eq!(pending.runs[1].status, RunStatus::Queued);
+    assert!(pending.runtime_requests[0].resolved_at.is_none());
+    runtime
+        .cancel_queued_run(thread_id.clone(), pending.runs[1].id.clone())
+        .await
+        .unwrap();
 
     runtime
         .resolve_permission(

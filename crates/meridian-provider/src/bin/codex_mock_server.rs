@@ -311,6 +311,32 @@ impl Server {
             }
             "thread/unsubscribe" => write(json!({ "id": id, "result": {} })),
             "turn/start" => self.on_turn_start(id, params),
+            "turn/steer" => {
+                let text = params["input"][0]["text"].as_str().unwrap_or_default();
+                let Some(turn) = self.waiting.as_ref().filter(|turn| {
+                    params["threadId"] == turn.thread
+                        && params["expectedTurnId"] == turn.id
+                        && params["clientUserMessageId"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("msg_"))
+                }) else {
+                    write(
+                        json!({ "id": id, "error": { "code": -32600, "message": "no active turn to steer" } }),
+                    );
+                    return;
+                };
+                if text == "too late" {
+                    turn.completed("completed", Value::Null);
+                    write(
+                        json!({ "id": id, "error": { "code": -32600, "message": "no active turn to steer" } }),
+                    );
+                } else {
+                    write(json!({ "id": id, "result": { "turnId": turn.id } }));
+                    turn.message("msg-steered", &format!("steered: {text}"));
+                    turn.completed("completed", Value::Null);
+                }
+                self.waiting = None;
+            }
             "turn/interrupt" => {
                 write(json!({ "id": id, "result": {} }));
                 if let Some(turn) = self.waiting.take()

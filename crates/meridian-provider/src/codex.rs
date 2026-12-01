@@ -6,9 +6,11 @@
 //! its Codex thread id.
 
 use async_trait::async_trait;
-use meridian_acp::{AcpClient, AcpClientEvent, AcpEvents, JsonRpcError, StderrTail, spawn_process};
+use meridian_acp::{
+    AcpClient, AcpClientEvent, AcpError, AcpEvents, JsonRpcError, StderrTail, spawn_process,
+};
 use meridian_core::domain::{
-    PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind, TurnItemStatus,
+    Message, PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -23,7 +25,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use crate::{
     AssistantStream, ModelOption, PermissionHandler, PermissionRequest, ProviderCapabilities,
     ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest,
-    auto_approves, turn_cwd,
+    SteerDelivery, auto_approves, turn_cwd,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -88,7 +90,8 @@ struct CodexThread {
 }
 
 struct ActiveTurn {
-    turn_id: Option<String>,
+    run_id: RunId,
+    turn_id: watch::Sender<Option<String>>,
     cancel: watch::Sender<bool>,
 }
 
@@ -337,6 +340,7 @@ impl ProviderDriver for CodexProvider {
             driver: "codex".to_owned(),
             capabilities: ProviderCapabilities {
                 interrupt: true,
+                steer: true,
                 approvals: true,
                 plan_mode: false,
                 model_selection: true,
@@ -442,7 +446,8 @@ impl ProviderDriver for CodexProvider {
             .expect("codex routes mutex poisoned")
             .insert(thread.codex_id.clone(), route);
         *thread.active.lock().expect("codex turn mutex poisoned") = Some(ActiveTurn {
-            turn_id: None,
+            run_id: request.run.id.clone(),
+            turn_id: watch::Sender::new(None),
             cancel: cancel_tx,
         });
         let _guard = TurnGuard(thread.clone());
@@ -548,21 +553,80 @@ impl ProviderDriver for CodexProvider {
         .await
     }
 
+    async fn steer_turn(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        message: &Message,
+    ) -> Result<SteerDelivery, ProviderError> {
+        let Some(thread) = self.threads.lock().await.get(thread_id).cloned() else {
+            return Ok(SteerDelivery::Unavailable);
+        };
+        let Some(mut turn_id) = thread
+            .active
+            .lock()
+            .expect("codex turn mutex poisoned")
+            .as_ref()
+            .filter(|active| active.run_id == *run_id && !*active.cancel.borrow())
+            .map(|active| active.turn_id.subscribe())
+        else {
+            return Ok(SteerDelivery::Unavailable);
+        };
+        let expected = match tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            turn_id.wait_for(Option::is_some),
+        )
+        .await
+        {
+            Ok(Ok(id)) => id.clone().expect("turn id is present"),
+            _ => return Ok(SteerDelivery::Unavailable),
+        };
+        let params = json!({
+            "threadId": thread.codex_id,
+            "expectedTurnId": expected,
+            "clientUserMessageId": message.id,
+            "input": [{ "type": "text", "text": message.text, "text_elements": [] }],
+        });
+        match tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            thread.server.client.request("turn/steer", params),
+        )
+        .await
+        {
+            Ok(Ok(result))
+                if result.get("turnId").and_then(Value::as_str) == Some(expected.as_str()) =>
+            {
+                Ok(SteerDelivery::Accepted)
+            }
+            Ok(Err(AcpError::JsonRpc(code, message)))
+                if matches!(code, -32601 | -32602)
+                    || message == "no active turn to steer"
+                    || message.starts_with("expected active turn id ")
+                    || message.contains("does not accept steering") =>
+            {
+                Ok(SteerDelivery::Unavailable)
+            }
+            _ => Err(ProviderError::Runtime(
+                "Codex did not confirm whether it received the steering message.".into(),
+            )),
+        }
+    }
+
     async fn interrupt_turn(
         &self,
         thread_id: ThreadId,
-        _run_id: RunId,
+        run_id: RunId,
     ) -> Result<(), ProviderError> {
         let Some(thread) = self.threads.lock().await.get(&thread_id).cloned() else {
             return Ok(());
         };
         let turn_id = {
             let active = thread.active.lock().expect("codex turn mutex poisoned");
-            let Some(active) = active.as_ref() else {
+            let Some(active) = active.as_ref().filter(|active| active.run_id == run_id) else {
                 return Ok(());
             };
             active.cancel.send_replace(true);
-            active.turn_id.clone()
+            active.turn_id.borrow().clone()
         };
         // Without a turn id yet, the turn interrupts itself as soon as
         // `turn/start` answers; see `CodexTurn::adopt_turn_id`.
@@ -680,13 +744,13 @@ impl CodexTurn {
         }
         self.turn_id = Some(turn_id.to_owned());
         let interrupt = {
-            let mut active = self
+            let active = self
                 .thread
                 .active
                 .lock()
                 .expect("codex turn mutex poisoned");
-            if let Some(active) = active.as_mut() {
-                active.turn_id = Some(turn_id.to_owned());
+            if let Some(active) = active.as_ref() {
+                active.turn_id.send_replace(Some(turn_id.to_owned()));
             }
             *self.cancel.borrow()
         };

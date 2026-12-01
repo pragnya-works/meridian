@@ -9,23 +9,24 @@ use async_trait::async_trait;
 use checkpoint::CheckpointStore;
 use chrono::Utc;
 use meridian_core::domain::{
-    InteractionMode, ModelSelection, PermissionDecision, Project, RuntimeMode, ThreadState,
+    InteractionMode, ModelSelection, PermissionDecision, Project, RunStatus, RuntimeMode,
+    ThreadState,
 };
 use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::{
     CheckpointCapture, CommandRejection, EffectIntent, MessageInput, OrchestrationCommand,
-    Orchestrator, TerminalRunStatus,
+    Orchestrator, SteerOutcome, TerminalRunStatus,
 };
 use meridian_provider::{
     ModelOption, PermissionHandler, PermissionRequest, ProviderDescriptor, ProviderEvent,
-    ProviderRegistry, ProviderTurnRequest,
+    ProviderRegistry, ProviderTurnRequest, SteerDelivery,
 };
 use meridian_store::{OutboxEffect, Store, StoreError, StoredEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use worktree::PreparedWorktree;
 
 #[derive(Debug)]
@@ -224,12 +225,11 @@ struct WorkspaceEffects {
 
 struct RuntimeActor {
     store: Store,
-    providers: Arc<ProviderRegistry>,
     rx: mpsc::Receiver<RuntimeRequest>,
-    tx: mpsc::Sender<RuntimeRequest>,
     notifications: broadcast::Sender<Vec<StoredEvent>>,
     permissions: PermissionBroker,
-    workspace_effects: WorkspaceEffects,
+    outbox_ready: Arc<Notify>,
+    capture_checkpoints: bool,
 }
 
 impl RuntimeActor {
@@ -281,13 +281,45 @@ impl RuntimeActor {
         command: OrchestrationCommand,
     ) -> RuntimeResult<AcceptedCommand> {
         let thread_id = command.thread_id().clone();
+        let submitted_message = match &command {
+            OrchestrationCommand::MessageDispatch {
+                message_id, text, ..
+            }
+            | OrchestrationCommand::MessageSteer {
+                message_id, text, ..
+            } => Some((message_id, text)),
+            OrchestrationCommand::ThreadCreate {
+                initial_message: Some(message),
+                ..
+            } => Some((&message.message_id, &message.text)),
+            _ => None,
+        };
+        if let Some((message_id, text)) = submitted_message
+            && let Some(receipt) = self
+                .store
+                .submitted_message(thread_id.clone(), message_id.clone(), text.clone())
+                .await?
+        {
+            return Ok(AcceptedCommand {
+                duplicate: true,
+                first_sequence: receipt.first_sequence,
+                last_sequence: receipt.last_sequence,
+            });
+        }
         let state = self.store.load_thread(thread_id).await?;
         let mut decision = Orchestrator::decide(&state, &command, Utc::now())?;
-        if self.workspace_effects.checkpoints.is_none() {
+        if !self.capture_checkpoints {
             decision
                 .effects
                 .retain(|effect| !matches!(effect, EffectIntent::CaptureCheckpoint { .. }));
         }
+        let wake_outbox = !decision.effects.is_empty()
+            || matches!(
+                command,
+                OrchestrationCommand::QueueResume { .. }
+                    | OrchestrationCommand::RunCancelQueued { .. }
+                    | OrchestrationCommand::RunInterrupt { .. }
+            );
         let outcome = self.store.append_command(command, decision.clone()).await?;
         let accepted = AcceptedCommand {
             duplicate: outcome.duplicate,
@@ -297,6 +329,19 @@ impl RuntimeActor {
 
         if outcome.duplicate {
             return Ok(accepted);
+        }
+
+        if wake_outbox {
+            self.outbox_ready.notify_one();
+        }
+        for event in &decision.events {
+            if let meridian_core::orchestration::DomainEventKind::RuntimeRequestUpdated { request } =
+                &event.kind
+                && let Some(decision) = &request.decision
+            {
+                self.permissions
+                    .resolve(request.id.as_str(), decision.clone());
+            }
         }
 
         let count = decision.events.len();
@@ -311,15 +356,6 @@ impl RuntimeActor {
             let _ = self.notifications.send(committed);
         }
 
-        if !decision.effects.is_empty() {
-            spawn_outbox_drain(
-                self.store.clone(),
-                self.providers.clone(),
-                self.tx.clone(),
-                self.permissions.clone(),
-                self.workspace_effects.clone(),
-            );
-        }
         Ok(accepted)
     }
 }
@@ -334,6 +370,7 @@ pub struct Runtime {
     permissions: PermissionBroker,
     providers: Arc<ProviderRegistry>,
     custom_models: Option<Arc<custom_models::CustomModels>>,
+    _lifetime: watch::Sender<()>,
 }
 
 impl Runtime {
@@ -374,29 +411,35 @@ impl Runtime {
         workspace_effects: WorkspaceEffects,
         custom_models: Option<Arc<custom_models::CustomModels>>,
     ) -> RuntimeResult<Self> {
+        let database_lock = store.lock_runtime()?;
+        store.requeue_running_effects().await?;
         let providers = Arc::new(providers);
         let (tx, rx) = mpsc::channel(1024);
         let (notifications, _) = broadcast::channel(1024);
         let permissions = PermissionBroker::default();
+        let outbox_ready = Arc::new(Notify::new());
         let actor = RuntimeActor {
             store: store.clone(),
-            providers: providers.clone(),
             rx,
-            tx: tx.clone(),
             notifications: notifications.clone(),
             permissions: permissions.clone(),
-            workspace_effects: workspace_effects.clone(),
+            outbox_ready: outbox_ready.clone(),
+            capture_checkpoints: workspace_effects.checkpoints.is_some(),
         };
         tokio::spawn(actor.run());
 
-        store.requeue_running_effects().await?;
-        spawn_outbox_drain(
-            store.clone(),
-            providers.clone(),
-            tx.clone(),
-            permissions.clone(),
-            workspace_effects.clone(),
-        );
+        let (lifetime, shutdown) = watch::channel(());
+        let worker = OutboxWorker {
+            store,
+            providers: providers.clone(),
+            tx: tx.clone(),
+            permissions: permissions.clone(),
+            workspace_effects,
+            ready: outbox_ready.clone(),
+            _database_lock: Arc::new(database_lock),
+        };
+        tokio::spawn(worker.run(shutdown));
+        outbox_ready.notify_one();
 
         Ok(Self {
             tx,
@@ -404,6 +447,7 @@ impl Runtime {
             permissions,
             providers,
             custom_models,
+            _lifetime: lifetime,
         })
     }
 
@@ -616,22 +660,34 @@ impl Runtime {
         .await
     }
 
+    pub async fn steer_message(
+        &self,
+        input: DispatchMessageInput,
+        target_run_id: RunId,
+    ) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::MessageSteer {
+            command_id: CommandId::new(),
+            thread_id: input.thread_id,
+            message_id: input.message_id,
+            text: input.text,
+            target_run_id,
+        })
+        .await
+    }
+
     pub async fn resolve_permission(
         &self,
         thread_id: ThreadId,
         request_id: RuntimeRequestId,
         decision: PermissionDecision,
     ) -> RuntimeResult<AcceptedCommand> {
-        let accepted = self
-            .submit(OrchestrationCommand::PermissionResolve {
-                command_id: CommandId::new(),
-                thread_id,
-                request_id: request_id.clone(),
-                decision: decision.clone(),
-            })
-            .await?;
-        self.permissions.resolve(&request_id.to_string(), decision);
-        Ok(accepted)
+        self.submit(OrchestrationCommand::PermissionResolve {
+            command_id: CommandId::new(),
+            thread_id,
+            request_id,
+            decision,
+        })
+        .await
     }
 
     pub async fn interrupt_run(
@@ -639,29 +695,49 @@ impl Runtime {
         thread_id: ThreadId,
         run_id: RunId,
     ) -> RuntimeResult<AcceptedCommand> {
-        let open_requests = self
-            .load_thread(thread_id.clone())
-            .await?
-            .runtime_requests
-            .into_iter()
-            .filter(|request| {
-                request.run_id.as_ref() == Some(&run_id) && request.resolved_at.is_none()
-            })
-            .map(|request| request.id)
-            .collect::<Vec<_>>();
-        let accepted = self
-            .submit(OrchestrationCommand::RunInterrupt {
-                command_id: CommandId::new(),
-                thread_id,
-                run_id,
-                reason: Some("user requested interruption".to_owned()),
-            })
-            .await?;
-        for request_id in open_requests {
-            self.permissions
-                .resolve(&request_id.to_string(), PermissionDecision::Cancel);
-        }
-        Ok(accepted)
+        self.submit(OrchestrationCommand::RunInterrupt {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id,
+            reason: Some("user requested interruption".to_owned()),
+        })
+        .await
+    }
+
+    pub async fn cancel_queued_run(
+        &self,
+        thread_id: ThreadId,
+        run_id: RunId,
+    ) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::RunCancelQueued {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id,
+        })
+        .await
+    }
+
+    pub async fn resume_queue(&self, thread_id: ThreadId) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::QueueResume {
+            command_id: CommandId::new(),
+            thread_id,
+        })
+        .await
+    }
+
+    pub async fn steer_queued_run(
+        &self,
+        thread_id: ThreadId,
+        run_id: RunId,
+        target_run_id: RunId,
+    ) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::RunSteerQueued {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id,
+            target_run_id,
+        })
+        .await
     }
 
     pub fn permission_broker(&self) -> &PermissionBroker {
@@ -669,49 +745,44 @@ impl Runtime {
     }
 }
 
-fn spawn_outbox_drain(
+#[derive(Clone)]
+struct OutboxWorker {
     store: Store,
     providers: Arc<ProviderRegistry>,
     tx: mpsc::Sender<RuntimeRequest>,
     permissions: PermissionBroker,
     workspace_effects: WorkspaceEffects,
-) {
-    tokio::spawn(async move {
-        loop {
-            let effects = match store.claim_effects(64).await {
-                Ok(effects) => effects,
-                Err(error) => {
-                    tracing::warn!(%error, "failed to claim outbox effects");
-                    break;
-                }
-            };
-            if effects.is_empty() {
-                break;
-            }
-            for effect in effects {
-                spawn_outbox_effect(
-                    effect,
-                    store.clone(),
-                    providers.clone(),
-                    tx.clone(),
-                    permissions.clone(),
-                    workspace_effects.clone(),
-                );
-            }
-        }
-    });
+    ready: Arc<Notify>,
+    _database_lock: Arc<Option<std::fs::File>>,
 }
 
-fn spawn_outbox_effect(
-    effect: OutboxEffect,
-    store: Store,
-    providers: Arc<ProviderRegistry>,
-    tx: mpsc::Sender<RuntimeRequest>,
-    permissions: PermissionBroker,
-    workspace_effects: WorkspaceEffects,
-) {
-    let effect_id = effect.effect_id.clone();
-    tokio::spawn(async move {
+impl OutboxWorker {
+    async fn run(self, mut shutdown: watch::Receiver<()>) {
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => return,
+                _ = self.ready.notified() => {}
+            }
+            loop {
+                let effects = match self.store.claim_effects(64).await {
+                    Ok(effects) => effects,
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to claim outbox effects");
+                        break;
+                    }
+                };
+                if effects.is_empty() {
+                    break;
+                }
+                for effect in effects {
+                    tokio::spawn(self.clone().execute(effect));
+                }
+            }
+        }
+    }
+
+    async fn execute(self, effect: OutboxEffect) {
         let failed_turn = match &effect.intent {
             EffectIntent::StartProviderTurn {
                 thread_id, run_id, ..
@@ -720,19 +791,18 @@ fn spawn_outbox_effect(
         };
         let result = execute_effect(
             effect.intent,
-            store.clone(),
-            providers,
-            tx.clone(),
-            permissions,
-            workspace_effects,
+            self.store.clone(),
+            self.providers.clone(),
+            self.tx.clone(),
+            self.permissions.clone(),
+            self.workspace_effects.clone(),
         )
         .await;
         let error = result.as_ref().err().map(ToString::to_string);
         if let Some(error_message) = &error
             && let Some((thread_id, run_id)) = failed_turn
-        {
-            submit_fire_and_forget(
-                tx,
+            && let Err(settle_error) = submit_command(
+                self.tx.clone(),
                 OrchestrationCommand::ProviderTurnFinished {
                     command_id: CommandId::new(),
                     thread_id,
@@ -740,24 +810,21 @@ fn spawn_outbox_effect(
                     status: TerminalRunStatus::Failed,
                     error: Some(error_message.clone()),
                 },
-            );
+            )
+            .await
+            && !matches!(
+                settle_error,
+                RuntimeError::CommandRejected(CommandRejection::RunAlreadyTerminal)
+            )
+        {
+            tracing::warn!(error = %settle_error, "failed to settle provider turn");
+            return;
         }
-        if let Err(store_error) = store.complete_effect(effect_id, error).await {
+        if let Err(store_error) = self.store.complete_effect(effect.effect_id, error).await {
             tracing::warn!(%store_error, "failed to complete outbox effect");
         }
-    });
-}
-
-fn submit_fire_and_forget(tx: mpsc::Sender<RuntimeRequest>, command: OrchestrationCommand) {
-    tokio::spawn(async move {
-        let (reply, _rx) = oneshot::channel();
-        let _ = tx
-            .send(RuntimeRequest::Submit {
-                command: Box::new(command),
-                reply,
-            })
-            .await;
-    });
+        self.ready.notify_one();
+    }
 }
 
 async fn submit_checkpoint(
@@ -844,10 +911,85 @@ async fn execute_effect(
         },
         EffectIntent::InterruptProviderTurn { thread_id, run_id } => {
             let state = store.load_thread(thread_id.clone()).await?;
+            if !state
+                .runs
+                .iter()
+                .any(|run| run.id == run_id && run.status == RunStatus::Interrupting)
+            {
+                return Ok(());
+            }
             let thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;
             let provider = providers.get(&thread.model_selection.provider_instance_id)?;
             provider.interrupt_turn(thread_id, run_id).await?;
             Ok(())
+        }
+        EffectIntent::SteerProviderTurn {
+            thread_id,
+            run_id,
+            target_run_id,
+            message_id,
+        } => {
+            let state = store.load_thread(thread_id.clone()).await?;
+            let run = state
+                .runs
+                .iter()
+                .find(|run| run.id == run_id)
+                .ok_or(RuntimeError::RunMissing)?;
+            if run.status.is_terminal() {
+                return Ok(());
+            }
+            let outcome = if run.status == RunStatus::Steering {
+                SteerOutcome::Failed(
+                    "Meridian restarted before confirming that the agent received this message."
+                        .into(),
+                )
+            } else {
+                let thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;
+                let message = state
+                    .messages
+                    .iter()
+                    .find(|message| message.id == message_id)
+                    .ok_or(RuntimeError::MessageMissing)?;
+                let provider = providers.get(&thread.model_selection.provider_instance_id)?;
+                if !provider.descriptor().capabilities.steer {
+                    return Ok(());
+                }
+                match submit_command(
+                    tx.clone(),
+                    OrchestrationCommand::ProviderSteerStarted {
+                        command_id: CommandId::new(),
+                        thread_id: thread_id.clone(),
+                        run_id: run_id.clone(),
+                        target_run_id: target_run_id.clone(),
+                    },
+                )
+                .await
+                {
+                    Err(RuntimeError::CommandRejected(
+                        CommandRejection::RunNotQueued | CommandRejection::RunNotSteerable,
+                    )) => return Ok(()),
+                    result => result?,
+                }
+                match provider
+                    .steer_turn(&thread_id, &target_run_id, message)
+                    .await
+                {
+                    Ok(SteerDelivery::Accepted) => SteerOutcome::Delivered,
+                    Ok(SteerDelivery::Unavailable) => SteerOutcome::Queue,
+                    Err(error) => SteerOutcome::Failed(error.to_string()),
+                }
+            };
+            submit_command(
+                tx,
+                OrchestrationCommand::ProviderSteerSettled {
+                    command_id: CommandId::new(),
+                    thread_id,
+                    run_id,
+                    target_run_id,
+                    outcome,
+                },
+            )
+            .await
         }
         EffectIntent::StartProviderTurn {
             thread_id,
@@ -856,12 +998,44 @@ async fn execute_effect(
         } => {
             let state = store.load_thread(thread_id.clone()).await?;
             let mut thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;
-            let run = state
+            let mut run = state
                 .runs
                 .iter()
                 .find(|run| run.id == run_id)
                 .cloned()
                 .ok_or(RuntimeError::RunMissing)?;
+            if run.status.is_terminal() {
+                return Ok(());
+            }
+            // A reclaimed job may have already sent the prompt before the process
+            // stopped. Resume the queue without replaying that provider operation.
+            if run.status != RunStatus::Queued {
+                return submit_command(
+                    tx,
+                    OrchestrationCommand::ProviderTurnFinished {
+                        command_id: CommandId::new(),
+                        thread_id,
+                        run_id,
+                        status: TerminalRunStatus::Interrupted,
+                        error: Some("Meridian stopped before the turn finished.".to_owned()),
+                    },
+                )
+                .await;
+            }
+            match submit_command(
+                tx.clone(),
+                OrchestrationCommand::ProviderTurnPreparing {
+                    command_id: CommandId::new(),
+                    thread_id: thread_id.clone(),
+                    run_id: run_id.clone(),
+                },
+            )
+            .await
+            {
+                Err(RuntimeError::CommandRejected(CommandRejection::RunNotQueued)) => return Ok(()),
+                result => result?,
+            }
+            run.status = RunStatus::Preparing;
             let prompt = state
                 .messages
                 .iter()
@@ -929,6 +1103,25 @@ async fn execute_effect(
                     tracing::warn!(%error, "failed to capture pre-turn checkpoint baseline");
                 }
             }
+            let stopping = store
+                .load_thread(thread_id.clone())
+                .await?
+                .runs
+                .iter()
+                .any(|run| run.id == run_id && run.status == RunStatus::Interrupting);
+            if stopping {
+                return submit_command(
+                    tx,
+                    OrchestrationCommand::ProviderTurnFinished {
+                        command_id: CommandId::new(),
+                        thread_id,
+                        run_id,
+                        status: TerminalRunStatus::Interrupted,
+                        error: None,
+                    },
+                )
+                .await;
+            }
             let provider = providers.get(&thread.model_selection.provider_instance_id)?;
             let workspace_root = thread
                 .worktree_path
@@ -945,6 +1138,7 @@ async fn execute_effect(
             let (provider_events, mut provider_rx) = mpsc::channel(256);
             let forwarder = tokio::spawn(async move {
                 let mut carry = None;
+                let mut finished = false;
                 loop {
                     let event = match carry.take() {
                         Some(event) => event,
@@ -958,6 +1152,8 @@ async fn execute_effect(
                     let Some(command) = provider_event_command(event) else {
                         continue;
                     };
+                    let terminal =
+                        matches!(command, OrchestrationCommand::ProviderTurnFinished { .. });
                     let (reply, rx) = oneshot::channel();
                     if tx
                         .send(RuntimeRequest::Submit {
@@ -969,13 +1165,22 @@ async fn execute_effect(
                     {
                         break;
                     }
-                    let _ = rx.await;
+                    if matches!(rx.await, Ok(Ok(_))) && terminal {
+                        finished = true;
+                    }
                 }
+                finished
             });
 
             let result = provider.start_turn(request, provider_events).await;
-            let _ = forwarder.await;
+            let finished = forwarder.await.map_err(|_| RuntimeError::WorkerStopped)?;
             result?;
+            if !finished {
+                return Err(meridian_provider::ProviderError::Runtime(
+                    "Agent ended without reporting a turn outcome.".into(),
+                )
+                .into());
+            }
             Ok(())
         }
     }

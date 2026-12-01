@@ -74,6 +74,8 @@ pub struct Thread {
     pub worktree_path: Option<String>,
     #[serde(default)]
     pub worktree_isolation: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_paused: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +121,7 @@ pub struct Message {
 #[serde(rename_all = "kebab-case")]
 pub enum RunStatus {
     Queued,
+    Steering,
     Preparing,
     Starting,
     Running,
@@ -135,6 +138,7 @@ impl RunStatus {
         matches!(
             self,
             Self::Queued
+                | Self::Steering
                 | Self::Preparing
                 | Self::Starting
                 | Self::Running
@@ -376,8 +380,9 @@ pub struct ThreadState {
 }
 
 impl ThreadState {
+    /// The oldest unfinished run owns the thread. Later queued runs wait for it.
     pub fn active_run(&self) -> Option<&Run> {
-        self.runs.iter().rev().find(|run| run.status.is_active())
+        self.runs.iter().find(|run| run.status.is_active())
     }
 
     pub fn next_run_ordinal(&self) -> u32 {

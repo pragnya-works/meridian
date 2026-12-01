@@ -91,12 +91,52 @@ pub enum OrchestrationCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_schema: Option<Value>,
     },
+    MessageSteer {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        message_id: MessageId,
+        text: String,
+        target_run_id: RunId,
+    },
     RunInterrupt {
         command_id: CommandId,
         thread_id: ThreadId,
         run_id: RunId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+    },
+    RunCancelQueued {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+    },
+    RunSteerQueued {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        target_run_id: RunId,
+    },
+    QueueResume {
+        command_id: CommandId,
+        thread_id: ThreadId,
+    },
+    ProviderTurnPreparing {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+    },
+    ProviderSteerStarted {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        target_run_id: RunId,
+    },
+    ProviderSteerSettled {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        target_run_id: RunId,
+        outcome: SteerOutcome,
     },
     ProviderTurnStarted {
         command_id: CommandId,
@@ -170,7 +210,14 @@ impl OrchestrationCommand {
             | Self::ThreadUpdate { command_id, .. }
             | Self::ThreadArchive { command_id, .. }
             | Self::MessageDispatch { command_id, .. }
+            | Self::MessageSteer { command_id, .. }
             | Self::RunInterrupt { command_id, .. }
+            | Self::RunCancelQueued { command_id, .. }
+            | Self::RunSteerQueued { command_id, .. }
+            | Self::QueueResume { command_id, .. }
+            | Self::ProviderTurnPreparing { command_id, .. }
+            | Self::ProviderSteerStarted { command_id, .. }
+            | Self::ProviderSteerSettled { command_id, .. }
             | Self::ProviderTurnStarted { command_id, .. }
             | Self::ProviderAssistantMessage { command_id, .. }
             | Self::ProviderPermissionRequest { command_id, .. }
@@ -187,7 +234,14 @@ impl OrchestrationCommand {
             | Self::ThreadUpdate { thread_id, .. }
             | Self::ThreadArchive { thread_id, .. }
             | Self::MessageDispatch { thread_id, .. }
+            | Self::MessageSteer { thread_id, .. }
             | Self::RunInterrupt { thread_id, .. }
+            | Self::RunCancelQueued { thread_id, .. }
+            | Self::RunSteerQueued { thread_id, .. }
+            | Self::QueueResume { thread_id, .. }
+            | Self::ProviderTurnPreparing { thread_id, .. }
+            | Self::ProviderSteerStarted { thread_id, .. }
+            | Self::ProviderSteerSettled { thread_id, .. }
             | Self::ProviderTurnStarted { thread_id, .. }
             | Self::ProviderAssistantMessage { thread_id, .. }
             | Self::ProviderPermissionRequest { thread_id, .. }
@@ -207,7 +261,14 @@ impl OrchestrationCommand {
                 archived: false, ..
             } => "thread.unarchive",
             Self::MessageDispatch { .. } => "message.dispatch",
+            Self::MessageSteer { .. } => "message.steer",
             Self::RunInterrupt { .. } => "run.interrupt",
+            Self::RunCancelQueued { .. } => "run.cancel-queued",
+            Self::RunSteerQueued { .. } => "run.steer-queued",
+            Self::QueueResume { .. } => "queue.resume",
+            Self::ProviderTurnPreparing { .. } => "provider.turn-preparing",
+            Self::ProviderSteerStarted { .. } => "provider.steer-started",
+            Self::ProviderSteerSettled { .. } => "provider.steer-settled",
             Self::ProviderTurnStarted { .. } => "provider.turn-started",
             Self::ProviderAssistantMessage { .. } => "provider.assistant-message",
             Self::ProviderPermissionRequest { .. } => "provider.permission-request",
@@ -226,6 +287,14 @@ pub enum TerminalRunStatus {
     Failed,
     Cancelled,
     Interrupted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SteerOutcome {
+    Delivered,
+    Queue,
+    Failed(String),
 }
 
 impl From<TerminalRunStatus> for RunStatus {
@@ -290,6 +359,12 @@ pub enum EffectIntent {
         run_id: RunId,
         message_id: MessageId,
     },
+    SteerProviderTurn {
+        thread_id: ThreadId,
+        run_id: RunId,
+        target_run_id: RunId,
+        message_id: MessageId,
+    },
     InterruptProviderTurn {
         thread_id: ThreadId,
         run_id: RunId,
@@ -326,6 +401,14 @@ pub enum CommandRejection {
     RunMissing,
     #[error("run is already terminal")]
     RunAlreadyTerminal,
+    #[error("run has already started")]
+    RunNotQueued,
+    #[error("another run is ahead of this run in the thread")]
+    RunNotFirst,
+    #[error("the requested turn is no longer accepting steering")]
+    RunNotSteerable,
+    #[error("this follow-up is being delivered to the provider")]
+    SteerInFlight,
     #[error("message text is empty")]
     EmptyMessage,
     #[error("runtime request does not exist or is already resolved")]
@@ -359,7 +442,15 @@ impl ThreadState {
             }
             DomainEventKind::RunUpdated { run } => upsert_by(&mut self.runs, run, |item| &item.id),
             DomainEventKind::TurnItemUpdated { item } => {
+                let moved = item.kind == TurnItemKind::UserMessage
+                    && self
+                        .turn_items
+                        .iter()
+                        .any(|old| old.id == item.id && old.ordinal != item.ordinal);
                 upsert_by(&mut self.turn_items, item, |item| &item.id);
+                if moved {
+                    self.turn_items.sort_by_key(|item| item.ordinal);
+                }
             }
             DomainEventKind::RuntimeRequestUpdated { request } => {
                 upsert_by(&mut self.runtime_requests, request, |item| &item.id);
@@ -414,6 +505,7 @@ impl Orchestrator {
                     branch: branch.clone(),
                     worktree_path: worktree_path.clone(),
                     worktree_isolation: *worktree_isolation,
+                    queue_paused: false,
                     created_at: now,
                     updated_at: now,
                     archived_at: None,
@@ -468,7 +560,10 @@ impl Orchestrator {
                     if selection.provider_instance_id
                         != current.model_selection.provider_instance_id
                     {
-                        if state.active_run().is_some() {
+                        if state.runs.iter().any(|run| {
+                            run.status.is_active()
+                                && (!current.queue_paused || run.status != RunStatus::Queued)
+                        }) {
                             return Err(CommandRejection::ThreadBusy);
                         }
                         effects.push(EffectIntent::CloseProviderSession {
@@ -548,7 +643,12 @@ impl Orchestrator {
                 thread_id,
                 message_id,
                 text,
-                attachments,
+                ..
+            }
+            | OrchestrationCommand::MessageSteer {
+                thread_id,
+                message_id,
+                text,
                 ..
             } => {
                 let thread = state
@@ -565,15 +665,33 @@ impl Orchestrator {
                     return Err(CommandRejection::EmptyMessage);
                 }
 
+                let attachments = match command {
+                    OrchestrationCommand::MessageDispatch { attachments, .. } => {
+                        attachments.clone()
+                    }
+                    _ => vec![],
+                };
                 let (message, item, run) = queued_user_turn(
                     state,
                     thread_id.clone(),
                     message_id.clone(),
                     text.clone(),
-                    attachments.clone(),
+                    attachments,
                     now,
                 );
                 let mut decision = CommandDecision::default();
+                if let OrchestrationCommand::MessageSteer { target_run_id, .. } = command
+                    && state.active_run().is_some_and(|active| {
+                        active.id == *target_run_id && active.status == RunStatus::Running
+                    })
+                {
+                    decision.effects.push(EffectIntent::SteerProviderTurn {
+                        thread_id: thread_id.clone(),
+                        run_id: run.id.clone(),
+                        target_run_id: target_run_id.clone(),
+                        message_id: message_id.clone(),
+                    });
+                }
                 push_user_turn(&mut decision, message, item, run, now);
                 Ok(decision)
             }
@@ -583,15 +701,16 @@ impl Orchestrator {
                 reason,
                 ..
             } => {
-                state
-                    .thread
-                    .as_ref()
-                    .ok_or(CommandRejection::ThreadMissing)?;
-                let run = state
-                    .runs
-                    .iter()
-                    .find(|run| run.id == *run_id && run.thread_id == *thread_id)
-                    .ok_or(CommandRejection::RunMissing)?;
+                let run = find_run(state, thread_id, run_id)?;
+                if run.status == RunStatus::Queued {
+                    return Ok(cancel_queued_run(state, run, now));
+                }
+                if run.status == RunStatus::Steering {
+                    return Err(CommandRejection::SteerInFlight);
+                }
+                if run.status == RunStatus::Interrupting {
+                    return Ok(CommandDecision::default());
+                }
                 if run.status.is_terminal() {
                     return Err(CommandRejection::RunAlreadyTerminal);
                 }
@@ -602,6 +721,7 @@ impl Orchestrator {
                     run.metadata
                         .insert("interrupt_reason".to_owned(), Value::String(reason.clone()));
                 }
+                let effects = run.started_at.is_some().then(|| interrupt_effect(&run));
                 let mut decision = CommandDecision {
                     events: vec![DomainEvent::new(
                         thread_id.clone(),
@@ -609,13 +729,127 @@ impl Orchestrator {
                         now,
                         DomainEventKind::RunUpdated { run },
                     )],
-                    effects: vec![EffectIntent::InterruptProviderTurn {
-                        thread_id: thread_id.clone(),
-                        run_id: run_id.clone(),
-                    }],
+                    effects: effects.into_iter().collect(),
                 };
                 cancel_open_requests(state, run_id, now, &mut decision);
+                pause_pending_queue(state, run_id, now, &mut decision);
                 Ok(decision)
+            }
+            OrchestrationCommand::RunCancelQueued {
+                thread_id, run_id, ..
+            } => {
+                let run = find_run(state, thread_id, run_id)?;
+                if run.status == RunStatus::Cancelled {
+                    return Ok(CommandDecision::default());
+                }
+                if run.status != RunStatus::Queued {
+                    return Err(CommandRejection::RunNotQueued);
+                }
+                Ok(cancel_queued_run(state, run, now))
+            }
+            OrchestrationCommand::QueueResume { thread_id, .. } => {
+                existing_thread(state, thread_id)?;
+                Ok(CommandDecision {
+                    events: queue_state_event(state, false, now).into_iter().collect(),
+                    effects: vec![],
+                })
+            }
+            OrchestrationCommand::RunSteerQueued {
+                thread_id,
+                run_id,
+                target_run_id,
+                ..
+            } => {
+                let run = find_run(state, thread_id, run_id)?;
+                if run.status == RunStatus::Steering {
+                    return Ok(CommandDecision::default());
+                }
+                if run.status != RunStatus::Queued {
+                    return Err(CommandRejection::RunNotQueued);
+                }
+                if state.active_run().is_none_or(|active| {
+                    active.id != *target_run_id || active.status != RunStatus::Running
+                }) {
+                    return Ok(CommandDecision::default());
+                }
+                let message_id = run
+                    .trigger_message_id
+                    .clone()
+                    .ok_or(CommandRejection::RunNotSteerable)?;
+                Ok(CommandDecision {
+                    events: vec![],
+                    effects: vec![EffectIntent::SteerProviderTurn {
+                        thread_id: thread_id.clone(),
+                        run_id: run_id.clone(),
+                        target_run_id: target_run_id.clone(),
+                        message_id,
+                    }],
+                })
+            }
+            OrchestrationCommand::ProviderTurnPreparing {
+                thread_id, run_id, ..
+            } => {
+                let mut run = find_run(state, thread_id, run_id)?.clone();
+                if run.status != RunStatus::Queued {
+                    return Err(CommandRejection::RunNotQueued);
+                }
+                if state.active_run().is_none_or(|first| first.id != *run_id) {
+                    return Err(CommandRejection::RunNotFirst);
+                }
+                run.status = RunStatus::Preparing;
+                let mut events = vec![DomainEvent::new(
+                    thread_id.clone(),
+                    Some(run_id.clone()),
+                    now,
+                    DomainEventKind::RunUpdated { run },
+                )];
+                // The prompt joins the transcript after the previous turn's final items.
+                if let Some(item) = user_item(state, run_id) {
+                    let mut item = item.clone();
+                    item.ordinal = state.next_item_ordinal();
+                    item.updated_at = now;
+                    events.push(DomainEvent::new(
+                        thread_id.clone(),
+                        Some(run_id.clone()),
+                        now,
+                        DomainEventKind::TurnItemUpdated { item },
+                    ));
+                }
+                Ok(CommandDecision {
+                    events,
+                    effects: vec![],
+                })
+            }
+            OrchestrationCommand::ProviderSteerStarted {
+                thread_id,
+                run_id,
+                target_run_id,
+                ..
+            } => {
+                let mut run = find_run(state, thread_id, run_id)?.clone();
+                if run.status != RunStatus::Queued {
+                    return Err(CommandRejection::RunNotQueued);
+                }
+                if state.active_run().is_none_or(|active| {
+                    active.id != *target_run_id || active.status != RunStatus::Running
+                }) {
+                    return Err(CommandRejection::RunNotSteerable);
+                }
+                run.status = RunStatus::Steering;
+                Ok(run_decision(run, now))
+            }
+            OrchestrationCommand::ProviderSteerSettled {
+                thread_id,
+                run_id,
+                target_run_id,
+                outcome,
+                ..
+            } => {
+                let run = find_run(state, thread_id, run_id)?;
+                if run.status != RunStatus::Steering {
+                    return Err(CommandRejection::RunNotSteerable);
+                }
+                settle_steer(state, run, target_run_id, outcome, now)
             }
             OrchestrationCommand::ProviderTurnStarted {
                 thread_id, run_id, ..
@@ -624,8 +858,16 @@ impl Orchestrator {
                 if run.status.is_terminal() {
                     return Err(CommandRejection::RunAlreadyTerminal);
                 }
-                run.status = RunStatus::Running;
-                run.started_at.get_or_insert(now);
+                if run.started_at.is_some() {
+                    return Ok(CommandDecision::default());
+                }
+                let effects = if run.status == RunStatus::Interrupting {
+                    vec![interrupt_effect(&run)]
+                } else {
+                    run.status = RunStatus::Running;
+                    vec![]
+                };
+                run.started_at = Some(now);
                 Ok(CommandDecision {
                     events: vec![DomainEvent::new(
                         thread_id.clone(),
@@ -633,7 +875,7 @@ impl Orchestrator {
                         now,
                         DomainEventKind::RunUpdated { run },
                     )],
-                    effects: vec![],
+                    effects,
                 })
             }
             OrchestrationCommand::ProviderAssistantMessage {
@@ -645,7 +887,9 @@ impl Orchestrator {
                 stream_timing,
                 ..
             } => {
-                find_run(state, thread_id, run_id)?;
+                if find_run(state, thread_id, run_id)?.status.is_terminal() {
+                    return Err(CommandRejection::RunAlreadyTerminal);
+                }
                 let existing = state
                     .messages
                     .iter()
@@ -730,14 +974,15 @@ impl Orchestrator {
                 payload,
                 ..
             } => {
-                find_run(state, thread_id, run_id)?;
+                let run = find_run(state, thread_id, run_id)?;
                 if state
                     .runtime_requests
                     .iter()
-                    .any(|request| request.id == *request_id && request.resolved_at.is_none())
+                    .any(|request| request.id == *request_id)
                 {
                     return Err(CommandRejection::RuntimeRequestMissing);
                 }
+                let cancelled = run.status.is_terminal() || run.status == RunStatus::Interrupting;
                 let request = RuntimeRequest {
                     id: request_id.clone(),
                     thread_id: thread_id.clone(),
@@ -746,8 +991,8 @@ impl Orchestrator {
                     prompt: prompt.clone(),
                     payload: payload.clone(),
                     created_at: now,
-                    resolved_at: None,
-                    decision: None,
+                    resolved_at: cancelled.then_some(now),
+                    decision: cancelled.then_some(PermissionDecision::Cancel),
                 };
                 Ok(CommandDecision {
                     events: vec![DomainEvent::new(
@@ -800,7 +1045,9 @@ impl Orchestrator {
                 append_text,
                 ..
             } => {
-                find_run(state, thread_id, run_id)?;
+                if find_run(state, thread_id, run_id)?.status.is_terminal() {
+                    return Err(CommandRejection::RunAlreadyTerminal);
+                }
                 let existing = state
                     .turn_items
                     .iter()
@@ -851,6 +1098,8 @@ impl Orchestrator {
                 if run.status.is_terminal() {
                     return Err(CommandRejection::RunAlreadyTerminal);
                 }
+                let pause_queue = *status != TerminalRunStatus::Completed
+                    || run.status == RunStatus::Interrupting;
                 run.status = (*status).into();
                 run.completed_at = Some(now);
                 run.error = error.clone();
@@ -868,6 +1117,9 @@ impl Orchestrator {
                     }],
                 };
                 cancel_open_requests(state, run_id, now, &mut decision);
+                if pause_queue {
+                    pause_pending_queue(state, run_id, now, &mut decision);
+                }
 
                 for message in state.messages.iter().filter(|message| {
                     message.run_id.as_ref() == Some(run_id)
@@ -996,6 +1248,174 @@ fn find_run<'a>(
         .iter()
         .find(|run| run.thread_id == *thread_id && run.id == *run_id)
         .ok_or(CommandRejection::RunMissing)
+}
+
+fn interrupt_effect(run: &Run) -> EffectIntent {
+    EffectIntent::InterruptProviderTurn {
+        thread_id: run.thread_id.clone(),
+        run_id: run.id.clone(),
+    }
+}
+
+fn user_item<'a>(state: &'a ThreadState, run_id: &RunId) -> Option<&'a TurnItem> {
+    state
+        .turn_items
+        .iter()
+        .find(|item| item.kind == TurnItemKind::UserMessage && item.run_id.as_ref() == Some(run_id))
+}
+
+fn run_decision(run: Run, now: DateTime<Utc>) -> CommandDecision {
+    CommandDecision {
+        events: vec![DomainEvent::new(
+            run.thread_id.clone(),
+            Some(run.id.clone()),
+            now,
+            DomainEventKind::RunUpdated { run },
+        )],
+        effects: vec![],
+    }
+}
+
+fn settle_steer(
+    state: &ThreadState,
+    run: &Run,
+    target: &RunId,
+    outcome: &SteerOutcome,
+    now: DateTime<Utc>,
+) -> Result<CommandDecision, CommandRejection> {
+    let mut run = run.clone();
+    let (message_status, item_status, destination) = match outcome {
+        SteerOutcome::Queue => {
+            run.status = RunStatus::Queued;
+            return Ok(run_decision(run, now));
+        }
+        SteerOutcome::Delivered => {
+            find_run(state, &run.thread_id, target)?;
+            run.status = RunStatus::Completed;
+            run.metadata
+                .insert("steered_into".to_owned(), Value::String(target.to_string()));
+            (
+                MessageStatus::Completed,
+                TurnItemStatus::Completed,
+                target.clone(),
+            )
+        }
+        SteerOutcome::Failed(error) => {
+            run.status = RunStatus::Failed;
+            run.error = Some(error.clone());
+            (
+                MessageStatus::Failed,
+                TurnItemStatus::Failed,
+                run.id.clone(),
+            )
+        }
+    };
+    run.completed_at = Some(now);
+    Ok(settle_followup(
+        state,
+        run,
+        destination,
+        message_status,
+        item_status,
+        now,
+    ))
+}
+
+fn cancel_queued_run(state: &ThreadState, run: &Run, now: DateTime<Utc>) -> CommandDecision {
+    let mut run = run.clone();
+    run.status = RunStatus::Cancelled;
+    run.completed_at = Some(now);
+    let run_id = run.id.clone();
+    let mut decision = settle_followup(
+        state,
+        run,
+        run_id.clone(),
+        MessageStatus::Cancelled,
+        TurnItemStatus::Cancelled,
+        now,
+    );
+    cancel_open_requests(state, &run_id, now, &mut decision);
+    decision
+}
+
+fn has_pending_followups(state: &ThreadState, except: &RunId) -> bool {
+    state.runs.iter().any(|run| {
+        run.id != *except && matches!(run.status, RunStatus::Queued | RunStatus::Steering)
+    })
+}
+
+fn pause_pending_queue(
+    state: &ThreadState,
+    run_id: &RunId,
+    now: DateTime<Utc>,
+    decision: &mut CommandDecision,
+) {
+    if has_pending_followups(state, run_id) {
+        decision.events.extend(queue_state_event(state, true, now));
+    }
+}
+
+fn queue_state_event(state: &ThreadState, paused: bool, now: DateTime<Utc>) -> Option<DomainEvent> {
+    let mut thread = state
+        .thread
+        .as_ref()
+        .filter(|thread| thread.queue_paused != paused)?
+        .clone();
+    thread.queue_paused = paused;
+    thread.updated_at = now;
+    Some(DomainEvent::new(
+        thread.id.clone(),
+        None,
+        now,
+        DomainEventKind::ThreadUpdated { thread },
+    ))
+}
+
+fn settle_followup(
+    state: &ThreadState,
+    run: Run,
+    destination: RunId,
+    message_status: MessageStatus,
+    item_status: TurnItemStatus,
+    now: DateTime<Utc>,
+) -> CommandDecision {
+    let mut kinds = Vec::with_capacity(3);
+    if let Some(message) = state
+        .messages
+        .iter()
+        .find(|message| Some(&message.id) == run.trigger_message_id.as_ref())
+    {
+        let mut message = message.clone();
+        message.status = message_status;
+        message.run_id = Some(destination.clone());
+        message.updated_at = now;
+        kinds.push(DomainEventKind::MessageUpdated { message });
+    }
+    if let Some(item) = user_item(state, &run.id) {
+        let mut item = item.clone();
+        item.status = item_status;
+        item.run_id = Some(destination.clone());
+        item.updated_at = now;
+        kinds.push(DomainEventKind::TurnItemUpdated { item });
+    }
+    let thread_id = run.thread_id.clone();
+    let run_id = run.id.clone();
+    kinds.push(DomainEventKind::RunUpdated { run });
+    let events = kinds.into_iter().map(|kind| {
+        let event_run = if matches!(kind, DomainEventKind::RunUpdated { .. }) {
+            &run_id
+        } else {
+            &destination
+        };
+        DomainEvent::new(thread_id.clone(), Some(event_run.clone()), now, kind)
+    });
+    let unpause = (!has_pending_followups(state, &run_id))
+        .then(|| queue_state_event(state, false, now))
+        .flatten();
+    CommandDecision {
+        events: events.chain(unpause).collect(),
+        effects: vec![],
+    }
 }
 
 fn queued_user_turn(

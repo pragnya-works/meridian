@@ -90,6 +90,7 @@ fn request(spec: &Spec<'_>, thread_id: ThreadId, handler: Arc<Recorded>) -> Prov
             created_at: now,
             updated_at: now,
             archived_at: None,
+            queue_paused: false,
             settled_at: None,
         },
         run: Run {
@@ -367,6 +368,62 @@ async fn file_changes_carry_diffs_and_auto_accept_with_edit_mode() {
     .await;
     assert!(auto.permissions.is_empty());
     assert!(assistant_text(&auto.events).starts_with("decision=accept"));
+}
+
+#[tokio::test]
+async fn steer_uses_the_native_turn_precondition_and_handles_completion_races() {
+    use meridian_provider::SteerDelivery;
+
+    let provider = Arc::new(provider());
+    for (text, expected) in [
+        ("change direction", SteerDelivery::Accepted),
+        ("too late", SteerDelivery::Unavailable),
+    ] {
+        let thread_id = ThreadId::new();
+        let turn = request(
+            &Spec::new("wait"),
+            thread_id.clone(),
+            Arc::new(Recorded {
+                decision: PermissionDecision::Accept,
+                seen: Mutex::default(),
+            }),
+        );
+        let run_id = turn.run.id.clone();
+        let mut message = turn.prompt.clone();
+        message.id = MessageId::new();
+        message.text = text.to_owned();
+        let (events, mut rx) = mpsc::channel(32);
+        let job = tokio::spawn({
+            let provider = provider.clone();
+            async move { provider.start_turn(turn, events).await }
+        });
+        let started = timeout(DEADLINE, rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(started, ProviderEvent::TurnStarted { .. }));
+        assert_eq!(
+            provider
+                .steer_turn(&thread_id, &RunId::new(), &message)
+                .await
+                .unwrap(),
+            SteerDelivery::Unavailable
+        );
+        assert_eq!(
+            timeout(DEADLINE, provider.steer_turn(&thread_id, &run_id, &message))
+                .await
+                .unwrap()
+                .unwrap(),
+            expected
+        );
+        timeout(DEADLINE, job).await.unwrap().unwrap().unwrap();
+        let mut observed = vec![];
+        while let Ok(event) = rx.try_recv() {
+            observed.push(event);
+        }
+        assert_eq!(finished(&observed).0, TerminalRunStatus::Completed);
+        assert_eq!(
+            assistant_text(&observed).contains("steered: change direction"),
+            expected == SteerDelivery::Accepted
+        );
+    }
 }
 
 #[tokio::test]

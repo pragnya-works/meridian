@@ -151,6 +151,34 @@ pub struct AcpClient {
     shared: Arc<SharedState>,
 }
 
+pub struct PendingRequest {
+    shared: Arc<SharedState>,
+    key: String,
+    reply: oneshot::Receiver<Result<Value, JsonRpcError>>,
+}
+
+impl PendingRequest {
+    pub async fn response(mut self) -> AcpResult<Value> {
+        match (&mut self.reply).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => Err(AcpError::JsonRpc(error.code, error.message)),
+            Err(_) => Err(AcpError::TransportClosed(
+                "response channel closed".to_owned(),
+            )),
+        }
+    }
+}
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        self.shared
+            .pending
+            .lock()
+            .expect("ACP pending mutex poisoned")
+            .remove(&self.key);
+    }
+}
+
 impl AcpClient {
     pub fn new<R, W>(reader: R, writer: W) -> (Self, AcpEvents)
     where
@@ -179,6 +207,15 @@ impl AcpClient {
     }
 
     pub async fn request(&self, method: impl Into<String>, params: Value) -> AcpResult<Value> {
+        self.start_request(method, params).await?.response().await
+    }
+
+    /// Enqueues the request before returning its response future.
+    pub async fn start_request(
+        &self,
+        method: impl Into<String>,
+        params: Value,
+    ) -> AcpResult<PendingRequest> {
         if let Some(reason) = self.shared.close_reason() {
             return Err(AcpError::TransportClosed(reason));
         }
@@ -190,6 +227,11 @@ impl AcpClient {
             .lock()
             .expect("ACP pending mutex poisoned")
             .insert(key.clone(), reply);
+        let pending = PendingRequest {
+            shared: self.shared.clone(),
+            key,
+            reply: rx,
+        };
         if self
             .outgoing
             .send(OutgoingMessage::Request {
@@ -200,20 +242,9 @@ impl AcpClient {
             .await
             .is_err()
         {
-            self.shared
-                .pending
-                .lock()
-                .expect("ACP pending mutex poisoned")
-                .remove(&key);
             return Err(AcpError::TransportClosed("writer stopped".to_owned()));
         }
-        match rx.await {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => Err(AcpError::JsonRpc(error.code, error.message)),
-            Err(_) => Err(AcpError::TransportClosed(
-                "response channel closed".to_owned(),
-            )),
-        }
+        Ok(pending)
     }
 
     pub async fn notify(&self, method: impl Into<String>, params: Value) -> AcpResult<()> {
@@ -324,7 +355,14 @@ impl AcpClient {
     /// the agent finishes. Updates for the turn arrive on [`AcpEvents`] while
     /// this future is pending.
     pub async fn prompt(&self, session_id: &str, prompt: Value) -> AcpResult<Value> {
-        self.request(
+        self.start_prompt(session_id, prompt)
+            .await?
+            .response()
+            .await
+    }
+
+    pub async fn start_prompt(&self, session_id: &str, prompt: Value) -> AcpResult<PendingRequest> {
+        self.start_request(
             "session/prompt",
             serde_json::json!({ "sessionId": session_id, "prompt": prompt }),
         )

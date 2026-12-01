@@ -147,6 +147,7 @@ fn smoke_request(prompt: &str) -> ProviderTurnRequest {
             created_at: now,
             updated_at: now,
             archived_at: None,
+            queue_paused: false,
             settled_at: None,
         },
         run: Run {
