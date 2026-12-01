@@ -541,7 +541,7 @@ impl meridian_provider::ProviderDriver for FileWritingProvider {
             })
             .await
             .map_err(|_| meridian_provider::ProviderError::EventConsumerStopped)?;
-        let path = std::path::Path::new(&request.workspace_root).join("src/lib.rs");
+        let path = std::path::Path::new(&request.workspace_root).join("nested-repo/src/lib.rs");
         std::fs::create_dir_all(path.parent().unwrap())
             .map_err(|error| meridian_provider::ProviderError::Runtime(error.to_string()))?;
         std::fs::write(&path, "pub fn generated() -> u32 { 42 }\n")
@@ -565,6 +565,15 @@ async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
     let workspace = temp.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::write(workspace.join(".gitignore"), "target/\n").unwrap();
+    let nested = workspace.join("nested-repo");
+    std::fs::create_dir_all(&nested).unwrap();
+    let init = std::process::Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(&nested)
+        .status()
+        .unwrap();
+    assert!(init.success());
     let store = Store::open_in_memory().await.unwrap();
     let mut providers = ProviderRegistry::default();
     providers.register(Arc::new(FileWritingProvider));
@@ -650,7 +659,7 @@ async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
         checkpoint
             .files
             .iter()
-            .any(|file| file.path == "src/lib.rs" && file.added_lines == 1)
+            .any(|file| file.path == "nested-repo/src/lib.rs" && file.added_lines == 1)
     );
     assert!(!checkpoint.files.iter().any(|file| file.path == "target/"));
     let diff = checkpoint.diff.as_deref().unwrap_or_default();

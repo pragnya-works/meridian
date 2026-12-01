@@ -61,48 +61,121 @@ impl CheckpointStore {
         if !workspace.is_dir() {
             return Err(format!("workspace does not exist: {workspace_root}"));
         }
-        let repo = self.project_repo(project_id);
+        self.capture_level(project_id, &workspace, thread_id, run_id, "", 0)
+    }
+
+    /// Capture one workspace. Independent nested Git repositories are captured
+    /// recursively into their own shadow repositories and excluded from the
+    /// parent index; otherwise Git would represent them as unusable gitlinks or
+    /// fail with `unpopulated submodule` errors.
+    fn capture_level(
+        &self,
+        project_id: &ProjectId,
+        workspace: &PathBuf,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        relative_workspace: &str,
+        depth: usize,
+    ) -> Result<CheckpointCapture, String> {
+        if depth > 8 {
+            return Err("nested repository depth exceeds checkpoint limit".to_owned());
+        }
+
+        let nested = find_nested_repositories(workspace)?;
+        let mut nested_files = Vec::new();
+        let mut nested_diffs = Vec::new();
+        let mut nested_state = Vec::new();
+        let mut nested_changed = false;
+        for nested_relative in &nested {
+            let child_workspace = workspace.join(nested_relative);
+            let child_key = join_relative(relative_workspace, nested_relative);
+            let child = self.capture_level(
+                project_id,
+                &child_workspace,
+                thread_id,
+                run_id,
+                &child_key,
+                depth + 1,
+            )?;
+            nested_changed |= child.commit_id != child.parent_commit_id;
+            nested_state.push(format!(
+                "{} {} {}",
+                child_key,
+                child.commit_id.as_deref().unwrap_or("none"),
+                child.parent_commit_id.as_deref().unwrap_or("none")
+            ));
+            if let Some(diff) = child.diff.as_deref() {
+                nested_diffs.push(prefix_diff(diff, nested_relative));
+            }
+            nested_files.extend(child.files.into_iter().map(|mut file| {
+                file.path = join_relative(nested_relative, &file.path);
+                file
+            }));
+        }
+
+        let repo = self.repository(project_id, relative_workspace);
         if let Some(parent) = repo.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         if !repo.join("HEAD").exists() {
             run(Command::new("git").arg("init").arg("--bare").arg(&repo))?;
         }
+        // The index is only a staging scratchpad. Rebuilding it prevents stale
+        // gitlinks or deleted nested repositories from contaminating later turns.
+        let _ = std::fs::remove_file(repo.join("index"));
         let base = Base {
             repo: repo.clone(),
-            workspace,
+            workspace: workspace.clone(),
         };
-        base.git(&["add", "-A"], true)?;
+        let mut add_args = vec![
+            "add".to_owned(),
+            "-A".to_owned(),
+            "--".to_owned(),
+            ".".to_owned(),
+        ];
+        for nested_relative in &nested {
+            add_args.push(format!(":(exclude){nested_relative}"));
+        }
+        let add_refs = add_args.iter().map(String::as_str).collect::<Vec<_>>();
+        base.git(&add_refs, true)?;
         let tree = base.git_stdout(&["write-tree"], false)?;
         let reference = format!("refs/heads/thread-{}", thread_id.as_str());
         let parent = base.git_optional_stdout(&["rev-parse", "--verify", &reference], false)?;
-        let unchanged = if let Some(parent) = parent.as_deref() {
+        let same_tree = if let Some(parent) = parent.as_deref() {
             base.git_optional_stdout(&["rev-parse", &format!("{parent}^{{tree}}")], false)?
                 .as_deref()
                 == Some(tree.as_str())
         } else {
             false
         };
+        let unchanged = same_tree && !nested_changed;
         let commit = if unchanged {
             parent.clone().expect("unchanged implies parent")
         } else {
+            let mut message = format!("Meridian checkpoint {}", run_id.as_str());
+            if !nested_state.is_empty() {
+                message.push_str("\n\nNested checkpoint refs:\n");
+                message.push_str(&nested_state.join("\n"));
+            }
             let mut args = vec!["commit-tree".to_owned(), tree.clone()];
             if let Some(parent) = parent.as_deref() {
                 args.push("-p".to_owned());
                 args.push(parent.to_owned());
             }
             args.push("-m".to_owned());
-            args.push(format!("Meridian checkpoint {}", run_id.as_str()));
+            args.push(message);
             let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-            let commit = base.git_stdout_env(&refs, false)?;
+            let commit = base.git_stdout(&refs, false)?;
             base.git(&["update-ref", &reference, &commit], false)?;
             commit
         };
         let base_commit = parent.clone().unwrap_or_else(|| EMPTY_TREE.to_owned());
         let stat_output =
             base.git_stdout(&["diff", "--numstat", &base_commit, &commit, "--"], false)?;
-        let files = parse_numstat(&stat_output);
-        let diff = base.git_stdout(
+        let mut files = parse_numstat(&stat_output);
+        files.extend(nested_files);
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        let own_diff = base.git_stdout(
             &[
                 "diff",
                 "--no-color",
@@ -113,6 +186,11 @@ impl CheckpointStore {
             ],
             false,
         )?;
+        let diff = std::iter::once(own_diff)
+            .chain(nested_diffs)
+            .filter(|diff| !diff.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         Ok(CheckpointCapture {
             commit_id: Some(commit),
             parent_commit_id: parent,
@@ -122,9 +200,104 @@ impl CheckpointStore {
         })
     }
 
-    fn project_repo(&self, project_id: &ProjectId) -> PathBuf {
-        self.root.join(project_id.as_str()).join("git")
+    fn repository(&self, project_id: &ProjectId, relative_workspace: &str) -> PathBuf {
+        if relative_workspace.is_empty() {
+            return self.root.join(project_id.as_str()).join("git");
+        }
+        self.root
+            .join(project_id.as_str())
+            .join("nested")
+            .join(stable_key(relative_workspace))
+            .join("git")
     }
+}
+
+fn stable_key(path: &str) -> String {
+    // 64-bit FNV-1a. This is not security-sensitive; it only gives nested
+    // repositories stable, collision-resistant-enough directory names.
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in path.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn join_relative(prefix: &str, path: &str) -> String {
+    if prefix.is_empty() {
+        path.trim_matches('/').to_owned()
+    } else {
+        format!("{}/{}", prefix.trim_matches('/'), path.trim_matches('/'))
+    }
+}
+
+fn prefix_diff(diff: &str, prefix: &str) -> String {
+    diff.lines()
+        .map(|line| {
+            if let Some(rest) = line.strip_prefix("diff --git a/")
+                && let Some((left, right)) = rest.split_once(" b/")
+            {
+                return format!(
+                    "diff --git a/{} b/{}",
+                    join_relative(prefix, left),
+                    join_relative(prefix, right)
+                );
+            }
+            if let Some(path) = line.strip_prefix("--- a/") {
+                return format!("--- a/{}", join_relative(prefix, path));
+            }
+            if let Some(path) = line.strip_prefix("+++ b/") {
+                return format!("+++ b/{}", join_relative(prefix, path));
+            }
+            line.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn find_nested_repositories(workspace: &PathBuf) -> Result<Vec<String>, String> {
+    let mut nested = Vec::new();
+    scan_nested(workspace, workspace, 0, &mut nested)?;
+    nested.sort();
+    Ok(nested)
+}
+
+fn scan_nested(
+    root: &PathBuf,
+    directory: &PathBuf,
+    depth: usize,
+    output: &mut Vec<String>,
+) -> Result<(), String> {
+    if depth > 8 {
+        return Ok(());
+    }
+    if directory.join(".git").exists() && directory != root {
+        let relative = directory
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        output.push(relative);
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(directory)
+        .map_err(|e| format!("cannot scan {}: {e}", directory.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if matches!(
+            name.as_str(),
+            ".git" | "target" | "node_modules" | ".next" | "dist" | "build" | ".cache" | ".venv"
+        ) {
+            continue;
+        }
+        scan_nested(root, &entry.path(), depth + 1, output)?;
+    }
+    Ok(())
 }
 
 struct Base {
@@ -181,10 +354,6 @@ impl Base {
                 String::from_utf8_lossy(&output.stderr).trim()
             ))
         }
-    }
-
-    fn git_stdout_env(&self, args: &[&str], with_index: bool) -> Result<String, String> {
-        self.git_stdout(args, with_index)
     }
 
     fn git_optional_stdout(
@@ -299,6 +468,49 @@ mod tests {
                 .as_deref()
                 .is_some_and(|diff| diff.contains("+after") && diff.contains("diff --git"))
         );
+    }
+
+    #[test]
+    fn captures_files_inside_nested_git_repositories() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let nested = workspace.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(workspace.join("root.txt"), "root\n").unwrap();
+        std::fs::write(nested.join("lib.rs"), "one\n").unwrap();
+        run(Command::new("git").arg("init").arg("-q").arg(&nested)).unwrap();
+
+        let store = CheckpointStore::new(temp.path().join("checkpoints"));
+        let project = ProjectId::new();
+        let thread = ThreadId::new();
+        let first = store.capture(
+            &project,
+            workspace.to_str().unwrap(),
+            &thread,
+            &RunId::new(),
+        );
+        assert_eq!(first.error, None);
+        assert!(first.files.iter().any(|file| file.path == "root.txt"));
+        assert!(first.files.iter().any(|file| file.path == "nested/lib.rs"));
+        assert!(!first.files.iter().any(|file| file.path.contains(".git/")));
+
+        std::fs::write(nested.join("lib.rs"), "one\ntwo\n").unwrap();
+        let second = store.capture(
+            &project,
+            workspace.to_str().unwrap(),
+            &thread,
+            &RunId::new(),
+        );
+        assert_eq!(second.error, None);
+        assert!(
+            second
+                .files
+                .iter()
+                .any(|file| file.path == "nested/lib.rs" && file.added_lines == 1)
+        );
+        let diff = second.diff.as_deref().unwrap_or_default();
+        assert!(diff.contains("diff --git a/nested/lib.rs b/nested/lib.rs"));
+        assert!(diff.contains("+two"));
     }
 
     #[test]
