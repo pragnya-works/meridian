@@ -515,6 +515,21 @@ async fn dispatch_request(
             })
         }
         "provider.list" => to_value(runtime.providers()),
+        "provider.listCustomModels" => to_value(
+            runtime
+                .list_custom_models()
+                .await
+                .map_err(WireError::internal)?,
+        ),
+        "provider.updateCustomReasoning" => {
+            let input = serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .update_custom_reasoning(input)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
         "provider.addCustomModel" | "provider.testCustomModel" => {
             let input = serde_json::from_value(params).map_err(|_| WireError {
                 code: -32602,

@@ -9,7 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
 use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_provider::{ModelOption, ProviderDescriptor};
-use meridian_server::custom_models::CustomModelInput;
+use meridian_server::custom_models::{CustomModelInput, SavedCustomModel, UpdateCustomReasoning};
 use meridian_server::transport::ServerEnvelope;
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, UpdateThreadInput,
@@ -40,6 +40,8 @@ pub enum ClientUpdate {
     Providers(Vec<ProviderDescriptor>),
     CustomModelAdded(Result<String, String>),
     CustomModelTested(Result<(), String>),
+    CustomModelsListed(Result<Vec<SavedCustomModel>, String>),
+    CustomReasoningSaved(Result<String, String>),
     Models {
         provider_instance_id: String,
         model: Option<String>,
@@ -60,6 +62,8 @@ pub enum ClientUpdate {
 pub enum ClientCommand {
     AddCustomModel(CustomModelInput),
     TestCustomModel(CustomModelInput),
+    ListCustomModels,
+    UpdateCustomReasoning(UpdateCustomReasoning),
     CreateProject {
         project_id: ProjectId,
         title: String,
@@ -170,6 +174,9 @@ enum Pending {
     Providers,
     CustomModel,
     CustomModelTest,
+    ListCustomModels,
+    UpdateCustomReasoning,
+    Obsolete,
     Models(String, Option<String>),
     Thread(ThreadId, u64),
     ProjectCreated(ProjectId),
@@ -224,6 +231,22 @@ where
                     "provider.testCustomModel",
                     encode(input)?,
                     Pending::CustomModelTest,
+                )
+                .await?;
+            }
+            ClientCommand::ListCustomModels => {
+                self.call(
+                    "provider.listCustomModels",
+                    json!({}),
+                    Pending::ListCustomModels,
+                )
+                .await?;
+            }
+            ClientCommand::UpdateCustomReasoning(input) => {
+                self.call(
+                    "provider.updateCustomReasoning",
+                    encode(input)?,
+                    Pending::UpdateCustomReasoning,
                 )
                 .await?;
             }
@@ -380,6 +403,22 @@ where
                 });
                 notifier.send(ClientUpdate::CustomModelTested(result));
             }
+            (Pending::ListCustomModels, result) => {
+                notifier.send(ClientUpdate::CustomModelsListed(result.and_then(decode)));
+            }
+            (Pending::UpdateCustomReasoning, result) => {
+                let result: Result<String, _> = result.and_then(decode);
+                if let Ok(id) = &result {
+                    // An earlier discovery can finish after the save response.
+                    for pending in self.pending.values_mut() {
+                        if matches!(pending, Pending::Models(provider, _) if provider == id) {
+                            *pending = Pending::Obsolete;
+                        }
+                    }
+                }
+                notifier.send(ClientUpdate::CustomReasoningSaved(result));
+            }
+            (Pending::Obsolete, _) => {}
             (Pending::Models(provider_instance_id, model), result) => {
                 let result = result.and_then(decode);
                 notifier.send(ClientUpdate::Models {
@@ -440,6 +479,9 @@ impl Pending {
             Self::Providers => "provider.list",
             Self::CustomModel => "provider.addCustomModel",
             Self::CustomModelTest => "provider.testCustomModel",
+            Self::ListCustomModels => "provider.listCustomModels",
+            Self::UpdateCustomReasoning => "provider.updateCustomReasoning",
+            Self::Obsolete => "obsolete request",
             Self::Models(..) => "provider.models",
             Self::Thread(..) => "thread.get",
             Self::ProjectCreated(_) => "project.create",

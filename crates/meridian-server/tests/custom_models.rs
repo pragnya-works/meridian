@@ -4,6 +4,7 @@ use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
+use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{
     InteractionMode, MessageRole, ModelSelection, PermissionDecision, RunStatus, RuntimeMode,
 };
@@ -11,6 +12,7 @@ use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
 use meridian_provider::ProviderRegistry;
 use meridian_server::custom_models::{CustomModelInput, CustomReasoning, ModelProtocol};
+use meridian_server::transport::{ServerEnvelope, TransportConfig, serve};
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, UpdateThreadInput,
 };
@@ -20,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 use uuid::Uuid;
 
 const MODEL: &str = "vendor/upstream-model";
@@ -79,6 +82,7 @@ async fn endpoint(
             assert_eq!(body["thinking"], json!({"type": "adaptive"}));
             assert_eq!(body["output_config"]["effort"], "high");
         }
+        (ModelProtocol::OpenAi, 4) => assert_eq!(body["reasoning_effort"], "vendor_fast"),
         (ModelProtocol::Anthropic, 4) => {
             assert_eq!(
                 body["thinking"],
@@ -90,7 +94,7 @@ async fn endpoint(
                     .is_some_and(|config| config.contains_key("effort"))
             );
         }
-        (_, 3) => {
+        (_, 3 | 5) => {
             assert!(body.get("reasoning_effort").is_none());
             assert!(body.get("thinking").is_none());
             assert!(
@@ -134,7 +138,13 @@ async fn endpoint(
             assert_eq!(std::fs::read_to_string(&state.output).unwrap(), WRITTEN);
             text_response(state.protocol, REPLY)
         }
-        3 | 4 => text_response(state.protocol, "Acknowledged."),
+        3..=5 => {
+            assert!(
+                body["messages"].to_string().contains(REPLY),
+                "the edited model lost the agent's conversation history"
+            );
+            text_response(state.protocol, "Acknowledged.")
+        }
         _ => (StatusCode::BAD_REQUEST, "Unexpected number of model calls").into_response(),
     }
 }
@@ -333,7 +343,7 @@ async fn exercise(protocol: ModelProtocol) {
         let thread_id = ThreadId::new();
         let mut events = runtime.subscribe_events();
         let mut selection = ModelSelection {
-            provider_instance_id: custom.id,
+            provider_instance_id: custom.id.clone(),
             model: Some(models[0].id.clone()),
             options: [("effort".into(), json!(effort))].into(),
         };
@@ -357,6 +367,58 @@ async fn exercise(protocol: ModelProtocol) {
             })
             .await
             .unwrap();
+        let token = Uuid::new_v4().to_string();
+        let transport = serve(
+            runtime.clone(),
+            TransportConfig {
+                bind_addr: "127.0.0.1:0".parse().unwrap(),
+                auth_token: Some(token.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        let address = transport.local_addr();
+        let ticket: Value = reqwest::Client::new()
+            .post(format!("http://{address}/auth/tickets"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let (mut socket, _) = connect_async(format!(
+            "ws://{address}/ws?ticket={}",
+            ticket["ticket"].as_str().unwrap()
+        ))
+        .await
+        .unwrap();
+        macro_rules! call {
+            ($method:literal, $params:expr) => {{
+                socket.send(Message::Text(json!({
+                    "id": "settings", "method": $method, "params": $params
+                }).to_string().into())).await.unwrap();
+                loop {
+                    let message = socket.next().await.unwrap().unwrap();
+                    if let Message::Text(text) = message
+                        && let ServerEnvelope::Response { result, error, .. } =
+                            serde_json::from_str(&text).unwrap()
+                    {
+                        break (result, error);
+                    }
+                }
+            }};
+        }
+        let new_reasoning = match protocol {
+            ModelProtocol::OpenAi => json!({"effort": ["vendor_fast"]}),
+            ModelProtocol::Anthropic => json!({"budgets": [2048]}),
+        };
+        let next_effort = match protocol {
+            ModelProtocol::OpenAi => "vendor_fast",
+            ModelProtocol::Anthropic => "budget-2048",
+        };
         let mut approved = false;
         'terminal: loop {
             let batch = events.recv().await.unwrap();
@@ -366,6 +428,46 @@ async fn exercise(protocol: ModelProtocol) {
                     && request.resolved_at.is_none()
                 {
                     assert!(!output.exists(), "write happened before approval");
+                    let (before, error) = call!("provider.listCustomModels", json!({}));
+                    assert!(error.is_none());
+                    let before = before.unwrap();
+                    assert_eq!(before[0]["id"], custom.id);
+                    assert_eq!(before[0]["reasoning"]["effort"], json!([effort]));
+                    assert!(before[0].get("api_key").is_none());
+                    let (_, error) = call!(
+                        "provider.updateCustomReasoning",
+                        json!({
+                            "id": custom.id, "reasoning": {"effort": ["default"]}
+                        })
+                    );
+                    assert!(error.is_some());
+                    let (unchanged, _) = call!("provider.listCustomModels", json!({}));
+                    assert_eq!(unchanged, Some(before));
+                    let (result, error) = call!(
+                        "provider.updateCustomReasoning",
+                        json!({
+                            "id": custom.id, "reasoning": new_reasoning
+                        })
+                    );
+                    assert!(error.is_none(), "{error:?}");
+                    assert_eq!(result, Some(json!(custom.id)));
+                    let refreshed = runtime
+                        .provider_models(&custom.id, workspace.to_str().unwrap(), None)
+                        .await
+                        .unwrap();
+                    assert!(
+                        refreshed[0]
+                            .reasoning_efforts
+                            .iter()
+                            .any(|choice| choice.id == next_effort)
+                    );
+                    assert!(
+                        !refreshed[0]
+                            .reasoning_efforts
+                            .iter()
+                            .any(|choice| choice.id == effort)
+                    );
+                    assert_eq!(endpoint_state.calls.load(Ordering::SeqCst), 2);
                     runtime
                         .resolve_permission(
                             thread_id.clone(),
@@ -401,24 +503,36 @@ async fn exercise(protocol: ModelProtocol) {
         );
         assert!(approved, "the edit never requested approval");
         assert_eq!(endpoint_state.calls.load(Ordering::SeqCst), 3);
-        for next in std::iter::once(None)
-            .chain((protocol == ModelProtocol::Anthropic).then_some(Some("budget-2048")))
-        {
-            selection.options.clear();
+        for (index, next) in [None, Some(next_effort), None].into_iter().enumerate() {
             if let Some(next) = next {
                 selection.options.insert("effort".into(), json!(next));
+                runtime
+                    .update_thread(UpdateThreadInput {
+                        thread_id: thread_id.clone(),
+                        model_selection: Some(selection.clone()),
+                        title: None,
+                        interaction_mode: None,
+                        runtime_mode: None,
+                        worktree_isolation: None,
+                    })
+                    .await
+                    .unwrap();
             }
-            runtime
-                .update_thread(UpdateThreadInput {
-                    thread_id: thread_id.clone(),
-                    model_selection: Some(selection.clone()),
-                    title: None,
-                    interaction_mode: None,
-                    runtime_mode: None,
-                    worktree_isolation: None,
-                })
-                .await
-                .unwrap();
+            if index == 2 {
+                let (result, error) = call!(
+                    "provider.updateCustomReasoning",
+                    json!({
+                        "id": custom.id, "reasoning": {}
+                    })
+                );
+                assert!(error.is_none());
+                assert_eq!(result, Some(json!(custom.id)));
+                let models = runtime
+                    .provider_models(&custom.id, workspace.to_str().unwrap(), None)
+                    .await
+                    .unwrap();
+                assert!(models[0].reasoning_efforts.is_empty());
+            }
             let mut events = runtime.subscribe_events();
             runtime
                 .dispatch_message(DispatchMessageInput {
@@ -440,14 +554,32 @@ async fn exercise(protocol: ModelProtocol) {
                 }
             }
         }
+        assert_eq!(endpoint_state.calls.load(Ordering::SeqCst), 6);
+        let state = runtime.load_thread(thread_id).await.unwrap();
         assert_eq!(
-            endpoint_state.calls.load(Ordering::SeqCst),
-            if protocol == ModelProtocol::Anthropic {
-                5
-            } else {
-                4
-            }
+            state
+                .messages
+                .iter()
+                .filter(|message| message.role == MessageRole::Assistant
+                    && message.text.contains(REPLY))
+                .count(),
+            1,
+            "ACP history replay duplicated messages in Meridian"
         );
+        let edited: Vec<CustomModelInput> =
+            serde_json::from_slice(&std::fs::read(data.path().join("custom-models.json")).unwrap())
+                .unwrap();
+        assert!(edited[0].api_key == endpoint_state.key);
+        assert_eq!(edited[0].id, custom.id);
+        assert_eq!(edited[0].reasoning, CustomReasoning::default());
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(data.path().join("custom-models.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        socket.close(None).await.unwrap();
+        transport.shutdown().await.unwrap();
         upstream.abort();
     })
     .await

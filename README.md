@@ -98,7 +98,7 @@ Claude Code currently uses the ACP bridge preset. A direct adapter for Claude's 
 
 ## Custom models
 
-Install [OpenCode 2.x](https://opencode.ai/docs/) on the machine running Meridian. In the desktop sidebar, click **Custom model**, then enter:
+Install [OpenCode 2.x](https://opencode.ai/docs/) on the machine running Meridian. In the desktop sidebar, open **Custom models** and choose **Add custom model**, then enter:
 
 - **API compatibility:** OpenAI Chat Completions or Anthropic Messages. The endpoint and model must support streaming and tool calls to work as a coding agent. OpenAI Responses-only endpoints are not supported.
 - **Display name**, a unique **Custom ID** for Meridian, and the exact **Upstream model ID** expected by the endpoint. The two IDs can differ.
@@ -113,7 +113,7 @@ Save the model, then select its display name in the composer's agent picker. Ope
 
 Model settings persist on the host in `<data-dir>/custom-models.json`. On macOS and Linux, pasted keys are stored in this owner-only file, not in the event log or the agent's configuration. The file is not encrypted at rest. Do not share or commit it. Keyed setups require a local desktop connection or WebSocket TLS. Other host platforms support keyless endpoints only. To edit or remove an entry, shut down the Meridian host before editing the file, preserve its permissions, and restart. Changing an existing custom ID leaves threads pointing at the old ID.
 
-For a previously saved model, add a `reasoning` object to its existing entry, for example `"reasoning": {"effort": ["low", "high"]}` or `"reasoning": {"budgets": [1024, 2048]}`. These are format examples, not universal defaults. Keep the custom ID so existing threads can use the new choices.
+To change a saved model's choices, open **Custom models** in the sidebar, click **Edit reasoning** next to the model, and click **Save reasoning**. You don't need to enter the API key again. Select a level in the composer's **Reasoning** picker. Changes apply on the next turn. Existing threads that selected a removed level use **Model default** until you pick another level.
 
 ## `providers.json`
 

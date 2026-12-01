@@ -314,7 +314,7 @@ pub fn show(
                 }
             });
         });
-        if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Plus), "Custom model").clicked() {
+        if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Sparkle), "Custom models").clicked() {
             action = Some(SidebarAction::CustomModels);
         }
     });

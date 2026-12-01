@@ -50,12 +50,26 @@ pub struct CustomModelInput {
     pub reasoning: CustomReasoning,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomReasoning {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effort: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub budgets: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedCustomModel {
+    pub id: String,
+    pub name: String,
+    pub protocol: ModelProtocol,
+    pub reasoning: CustomReasoning,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateCustomReasoning {
+    pub id: String,
+    pub reasoning: CustomReasoning,
 }
 
 impl CustomReasoning {
@@ -224,10 +238,21 @@ impl CustomModelInput {
 pub(crate) struct CustomModels {
     path: PathBuf,
     registry: ProviderRegistry,
-    models: Mutex<Vec<CustomModelInput>>,
+    models: Mutex<SavedModels>,
     relay: Arc<Relay>,
     address: std::net::SocketAddr,
     listener: tokio::task::JoinHandle<()>,
+}
+
+struct SavedModels {
+    configs: Vec<CustomModelInput>,
+    active: BTreeMap<String, ActiveModel>,
+}
+
+struct ActiveModel {
+    driver: Arc<AcpProvider>,
+    route_id: String,
+    storage: Arc<tempfile::TempDir>,
 }
 
 impl Drop for CustomModels {
@@ -251,6 +276,7 @@ impl CustomModels {
             routes: Default::default(),
         });
         let mut validated = Vec::new();
+        let mut active = BTreeMap::new();
         let mut seen = std::collections::HashSet::new();
         let agent = if models.is_empty() {
             None
@@ -263,13 +289,14 @@ impl CustomModels {
                 return Err(format!("Custom model ID '{}' is already used.", model.id));
             }
             if let Some(agent) = &agent {
-                let prepared = agent.prepare(&model, base, address)?;
+                let (running, route) = agent.prepare(&model, base, address)?;
                 relay
                     .routes
                     .lock()
                     .await
-                    .insert(prepared.route_id, prepared.route);
-                registry.register(prepared.driver);
+                    .insert(running.route_id.clone(), route);
+                registry.register(running.driver.clone());
+                active.insert(model.id.clone(), running);
             }
             validated.push(model);
         }
@@ -283,7 +310,10 @@ impl CustomModels {
         Ok(Self {
             path,
             registry,
-            models: Mutex::new(validated),
+            models: Mutex::new(SavedModels {
+                configs: validated,
+                active,
+            }),
             relay,
             address,
             listener,
@@ -301,27 +331,78 @@ impl CustomModels {
     pub async fn add(&self, mut input: CustomModelInput) -> Result<String, String> {
         let base = input.validate()?;
         let mut models = self.models.lock().await;
-        if self.registry.get(&input.id).is_ok() || models.iter().any(|model| model.id == input.id) {
+        if self.registry.get(&input.id).is_ok()
+            || models.configs.iter().any(|model| model.id == input.id)
+        {
             return Err("This custom ID is already in use.".into());
         }
-        let prepared = OpenCode::find()
+        let (active, route) = OpenCode::find()
             .await?
             .prepare(&input, base, self.address)?;
-        let mut saved = models.clone();
+        let id = input.id.clone();
+        let mut saved = models.configs.clone();
         saved.push(input);
-        let path = self.path.clone();
-        let saved = tokio::task::spawn_blocking(move || save_configs(&path, saved))
-            .await
-            .map_err(|_| "Could not save the custom model.")??;
-        let id = prepared.driver.instance_id().to_owned();
+        models.configs = self.persist(saved).await?;
         self.relay
             .routes
             .lock()
             .await
-            .insert(prepared.route_id, prepared.route);
-        self.registry.clone().register(prepared.driver);
-        *models = saved;
+            .insert(active.route_id.clone(), route);
+        self.registry.clone().register(active.driver.clone());
+        models.active.insert(id.clone(), active);
         Ok(id)
+    }
+
+    pub async fn list(&self) -> Vec<SavedCustomModel> {
+        self.models
+            .lock()
+            .await
+            .configs
+            .iter()
+            .map(|input| SavedCustomModel {
+                id: input.id.clone(),
+                name: input.name.clone(),
+                protocol: input.protocol,
+                reasoning: input.reasoning.clone(),
+            })
+            .collect()
+    }
+
+    pub async fn update_reasoning(&self, update: UpdateCustomReasoning) -> Result<String, String> {
+        let mut models = self.models.lock().await;
+        let mut saved = models.configs.clone();
+        let input = saved
+            .iter_mut()
+            .find(|input| input.id == update.id)
+            .ok_or("This custom model is not saved on the host.")?;
+        let mut reasoning = update.reasoning;
+        reasoning.validate(input.protocol, input.output_tokens)?;
+        if input.reasoning == reasoning {
+            return Ok(update.id);
+        }
+        input.reasoning = reasoning;
+        let replacement = if let Some(active) = models.active.get(&update.id) {
+            Some(OpenCode::find().await?.prepare_driver(
+                input,
+                self.address,
+                &active.route_id,
+                active.storage.clone(),
+            )?)
+        } else {
+            None
+        };
+        models.configs = self.persist(saved).await?;
+        if let (Some(active), Some(driver)) = (models.active.get(&update.id), replacement) {
+            active.driver.replace_fixed_model(driver);
+        }
+        Ok(update.id)
+    }
+
+    async fn persist(&self, saved: Vec<CustomModelInput>) -> Result<Vec<CustomModelInput>, String> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || save_configs(&path, saved))
+            .await
+            .map_err(|_| "Could not save the custom model.")?
     }
 }
 
@@ -386,12 +467,6 @@ struct OpenCode {
     path: String,
 }
 
-struct PreparedModel {
-    route_id: String,
-    route: Arc<Route>,
-    driver: Arc<dyn meridian_provider::ProviderDriver>,
-}
-
 impl OpenCode {
     async fn find() -> Result<Self, String> {
         const REQUIRED: &str =
@@ -428,8 +503,30 @@ impl OpenCode {
         input: &CustomModelInput,
         base: Url,
         address: std::net::SocketAddr,
-    ) -> Result<PreparedModel, String> {
+    ) -> Result<(ActiveModel, Arc<Route>), String> {
         let route_id = Uuid::new_v4().simple().to_string();
+        let storage = Arc::new(
+            tempfile::tempdir().map_err(|_| "Could not isolate the custom agent storage.")?,
+        );
+        let driver = self.prepare_driver(input, address, &route_id, storage.clone())?;
+        let route = Arc::new(Route::new(input, base)?);
+        Ok((
+            ActiveModel {
+                driver: Arc::new(driver),
+                route_id,
+                storage,
+            },
+            route,
+        ))
+    }
+
+    fn prepare_driver(
+        &self,
+        input: &CustomModelInput,
+        address: std::net::SocketAddr,
+        route_id: &str,
+        storage: Arc<tempfile::TempDir>,
+    ) -> Result<AcpProvider, String> {
         let config =
             tempfile::tempdir().map_err(|_| "Could not isolate the custom agent configuration.")?;
         let config_path = config.path().join("config").join("opencode");
@@ -488,18 +585,18 @@ impl OpenCode {
             ("NO_PROXY".into(), "127.0.0.1".into()),
             ("no_proxy".into(), "127.0.0.1".into()),
         ];
-        for (variable, directory) in [
-            ("CONFIG", "config"),
-            ("DATA", "data"),
-            ("CACHE", "cache"),
-            ("STATE", "state"),
+        for (variable, path) in [
+            ("CONFIG", config.path().join("config")),
+            ("DATA", storage.path().join("data")),
+            ("CACHE", storage.path().join("cache")),
+            ("STATE", storage.path().join("state")),
         ] {
             env.push((
                 format!("XDG_{variable}_HOME"),
-                config.path().join(directory).to_string_lossy().into_owned(),
+                path.to_string_lossy().into_owned(),
             ));
         }
-        let driver = AcpProvider::new(AcpProviderConfig {
+        Ok(AcpProvider::new(AcpProviderConfig {
             instance_id: input.id.clone(),
             display_name: input.name.clone(),
             program: self.program.clone(),
@@ -511,13 +608,8 @@ impl OpenCode {
             "meridian-gateway/model",
             &input.name,
             !input.reasoning.is_empty(),
-            config,
-        );
-        Ok(PreparedModel {
-            route_id,
-            route: Arc::new(Route::new(input, base)?),
-            driver: Arc::new(driver),
-        })
+            (config, storage),
+        ))
     }
 }
 

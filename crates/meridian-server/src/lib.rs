@@ -411,10 +411,7 @@ impl Runtime {
         &self,
         input: custom_models::CustomModelInput,
     ) -> RuntimeResult<String> {
-        let custom_models = self.custom_models.as_ref().ok_or_else(|| {
-            RuntimeError::CustomModel("Custom models are unavailable on this server.".into())
-        })?;
-        custom_models
+        self.custom_models()?
             .add(input)
             .await
             .map_err(RuntimeError::CustomModel)
@@ -424,13 +421,30 @@ impl Runtime {
         &self,
         input: custom_models::CustomModelInput,
     ) -> RuntimeResult<()> {
-        let custom_models = self.custom_models.as_ref().ok_or_else(|| {
-            RuntimeError::CustomModel("Custom models are unavailable on this server.".into())
-        })?;
-        custom_models
+        self.custom_models()?
             .test_connection(input)
             .await
             .map_err(RuntimeError::CustomModel)
+    }
+
+    pub async fn list_custom_models(&self) -> RuntimeResult<Vec<custom_models::SavedCustomModel>> {
+        Ok(self.custom_models()?.list().await)
+    }
+
+    pub async fn update_custom_reasoning(
+        &self,
+        input: custom_models::UpdateCustomReasoning,
+    ) -> RuntimeResult<String> {
+        self.custom_models()?
+            .update_reasoning(input)
+            .await
+            .map_err(RuntimeError::CustomModel)
+    }
+
+    fn custom_models(&self) -> RuntimeResult<&custom_models::CustomModels> {
+        self.custom_models.as_deref().ok_or_else(|| {
+            RuntimeError::CustomModel("Custom models are unavailable on this server.".into())
+        })
     }
 
     pub fn providers(&self) -> Vec<ProviderDescriptor> {

@@ -4,7 +4,7 @@
 
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::{self, ComposerInput, SettingChange, TurnSettings};
-use crate::custom_models::{CustomModelForm, FormAction};
+use crate::custom_models::{self, CustomModelForm, ListAction, SavedModels};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::sidebar::{self, ProjectForm, SidebarAction};
 use crate::theme;
@@ -40,6 +40,11 @@ struct Rename {
     focus: bool,
 }
 
+enum CustomModelDialog {
+    List(Option<SavedModels>),
+    Form(Box<CustomModelForm>),
+}
+
 /// UI-only state that is not part of the server's model.
 #[derive(Default)]
 pub struct ViewState {
@@ -50,7 +55,7 @@ pub struct ViewState {
     rename: Option<Rename>,
     focus_composer: bool,
     pub(crate) add_project: Option<ProjectForm>,
-    custom_model: Option<CustomModelForm>,
+    custom_model: Option<CustomModelDialog>,
     pub(crate) show_archived: bool,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
 }
@@ -100,18 +105,38 @@ impl Shell {
     }
 
     pub fn apply(&mut self, update: ClientUpdate) {
-        if let Some(form) = &mut self.view.custom_model {
-            match update {
+        if let Some(CustomModelDialog::List(list)) = &mut self.view.custom_model {
+            match &update {
+                ClientUpdate::CustomModelsListed(result) => {
+                    *list = Some(result.clone());
+                }
+                ClientUpdate::Disconnected if list.is_none() => {
+                    *list = Some(Err("Disconnected before saved models could load.".into()));
+                }
+                ClientUpdate::Connected => {
+                    *list = None;
+                    self.outbox.push(ClientCommand::ListCustomModels);
+                }
+                _ => {}
+            }
+        }
+        if let Some(CustomModelDialog::Form(form)) = &mut self.view.custom_model {
+            match &update {
                 ClientUpdate::CustomModelAdded(Ok(id)) => {
-                    form.saved(id);
+                    form.saved(id.clone());
                     return;
                 }
                 ClientUpdate::CustomModelAdded(Err(message)) => {
-                    form.failed(message);
+                    form.failed(message.clone());
                     return;
                 }
                 ClientUpdate::CustomModelTested(result) => {
-                    form.tested(result);
+                    form.tested(result.clone());
+                    return;
+                }
+                ClientUpdate::CustomReasoningSaved(Ok(id)) => form.saved(id.clone()),
+                ClientUpdate::CustomReasoningSaved(Err(message)) => {
+                    form.failed(message.clone());
                     return;
                 }
                 ClientUpdate::Disconnected => form.disconnected(),
@@ -206,20 +231,28 @@ impl Shell {
         CentralPanel::default()
             .frame(Frame::new().fill(theme::BG))
             .show(ui, |ui| self.main(ui, now));
-        if let Some(form) = &mut self.view.custom_model {
-            let result = form.show(
-                &context,
-                self.model.connection == ConnectionState::Connected,
-            );
-            if result.close {
-                self.view.custom_model = None;
+        let connected = self.model.connection == ConnectionState::Connected;
+        match self.view.custom_model.as_mut() {
+            Some(CustomModelDialog::Form(form)) => {
+                let result = form.show(&context, connected);
+                if result.close {
+                    self.view.custom_model = None;
+                }
+                self.outbox.extend(result.submit);
             }
-            if let Some((action, input)) = result.submit {
-                self.outbox.push(match action {
-                    FormAction::Save => ClientCommand::AddCustomModel(input),
-                    FormAction::Test => ClientCommand::TestCustomModel(input),
-                });
+            Some(CustomModelDialog::List(list)) => {
+                if let Some(action) = custom_models::show_list(&context, list.as_ref(), connected) {
+                    self.view.custom_model = match action {
+                        ListAction::Close => None,
+                        ListAction::Add => Some(CustomModelDialog::Form(Box::default())),
+                        ListAction::Edit(model) => Some(CustomModelDialog::Form(Box::new(
+                            CustomModelForm::edit(model),
+                        ))),
+                    };
+                    context.request_repaint();
+                }
             }
+            None => {}
         }
         self.toasts(&context);
 
@@ -243,9 +276,16 @@ impl Shell {
             SidebarAction::NewThread(project) => self.start_draft(project),
             SidebarAction::AddProject => self.add_project(),
             SidebarAction::CustomModels => {
-                self.view
-                    .custom_model
-                    .get_or_insert_with(CustomModelForm::default);
+                if self.view.custom_model.is_none() {
+                    let connected = self.model.connection == ConnectionState::Connected;
+                    self.view.custom_model =
+                        Some(CustomModelDialog::List((!connected).then(|| {
+                            Err("Connect to Meridian to load saved models.".into())
+                        })));
+                    if connected {
+                        self.outbox.push(ClientCommand::ListCustomModels);
+                    }
+                }
                 self.view.add_project = None;
             }
             SidebarAction::BrowseForProject => {

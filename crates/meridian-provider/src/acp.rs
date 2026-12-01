@@ -18,7 +18,7 @@ use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, watch};
 
@@ -41,8 +41,13 @@ pub struct AcpProviderConfig {
 }
 
 pub struct AcpProvider {
-    config: AcpProviderConfig,
+    instance_id: String,
+    profile: RwLock<Arc<LaunchProfile>>,
     sessions: Mutex<HashMap<ThreadId, Arc<AcpSession>>>,
+}
+
+struct LaunchProfile {
+    config: AcpProviderConfig,
     discovered: std::sync::Mutex<Option<Discovery>>,
     fixed_model: Option<FixedModel>,
 }
@@ -56,6 +61,7 @@ struct FixedModel {
 type TurnSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<AcpClientEvent>>>>;
 
 struct AcpSession {
+    profile: Arc<LaunchProfile>,
     client: AcpClient,
     session_id: String,
     agent_name: String,
@@ -76,6 +82,14 @@ struct ReasoningControl {
 }
 
 impl ReasoningControl {
+    fn default_value(&self, fixed_model: bool) -> Option<String> {
+        if fixed_model && self.choices.iter().any(|choice| choice.id == "default") {
+            Some("default".into())
+        } else {
+            self.current.clone()
+        }
+    }
+
     fn from_config(config: &Value) -> Option<Self> {
         let option = config.as_array()?.iter().find(|option| {
             matches!(
@@ -266,10 +280,13 @@ impl Drop for SinkGuard {
 impl AcpProvider {
     pub fn new(config: AcpProviderConfig) -> Self {
         Self {
-            config,
+            instance_id: config.instance_id.clone(),
+            profile: RwLock::new(Arc::new(LaunchProfile {
+                config,
+                discovered: std::sync::Mutex::new(None),
+                fixed_model: None,
+            })),
             sessions: Mutex::new(HashMap::new()),
-            discovered: std::sync::Mutex::new(None),
-            fixed_model: None,
         }
     }
 
@@ -282,7 +299,9 @@ impl AcpProvider {
         discover_reasoning: bool,
         resource: impl Send + Sync + 'static,
     ) -> Self {
-        self.fixed_model = Some(FixedModel {
+        let profile = Arc::get_mut(self.profile.get_mut().expect("ACP profile lock poisoned"))
+            .expect("unshared launch profile");
+        profile.fixed_model = Some(FixedModel {
             model: ModelOption {
                 id: id.into(),
                 name: name.into(),
@@ -295,6 +314,51 @@ impl AcpProvider {
         self
     }
 
+    /// Replace a fixed model's launch configuration without interrupting a turn.
+    /// Both profiles must use the same agent session storage.
+    pub fn replace_fixed_model(&self, updated: Self) {
+        let updated = updated
+            .profile
+            .into_inner()
+            .expect("ACP profile lock poisoned");
+        let mut current = self.profile.write().expect("ACP profile lock poisoned");
+        assert_eq!(self.instance_id, updated.config.instance_id);
+        assert!(current.fixed_model.is_some() && updated.fixed_model.is_some());
+        *current = updated;
+    }
+
+    fn profile(&self) -> Arc<LaunchProfile> {
+        self.profile
+            .read()
+            .expect("ACP profile lock poisoned")
+            .clone()
+    }
+
+    async fn session_for(
+        &self,
+        request: &ProviderTurnRequest,
+    ) -> Result<Arc<AcpSession>, ProviderError> {
+        let key = request.thread.id.clone();
+        let mut sessions = self.sessions.lock().await;
+        let profile = self.profile();
+        let mut resume = None;
+        if let Some(session) = sessions.get(&key) {
+            if Arc::ptr_eq(&session.profile, &profile) && session.client.close_reason().is_none() {
+                return Ok(session.clone());
+            }
+            if !Arc::ptr_eq(&session.profile, &profile) && profile.fixed_model.is_some() {
+                let _turn = session.turn_lock.lock().await;
+                let _ = session.child.lock().await.kill().await;
+                resume = Some(session.session_id.as_str());
+            }
+        }
+        let session = Arc::new(profile.open_session(request, resume).await?);
+        sessions.insert(key, session.clone());
+        Ok(session)
+    }
+}
+
+impl LaunchProfile {
     fn remember(&self, discovery: &Discovery) {
         *self
             .discovered
@@ -367,26 +431,10 @@ impl AcpProvider {
         ))
     }
 
-    async fn session_for(
-        &self,
-        request: &ProviderTurnRequest,
-    ) -> Result<Arc<AcpSession>, ProviderError> {
-        let key = request.thread.id.clone();
-        let mut sessions = self.sessions.lock().await;
-        if let Some(session) = sessions.get(&key) {
-            if session.client.close_reason().is_none() {
-                return Ok(session.clone());
-            }
-            sessions.remove(&key);
-        }
-        let session = Arc::new(self.open_session(request).await?);
-        sessions.insert(key, session.clone());
-        Ok(session)
-    }
-
     async fn open_session(
-        &self,
+        self: &Arc<Self>,
         request: &ProviderTurnRequest,
+        resume: Option<&str>,
     ) -> Result<AcpSession, ProviderError> {
         let cwd = turn_cwd(request);
         let process = spawn_process(
@@ -398,9 +446,15 @@ impl AcpProvider {
         .await
         .map_err(|error| self.spawn_error(error))?;
         let sink: TurnSink = Arc::default();
-        spawn_pump(process.client.clone(), process.events, sink.clone());
+        let replay = if resume.is_some() {
+            Some(process.events)
+        } else {
+            spawn_pump(process.client.clone(), process.events, sink.clone());
+            None
+        };
 
         let mut session = AcpSession {
+            profile: self.clone(),
             client: process.client,
             session_id: String::new(),
             agent_name: self.config.instance_id.clone(),
@@ -433,23 +487,38 @@ impl AcpProvider {
         {
             session.agent_name = format!("{} ({name})", self.config.instance_id);
         }
-        let created = session
-            .client
-            .session_new(&cwd, self.config.mcp_servers.clone())
-            .await
-            .map_err(|error| {
-                let hint = auth_hint(&init);
-                session.failure("session/new failed", format!("{error}{hint}"))
-            })?;
-        session.session_id = created.session_id;
-        let discovery = Discovery::from_session(&created.result);
+        let discovery = if let Some(id) = resume {
+            let result = session
+                .client
+                .session_load(id, &cwd, self.config.mcp_servers.clone())
+                .await
+                .map_err(|error| session.failure("session/load failed", error))?;
+            session.session_id = id.to_owned();
+            Discovery::from_session(&result)
+        } else {
+            let created = session
+                .client
+                .session_new(&cwd, self.config.mcp_servers.clone())
+                .await
+                .map_err(|error| {
+                    let hint = auth_hint(&init);
+                    session.failure("session/new failed", format!("{error}{hint}"))
+                })?;
+            session.session_id = created.session_id;
+            Discovery::from_session(&created.result)
+        };
+        if let Some(mut history) = replay {
+            // Load replays history before replying. Meridian already has it.
+            while history.try_recv().is_ok() {}
+            spawn_pump(session.client.clone(), history, session.sink.clone());
+        }
         self.remember(&discovery);
         let settings = session.settings.get_mut();
         settings.default_model = discovery.current_model.clone();
         settings.default_effort = discovery
             .reasoning
             .as_ref()
-            .and_then(|control| control.current.clone());
+            .and_then(|control| control.default_value(self.fixed_model.is_some()));
         settings.mode = discovery.current_mode.clone();
         settings.default_mode = discovery.current_mode.clone();
         settings.discovery = discovery;
@@ -526,6 +595,16 @@ impl AcpProvider {
             .get("effort")
             .or_else(|| selection.options.get("reasoningEffort"))
             .and_then(Value::as_str);
+        let wanted_effort = wanted_effort.filter(|wanted| {
+            self.fixed_model.is_none()
+                || settings
+                    .discovery
+                    .reasoning
+                    .as_ref()
+                    .is_some_and(|control| {
+                        control.choices.iter().any(|choice| choice.id == *wanted)
+                    })
+        });
         let Some(target) = wanted_effort
             .or(settings.default_effort.as_deref())
             .map(str::to_owned)
@@ -607,25 +686,26 @@ fn spawn_pump(client: AcpClient, mut events: AcpEvents, sink: TurnSink) {
 #[async_trait]
 impl ProviderDriver for AcpProvider {
     fn instance_id(&self) -> &str {
-        &self.config.instance_id
+        &self.instance_id
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        let discovered = self
+        let profile = self.profile();
+        let discovered = profile
             .discovered
             .lock()
             .expect("ACP discovery mutex poisoned")
             .clone()
             .unwrap_or_default();
         ProviderDescriptor {
-            instance_id: self.config.instance_id.clone(),
-            display_name: self.config.display_name.clone(),
+            instance_id: self.instance_id.clone(),
+            display_name: profile.config.display_name.clone(),
             driver: "acp".to_owned(),
             capabilities: ProviderCapabilities {
                 interrupt: true,
                 approvals: true,
                 plan_mode: discovered.plan_mode().is_some(),
-                model_selection: self.fixed_model.is_some() || !discovered.models.is_empty(),
+                model_selection: profile.fixed_model.is_some() || !discovered.models.is_empty(),
                 reasoning: true,
                 reasoning_effort: discovered.reasoning.is_some(),
             },
@@ -633,32 +713,7 @@ impl ProviderDriver for AcpProvider {
     }
 
     async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
-        let cached = self
-            .discovered
-            .lock()
-            .expect("ACP discovery mutex poisoned")
-            .clone();
-        if let Some(fixed) = &self.fixed_model {
-            let mut model = fixed.model.clone();
-            if fixed.discover_reasoning {
-                let discovery = match cached {
-                    Some(discovery) => discovery,
-                    None => self.probe(cwd, None).await?,
-                };
-                let control = discovery.reasoning.filter(|_| {
-                    discovery.current_model.as_deref() == Some(model.id.as_str())
-                }).ok_or_else(|| ProviderError::Runtime(
-                    "The coding agent did not advertise reasoning choices for the configured model.".into()
-                ))?;
-                model.reasoning_efforts = control.choices;
-                model.default_reasoning_effort = control.current;
-            }
-            return Ok(vec![model]);
-        }
-        match cached {
-            Some(discovery) => Ok(discovery.catalog()),
-            None => Ok(self.probe(cwd, None).await?.catalog()),
-        }
+        self.profile().list_models(cwd).await
     }
 
     async fn models_for_selection(
@@ -666,16 +721,17 @@ impl ProviderDriver for AcpProvider {
         cwd: &str,
         model: &str,
     ) -> Result<Vec<ModelOption>, ProviderError> {
-        if let Some(fixed) = &self.fixed_model {
+        let profile = self.profile();
+        if let Some(fixed) = &profile.fixed_model {
             return if fixed.model.id == model {
-                self.list_models(cwd).await
+                profile.list_models(cwd).await
             } else {
                 Err(ProviderError::Runtime(
                     "This agent has one configured model.".into(),
                 ))
             };
         }
-        Ok(self.probe(cwd, Some(model)).await?.catalog())
+        Ok(profile.probe(cwd, Some(model)).await?.catalog())
     }
 
     async fn start_turn(
@@ -685,8 +741,7 @@ impl ProviderDriver for AcpProvider {
     ) -> Result<(), ProviderError> {
         let session = self.session_for(&request).await?;
         let _turn_guard = session.turn_lock.lock().await;
-        self.apply_settings(&session, &request).await?;
-
+        session.profile.apply_settings(&session, &request).await?;
         let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
         *session.sink.lock().expect("ACP sink mutex poisoned") = Some(turn_tx);
         let _sink_guard = SinkGuard(session.sink.clone());
@@ -786,6 +841,37 @@ impl ProviderDriver for AcpProvider {
             tracing::warn!(%error, "failed to kill ACP child process");
         }
         Ok(())
+    }
+}
+
+impl LaunchProfile {
+    async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
+        let cached = self
+            .discovered
+            .lock()
+            .expect("ACP discovery mutex poisoned")
+            .clone();
+        if let Some(fixed) = &self.fixed_model {
+            let mut model = fixed.model.clone();
+            if fixed.discover_reasoning {
+                let discovery = match cached {
+                    Some(discovery) => discovery,
+                    None => self.probe(cwd, None).await?,
+                };
+                let control = discovery.reasoning.filter(|_| {
+                    discovery.current_model.as_deref() == Some(model.id.as_str())
+                }).ok_or_else(|| ProviderError::Runtime(
+                    "The coding agent did not advertise reasoning choices for the configured model.".into()
+                ))?;
+                model.default_reasoning_effort = control.default_value(true);
+                model.reasoning_efforts = control.choices;
+            }
+            return Ok(vec![model]);
+        }
+        match cached {
+            Some(discovery) => Ok(discovery.catalog()),
+            None => Ok(self.probe(cwd, None).await?.catalog()),
+        }
     }
 }
 

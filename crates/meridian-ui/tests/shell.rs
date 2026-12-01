@@ -10,6 +10,7 @@ use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_provider::{
     ModelOption, ProviderCapabilities, ProviderDescriptor, ReasoningEffortOption,
 };
+use meridian_server::custom_models::{CustomReasoning, ModelProtocol, SavedCustomModel};
 use meridian_ui::client::{ClientCommand, ClientUpdate};
 use meridian_ui::shell::Shell;
 
@@ -153,7 +154,19 @@ fn custom_model_inputs_use_the_model_search_bar_style_and_submit() {
     let mut shell = Shell::default().with_clock(now());
     shell.apply(ClientUpdate::Connected);
     let mut harness = harness(shell);
-    harness.get_by_label("Custom model").click();
+    harness
+        .get_by_role_and_label(Role::Button, "Custom models")
+        .click();
+    harness.run();
+    assert!(matches!(
+        harness.state_mut().take_commands().as_slice(),
+        [ClientCommand::ListCustomModels]
+    ));
+    harness
+        .state_mut()
+        .apply(ClientUpdate::CustomModelsListed(Ok(vec![])));
+    harness.run();
+    harness.get_by_label("Add custom model").click_accesskit();
     harness.run();
 
     let name = harness.get_by_role_and_label(Role::TextInput, "Display name");
@@ -276,6 +289,92 @@ fn custom_model_inputs_use_the_model_search_bar_style_and_submit() {
     harness.get_by_label("Done").click_accesskit();
     harness.run();
     assert!(harness.query_by_label("Add custom model").is_none());
+}
+
+#[test]
+fn saved_custom_model_reasoning_can_be_edited_and_refreshes_the_composer() {
+    let mut shell = Shell::default().with_clock(now());
+    shell.apply(ClientUpdate::Connected);
+    shell.apply(ClientUpdate::Projects(vec![project()]));
+    shell.apply(ClientUpdate::Providers(vec![provider(
+        "team-coder",
+        "Team Coder",
+    )]));
+    shell.apply(ClientUpdate::Models {
+        provider_instance_id: "team-coder".into(),
+        model: None,
+        result: Ok(vec![ModelOption {
+            id: "meridian-gateway/model".into(),
+            is_default: true,
+            ..Default::default()
+        }]),
+    });
+    let mut harness = harness(shell);
+    harness.get_by_label("New thread").click();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Custom models")
+        .click();
+    harness.run();
+    harness
+        .state_mut()
+        .apply(ClientUpdate::CustomModelsListed(Ok(vec![
+            SavedCustomModel {
+                id: "team-coder".into(),
+                name: "Team Coder".into(),
+                protocol: ModelProtocol::OpenAi,
+                reasoning: CustomReasoning::default(),
+            },
+        ])));
+    harness.run();
+    harness.get_by_label("Edit reasoning").click_accesskit();
+    harness.run();
+    assert!(harness.query_by_label("API key (optional)").is_none());
+    assert!(harness.query_by_label("Test connection").is_none());
+    harness.state_mut().take_commands();
+    let field = "Reasoning effort IDs";
+    harness
+        .get_by_role_and_label(Role::TextInput, field)
+        .type_text("vendor_deep");
+    harness.run();
+    harness.get_by_label("Save reasoning").click_accesskit();
+    harness.run();
+    assert!(matches!(harness.state_mut().take_commands().as_slice(),
+        [ClientCommand::UpdateCustomReasoning(input)]
+            if input.id == "team-coder" && input.reasoning.effort == ["vendor_deep"]));
+    harness
+        .state_mut()
+        .apply(ClientUpdate::CustomReasoningSaved(Ok("team-coder".into())));
+    harness.run();
+    harness.get_by_label("Done").click_accesskit();
+    harness.run();
+    assert!(
+        harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command,
+        ClientCommand::LoadModels { provider_instance_id, model: None, .. }
+            if provider_instance_id == "team-coder"))
+    );
+    harness.state_mut().apply(ClientUpdate::Models {
+        provider_instance_id: "team-coder".into(),
+        model: None,
+        result: Ok(vec![ModelOption {
+            id: "meridian-gateway/model".into(),
+            is_default: true,
+            reasoning_efforts: vec![ReasoningEffortOption {
+                id: "vendor_deep".into(),
+                name: Some("Vendor Deep".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]),
+    });
+    harness.run();
+    harness.get_by_label("Reasoning").click();
+    steps(&mut harness, 5);
+    harness.get_by_label("Vendor Deep");
 }
 
 #[test]

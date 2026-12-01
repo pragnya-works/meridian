@@ -707,9 +707,13 @@ fn effort_picker(
             .find(|effort| effort.id == id)
             .map_or_else(|| id.to_owned(), |effort| effort.label().to_owned())
     };
-    let label = settings
-        .effort
-        .as_deref()
+    let selected_effort = settings.effort.as_deref().filter(|id| {
+        active_model
+            .reasoning_efforts
+            .iter()
+            .any(|effort| effort.id == *id)
+    });
+    let label = selected_effort
         .map(effort_label)
         .unwrap_or_else(|| "Reasoning".to_owned());
     let response = picker_button(ui, Some(Icon::Sparkle), &label, true);
@@ -725,7 +729,7 @@ fn effort_picker(
                 .map(|effort| format!("Model default: {}", effort_label(effort)));
             if menu_option(
                 ui,
-                settings.effort.is_none(),
+                selected_effort.is_none(),
                 "Model default",
                 default_detail.as_deref(),
             ) {
