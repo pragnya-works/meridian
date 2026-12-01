@@ -61,7 +61,8 @@ impl Entry<'_> {
 }
 
 /// Orders items by ordinal, slots approvals in by time, and closes each run
-/// that ended badly with an outcome row.
+/// that ended badly with an outcome row. Only surface reviewable file changes
+/// or a capture failure, not empty snapshots.
 fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
     let mut entries = state.turn_items.iter().map(Entry::Item).collect::<Vec<_>>();
     for request in &state.runtime_requests {
@@ -87,6 +88,12 @@ fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
         entries.insert(index, Entry::Outcome(run));
     }
     for checkpoint in &state.checkpoints {
+        if checkpoint.status == CheckpointStatus::Completed
+            && checkpoint.files.is_empty()
+            && checkpoint_diff(checkpoint).is_empty()
+        {
+            continue;
+        }
         let index = entries
             .iter()
             .rposition(|entry| entry.run_id() == Some(&checkpoint.run_id))
@@ -579,11 +586,23 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
     });
 }
 
+fn checkpoint_diff(checkpoint: &Checkpoint) -> &str {
+    checkpoint.diff.as_deref().unwrap_or_default().trim()
+}
+
 fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContext<'_>) {
     let id = format!("checkpoint:{}", checkpoint.id);
-    let default_open = checkpoint.status == CheckpointStatus::Failed;
-    let open = cx.is_open(&id, default_open);
-    let title = format!("Checkpoint {}", checkpoint.ordinal);
+    let failed = checkpoint.status == CheckpointStatus::Failed;
+    let open = cx.is_open(&id, false);
+    let title = if failed {
+        "File changes unavailable".to_owned()
+    } else {
+        match checkpoint.files.len() {
+            0 => "File changes".to_owned(),
+            1 => "1 file changed".to_owned(),
+            count => format!("{count} files changed"),
+        }
+    };
     let (response, _) = widgets::row(ui, false, 38.0, &title, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -597,33 +616,30 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
                 11.0,
                 theme::TEXT_FAINT,
             );
-            widgets::icon(ui, Icon::File, 13.0, theme::ACCENT);
+            if failed {
+                widgets::icon(ui, Icon::Alert, 13.0, theme::WARNING);
+            } else {
+                widgets::icon(ui, Icon::File, 13.0, theme::ACCENT);
+            }
             ui.label(
                 RichText::new(&title)
                     .font(theme::medium(13.0))
                     .color(theme::TEXT_STRONG),
             );
-            match checkpoint.status {
-                CheckpointStatus::Completed => {
-                    widgets::pill(
-                        ui,
-                        &format!("{} files", checkpoint.files.len()),
-                        theme::TEXT_MUTED,
-                        theme::SURFACE_HOVER,
-                    );
+            if !failed {
+                let added = checkpoint.added_lines();
+                let removed = checkpoint.removed_lines();
+                if added > 0 || removed > 0 {
                     ui.label(
-                        RichText::new(format!("+{}", checkpoint.added_lines()))
+                        RichText::new(format!("+{added}"))
                             .font(theme::mono(12.0))
                             .color(theme::DIFF_ADD),
                     );
                     ui.label(
-                        RichText::new(format!("−{}", checkpoint.removed_lines()))
+                        RichText::new(format!("−{removed}"))
                             .font(theme::mono(12.0))
                             .color(theme::DIFF_DEL),
                     );
-                }
-                CheckpointStatus::Failed => {
-                    widgets::pill(ui, "capture failed", theme::DANGER, theme::DANGER_WASH);
                 }
             }
         });
@@ -635,13 +651,13 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
         return;
     }
     ui.add_space(6.0);
-    if checkpoint.status == CheckpointStatus::Failed {
+    if failed {
         ui.label(
             RichText::new(
                 checkpoint
                     .error
                     .as_deref()
-                    .unwrap_or("Checkpoint capture failed"),
+                    .unwrap_or("Meridian could not capture file changes for this turn."),
             )
             .color(theme::DANGER),
         );
@@ -650,15 +666,15 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
     if !checkpoint.files.is_empty() {
         ui.horizontal_wrapped(|ui| {
             for file in checkpoint.files.iter().take(12) {
-                widgets::pill(
-                    ui,
-                    &format!(
+                let label = if file.added_lines > 0 || file.removed_lines > 0 {
+                    format!(
                         "{} +{} −{}",
                         file.path, file.added_lines, file.removed_lines
-                    ),
-                    theme::TEXT_MUTED,
-                    theme::SURFACE_HOVER,
-                );
+                    )
+                } else {
+                    file.path.clone()
+                };
+                widgets::pill(ui, &label, theme::TEXT_MUTED, theme::SURFACE_HOVER);
             }
             if checkpoint.files.len() > 12 {
                 widgets::pill(
@@ -671,11 +687,8 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
         });
         ui.add_space(6.0);
     }
-    let diff = checkpoint.diff.as_deref().unwrap_or("");
-    if diff.trim().is_empty() {
-        ui.label(RichText::new("No file changes in this turn.").color(theme::TEXT_MUTED));
-    } else {
-        code_block(ui, &id, diff, 560.0);
+    if !checkpoint_diff(checkpoint).is_empty() {
+        code_block(ui, &id, checkpoint_diff(checkpoint), 560.0);
     }
 }
 

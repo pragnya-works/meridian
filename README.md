@@ -9,7 +9,7 @@ The project is independent and unaffiliated with T3 Tools, Inc. It uses ideas vi
 - Runs multiple coding agents in separate persistent threads.
 - Streams assistant messages, reasoning, plans, tool calls, command output, approvals, and turn outcomes.
 - Persists commands, events, projections, receipts, and side-effect intents in SQLite before executing effects.
-- Captures a per-turn Git checkpoint after every terminal turn and shows the files, line counts, and full unified diff in the timeline.
+- Captures per-turn Git checkpoints and shows an expandable file-change summary only when there are changes to review.
 - Uses hidden bare Git repositories under Meridian's data directory; checkpoints never write to the project's normal index, branch, or refs.
 - Discovers installed agents, exposes provider capabilities to clients, and avoids provider-name branching in orchestration.
 - Can also run as a stdio MCP server so other tools can orchestrate Meridian threads.
@@ -138,7 +138,7 @@ After a run reaches a terminal state, the runtime emits a durable `CaptureCheckp
 4. writes a tree and commit on a hidden per-thread ref;
 5. records file paths, added/removed line counts, and the unified diff as durable domain state.
 
-The timeline shows one checkpoint row per turn. Expand it to see changed files and the full diff. Capture failures are also durable and visible instead of disappearing into worker logs.
+The timeline hides unchanged snapshots. When a turn changes files, expand its file-change summary to see the affected paths and unified diff. If capture fails, the timeline shows **File changes unavailable** with expandable details.
 
 Threads can opt into per-thread Git worktree isolation with the composer's **Worktree** control. On the first turn Meridian creates or reuses `<data-dir>/worktrees/<thread-id>` on a deterministic `meridian/<thread-id>` branch based on the project repository's current `HEAD`. Provider processes, filesystem access, baselines, and post-turn checkpoints then all use that isolated worktree. Agent edits do not appear in the original checkout. Worktree isolation requires the project root to be inside a Git repository with a commit; non-Git projects can still run with the control off. A worktree starts from committed `HEAD`, so uncommitted changes in the original checkout are not copied into it.
 
