@@ -38,6 +38,25 @@ pub enum OrchestrationCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         initial_message: Option<MessageInput>,
     },
+    /// Changes thread settings. Absent fields are left unchanged; settings
+    /// apply from the next turn.
+    ThreadUpdate {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_selection: Option<ModelSelection>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runtime_mode: Option<RuntimeMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interaction_mode: Option<InteractionMode>,
+    },
+    ThreadArchive {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        archived: bool,
+    },
     MessageDispatch {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -116,6 +135,8 @@ impl OrchestrationCommand {
     pub fn command_id(&self) -> &CommandId {
         match self {
             Self::ThreadCreate { command_id, .. }
+            | Self::ThreadUpdate { command_id, .. }
+            | Self::ThreadArchive { command_id, .. }
             | Self::MessageDispatch { command_id, .. }
             | Self::RunInterrupt { command_id, .. }
             | Self::ProviderTurnStarted { command_id, .. }
@@ -130,6 +151,8 @@ impl OrchestrationCommand {
     pub fn thread_id(&self) -> &ThreadId {
         match self {
             Self::ThreadCreate { thread_id, .. }
+            | Self::ThreadUpdate { thread_id, .. }
+            | Self::ThreadArchive { thread_id, .. }
             | Self::MessageDispatch { thread_id, .. }
             | Self::RunInterrupt { thread_id, .. }
             | Self::ProviderTurnStarted { thread_id, .. }
@@ -144,6 +167,11 @@ impl OrchestrationCommand {
     pub fn command_type(&self) -> &'static str {
         match self {
             Self::ThreadCreate { .. } => "thread.create",
+            Self::ThreadUpdate { .. } => "thread.update",
+            Self::ThreadArchive { archived: true, .. } => "thread.archive",
+            Self::ThreadArchive {
+                archived: false, ..
+            } => "thread.unarchive",
             Self::MessageDispatch { .. } => "message.dispatch",
             Self::RunInterrupt { .. } => "run.interrupt",
             Self::ProviderTurnStarted { .. } => "provider.turn-started",
@@ -234,6 +262,12 @@ pub enum EffectIntent {
         thread_id: ThreadId,
         run_id: RunId,
     },
+    /// Releases a provider's session for a thread, for example after the
+    /// thread moved to another provider or was archived.
+    CloseProviderSession {
+        thread_id: ThreadId,
+        provider_instance_id: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -260,6 +294,10 @@ pub enum CommandRejection {
     EmptyMessage,
     #[error("runtime request does not exist or is already resolved")]
     RuntimeRequestMissing,
+    #[error("thread title is empty")]
+    EmptyTitle,
+    #[error("thread has an active run; interrupt it first")]
+    ThreadBusy,
 }
 
 pub struct Orchestrator;
@@ -324,6 +362,95 @@ impl Orchestrator {
                     push_user_turn(&mut decision, message, item, run, now);
                 }
                 Ok(decision)
+            }
+            OrchestrationCommand::ThreadUpdate {
+                thread_id,
+                title,
+                model_selection,
+                runtime_mode,
+                interaction_mode,
+                ..
+            } => {
+                let current = existing_thread(state, thread_id)?;
+                let mut thread = current.clone();
+                if let Some(title) = title {
+                    let title = title.trim();
+                    if title.is_empty() {
+                        return Err(CommandRejection::EmptyTitle);
+                    }
+                    title.clone_into(&mut thread.title);
+                }
+                let mut effects = vec![];
+                if let Some(selection) = model_selection {
+                    if selection.provider_instance_id
+                        != current.model_selection.provider_instance_id
+                    {
+                        if state.active_run().is_some() {
+                            return Err(CommandRejection::ThreadBusy);
+                        }
+                        effects.push(EffectIntent::CloseProviderSession {
+                            thread_id: thread_id.clone(),
+                            provider_instance_id: current
+                                .model_selection
+                                .provider_instance_id
+                                .clone(),
+                        });
+                    }
+                    thread.model_selection = selection.clone();
+                }
+                if let Some(mode) = runtime_mode {
+                    thread.runtime_mode = mode.clone();
+                }
+                if let Some(mode) = interaction_mode {
+                    thread.interaction_mode = mode.clone();
+                }
+                if thread == *current {
+                    return Ok(CommandDecision::default());
+                }
+                thread.updated_at = now;
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        None,
+                        now,
+                        DomainEventKind::ThreadUpdated { thread },
+                    )],
+                    effects,
+                })
+            }
+            OrchestrationCommand::ThreadArchive {
+                thread_id,
+                archived,
+                ..
+            } => {
+                let current = existing_thread(state, thread_id)?;
+                if current.archived_at.is_some() == *archived {
+                    return Ok(CommandDecision::default());
+                }
+                let mut thread = current.clone();
+                let mut effects = vec![];
+                if *archived {
+                    if state.active_run().is_some() {
+                        return Err(CommandRejection::ThreadBusy);
+                    }
+                    thread.archived_at = Some(now);
+                    effects.push(EffectIntent::CloseProviderSession {
+                        thread_id: thread_id.clone(),
+                        provider_instance_id: thread.model_selection.provider_instance_id.clone(),
+                    });
+                } else {
+                    thread.archived_at = None;
+                }
+                thread.updated_at = now;
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        None,
+                        now,
+                        DomainEventKind::ThreadUpdated { thread },
+                    )],
+                    effects,
+                })
             }
             OrchestrationCommand::MessageDispatch {
                 thread_id,
@@ -712,6 +839,17 @@ fn cancel_open_requests(
             DomainEventKind::RuntimeRequestUpdated { request },
         ));
     }
+}
+
+fn existing_thread<'a>(
+    state: &'a ThreadState,
+    thread_id: &ThreadId,
+) -> Result<&'a Thread, CommandRejection> {
+    state
+        .thread
+        .as_ref()
+        .filter(|thread| thread.id == *thread_id)
+        .ok_or(CommandRejection::ThreadMissing)
 }
 
 fn find_run<'a>(

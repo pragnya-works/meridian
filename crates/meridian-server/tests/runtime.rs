@@ -2,7 +2,9 @@ use meridian_core::domain::{InteractionMode, MessageRole, ModelSelection, RunSta
 use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
 use meridian_provider::{ProviderRegistry, ReplayProvider};
-use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime};
+use meridian_server::{
+    CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, UpdateThreadInput,
+};
 use meridian_store::{Store, StoredEvent};
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -400,4 +402,119 @@ async fn approval_required_permission_is_durable_and_resolves_the_waiting_provid
         Some(meridian_core::domain::PermissionDecision::Accept)
     );
     assert_eq!(finished.runs[0].status, RunStatus::Completed);
+}
+
+/// Replay provider that reports which threads it was asked to close.
+struct ClosingProvider {
+    inner: ReplayProvider,
+    closed: tokio::sync::mpsc::UnboundedSender<ThreadId>,
+}
+
+#[async_trait::async_trait]
+impl meridian_provider::ProviderDriver for ClosingProvider {
+    fn instance_id(&self) -> &str {
+        self.inner.instance_id()
+    }
+
+    async fn start_turn(
+        &self,
+        request: meridian_provider::ProviderTurnRequest,
+        events: tokio::sync::mpsc::Sender<meridian_provider::ProviderEvent>,
+    ) -> Result<(), meridian_provider::ProviderError> {
+        self.inner.start_turn(request, events).await
+    }
+
+    async fn close_thread(
+        &self,
+        thread_id: ThreadId,
+    ) -> Result<(), meridian_provider::ProviderError> {
+        let _ = self.closed.send(thread_id);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn provider_switch_releases_the_old_session_and_runs_on_the_new_provider() {
+    let store = Store::open_in_memory().await.unwrap();
+    let (closed_tx, mut closed) = tokio::sync::mpsc::unbounded_channel();
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(ClosingProvider {
+        inner: ReplayProvider::default(),
+        closed: closed_tx,
+    }));
+    providers.register(Arc::new(ReplayProvider::with_instance_id("second")));
+    let runtime = Runtime::new(store, providers).await.unwrap();
+    let mut events = runtime.subscribe_events();
+    let project_id = ProjectId::new();
+    runtime
+        .create_project(CreateProjectInput {
+            project_id: project_id.clone(),
+            title: "Switch".to_owned(),
+            workspace_root: "/tmp/meridian-runtime-test".to_owned(),
+        })
+        .await
+        .unwrap();
+    let thread_id = ThreadId::new();
+    runtime
+        .create_thread(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id,
+            title: "Switching".to_owned(),
+            model_selection: selection(),
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            initial_message: None,
+        })
+        .await
+        .unwrap();
+
+    let accepted = runtime
+        .update_thread(UpdateThreadInput {
+            thread_id: thread_id.clone(),
+            title: Some("Switched".to_owned()),
+            model_selection: Some(ModelSelection {
+                provider_instance_id: "second".to_owned(),
+                model: None,
+                options: Default::default(),
+            }),
+            runtime_mode: None,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+    assert!(!accepted.duplicate);
+    let released = timeout(Duration::from_secs(5), closed.recv())
+        .await
+        .expect("old provider session was not released");
+    assert_eq!(released, Some(thread_id.clone()));
+
+    runtime
+        .dispatch_message(DispatchMessageInput {
+            thread_id: thread_id.clone(),
+            message_id: MessageId::new(),
+            text: "after switch".to_owned(),
+        })
+        .await
+        .unwrap();
+    let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+    assert_eq!(state.thread.as_ref().unwrap().title, "Switched");
+    let run_id = state.runs[0].id.clone();
+    wait_for_run_status(&mut events, &run_id, RunStatus::Completed).await;
+
+    runtime
+        .set_thread_archived(thread_id.clone(), true)
+        .await
+        .unwrap();
+    let archived = runtime.list_threads().await.unwrap();
+    assert!(archived[0].archived_at.is_some());
+    let refused = runtime
+        .dispatch_message(DispatchMessageInput {
+            thread_id,
+            message_id: MessageId::new(),
+            text: "archived".to_owned(),
+        })
+        .await;
+    assert!(refused.unwrap_err().to_string().contains("archived"));
 }

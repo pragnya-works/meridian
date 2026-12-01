@@ -144,6 +144,20 @@ pub struct CreateThreadInput {
     pub initial_message: Option<MessageInput>,
 }
 
+/// Thread settings to change; absent fields keep their current value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpdateThreadInput {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub model_selection: Option<ModelSelection>,
+    #[serde(default)]
+    pub runtime_mode: Option<RuntimeMode>,
+    #[serde(default)]
+    pub interaction_mode: Option<InteractionMode>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DispatchMessageInput {
     pub thread_id: ThreadId,
@@ -259,7 +273,7 @@ impl RuntimeActor {
             return Ok(accepted);
         }
 
-        let count = (outcome.last_sequence - outcome.first_sequence + 1).max(0) as usize;
+        let count = decision.events.len();
         if count > 0 {
             let committed = self
                 .store
@@ -446,6 +460,31 @@ impl Runtime {
         .await
     }
 
+    pub async fn update_thread(&self, input: UpdateThreadInput) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::ThreadUpdate {
+            command_id: CommandId::new(),
+            thread_id: input.thread_id,
+            title: input.title,
+            model_selection: input.model_selection,
+            runtime_mode: input.runtime_mode,
+            interaction_mode: input.interaction_mode,
+        })
+        .await
+    }
+
+    pub async fn set_thread_archived(
+        &self,
+        thread_id: ThreadId,
+        archived: bool,
+    ) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::ThreadArchive {
+            command_id: CommandId::new(),
+            thread_id,
+            archived,
+        })
+        .await
+    }
+
     pub async fn dispatch_message(
         &self,
         input: DispatchMessageInput,
@@ -610,6 +649,15 @@ async fn execute_effect(
 ) -> RuntimeResult<()> {
     match effect {
         EffectIntent::OpenProviderSession { .. } | EffectIntent::CaptureCheckpoint { .. } => Ok(()),
+        EffectIntent::CloseProviderSession {
+            thread_id,
+            provider_instance_id,
+        } => match providers.get(&provider_instance_id) {
+            Ok(provider) => Ok(provider.close_thread(thread_id).await?),
+            // A provider removed from the configuration holds no session.
+            Err(meridian_provider::ProviderError::NotRegistered(_)) => Ok(()),
+            Err(error) => Err(error.into()),
+        },
         EffectIntent::InterruptProviderTurn { thread_id, run_id } => {
             let state = store.load_thread(thread_id.clone()).await?;
             let thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;

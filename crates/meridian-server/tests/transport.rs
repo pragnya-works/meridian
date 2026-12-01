@@ -204,6 +204,39 @@ async fn authenticated_websocket_executes_a_replay_turn_end_to_end() {
     .await;
     assert_eq!(threads.as_array().unwrap().len(), 1);
 
+    call(
+        &mut socket,
+        &mut backlog,
+        "rename-1",
+        "thread.update",
+        json!({ "thread_id": thread_id, "title": "Renamed over the wire", "runtime_mode": "approval-required" }),
+    )
+    .await;
+    call(
+        &mut socket,
+        &mut backlog,
+        "archive-1",
+        "thread.archive",
+        json!({ "thread_id": thread_id }),
+    )
+    .await;
+    let threads = call(
+        &mut socket,
+        &mut backlog,
+        "threads-2",
+        "thread.list",
+        json!({}),
+    )
+    .await;
+    let thread = &threads[0];
+    assert_eq!(thread["title"], "Renamed over the wire");
+    assert_eq!(thread["runtime_mode"], "approval-required");
+    assert!(thread["archived_at"].is_string());
+    assert!(backlog.iter().any(|stored| matches!(
+        &stored.event.kind,
+        DomainEventKind::ThreadUpdated { thread } if thread.archived_at.is_some()
+    )));
+
     socket.close(None).await.unwrap();
     server.shutdown().await.unwrap();
 }

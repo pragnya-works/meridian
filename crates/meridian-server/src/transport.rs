@@ -1,6 +1,9 @@
 //! Authenticated HTTP and WebSocket transport for runtime clients.
 
-use crate::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, RuntimeError};
+use crate::{
+    CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, RuntimeError,
+    UpdateThreadInput,
+};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -405,6 +408,26 @@ async fn dispatch_request(
                 code: -32603,
                 message: error.to_string(),
             })
+        }
+        "thread.update" => {
+            let input: UpdateThreadInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .update_thread(input)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "thread.archive" | "thread.unarchive" => {
+            let input: ThreadGetInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .set_thread_archived(input.thread_id, method == "thread.archive")
+                    .await
+                    .map_err(WireError::internal)?,
+            )
         }
         "thread.list" => {
             let threads = runtime.list_threads().await.map_err(WireError::internal)?;
