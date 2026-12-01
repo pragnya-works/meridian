@@ -1,0 +1,925 @@
+//! The application shell: lays out sidebar, thread view, and composer, and
+//! turns user intent into client commands. It never talks to the network
+//! itself, so tests can drive it with a model and inspect the commands.
+
+use crate::client::{ClientCommand, ClientUpdate};
+use crate::composer::{self, ComposerInput, SettingChange, TurnSettings};
+use crate::model::{AppModel, ConnectionState, ThreadStatus};
+use crate::sidebar::{self, SidebarAction};
+use crate::theme;
+use crate::timeline::{self, TimelineContext};
+use crate::widgets::{self, ButtonKind, Icon};
+use chrono::{DateTime, Utc};
+use egui::{
+    Align, CentralPanel, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Popup,
+    RichText, Sense, SidePanel, Stroke, TopBottomPanel, Ui, ViewportCommand, vec2,
+};
+use egui_commonmark::CommonMarkCache;
+use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode, Thread};
+use meridian_core::ids::{MessageId, ProjectId, ThreadId};
+use meridian_core::orchestration::MessageInput;
+use meridian_server::{CreateThreadInput, UpdateThreadInput};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::Duration;
+
+const SIDEBAR_WIDTH: f32 = 268.0;
+const HEADER_HEIGHT: f32 = 52.0;
+const TITLE_LIMIT: usize = 56;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ComposerKey {
+    Thread(ThreadId),
+    Draft(ProjectId),
+}
+
+pub struct ProjectForm {
+    pub path: String,
+    pub focus: bool,
+}
+
+impl Default for ProjectForm {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            focus: true,
+        }
+    }
+}
+
+struct Rename {
+    thread_id: ThreadId,
+    title: String,
+    focus: bool,
+}
+
+/// UI-only state that is not part of the server's model.
+#[derive(Default)]
+pub struct ViewState {
+    composers: HashMap<ComposerKey, String>,
+    draft: Option<TurnSettings>,
+    toggled: HashSet<String>,
+    markdown: CommonMarkCache,
+    rename: Option<Rename>,
+    focus_composer: bool,
+    pub(crate) add_project: Option<ProjectForm>,
+    pub(crate) show_archived: bool,
+    pub(crate) collapsed_projects: HashSet<ProjectId>,
+}
+
+pub type FolderPicker = Box<dyn Fn() -> Option<PathBuf>>;
+
+pub struct Shell {
+    pub model: AppModel,
+    view: ViewState,
+    outbox: Vec<ClientCommand>,
+    styled: bool,
+    top_inset: f32,
+    clock: Option<DateTime<Utc>>,
+    pick_folder: FolderPicker,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Self {
+            model: AppModel::default(),
+            view: ViewState::default(),
+            outbox: vec![],
+            styled: false,
+            top_inset: 0.0,
+            clock: None,
+            pick_folder: Box::new(|| None),
+        }
+    }
+}
+
+impl Shell {
+    /// Leaves room for window controls drawn over the content (macOS).
+    pub fn with_top_inset(mut self, inset: f32) -> Self {
+        self.top_inset = inset;
+        self
+    }
+
+    pub fn with_folder_picker(mut self, picker: FolderPicker) -> Self {
+        self.pick_folder = picker;
+        self
+    }
+
+    /// Pins "now" so relative times and timers render deterministically.
+    pub fn with_clock(mut self, now: DateTime<Utc>) -> Self {
+        self.clock = Some(now);
+        self
+    }
+
+    pub fn apply(&mut self, update: ClientUpdate) {
+        let commands = self.model.apply(update);
+        self.outbox.extend(commands);
+    }
+
+    pub fn take_commands(&mut self) -> Vec<ClientCommand> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    pub fn composer_text(&self) -> Option<&str> {
+        self.view
+            .composers
+            .get(&self.composer_key()?)
+            .map(String::as_str)
+    }
+
+    pub fn ui(&mut self, context: &Context) {
+        if !self.styled {
+            theme::install(context);
+            self.styled = true;
+        }
+        let now = self.clock.unwrap_or_else(Utc::now);
+        if context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::N)) {
+            self.start_draft(self.model.selected_project.clone());
+        }
+
+        let mut action = None;
+        SidePanel::left("sidebar")
+            .exact_width(SIDEBAR_WIDTH)
+            .resizable(false)
+            .frame(Frame::new().fill(theme::SIDEBAR).inner_margin(Margin {
+                left: 10,
+                right: 10,
+                top: 0,
+                bottom: 10,
+            }))
+            .show(context, |ui| {
+                action = sidebar::show(
+                    ui,
+                    &mut self.model,
+                    &mut self.view,
+                    &mut self.outbox,
+                    now,
+                    self.top_inset,
+                );
+            });
+        if let Some(action) = action {
+            self.handle_sidebar(action);
+        }
+
+        CentralPanel::default()
+            .frame(Frame::new().fill(theme::BG))
+            .show(context, |ui| self.main(ui, now));
+        self.toasts(context);
+
+        let animating = self
+            .model
+            .thread
+            .as_ref()
+            .is_some_and(|state| state.active_run().is_some())
+            || self
+                .model
+                .threads
+                .iter()
+                .any(|thread| self.model.thread_status(&thread.id) != ThreadStatus::Idle);
+        if animating {
+            context.request_repaint_after(Duration::from_millis(66));
+        }
+    }
+
+    fn handle_sidebar(&mut self, action: SidebarAction) {
+        match action {
+            SidebarAction::NewThread(project) => self.start_draft(project),
+            SidebarAction::AddProject(path) => self.add_project(&path),
+            SidebarAction::BrowseForProject => {
+                if let Some(path) = (self.pick_folder)() {
+                    self.add_project(&path.display().to_string());
+                }
+            }
+        }
+    }
+
+    fn start_draft(&mut self, project: Option<ProjectId>) {
+        self.model.clear_thread_selection();
+        if let Some(project) = project {
+            self.model.select_project(project);
+        }
+        self.view.focus_composer = true;
+    }
+
+    fn add_project(&mut self, path: &str) {
+        let path = expand_home(path.trim());
+        let title = std::path::Path::new(&path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| path.clone());
+        let project_id = ProjectId::new();
+        self.outbox.push(ClientCommand::CreateProject {
+            project_id: project_id.clone(),
+            title,
+            workspace_root: path,
+        });
+        self.start_draft(Some(project_id));
+    }
+
+    fn composer_key(&self) -> Option<ComposerKey> {
+        match (&self.model.selected_thread, &self.model.selected_project) {
+            (Some(thread_id), _) => Some(ComposerKey::Thread(thread_id.clone())),
+            (None, Some(project_id)) => Some(ComposerKey::Draft(project_id.clone())),
+            (None, None) => None,
+        }
+    }
+
+    fn default_settings(&self) -> TurnSettings {
+        let provider = self
+            .model
+            .providers
+            .iter()
+            .find(|provider| provider.instance_id != "replay")
+            .or_else(|| self.model.providers.first())
+            .map_or_else(
+                || "replay".to_owned(),
+                |provider| provider.instance_id.clone(),
+            );
+        TurnSettings {
+            provider,
+            model: None,
+            runtime_mode: RuntimeMode::Auto,
+            interaction_mode: InteractionMode::Default,
+        }
+    }
+
+    fn main(&mut self, ui: &mut Ui, now: DateTime<Utc>) {
+        if self.model.connection == ConnectionState::Disconnected {
+            banner(ui);
+        }
+        if let Some(thread_id) = self.model.selected_thread.clone() {
+            self.thread_view(ui, thread_id, now);
+        } else if self.model.projects.is_empty() {
+            if self.model.connection == ConnectionState::Connected {
+                self.welcome(ui);
+            } else {
+                ui.centered_and_justified(|ui| {
+                    ui.add(egui::Spinner::new().size(18.0).color(theme::TEXT_FAINT));
+                });
+            }
+        } else {
+            self.draft_view(ui);
+        }
+    }
+
+    fn thread_summary(&self, thread_id: &ThreadId) -> Option<Thread> {
+        self.model
+            .threads
+            .iter()
+            .find(|thread| &thread.id == thread_id)
+            .cloned()
+            .or_else(|| {
+                self.model
+                    .thread
+                    .as_ref()
+                    .and_then(|state| state.thread.clone())
+            })
+    }
+
+    fn thread_view(&mut self, ui: &mut Ui, thread_id: ThreadId, now: DateTime<Utc>) {
+        let summary = self.thread_summary(&thread_id);
+        TopBottomPanel::top("thread-header")
+            .exact_height(HEADER_HEIGHT)
+            .frame(Frame::new())
+            .show_inside(ui, |ui| self.header(ui, summary.as_ref()));
+
+        TopBottomPanel::bottom("thread-composer")
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin {
+                left: 24,
+                right: 24,
+                top: 8,
+                bottom: 14,
+            }))
+            .show_inside(ui, |ui| {
+                let Some(thread) = &summary else { return };
+                let settings = TurnSettings {
+                    provider: thread.model_selection.provider_instance_id.clone(),
+                    model: thread.model_selection.model.clone(),
+                    runtime_mode: thread.runtime_mode.clone(),
+                    interaction_mode: thread.interaction_mode.clone(),
+                };
+                let active_run = self
+                    .model
+                    .thread
+                    .as_ref()
+                    .and_then(|state| state.active_run())
+                    .map(|run| run.id.clone());
+                let empty = self
+                    .model
+                    .thread
+                    .as_ref()
+                    .is_none_or(|state| state.turn_items.is_empty());
+                let provider_name = self
+                    .model
+                    .provider(&settings.provider)
+                    .map_or(settings.provider.clone(), |provider| {
+                        provider.display_name.clone()
+                    });
+                let hint = if empty {
+                    format!("Ask {provider_name} to build, fix, or explain…")
+                } else {
+                    "Send a follow-up…".to_owned()
+                };
+                let cwd = self
+                    .model
+                    .project(&thread.project_id)
+                    .map(|project| project.workspace_root.clone());
+                let focus = std::mem::take(&mut self.view.focus_composer);
+                let key = ComposerKey::Thread(thread_id.clone());
+                let mut text = self.view.composers.remove(&key).unwrap_or_default();
+                let output = column(ui, theme::COLUMN_WIDTH, |ui| {
+                    let output = composer::show(
+                        ui,
+                        &mut self.model,
+                        ComposerInput {
+                            text: &mut text,
+                            settings: &settings,
+                            busy: active_run.is_some(),
+                            cwd: cwd.clone(),
+                            request_focus: focus,
+                            hint: &hint,
+                        },
+                        &mut self.outbox,
+                    );
+                    footer_hint(ui, cwd.as_deref());
+                    output
+                });
+                self.view.composers.insert(key, text);
+                if let Some(text) = output.submit {
+                    self.outbox.push(ClientCommand::SendMessage {
+                        thread_id: thread_id.clone(),
+                        message_id: MessageId::new(),
+                        text,
+                    });
+                }
+                if output.stop
+                    && let Some(run_id) = active_run
+                {
+                    self.outbox.push(ClientCommand::InterruptRun {
+                        thread_id: thread_id.clone(),
+                        run_id,
+                    });
+                }
+                if let Some(change) = output.change {
+                    self.outbox
+                        .push(ClientCommand::UpdateThread(Box::new(update_for(
+                            thread, change,
+                        ))));
+                }
+            });
+
+        CentralPanel::default()
+            .frame(Frame::new())
+            .show_inside(ui, |ui| {
+                let Some(state) = self.model.thread.as_ref() else {
+                    ui.centered_and_justified(|ui| {
+                        ui.add(egui::Spinner::new().size(18.0).color(theme::TEXT_FAINT));
+                    });
+                    return;
+                };
+                if state.turn_items.is_empty() && state.runtime_requests.is_empty() {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(
+                            RichText::new("Send a message to start")
+                                .font(theme::body(13.0))
+                                .color(theme::TEXT_FAINT),
+                        );
+                    });
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(("timeline", thread_id.to_string()))
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(24.0);
+                        column(ui, theme::COLUMN_WIDTH, |ui| {
+                            let mut cx = TimelineContext {
+                                toggled: &mut self.view.toggled,
+                                markdown: &mut self.view.markdown,
+                                commands: &mut self.outbox,
+                                now,
+                            };
+                            timeline::show(ui, state, &mut cx);
+                        });
+                        ui.add_space(24.0);
+                    });
+            });
+    }
+
+    fn header(&mut self, ui: &mut Ui, thread: Option<&Thread>) {
+        let rect = ui.max_rect();
+        drag_area(ui, rect, "header-drag");
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0, theme::BORDER),
+        );
+        let Some(thread) = thread else { return };
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(vec2(20.0, 0.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let menu = widgets::icon_button(ui, Icon::Dots, 28.0, "Thread actions");
+                    Popup::menu(&menu)
+                        .width(190.0)
+                        .gap(4.0)
+                        .align(egui::RectAlign::BOTTOM_END)
+                        .show(|ui| {
+                            if ui.button("Rename thread").clicked() {
+                                self.view.rename = Some(Rename {
+                                    thread_id: thread.id.clone(),
+                                    title: thread.title.clone(),
+                                    focus: true,
+                                });
+                            }
+                            let archived = thread.archived_at.is_some();
+                            let label = if archived {
+                                "Unarchive thread"
+                            } else {
+                                "Archive thread"
+                            };
+                            if ui.button(label).clicked() {
+                                self.outbox.push(ClientCommand::SetArchived {
+                                    thread_id: thread.id.clone(),
+                                    archived: !archived,
+                                });
+                            }
+                        });
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        self.header_title(ui, thread);
+                    });
+                });
+            },
+        );
+    }
+
+    fn header_title(&mut self, ui: &mut Ui, thread: &Thread) {
+        if let Some(rename) = self
+            .view
+            .rename
+            .as_mut()
+            .filter(|rename| rename.thread_id == thread.id)
+        {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut rename.title)
+                    .font(theme::semibold(15.0))
+                    .desired_width(340.0),
+            );
+            if rename.focus {
+                response.request_focus();
+                rename.focus = false;
+            }
+            let cancel = ui.input(|input| input.key_pressed(Key::Escape));
+            if cancel {
+                self.view.rename = None;
+            } else if response.lost_focus() {
+                let title = rename.title.trim().to_owned();
+                if !title.is_empty() && title != thread.title {
+                    self.outbox
+                        .push(ClientCommand::UpdateThread(Box::new(UpdateThreadInput {
+                            thread_id: thread.id.clone(),
+                            title: Some(title),
+                            model_selection: None,
+                            runtime_mode: None,
+                            interaction_mode: None,
+                        })));
+                }
+                self.view.rename = None;
+            }
+        } else {
+            let title = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(&thread.title)
+                            .font(theme::semibold(15.0))
+                            .color(theme::TEXT_STRONG),
+                    )
+                    .truncate()
+                    .sense(Sense::click()),
+                )
+                .on_hover_text("Double-click to rename");
+            if title.double_clicked() {
+                self.view.rename = Some(Rename {
+                    thread_id: thread.id.clone(),
+                    title: thread.title.clone(),
+                    focus: true,
+                });
+            }
+        }
+        let provider = self
+            .model
+            .provider(&thread.model_selection.provider_instance_id)
+            .map_or(
+                thread.model_selection.provider_instance_id.clone(),
+                |provider| provider.display_name.clone(),
+            );
+        widgets::pill(ui, &provider, theme::TEXT_MUTED, theme::SURFACE_HOVER);
+        if thread.archived_at.is_some() {
+            widgets::pill(ui, "Archived", theme::WARNING, theme::WARNING_WASH);
+        }
+    }
+
+    fn draft_view(&mut self, ui: &mut Ui) {
+        let top = self.top_inset;
+        drag_area(
+            ui,
+            egui::Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), top.max(28.0))),
+            "draft-drag",
+        );
+        let Some(project) = self.model.selected_project().cloned() else {
+            return;
+        };
+        let settings = self
+            .view
+            .draft
+            .clone()
+            .unwrap_or_else(|| self.default_settings());
+        let key = ComposerKey::Draft(project.id.clone());
+        let mut text = self.view.composers.remove(&key).unwrap_or_default();
+        let focus = std::mem::take(&mut self.view.focus_composer);
+        ui.add_space((ui.available_height() * 0.26).max(40.0));
+        let output = column(ui, theme::COLUMN_WIDTH, |ui| {
+            ui.label(
+                RichText::new("What should we build?")
+                    .font(theme::semibold(26.0))
+                    .color(theme::TEXT_STRONG),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                widgets::icon(ui, Icon::Folder, 13.0, theme::TEXT_MUTED);
+                ui.label(
+                    RichText::new(&project.title)
+                        .font(theme::medium(13.0))
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.label(
+                    RichText::new(shorten_home(&project.workspace_root))
+                        .font(theme::mono(12.0))
+                        .color(theme::TEXT_FAINT),
+                );
+            });
+            ui.add_space(18.0);
+            let provider_name = self
+                .model
+                .provider(&settings.provider)
+                .map_or(settings.provider.clone(), |provider| {
+                    provider.display_name.clone()
+                });
+            let hint = format!("Ask {provider_name} to build, fix, or explain…");
+            let output = composer::show(
+                ui,
+                &mut self.model,
+                ComposerInput {
+                    text: &mut text,
+                    settings: &settings,
+                    busy: false,
+                    cwd: Some(project.workspace_root.clone()),
+                    request_focus: focus,
+                    hint: &hint,
+                },
+                &mut self.outbox,
+            );
+            footer_hint(ui, None);
+            output
+        });
+        self.view.composers.insert(key, text);
+        if let Some(change) = output.change {
+            let mut next = settings.clone();
+            match change {
+                SettingChange::Provider(provider) => {
+                    next.provider = provider;
+                    next.model = None;
+                }
+                SettingChange::Model(model) => next.model = model,
+                SettingChange::RuntimeMode(mode) => next.runtime_mode = mode,
+                SettingChange::InteractionMode(mode) => next.interaction_mode = mode,
+            }
+            self.view.draft = Some(next);
+        }
+        if let Some(text) = output.submit {
+            let thread_id = ThreadId::new();
+            self.outbox
+                .push(ClientCommand::CreateThread(Box::new(CreateThreadInput {
+                    thread_id: thread_id.clone(),
+                    project_id: project.id.clone(),
+                    title: derive_title(&text),
+                    model_selection: ModelSelection {
+                        provider_instance_id: settings.provider.clone(),
+                        model: settings.model.clone(),
+                        options: Default::default(),
+                    },
+                    runtime_mode: settings.runtime_mode.clone(),
+                    interaction_mode: settings.interaction_mode.clone(),
+                    branch: None,
+                    worktree_path: None,
+                    initial_message: Some(MessageInput {
+                        message_id: MessageId::new(),
+                        text,
+                        attachments: vec![],
+                        output_schema: None,
+                    }),
+                })));
+            let commands = self.model.select_thread(thread_id);
+            self.outbox.extend(commands);
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut Ui) {
+        drag_area(
+            ui,
+            egui::Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), 28.0)),
+            "welcome-drag",
+        );
+        ui.add_space((ui.available_height() * 0.24).max(40.0));
+        column(ui, 500.0, |ui| {
+            widgets::logomark(ui, 44.0);
+            ui.add_space(16.0);
+            ui.label(
+                RichText::new("Welcome to Meridian")
+                    .font(theme::semibold(26.0))
+                    .color(theme::TEXT_STRONG),
+            );
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Run coding agents side by side with durable history, live \
+                         streaming, and approvals in one place. Add a project folder to \
+                         start your first thread.",
+                    )
+                    .font(theme::body(14.0))
+                    .color(theme::TEXT_MUTED),
+                )
+                .wrap(),
+            );
+            ui.add_space(20.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if widgets::button(
+                    ui,
+                    ButtonKind::Primary,
+                    Some(Icon::Folder),
+                    "Add project folder",
+                )
+                .clicked()
+                {
+                    self.handle_sidebar(SidebarAction::BrowseForProject);
+                }
+                if widgets::button(ui, ButtonKind::Secondary, None, "Enter a path").clicked() {
+                    self.view.add_project = Some(ProjectForm::default());
+                }
+            });
+            let agents = self
+                .model
+                .providers
+                .iter()
+                .filter(|provider| provider.instance_id != "replay")
+                .collect::<Vec<_>>();
+            if !agents.is_empty() {
+                ui.add_space(30.0);
+                widgets::caption(ui, "Agents ready");
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for provider in agents {
+                        widgets::pill(
+                            ui,
+                            &provider.display_name,
+                            theme::TEXT,
+                            theme::SURFACE_HOVER,
+                        );
+                    }
+                });
+            }
+        });
+    }
+
+    fn toasts(&mut self, context: &Context) {
+        if self.model.errors.is_empty() {
+            return;
+        }
+        let mut dismiss = None;
+        egui::Area::new(Id::new("toasts"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -20.0))
+            .order(egui::Order::Foreground)
+            .show(context, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for (index, error) in self.model.errors.iter().enumerate() {
+                    Frame::new()
+                        .fill(theme::RAISED)
+                        .stroke(Stroke::new(1.0, theme::DANGER.gamma_multiply(0.4)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 6],
+                            blur: 20,
+                            spread: 0,
+                            color: egui::Color32::from_black_alpha(110),
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width(340.0);
+                            ui.horizontal_top(|ui| {
+                                widgets::icon(ui, Icon::Alert, 14.0, theme::DANGER);
+                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                    if widgets::icon_button(ui, Icon::Cross, 20.0, "Dismiss")
+                                        .clicked()
+                                    {
+                                        dismiss = Some(index);
+                                    }
+                                    ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(error)
+                                                    .font(theme::body(13.0))
+                                                    .color(theme::TEXT),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                });
+                            });
+                        });
+                }
+            });
+        if let Some(index) = dismiss {
+            self.model.dismiss_error(index);
+        }
+    }
+}
+
+fn update_for(thread: &Thread, change: SettingChange) -> UpdateThreadInput {
+    let mut update = UpdateThreadInput {
+        thread_id: thread.id.clone(),
+        title: None,
+        model_selection: None,
+        runtime_mode: None,
+        interaction_mode: None,
+    };
+    match change {
+        SettingChange::Provider(provider) => {
+            update.model_selection = Some(ModelSelection {
+                provider_instance_id: provider,
+                model: None,
+                options: Default::default(),
+            });
+        }
+        SettingChange::Model(model) => {
+            update.model_selection = Some(ModelSelection {
+                model,
+                ..thread.model_selection.clone()
+            });
+        }
+        SettingChange::RuntimeMode(mode) => update.runtime_mode = Some(mode),
+        SettingChange::InteractionMode(mode) => update.interaction_mode = Some(mode),
+    }
+    update
+}
+
+/// Lays out content in a centered column at most `max_width` wide, keeping
+/// a gutter on narrow windows.
+fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let available = ui.available_width();
+    let width = (available - 48.0).clamp(0.0, max_width);
+    let margin = ((available - width) / 2.0).max(0.0);
+    ui.horizontal(|ui| {
+        ui.add_space(margin);
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn footer_hint(ui: &mut Ui, cwd: Option<&str>) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Enter to send · Shift+Enter for a new line")
+                .font(theme::body(11.5))
+                .color(theme::TEXT_FAINT),
+        );
+        if let Some(cwd) = cwd {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(6.0);
+                widgets::truncated(
+                    ui,
+                    RichText::new(shorten_home(cwd))
+                        .font(theme::mono(11.0))
+                        .color(theme::TEXT_FAINT),
+                );
+            });
+        }
+    });
+}
+
+fn banner(ui: &mut Ui) {
+    Frame::new()
+        .fill(theme::DANGER_WASH)
+        .inner_margin(Margin::symmetric(16, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                widgets::icon(ui, Icon::Alert, 13.0, theme::DANGER);
+                ui.label(
+                    RichText::new(
+                        "Lost connection to the Meridian server. Restart the app to reconnect.",
+                    )
+                    .font(theme::body(13.0))
+                    .color(theme::TEXT),
+                );
+            });
+        });
+}
+
+/// Empty space that moves the window, for layouts drawn under the title bar.
+pub(crate) fn drag_region(ui: &mut Ui, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    drag_area(ui, rect, "sidebar-drag");
+}
+
+fn drag_area(ui: &mut Ui, rect: egui::Rect, id: &str) {
+    let response = ui.interact(rect, Id::new(id), Sense::click_and_drag());
+    if response.drag_started() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    if response.double_clicked() {
+        let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+        ui.ctx()
+            .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    }
+}
+
+/// First line of a message, trimmed to a sidebar-friendly title.
+pub fn derive_title(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("New thread");
+    let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.chars().count() <= TITLE_LIMIT {
+        return words;
+    }
+    let mut title = String::new();
+    for word in words.split(' ') {
+        if title.chars().count() + word.chars().count() + 1 > TITLE_LIMIT - 1 {
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    if title.is_empty() {
+        title = words.chars().take(TITLE_LIMIT - 1).collect();
+    }
+    title.push('…');
+    title
+}
+
+fn expand_home(path: &str) -> String {
+    match (path.strip_prefix('~'), std::env::var("HOME")) {
+        (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{home}{rest}")
+        }
+        _ => path.to_owned(),
+    }
+}
+
+fn shorten_home(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
+            format!("~{}", &path[home.len()..])
+        }
+        _ => path.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::derive_title;
+
+    #[test]
+    fn titles_come_from_the_first_line_and_stop_at_a_word() {
+        assert_eq!(
+            derive_title("\n  Fix the   login bug\nmore detail"),
+            "Fix the login bug"
+        );
+        let long = "Refactor the provider registry so that every adapter reports capabilities consistently";
+        let title = derive_title(long);
+        assert!(title.ends_with('…'));
+        assert!(title.chars().count() <= 56);
+        assert!(long.starts_with(title.trim_end_matches('…')));
+        assert_eq!(derive_title("   "), "New thread");
+    }
+}

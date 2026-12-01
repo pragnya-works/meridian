@@ -1,0 +1,427 @@
+//! Small drawing primitives shared by the views: vector icons, pills, status
+//! dots, and buttons. Icons are painted as strokes so they stay crisp at any
+//! scale without an icon font.
+
+use crate::theme;
+use egui::{
+    Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
+    Vec2, WidgetText, pos2, vec2,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    ChevronRight,
+    ChevronDown,
+    Check,
+    Cross,
+    Plus,
+    ArrowUp,
+    Stop,
+    Terminal,
+    Pencil,
+    File,
+    Search,
+    Globe,
+    Sparkle,
+    List,
+    Alert,
+    Folder,
+    Dots,
+    Compose,
+    Shield,
+}
+
+pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_icon(ui, rect, icon, color);
+    response
+}
+
+pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
+    let painter = ui.painter();
+    let s = rect.width().min(rect.height());
+    let c = rect.center();
+    let stroke = Stroke::new((s / 11.0).clamp(1.2, 2.0), color);
+    let p = |x: f32, y: f32| pos2(c.x + x * s / 2.0, c.y + y * s / 2.0);
+    let line = |points: Vec<Pos2>| painter.add(Shape::line(points, stroke));
+    match icon {
+        Icon::ChevronRight => {
+            line(vec![p(-0.2, -0.45), p(0.25, 0.0), p(-0.2, 0.45)]);
+        }
+        Icon::ChevronDown => {
+            line(vec![p(-0.45, -0.2), p(0.0, 0.25), p(0.45, -0.2)]);
+        }
+        Icon::Check => {
+            line(vec![p(-0.6, 0.0), p(-0.15, 0.45), p(0.6, -0.45)]);
+        }
+        Icon::Cross => {
+            line(vec![p(-0.45, -0.45), p(0.45, 0.45)]);
+            line(vec![p(0.45, -0.45), p(-0.45, 0.45)]);
+        }
+        Icon::Plus => {
+            line(vec![p(0.0, -0.6), p(0.0, 0.6)]);
+            line(vec![p(-0.6, 0.0), p(0.6, 0.0)]);
+        }
+        Icon::ArrowUp => {
+            line(vec![p(0.0, 0.6), p(0.0, -0.55)]);
+            line(vec![p(-0.5, -0.05), p(0.0, -0.6), p(0.5, -0.05)]);
+        }
+        Icon::Stop => {
+            painter.rect_filled(
+                Rect::from_center_size(c, Vec2::splat(s * 0.62)),
+                CornerRadius::same(2),
+                color,
+            );
+        }
+        Icon::Terminal => {
+            painter.rect_stroke(
+                Rect::from_center_size(c, vec2(s * 1.6, s * 1.3) / 2.0 * 1.15),
+                CornerRadius::same(2),
+                stroke,
+                StrokeKind::Middle,
+            );
+            line(vec![p(-0.45, -0.2), p(-0.15, 0.05), p(-0.45, 0.3)]);
+            line(vec![p(0.0, 0.32), p(0.4, 0.32)]);
+        }
+        Icon::Pencil => {
+            line(vec![
+                p(-0.6, 0.6),
+                p(-0.5, 0.2),
+                p(0.3, -0.6),
+                p(0.6, -0.3),
+                p(-0.2, 0.5),
+                p(-0.6, 0.6),
+            ]);
+        }
+        Icon::File => {
+            line(vec![
+                p(-0.45, -0.7),
+                p(0.15, -0.7),
+                p(0.5, -0.35),
+                p(0.5, 0.7),
+                p(-0.45, 0.7),
+                p(-0.45, -0.7),
+            ]);
+            line(vec![p(0.15, -0.7), p(0.15, -0.35), p(0.5, -0.35)]);
+        }
+        Icon::Search => {
+            painter.circle_stroke(p(-0.12, -0.12), s * 0.27, stroke);
+            line(vec![p(0.25, 0.25), p(0.62, 0.62)]);
+        }
+        Icon::Globe => {
+            painter.circle_stroke(c, s * 0.36, stroke);
+            line(vec![p(-0.7, 0.0), p(0.7, 0.0)]);
+            painter.add(Shape::ellipse_stroke(c, vec2(s * 0.15, s * 0.36), stroke));
+        }
+        Icon::Sparkle => {
+            let points = (0..8)
+                .map(|index| {
+                    let angle = index as f32 * std::f32::consts::FRAC_PI_4;
+                    let radius = if index % 2 == 0 { 0.7 } else { 0.18 };
+                    p(angle.sin() * radius, -angle.cos() * radius)
+                })
+                .collect::<Vec<_>>();
+            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+        Icon::List => {
+            for y in [-0.45, 0.0, 0.45] {
+                painter.circle_filled(p(-0.55, y), s * 0.06, color);
+                line(vec![p(-0.25, y), p(0.6, y)]);
+            }
+        }
+        Icon::Alert => {
+            line(vec![
+                p(0.0, -0.7),
+                p(0.72, 0.6),
+                p(-0.72, 0.6),
+                p(0.0, -0.7),
+            ]);
+            line(vec![p(0.0, -0.2), p(0.0, 0.2)]);
+            painter.circle_filled(p(0.0, 0.4), s * 0.05, color);
+        }
+        Icon::Folder => {
+            line(vec![
+                p(-0.7, -0.5),
+                p(-0.25, -0.5),
+                p(-0.1, -0.3),
+                p(0.7, -0.3),
+                p(0.7, 0.55),
+                p(-0.7, 0.55),
+                p(-0.7, -0.5),
+            ]);
+        }
+        Icon::Dots => {
+            for x in [-0.5, 0.0, 0.5] {
+                painter.circle_filled(p(x, 0.0), s * 0.075, color);
+            }
+        }
+        Icon::Compose => {
+            line(vec![
+                p(0.1, -0.6),
+                p(-0.6, -0.6),
+                p(-0.6, 0.6),
+                p(0.6, 0.6),
+                p(0.6, -0.1),
+            ]);
+            line(vec![
+                p(-0.15, 0.15),
+                p(-0.1, -0.1),
+                p(0.5, -0.7),
+                p(0.7, -0.5),
+                p(0.1, 0.1),
+                p(-0.15, 0.15),
+            ]);
+        }
+        Icon::Shield => {
+            line(vec![
+                p(0.0, -0.7),
+                p(0.6, -0.45),
+                p(0.55, 0.15),
+                p(0.0, 0.7),
+                p(-0.55, 0.15),
+                p(-0.6, -0.45),
+                p(0.0, -0.7),
+            ]);
+        }
+    }
+}
+
+/// Clickable row background with hover feedback, returning the click
+/// response. Content is laid out by `add_contents` inside the row.
+pub fn row<R>(
+    ui: &mut Ui,
+    selected: bool,
+    height: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> (Response, R) {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let fill = if selected {
+        theme::SURFACE_HOVER
+    } else if response.hovered() {
+        theme::SURFACE
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
+    if selected {
+        let bar = Rect::from_min_size(rect.left_top() + vec2(0.0, 7.0), vec2(2.0, height - 14.0));
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(1), theme::ACCENT);
+    }
+    let inner = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(10.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        add_contents,
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (response, inner.inner)
+}
+
+/// Rounded label used for providers, models, and modes.
+pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme::medium(11.5), fg);
+    let size = galley.size() + vec2(14.0, 6.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, fg);
+    response
+}
+
+pub fn status_dot(ui: &mut Ui, color: Color32, pulse: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+    let alpha = if pulse {
+        let time = ui.input(|input| input.time) as f32;
+        0.45 + 0.55 * (0.5 + 0.5 * (time * 4.0).sin())
+    } else {
+        1.0
+    };
+    if pulse {
+        ui.painter()
+            .circle_filled(rect.center(), 5.0, color.gamma_multiply(alpha * 0.25));
+    }
+    ui.painter()
+        .circle_filled(rect.center(), 3.5, color.gamma_multiply(alpha));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonKind {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+}
+
+/// Text button with an optional leading icon. Sizes itself to content.
+pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str) -> Response {
+    let (fg, bg, hover_bg, border) = match kind {
+        ButtonKind::Primary => (theme::ON_ACCENT, theme::ACCENT, theme::ACCENT_STRONG, None),
+        ButtonKind::Secondary => (
+            theme::TEXT_STRONG,
+            theme::SURFACE_HOVER,
+            theme::BORDER,
+            Some(theme::BORDER_STRONG),
+        ),
+        ButtonKind::Ghost => (
+            theme::TEXT_MUTED,
+            Color32::TRANSPARENT,
+            theme::SURFACE_HOVER,
+            None,
+        ),
+        ButtonKind::Danger => (
+            theme::DANGER,
+            Color32::TRANSPARENT,
+            theme::DANGER_WASH,
+            Some(Color32::from_rgb(0x4a, 0x26, 0x2a)),
+        ),
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::medium(13.0), fg);
+    let icon_width = if leading.is_some() { 18.0 } else { 0.0 };
+    let size = vec2(galley.size().x + icon_width + 22.0, 30.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if response.hovered() { hover_bg } else { bg };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme::RADIUS),
+        fill,
+        border.map_or(Stroke::NONE, |color| Stroke::new(1.0, color)),
+        StrokeKind::Inside,
+    );
+    let mut x = rect.left() + 11.0;
+    if let Some(leading) = leading {
+        let icon_rect = Rect::from_center_size(pos2(x + 6.0, rect.center().y), Vec2::splat(12.0));
+        paint_icon(ui, icon_rect, leading, fg);
+        x += icon_width;
+    }
+    ui.painter()
+        .galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, fg);
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// Square icon-only button.
+pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, tooltip: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            theme::SURFACE_HOVER,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let color = if response.hovered() {
+        theme::TEXT_STRONG
+    } else {
+        theme::TEXT_MUTED
+    };
+    paint_icon(
+        ui,
+        Rect::from_center_size(rect.center(), Vec2::splat(size * 0.48)),
+        icon,
+        color,
+    );
+    response.on_hover_text(tooltip)
+}
+
+/// Uppercase section caption, as used in the sidebar.
+pub fn caption(ui: &mut Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text.to_uppercase())
+            .font(theme::medium(10.5))
+            .color(theme::TEXT_FAINT)
+            .extra_letter_spacing(0.6),
+    );
+}
+
+/// Single-line label that truncates with an ellipsis instead of wrapping.
+pub fn truncated(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
+    ui.add(egui::Label::new(text).truncate())
+}
+
+pub fn centered_text(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, color: Color32) {
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, text, font, color);
+}
+
+/// Meridian mark: a globe outline crossed by one meridian arc.
+pub fn logomark(ui: &mut Ui, size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let painter = ui.painter();
+    let center = rect.center();
+    let radius = size * 0.42;
+    let width = (size / 12.0).max(1.4);
+    painter.circle_filled(center, radius, theme::ACCENT_WASH);
+    painter.circle_stroke(center, radius, Stroke::new(width, theme::ACCENT));
+    painter.add(Shape::ellipse_stroke(
+        center,
+        vec2(radius * 0.42, radius),
+        Stroke::new(width, theme::ACCENT_STRONG),
+    ));
+    painter.circle_filled(
+        center + vec2(radius * 0.42, 0.0),
+        width * 1.3,
+        theme::TEXT_STRONG,
+    );
+    response
+}
+/// Formats an age as a compact relative label: "now", "5m", "3h", "2d".
+pub fn relative_time(
+    then: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let seconds = (now - then).num_seconds().max(0);
+    match seconds {
+        0..60 => "now".to_owned(),
+        60..3_600 => format!("{}m", seconds / 60),
+        3_600..86_400 => format!("{}h", seconds / 3_600),
+        86_400..604_800 => format!("{}d", seconds / 86_400),
+        _ => then.format("%b %-d").to_string(),
+    }
+}
+
+/// Formats a duration as "850ms", "12s", or "3m 05s".
+pub fn duration_label(millis: i64) -> String {
+    let millis = millis.max(0);
+    if millis < 1_000 {
+        format!("{millis}ms")
+    } else if millis < 60_000 {
+        format!("{:.1}s", millis as f64 / 1_000.0)
+    } else {
+        format!("{}m {:02}s", millis / 60_000, (millis / 1_000) % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, TimeZone, Utc};
+
+    #[test]
+    fn relative_time_buckets() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        assert_eq!(relative_time(now - Duration::seconds(5), now), "now");
+        assert_eq!(relative_time(now - Duration::minutes(5), now), "5m");
+        assert_eq!(relative_time(now - Duration::hours(3), now), "3h");
+        assert_eq!(relative_time(now - Duration::days(2), now), "2d");
+        assert_eq!(relative_time(now - Duration::days(30), now), "Feb 8");
+    }
+
+    #[test]
+    fn durations_read_naturally() {
+        assert_eq!(duration_label(850), "850ms");
+        assert_eq!(duration_label(12_340), "12.3s");
+        assert_eq!(duration_label(185_000), "3m 05s");
+    }
+}

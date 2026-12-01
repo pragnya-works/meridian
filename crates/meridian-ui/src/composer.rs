@@ -1,0 +1,489 @@
+//! Message composer with the provider, model, and access-mode pickers that
+//! apply to the next turn.
+
+use crate::client::ClientCommand;
+use crate::model::{AppModel, ModelCatalog};
+use crate::theme;
+use crate::widgets::{self, Icon};
+use egui::{
+    Align, CornerRadius, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup,
+    RichText, Sense, Stroke, Ui, Vec2, vec2,
+};
+use meridian_core::domain::{InteractionMode, RuntimeMode};
+
+pub const COMPOSER_ID: &str = "meridian-composer";
+
+/// Settings the next turn will run with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnSettings {
+    pub provider: String,
+    pub model: Option<String>,
+    pub runtime_mode: RuntimeMode,
+    pub interaction_mode: InteractionMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingChange {
+    Provider(String),
+    Model(Option<String>),
+    RuntimeMode(RuntimeMode),
+    InteractionMode(InteractionMode),
+}
+
+#[derive(Default)]
+pub struct ComposerOutput {
+    pub submit: Option<String>,
+    pub stop: bool,
+    pub change: Option<SettingChange>,
+}
+
+pub struct ComposerInput<'a> {
+    pub text: &'a mut String,
+    pub settings: &'a TurnSettings,
+    pub busy: bool,
+    pub cwd: Option<String>,
+    pub request_focus: bool,
+    pub hint: &'a str,
+}
+
+const MODES: [(RuntimeMode, &str, &str); 4] = [
+    (
+        RuntimeMode::ApprovalRequired,
+        "Ask first",
+        "Approve every command and file change",
+    ),
+    (
+        RuntimeMode::AutoAcceptEdits,
+        "Accept edits",
+        "Edit files freely, ask before commands",
+    ),
+    (
+        RuntimeMode::Auto,
+        "Auto",
+        "Work inside the workspace, ask beyond it",
+    ),
+    (
+        RuntimeMode::FullAccess,
+        "Full access",
+        "No prompts; the agent can run anything",
+    ),
+];
+
+pub fn mode_label(mode: &RuntimeMode) -> &'static str {
+    MODES
+        .iter()
+        .find(|(candidate, ..)| candidate == mode)
+        .map_or("Full access", |(_, label, _)| label)
+}
+
+pub fn show(
+    ui: &mut Ui,
+    model: &mut AppModel,
+    input: ComposerInput<'_>,
+    commands: &mut Vec<ClientCommand>,
+) -> ComposerOutput {
+    let mut output = ComposerOutput::default();
+    if let Some(command) = model.ensure_models(&input.settings.provider, input.cwd.clone()) {
+        commands.push(command);
+    }
+    let id = Id::new(COMPOSER_ID);
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    let submit_key =
+        focused && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+
+    let frame = Frame::new()
+        .fill(theme::RAISED)
+        .stroke(Stroke::new(
+            1.0,
+            if focused {
+                theme::ACCENT.gamma_multiply(0.55)
+            } else {
+                theme::BORDER_STRONG
+            },
+        ))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin {
+            left: 14,
+            right: 10,
+            top: 12,
+            bottom: 10,
+        })
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 6],
+            blur: 24,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(60),
+        });
+    let mut send_clicked = false;
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::ScrollArea::vertical()
+            .id_salt("composer-scroll")
+            .max_height(220.0)
+            .show(ui, |ui| {
+                let response = ui.add(
+                    egui::TextEdit::multiline(input.text)
+                        .id(id)
+                        .frame(false)
+                        .hint_text(RichText::new(input.hint).color(theme::TEXT_FAINT))
+                        .font(theme::body(14.0))
+                        .text_color(theme::TEXT_STRONG)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::ZERO)
+                        .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
+                );
+                if input.request_focus {
+                    response.request_focus();
+                }
+            });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            provider_picker(ui, model, input.settings, &mut output);
+            model_picker(ui, model, input.settings, &mut output);
+            mode_picker(ui, input.settings, &mut output);
+            let plan_capable = model
+                .provider(&input.settings.provider)
+                .is_some_and(|provider| provider.capabilities.plan_mode);
+            if plan_capable {
+                plan_toggle(ui, input.settings, &mut output);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let empty = input.text.trim().is_empty();
+                if input.busy && empty {
+                    if round_button(
+                        ui,
+                        Icon::Stop,
+                        theme::SURFACE_HOVER,
+                        theme::TEXT_STRONG,
+                        true,
+                    )
+                    .on_hover_text("Stop the agent")
+                    .clicked()
+                    {
+                        output.stop = true;
+                    }
+                } else {
+                    let (bg, fg) = if empty {
+                        (theme::SURFACE_HOVER, theme::TEXT_FAINT)
+                    } else {
+                        (theme::ACCENT, theme::ON_ACCENT)
+                    };
+                    send_clicked = round_button(ui, Icon::ArrowUp, bg, fg, !empty)
+                        .on_hover_text("Send (Enter)")
+                        .clicked();
+                }
+            });
+        });
+    });
+
+    if submit_key || send_clicked {
+        let text = input.text.trim().to_owned();
+        if !text.is_empty() {
+            output.submit = Some(text);
+            input.text.clear();
+        }
+    }
+    output
+}
+
+fn round_button(
+    ui: &mut Ui,
+    icon: Icon,
+    bg: egui::Color32,
+    fg: egui::Color32,
+    enabled: bool,
+) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), sense);
+    let fill = if enabled && response.hovered() {
+        if bg == theme::ACCENT {
+            theme::ACCENT_STRONG
+        } else {
+            theme::BORDER_STRONG
+        }
+    } else {
+        bg
+    };
+    ui.painter().circle_filled(rect.center(), 15.0, fill);
+    widgets::paint_icon(
+        ui,
+        egui::Rect::from_center_size(rect.center(), Vec2::splat(13.0)),
+        icon,
+        fg,
+    );
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// Borderless picker button: label plus chevron, highlighted on hover.
+fn picker_button(ui: &mut Ui, leading: Option<Icon>, label: &str, enabled: bool) -> egui::Response {
+    let color = if enabled {
+        theme::TEXT_MUTED
+    } else {
+        theme::TEXT_FAINT
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::medium(12.5), color);
+    let leading_width = if leading.is_some() { 18.0 } else { 0.0 };
+    let width = galley.size().x + leading_width + 30.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), sense);
+    let hovered = enabled && response.hovered();
+    if hovered {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            theme::SURFACE_HOVER,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let color = if hovered { theme::TEXT_STRONG } else { color };
+    let mut x = rect.left() + 8.0;
+    if let Some(leading) = leading {
+        widgets::paint_icon(
+            ui,
+            egui::Rect::from_center_size(egui::pos2(x + 6.0, rect.center().y), Vec2::splat(12.0)),
+            leading,
+            color,
+        );
+        x += leading_width;
+    }
+    let text_size = galley.size();
+    ui.painter().galley(
+        egui::pos2(x, rect.center().y - text_size.y / 2.0),
+        galley,
+        color,
+    );
+    widgets::paint_icon(
+        ui,
+        egui::Rect::from_center_size(
+            egui::pos2(x + text_size.x + 9.0, rect.center().y + 0.5),
+            Vec2::splat(8.0),
+        ),
+        Icon::ChevronDown,
+        theme::TEXT_FAINT,
+    );
+    response
+}
+
+/// One option in a picker menu: check mark, title, optional description.
+fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -> bool {
+    let height = if detail.is_some() { 44.0 } else { 30.0 };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            theme::SURFACE_HOVER,
+        );
+    }
+    let check = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 14.0, rect.top() + 15.0),
+        Vec2::splat(11.0),
+    );
+    if selected {
+        widgets::paint_icon(ui, check, Icon::Check, theme::ACCENT_STRONG);
+    }
+    let title_color = if selected {
+        theme::TEXT_STRONG
+    } else {
+        theme::TEXT
+    };
+    ui.painter().text(
+        egui::pos2(rect.left() + 28.0, rect.top() + 15.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        theme::medium(13.0),
+        title_color,
+    );
+    if let Some(detail) = detail {
+        ui.painter().text(
+            egui::pos2(rect.left() + 28.0, rect.top() + 32.0),
+            egui::Align2::LEFT_CENTER,
+            detail,
+            theme::body(11.5),
+            theme::TEXT_FAINT,
+        );
+    }
+    response.clicked()
+}
+
+fn menu_frame() -> Frame {
+    Frame::new()
+        .fill(theme::RAISED)
+        .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(5))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(120),
+        })
+}
+
+fn provider_picker(
+    ui: &mut Ui,
+    model: &AppModel,
+    settings: &TurnSettings,
+    output: &mut ComposerOutput,
+) {
+    let label = model
+        .provider(&settings.provider)
+        .map_or(settings.provider.as_str(), |provider| {
+            provider.display_name.as_str()
+        });
+    let response = picker_button(ui, Some(Icon::Sparkle), label, true);
+    Popup::menu(&response)
+        .frame(menu_frame())
+        .width(220.0)
+        .gap(6.0)
+        .show(|ui| {
+            for provider in &model.providers {
+                let selected = provider.instance_id == settings.provider;
+                if menu_option(ui, selected, &provider.display_name, Some(&provider.driver))
+                    && !selected
+                {
+                    output.change = Some(SettingChange::Provider(provider.instance_id.clone()));
+                }
+            }
+        });
+}
+
+fn model_picker(
+    ui: &mut Ui,
+    model: &AppModel,
+    settings: &TurnSettings,
+    output: &mut ComposerOutput,
+) {
+    match model.models(&settings.provider) {
+        Some(ModelCatalog::Ready(models)) if !models.is_empty() => {
+            let label = settings
+                .model
+                .as_ref()
+                .map(|id| {
+                    models
+                        .iter()
+                        .find(|option| &option.id == id)
+                        .map_or(id.as_str(), |option| option.name.as_str())
+                })
+                .unwrap_or("Default model");
+            let response = picker_button(ui, None, label, true);
+            Popup::menu(&response)
+                .frame(menu_frame())
+                .width(240.0)
+                .gap(6.0)
+                .show(|ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            if menu_option(ui, settings.model.is_none(), "Default model", None) {
+                                output.change = Some(SettingChange::Model(None));
+                            }
+                            for option in models {
+                                let selected = settings.model.as_ref() == Some(&option.id);
+                                if menu_option(ui, selected, &option.name, None) {
+                                    output.change =
+                                        Some(SettingChange::Model(Some(option.id.clone())));
+                                }
+                            }
+                        });
+                });
+        }
+        Some(ModelCatalog::Loading) => {
+            picker_button(ui, None, "Loading models…", false);
+        }
+        Some(ModelCatalog::Failed(error)) => {
+            picker_button(ui, None, "Default model", false).on_hover_text(error);
+        }
+        _ => {}
+    }
+}
+
+fn mode_picker(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
+    let response = picker_button(
+        ui,
+        Some(Icon::Shield),
+        mode_label(&settings.runtime_mode),
+        true,
+    );
+    Popup::menu(&response)
+        .frame(menu_frame())
+        .width(300.0)
+        .gap(6.0)
+        .show(|ui| {
+            for (mode, title, detail) in MODES {
+                let selected = mode == settings.runtime_mode;
+                if menu_option(ui, selected, title, Some(detail)) && !selected {
+                    output.change = Some(SettingChange::RuntimeMode(mode));
+                }
+            }
+        });
+}
+
+fn plan_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
+    let on = settings.interaction_mode == InteractionMode::Plan;
+    let galley = ui.painter().layout_no_wrap(
+        "Plan".to_owned(),
+        theme::medium(12.5),
+        if on {
+            theme::ACCENT_STRONG
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(galley.size().x + 34.0, 28.0), Sense::click());
+    let fill = if on {
+        theme::ACCENT_WASH
+    } else if response.hovered() {
+        theme::SURFACE_HOVER
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
+    let color = if on {
+        theme::ACCENT_STRONG
+    } else {
+        theme::TEXT_MUTED
+    };
+    widgets::paint_icon(
+        ui,
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0, rect.center().y),
+            Vec2::splat(12.0),
+        ),
+        Icon::List,
+        color,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    if response
+        .on_hover_text("Plan before making changes")
+        .clicked()
+    {
+        output.change = Some(SettingChange::InteractionMode(if on {
+            InteractionMode::Default
+        } else {
+            InteractionMode::Plan
+        }));
+    }
+}
