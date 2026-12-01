@@ -1,5 +1,15 @@
+//! Scripted ACP v1 agent used by provider and runtime tests.
+//!
+//! Prompt keywords select behavior: `permission` asks for approval, `read:<path>`
+//! reads a file through the client, `unknown` sends an unsupported request,
+//! and `wait` streams one chunk and then blocks until `session/cancel`.
+//! With `MOCK_CONFIG_OPTIONS=1` the agent advertises model and mode as
+//! `configOptions` selects, like OpenCode, instead of `models`/`modes`.
+
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
+
+const SESSION: &str = "mock-session";
 
 fn write(value: Value) {
     let mut stdout = io::stdout().lock();
@@ -8,96 +18,207 @@ fn write(value: Value) {
     stdout.flush().unwrap();
 }
 
-fn main() {
-    let stdin = io::stdin();
-    let mut pending_prompt = String::new();
-    let mut awaiting_permission = false;
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
+fn update(update: Value) {
+    write(json!({"jsonrpc":"2.0","method":"session/update","params":{
+        "sessionId": SESSION,
+        "update": update
+    }}));
+}
+
+fn text_chunk(text: &str) {
+    update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}));
+}
+
+fn finish(prompt_id: &Value, stop_reason: &str) {
+    write(json!({"jsonrpc":"2.0","id":prompt_id,"result":{"stopReason":stop_reason}}));
+}
+
+#[derive(Default)]
+struct Agent {
+    prompt_id: Value,
+    prompt: String,
+    model: Option<String>,
+    mode: String,
+}
+
+impl Agent {
+    fn completion(&self) {
+        update(
+            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Planning "}}),
+        );
+        update(
+            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"the work"}}),
+        );
+        update(json!({"sessionUpdate":"plan","entries":[
+            {"content":"Inspect workspace","priority":"high","status":"completed"},
+            {"content":"Answer","priority":"medium","status":"in_progress"}
+        ]}));
+        update(
+            json!({"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"Run shell command","kind":"execute","status":"pending","rawInput":{"command":"ls"}}),
+        );
+        update(
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":"in_progress"}),
+        );
+        update(
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":"completed","content":[
+                {"type":"content","content":{"type":"text","text":"Cargo.toml"}}
+            ]}),
+        );
+        let mut response = format!("acp mock: {}", self.prompt);
+        if let Some(model) = &self.model {
+            response.push_str(&format!(" [model={model}]"));
         }
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if value.get("method").is_none() {
-            if awaiting_permission && value.get("id") == Some(&json!(900)) {
-                awaiting_permission = false;
-                emit_completion(&pending_prompt);
+        if self.mode != "default" && self.mode != "build" {
+            response.push_str(&format!(" [mode={}]", self.mode));
+        }
+        let split = response.len().div_ceil(2);
+        for chunk in [&response[..split], &response[split..]] {
+            if !chunk.is_empty() {
+                text_chunk(chunk);
             }
-            continue;
         }
-        let method = value["method"].as_str().unwrap_or_default();
-        let id = value.get("id").cloned();
-        match method {
-            "initialize" => write(json!({
-                "jsonrpc":"2.0","id":id.unwrap(),"result":{
-                    "protocolVersion":2,
-                    "info":{"name":"meridian-acp-mock","version":"0.1.0"},
-                    "capabilities":{"sessions":{}}
+        finish(&self.prompt_id, "end_turn");
+    }
+
+    fn on_response(&mut self, value: &Value) {
+        match value.get("id").and_then(Value::as_u64) {
+            Some(900) => {
+                let outcome = &value["result"]["outcome"];
+                match (outcome["outcome"].as_str(), outcome["optionId"].as_str()) {
+                    (Some("cancelled"), _) => finish(&self.prompt_id, "cancelled"),
+                    (_, Some("allow")) => self.completion(),
+                    _ => {
+                        text_chunk("permission denied");
+                        finish(&self.prompt_id, "end_turn");
+                    }
                 }
-            })),
-            "session/new" => write(json!({
-                "jsonrpc":"2.0","id":id.unwrap(),"result":{"sessionId":"mock-session"}
-            })),
-            "session/prompt" => {
-                pending_prompt = value["params"]["prompt"][0]["text"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_owned();
-                write(json!({"jsonrpc":"2.0","id":id.unwrap(),"result":{"accepted":true}}));
-                write(json!({"jsonrpc":"2.0","method":"session/update","params":{
-                    "sessionId":"mock-session",
-                    "update":{"sessionUpdate":"state_update","state":"running"}
-                }}));
-                if pending_prompt.contains("permission") {
-                    awaiting_permission = true;
-                    write(
-                        json!({"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{
-                            "sessionId":"mock-session",
-                            "subject":{"type":"command","command":"echo permission","cwd":"/tmp"},
-                            "options":[
-                                {"optionId":"reject","name":"Reject","kind":"reject_once"},
-                                {"optionId":"allow","name":"Allow","kind":"allow_once"}
-                            ]
-                        }}),
-                    );
+            }
+            Some(901) => {
+                if let Some(content) = value["result"]["content"].as_str() {
+                    text_chunk(&format!("read: {content}"));
                 } else {
-                    emit_completion(&pending_prompt);
+                    text_chunk(&format!("read failed: {}", value["error"]["message"]));
                 }
+                finish(&self.prompt_id, "end_turn");
             }
-            "session/cancel" => {
-                write(json!({"jsonrpc":"2.0","method":"session/update","params":{
-                    "sessionId":"mock-session",
-                    "update":{"sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"}
-                }}));
+            Some(902) => {
+                text_chunk(&format!("unknown rejected: {}", value["error"]["code"]));
+                finish(&self.prompt_id, "end_turn");
             }
             _ => {}
         }
     }
-}
 
-fn emit_completion(prompt: &str) {
-    write(json!({"jsonrpc":"2.0","method":"session/update","params":{
-        "sessionId":"mock-session",
-        "update":{"sessionUpdate":"tool_call_update","toolCallId":"tool-1","name":"shell","title":"Run shell command","kind":"execute","status":"in_progress"}
-    }}));
-    write(json!({"jsonrpc":"2.0","method":"session/update","params":{
-        "sessionId":"mock-session",
-        "update":{"sessionUpdate":"tool_call_update","toolCallId":"tool-1","name":"shell","title":"Run shell command","kind":"execute","status":"completed"}
-    }}));
-    let response = format!("acp mock: {prompt}");
-    let split = response.len().div_ceil(2);
-    for chunk in [&response[..split], &response[split..]] {
-        if !chunk.is_empty() {
-            write(json!({"jsonrpc":"2.0","method":"session/update","params":{
-                "sessionId":"mock-session",
-                "update":{"sessionUpdate":"agent_message_chunk","messageId":"assistant-1","content":{"type":"text","text":chunk}}
-            }}));
+    fn on_prompt(&mut self, id: Value, params: &Value) {
+        self.prompt_id = id;
+        self.prompt = params["prompt"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        let prompt = self.prompt.clone();
+        if prompt.contains("permission") {
+            write(
+                json!({"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{
+                    "sessionId": SESSION,
+                    "toolCall":{"toolCallId":"tool-perm","title":"Run echo permission","kind":"execute"},
+                    "options":[
+                        {"optionId":"reject","name":"Reject","kind":"reject_once"},
+                        {"optionId":"allow","name":"Allow","kind":"allow_once"}
+                    ]
+                }}),
+            );
+        } else if let Some(path) = prompt.strip_prefix("read:") {
+            write(
+                json!({"jsonrpc":"2.0","id":901,"method":"fs/read_text_file","params":{
+                    "sessionId": SESSION, "path": path.trim()
+                }}),
+            );
+        } else if prompt.contains("unknown") {
+            write(json!({"jsonrpc":"2.0","id":902,"method":"x/unsupported","params":{}}));
+        } else if prompt.contains("wait") {
+            text_chunk("waiting");
+        } else {
+            self.completion();
         }
     }
-    write(json!({"jsonrpc":"2.0","method":"session/update","params":{
-        "sessionId":"mock-session",
-        "update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}
-    }}));
+}
+
+fn main() {
+    let config_options = std::env::var("MOCK_CONFIG_OPTIONS").is_ok();
+    let mut agent = Agent {
+        mode: if config_options { "build" } else { "default" }.to_owned(),
+        ..Agent::default()
+    };
+    for line in io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(method) = value.get("method").and_then(Value::as_str) else {
+            agent.on_response(&value);
+            continue;
+        };
+        let id = value.get("id").cloned();
+        let params = value.get("params").cloned().unwrap_or(Value::Null);
+        match method {
+            "initialize" => {
+                eprintln!("mock agent initializing");
+                write(json!({"jsonrpc":"2.0","id":id,"result":{
+                    "protocolVersion":1,
+                    "agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":false}},
+                    "authMethods":[],
+                    "agentInfo":{"name":"meridian-acp-mock","version":"0.2.0"}
+                }}));
+            }
+            "session/new" if config_options => write(json!({"jsonrpc":"2.0","id":id,"result":{
+                "sessionId": SESSION,
+                "configOptions":[
+                    {"id":"model","category":"model","type":"select","currentValue":"fast",
+                     "options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"}]},
+                    {"id":"mode","category":"mode","type":"select","currentValue":"build",
+                     "options":[{"value":"build","name":"Build"},{"value":"plan","name":"Plan"}]}
+                ]
+            }})),
+            "session/set_config_option" => {
+                let value = params["value"].as_str().map(str::to_owned);
+                match params["configId"].as_str() {
+                    Some("model") => agent.model = value,
+                    Some("mode") => agent.mode = value.unwrap_or_default(),
+                    _ => {}
+                }
+                write(json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":[]}}));
+            }
+            "session/new" => write(json!({"jsonrpc":"2.0","id":id,"result":{
+                "sessionId": SESSION,
+                "models":{"currentModelId":"fast","availableModels":[
+                    {"modelId":"fast","name":"Fast"},{"modelId":"smart","name":"Smart"}
+                ]},
+                "modes":{"currentModeId":"default","availableModes":[
+                    {"id":"default","name":"Default"},{"id":"plan","name":"Plan"}
+                ]}
+            }})),
+            "session/set_model" => {
+                agent.model = params["modelId"].as_str().map(str::to_owned);
+                write(json!({"jsonrpc":"2.0","id":id,"result":{}}));
+            }
+            "session/set_mode" => {
+                agent.mode = params["modeId"].as_str().unwrap_or("default").to_owned();
+                write(json!({"jsonrpc":"2.0","id":id,"result":{}}));
+            }
+            "session/prompt" => agent.on_prompt(id.unwrap_or(Value::Null), &params),
+            "session/cancel" => {
+                if !agent.prompt.contains("permission") {
+                    finish(&agent.prompt_id, "cancelled");
+                }
+            }
+            "crash" => std::process::exit(3),
+            _ => {
+                if let Some(id) = id {
+                    write(
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"method not found"}}),
+                    );
+                }
+            }
+        }
+    }
 }

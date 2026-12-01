@@ -87,6 +87,9 @@ pub enum ProviderEvent {
         title: Option<String>,
         text: Option<String>,
         payload: Option<serde_json::Value>,
+        /// Append `text` to the item instead of replacing it.
+        #[serde(default)]
+        append_text: bool,
     },
     PermissionRequested {
         thread_id: ThreadId,

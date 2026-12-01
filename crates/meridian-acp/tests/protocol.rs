@@ -1,16 +1,18 @@
-use meridian_acp::{AcpClient, AcpClientEvent};
+use meridian_acp::{AcpClient, AcpClientEvent, AcpEvents, ClientCapabilities, FsCapabilities};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
 use tokio::time::{Duration, timeout};
 
-fn acp_pair() -> (AcpClient, tokio::io::DuplexStream, tokio::io::DuplexStream) {
+fn acp_pair() -> (
+    AcpClient,
+    AcpEvents,
+    tokio::io::DuplexStream,
+    tokio::io::DuplexStream,
+) {
     let (client_writer, agent_reader) = duplex(64 * 1024);
     let (agent_writer, client_reader) = duplex(64 * 1024);
-    (
-        AcpClient::new(client_reader, client_writer),
-        agent_reader,
-        agent_writer,
-    )
+    let (client, events) = AcpClient::new(client_reader, client_writer);
+    (client, events, agent_reader, agent_writer)
 }
 
 async fn write_json(writer: &mut tokio::io::DuplexStream, value: Value) {
@@ -20,47 +22,57 @@ async fn write_json(writer: &mut tokio::io::DuplexStream, value: Value) {
     writer.flush().await.unwrap();
 }
 
+fn capabilities() -> ClientCapabilities {
+    ClientCapabilities {
+        fs: FsCapabilities {
+            read_text_file: true,
+            write_text_file: true,
+        },
+        terminal: false,
+    }
+}
+
 #[tokio::test]
-async fn acp_prompt_round_trip_streams_updates_and_answers_permission_request() {
-    let (client, agent_reader, mut agent_writer) = acp_pair();
+async fn v1_prompt_streams_updates_and_permission_while_prompt_is_pending() {
+    let (client, mut events, agent_reader, mut agent_writer) = acp_pair();
     let agent = tokio::spawn(async move {
         let mut lines = BufReader::new(agent_reader).lines();
+        let mut prompt_id = Value::Null;
         while let Some(line) = lines.next_line().await.unwrap() {
             let value: Value = serde_json::from_str(&line).unwrap();
             if value.get("method").is_none() {
-                if value.get("id") == Some(&json!(900)) {
-                    assert_eq!(value["result"]["outcome"]["outcome"], "selected");
-                    write_json(
-                        &mut agent_writer,
-                        json!({"jsonrpc":"2.0","method":"session/update","params":{
-                            "sessionId":"session-1",
-                            "update":{"sessionUpdate":"agent_message_chunk","messageId":"agent-message-1","content":{"type":"text","text":"hello"}}
-                        }}),
-                    )
-                    .await;
-                    write_json(
-                        &mut agent_writer,
-                        json!({"jsonrpc":"2.0","method":"session/update","params":{
-                            "sessionId":"session-1",
-                            "update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}
-                        }}),
-                    )
-                    .await;
-                }
+                assert_eq!(value["id"], json!(900));
+                assert_eq!(value["result"]["outcome"]["optionId"], "allow");
+                write_json(
+                    &mut agent_writer,
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{
+                        "sessionId":"session-1",
+                        "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}
+                    }}),
+                )
+                .await;
+                write_json(
+                    &mut agent_writer,
+                    json!({"jsonrpc":"2.0","id":prompt_id,"result":{"stopReason":"end_turn"}}),
+                )
+                .await;
                 continue;
             }
-
-            let method = value["method"].as_str().unwrap();
-            let id = value.get("id").cloned();
-            match method {
+            let id = value.get("id").cloned().unwrap();
+            match value["method"].as_str().unwrap() {
                 "initialize" => {
-                    assert_eq!(value["params"]["protocolVersion"], 2);
+                    assert_eq!(value["params"]["protocolVersion"], 1);
+                    assert_eq!(
+                        value["params"]["clientCapabilities"]["fs"]["readTextFile"],
+                        true
+                    );
+                    assert_eq!(value["params"]["clientInfo"]["name"], "meridian-test");
                     write_json(
                         &mut agent_writer,
-                        json!({"jsonrpc":"2.0","id":id.unwrap(),"result":{
-                            "protocolVersion":2,
-                            "info":{"name":"mock-agent","version":"1.0.0"},
-                            "capabilities":{"sessions":{}}
+                        json!({"jsonrpc":"2.0","id":id,"result":{
+                            "protocolVersion":1,
+                            "agentCapabilities":{"loadSession":true},
+                            "authMethods":[]
                         }}),
                     )
                     .await;
@@ -68,55 +80,54 @@ async fn acp_prompt_round_trip_streams_updates_and_answers_permission_request() 
                 "session/new" => {
                     write_json(
                         &mut agent_writer,
-                        json!({"jsonrpc":"2.0","id":id.unwrap(),"result":{"sessionId":"session-1"}}),
+                        json!({"jsonrpc":"2.0","id":id,"result":{
+                            "sessionId":"session-1",
+                            "models":{"currentModelId":"fast","availableModels":[{"modelId":"fast","name":"Fast"}]}
+                        }}),
                     )
                     .await;
                 }
                 "session/prompt" => {
                     assert_eq!(value["params"]["prompt"][0]["text"], "say hello");
-                    write_json(
-                        &mut agent_writer,
-                        json!({"jsonrpc":"2.0","id":id.unwrap(),"result":{"accepted":true}}),
-                    )
-                    .await;
-                    write_json(
-                        &mut agent_writer,
-                        json!({"jsonrpc":"2.0","method":"session/update","params":{
-                            "sessionId":"session-1",
-                            "update":{"sessionUpdate":"state_update","state":"running"}
-                        }}),
-                    )
-                    .await;
+                    prompt_id = id;
                     write_json(
                         &mut agent_writer,
                         json!({"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{
                             "sessionId":"session-1",
-                            "subject":{"type":"command","command":"echo hello","cwd":"/tmp"},
+                            "toolCall":{"toolCallId":"call-1","title":"echo hello","kind":"execute"},
                             "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]
                         }}),
                     )
                     .await;
                 }
-                _ => panic!("unexpected agent method {method}"),
+                other => panic!("unexpected agent method {other}"),
             }
         }
     });
 
-    let mut events = client.subscribe();
-    client.initialize("meridian-test", "0.1.0").await.unwrap();
-    let session_id = client.session_new("/tmp", json!([])).await.unwrap();
-    assert_eq!(session_id, "session-1");
-    client.prompt_text(&session_id, "say hello").await.unwrap();
+    let init = client
+        .initialize("meridian-test", "0.1.0", &capabilities())
+        .await
+        .unwrap();
+    assert_eq!(init["agentCapabilities"]["loadSession"], true);
+    let session = client.session_new("/tmp", json!([])).await.unwrap();
+    assert_eq!(session.session_id, "session-1");
+    assert_eq!(session.result["models"]["currentModelId"], "fast");
+
+    let prompt_client = client.clone();
+    let prompt = tokio::spawn(async move {
+        prompt_client
+            .prompt_text("session-1", "say hello")
+            .await
+            .unwrap()
+    });
 
     let permission = timeout(Duration::from_secs(5), async {
         loop {
-            match events.recv().await.unwrap() {
-                AcpClientEvent::Request { id, method, .. }
-                    if method == "session/request_permission" =>
-                {
-                    return id;
-                }
-                _ => {}
+            if let AcpClientEvent::Request { id, method, .. } = events.recv().await.unwrap()
+                && method == "session/request_permission"
+            {
+                return id;
             }
         }
     })
@@ -130,32 +141,52 @@ async fn acp_prompt_round_trip_streams_updates_and_answers_permission_request() 
         .await
         .unwrap();
 
+    let result = timeout(Duration::from_secs(5), prompt)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["stopReason"], "end_turn");
+
     let mut saw_chunk = false;
-    timeout(Duration::from_secs(5), async {
-        loop {
-            match events.recv().await.unwrap() {
-                AcpClientEvent::Notification { method, params } if method == "session/update" => {
-                    let update = &params["update"];
-                    if update["sessionUpdate"] == "agent_message_chunk" {
-                        saw_chunk = true;
-                    }
-                    if update["sessionUpdate"] == "state_update" && update["state"] == "idle" {
-                        return;
-                    }
-                }
-                _ => {}
-            }
+    while let Ok(event) = events.try_recv() {
+        if let AcpClientEvent::Notification { params, .. } = event {
+            saw_chunk |= params["update"]["sessionUpdate"] == "agent_message_chunk";
         }
-    })
-    .await
-    .unwrap();
-    assert!(saw_chunk);
+    }
+    assert!(
+        saw_chunk,
+        "update sent before the prompt response must already be queued"
+    );
     agent.abort();
 }
 
 #[tokio::test]
+async fn initialize_rejects_unsupported_protocol_version() {
+    let (client, _events, agent_reader, mut agent_writer) = acp_pair();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(agent_reader).lines();
+        let line = lines.next_line().await.unwrap().unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        write_json(
+            &mut agent_writer,
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"protocolVersion":7}}),
+        )
+        .await;
+    });
+    let error = client
+        .initialize("meridian-test", "0.1.0", &capabilities())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unsupported ACP protocol version 7")
+    );
+}
+
+#[tokio::test]
 async fn final_response_without_trailing_newline_still_completes_request() {
-    let (client, mut agent_reader, mut agent_writer) = acp_pair();
+    let (client, _events, mut agent_reader, mut agent_writer) = acp_pair();
     tokio::spawn(async move {
         let mut lines = BufReader::new(&mut agent_reader).lines();
         let line = lines.next_line().await.unwrap().unwrap();
@@ -170,4 +201,27 @@ async fn final_response_without_trailing_newline_still_completes_request() {
 
     let result = client.request("x/test", json!({})).await.unwrap();
     assert_eq!(result, json!({"ok":true}));
+}
+
+#[tokio::test]
+async fn agent_exit_fails_pending_requests_and_reports_closed() {
+    let (client, mut events, agent_reader, agent_writer) = acp_pair();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(agent_reader).lines();
+        let _ = lines.next_line().await;
+        drop(agent_writer);
+    });
+    let error = timeout(
+        Duration::from_secs(5),
+        client.request("session/prompt", json!({})),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(error.to_string().contains("input stream ended"));
+    let closed = timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap();
+    assert!(matches!(closed, Some(AcpClientEvent::Closed { .. })));
+    assert!(client.close_reason().is_some());
 }

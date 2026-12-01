@@ -632,6 +632,7 @@ fn provider_event_command(event: ProviderEvent) -> Option<OrchestrationCommand> 
             title,
             text,
             payload,
+            append_text,
         } => Some(OrchestrationCommand::ProviderTurnItemUpdate {
             command_id: CommandId::new(),
             thread_id,
@@ -642,7 +643,7 @@ fn provider_event_command(event: ProviderEvent) -> Option<OrchestrationCommand> 
             title,
             text,
             payload,
-            append_text: false,
+            append_text,
         }),
         ProviderEvent::PermissionRequested {
             thread_id,

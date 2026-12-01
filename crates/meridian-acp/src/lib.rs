@@ -1,23 +1,52 @@
 //! Agent Client Protocol JSON-RPC transport.
 //!
-//! ACP v2 runs newline-delimited JSON-RPC over stdio. This crate implements
-//! the transport without provider-specific policy: requests are correlated,
+//! ACP runs newline-delimited JSON-RPC over stdio. This crate implements the
+//! transport without provider-specific policy: requests are correlated,
 //! malformed input is isolated, EOF fails every pending request, and agent-to-
-//! client requests are exposed so permission and MCP bridging policy can live
+//! client requests are exposed so permission and file-system policy can live
 //! in the provider layer.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{Child, Command};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
-pub const PROTOCOL_VERSION: u64 = 2;
+pub const PROTOCOL_VERSION: u64 = 1;
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+const STDERR_TAIL_BYTES: usize = 16 * 1024;
+
+/// Receiver for agent-initiated traffic. It is unbounded and has exactly one
+/// consumer so agent requests are never dropped under load; a dropped
+/// `session/request_permission` would leave the agent blocked forever.
+pub type AcpEvents = mpsc::UnboundedReceiver<AcpClientEvent>;
+type EventSender = mpsc::UnboundedSender<AcpClientEvent>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsCapabilities {
+    pub read_text_file: bool,
+    pub write_text_file: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientCapabilities {
+    pub fs: FsCapabilities,
+    pub terminal: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewSession {
+    pub session_id: String,
+    /// Full `session/new` result, including optional modes, models, and
+    /// config options advertised by the agent.
+    pub result: Value,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JsonRpcError {
@@ -116,18 +145,17 @@ impl SharedState {
 #[derive(Clone)]
 pub struct AcpClient {
     outgoing: mpsc::Sender<OutgoingMessage>,
-    events: broadcast::Sender<AcpClientEvent>,
     shared: Arc<SharedState>,
 }
 
 impl AcpClient {
-    pub fn new<R, W>(reader: R, writer: W) -> Self
+    pub fn new<R, W>(reader: R, writer: W) -> (Self, AcpEvents)
     where
         R: AsyncRead + Send + Unpin + 'static,
         W: AsyncWrite + Send + Unpin + 'static,
     {
         let (outgoing, outgoing_rx) = mpsc::channel(256);
-        let (events, _) = broadcast::channel(1024);
+        let (events, events_rx) = mpsc::unbounded_channel();
         let shared = Arc::new(SharedState {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -139,16 +167,12 @@ impl AcpClient {
             shared.clone(),
             events.clone(),
         ));
-        tokio::spawn(read_loop(reader, shared.clone(), events.clone()));
-        Self {
-            outgoing,
-            events,
-            shared,
-        }
+        tokio::spawn(read_loop(reader, shared.clone(), events));
+        (Self { outgoing, shared }, events_rx)
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<AcpClientEvent> {
-        self.events.subscribe()
+    pub fn close_reason(&self) -> Option<String> {
+        self.shared.close_reason()
     }
 
     pub async fn request(&self, method: impl Into<String>, params: Value) -> AcpResult<Value> {
@@ -219,49 +243,124 @@ impl AcpClient {
             .map_err(|_| AcpError::TransportClosed("writer stopped".to_owned()))
     }
 
-    pub async fn initialize(&self, client_name: &str, client_version: &str) -> AcpResult<Value> {
-        self.request(
-            "initialize",
-            serde_json::json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "info": { "name": client_name, "version": client_version },
-                "capabilities": {
-                    "prompt": { "embeddedContext": {}, "image": {}, "audio": {} },
-                    "mcp": { "stdio": {}, "http": {}, "acp": {} },
-                    "elicitation": {}
-                }
-            }),
-        )
-        .await
+    /// Negotiates the protocol version and returns the agent's full
+    /// `initialize` result (capabilities, auth methods, agent info).
+    pub async fn initialize(
+        &self,
+        client_name: &str,
+        client_version: &str,
+        capabilities: &ClientCapabilities,
+    ) -> AcpResult<Value> {
+        let result = self
+            .request(
+                "initialize",
+                serde_json::json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "clientCapabilities": capabilities,
+                    "clientInfo": { "name": client_name, "version": client_version }
+                }),
+            )
+            .await?;
+        match result.get("protocolVersion").and_then(Value::as_u64) {
+            Some(PROTOCOL_VERSION) => Ok(result),
+            Some(other) => Err(AcpError::JsonRpc(
+                -32603,
+                format!("agent selected unsupported ACP protocol version {other}"),
+            )),
+            None => Err(AcpError::JsonRpc(
+                -32603,
+                "initialize response missing protocolVersion".to_owned(),
+            )),
+        }
+    }
+
+    pub async fn authenticate(&self, method_id: &str) -> AcpResult<Value> {
+        self.request("authenticate", serde_json::json!({ "methodId": method_id }))
+            .await
     }
 
     pub async fn session_new(
         &self,
         cwd: impl Into<String>,
         mcp_servers: Value,
-    ) -> AcpResult<String> {
+    ) -> AcpResult<NewSession> {
         let result = self
             .request(
                 "session/new",
                 serde_json::json!({ "cwd": cwd.into(), "mcpServers": mcp_servers }),
             )
             .await?;
-        result
+        let session_id = result
             .get("sessionId")
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| {
                 AcpError::JsonRpc(-32603, "session/new response missing sessionId".to_owned())
-            })
+            })?;
+        Ok(NewSession { session_id, result })
+    }
+
+    pub async fn session_load(
+        &self,
+        session_id: &str,
+        cwd: impl Into<String>,
+        mcp_servers: Value,
+    ) -> AcpResult<Value> {
+        self.request(
+            "session/load",
+            serde_json::json!({
+                "sessionId": session_id,
+                "cwd": cwd.into(),
+                "mcpServers": mcp_servers
+            }),
+        )
+        .await
+    }
+
+    /// Sends a prompt and resolves with the turn result (`stopReason`) once
+    /// the agent finishes. Updates for the turn arrive on [`AcpEvents`] while
+    /// this future is pending.
+    pub async fn prompt(&self, session_id: &str, prompt: Value) -> AcpResult<Value> {
+        self.request(
+            "session/prompt",
+            serde_json::json!({ "sessionId": session_id, "prompt": prompt }),
+        )
+        .await
     }
 
     pub async fn prompt_text(&self, session_id: &str, text: &str) -> AcpResult<Value> {
+        self.prompt(
+            session_id,
+            serde_json::json!([{ "type": "text", "text": text }]),
+        )
+        .await
+    }
+
+    pub async fn set_mode(&self, session_id: &str, mode_id: &str) -> AcpResult<Value> {
         self.request(
-            "session/prompt",
-            serde_json::json!({
-                "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": text }]
-            }),
+            "session/set_mode",
+            serde_json::json!({ "sessionId": session_id, "modeId": mode_id }),
+        )
+        .await
+    }
+
+    pub async fn set_model(&self, session_id: &str, model_id: &str) -> AcpResult<Value> {
+        self.request(
+            "session/set_model",
+            serde_json::json!({ "sessionId": session_id, "modelId": model_id }),
+        )
+        .await
+    }
+
+    pub async fn set_config_option(
+        &self,
+        session_id: &str,
+        config_id: &str,
+        value: Value,
+    ) -> AcpResult<Value> {
+        self.request(
+            "session/set_config_option",
+            serde_json::json!({ "sessionId": session_id, "configId": config_id, "value": value }),
         )
         .await
     }
@@ -279,7 +378,7 @@ async fn write_loop<W>(
     mut writer: W,
     mut outgoing: mpsc::Receiver<OutgoingMessage>,
     shared: Arc<SharedState>,
-    events: broadcast::Sender<AcpClientEvent>,
+    events: EventSender,
 ) where
     W: AsyncWrite + Send + Unpin,
 {
@@ -324,11 +423,8 @@ async fn write_loop<W>(
     }
 }
 
-async fn read_loop<R>(
-    mut reader: R,
-    shared: Arc<SharedState>,
-    events: broadcast::Sender<AcpClientEvent>,
-) where
+async fn read_loop<R>(mut reader: R, shared: Arc<SharedState>, events: EventSender)
+where
     R: AsyncRead + Send + Unpin,
 {
     let mut bytes = Vec::with_capacity(8192);
@@ -361,11 +457,7 @@ async fn read_loop<R>(
     }
 }
 
-fn process_line(
-    line: &[u8],
-    shared: &Arc<SharedState>,
-    events: &broadcast::Sender<AcpClientEvent>,
-) {
+fn process_line(line: &[u8], shared: &Arc<SharedState>, events: &EventSender) {
     let line = match std::str::from_utf8(line) {
         Ok(line) => line.trim(),
         Err(error) => {
@@ -432,27 +524,79 @@ fn id_key(id: &Value) -> String {
     serde_json::to_string(id).unwrap_or_else(|_| id.to_string())
 }
 
+/// Bounded tail of an agent's stderr, kept for diagnostics when a session
+/// fails. Older bytes are discarded so a noisy agent cannot grow memory.
+#[derive(Clone, Debug, Default)]
+pub struct StderrTail {
+    bytes: Arc<Mutex<VecDeque<u8>>>,
+}
+
+impl StderrTail {
+    fn spawn_reader<R>(mut reader: R) -> Self
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+    {
+        let tail = Self::default();
+        let sink = tail.clone();
+        tokio::spawn(async move {
+            let mut chunk = [0_u8; 4096];
+            while let Ok(count) = reader.read(&mut chunk).await {
+                if count == 0 {
+                    break;
+                }
+                sink.push(&chunk[..count]);
+            }
+        });
+        tail
+    }
+
+    fn push(&self, chunk: &[u8]) {
+        let mut bytes = self.bytes.lock().expect("stderr tail mutex poisoned");
+        bytes.extend(chunk);
+        let overflow = bytes.len().saturating_sub(STDERR_TAIL_BYTES);
+        bytes.drain(..overflow);
+    }
+
+    pub fn snapshot(&self) -> String {
+        let bytes = self.bytes.lock().expect("stderr tail mutex poisoned");
+        let (front, back) = bytes.as_slices();
+        let mut joined = Vec::with_capacity(bytes.len());
+        joined.extend_from_slice(front);
+        joined.extend_from_slice(back);
+        String::from_utf8_lossy(&joined).trim().to_owned()
+    }
+}
+
 pub struct AcpProcess {
     pub child: Child,
     pub client: AcpClient,
+    pub events: AcpEvents,
+    pub stderr: StderrTail,
 }
 
 pub async fn spawn_process(
     program: impl AsRef<std::ffi::OsStr>,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     cwd: Option<PathBuf>,
+    env: &[(String, String)],
 ) -> std::io::Result<AcpProcess> {
     let mut command = Command::new(program);
     command
         .args(args)
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
     let mut child = command.spawn()?;
+    let stderr = child
+        .stderr
+        .take()
+        .map(StderrTail::spawn_reader)
+        .unwrap_or_default();
     let stdout = child
         .stdout
         .take()
@@ -461,8 +605,11 @@ pub async fn spawn_process(
         .stdin
         .take()
         .ok_or_else(|| std::io::Error::other("child stdin missing"))?;
+    let (client, events) = AcpClient::new(stdout, stdin);
     Ok(AcpProcess {
         child,
-        client: AcpClient::new(stdout, stdin),
+        client,
+        events,
+        stderr,
     })
 }

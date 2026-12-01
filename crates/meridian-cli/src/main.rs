@@ -121,7 +121,8 @@ async fn build_runtime(
         providers.register(Arc::new(AcpProvider::new(AcpProviderConfig {
             instance_id: "devin".to_owned(),
             program: "devin".to_owned(),
-            args: vec!["--acp".to_owned()],
+            args: vec!["acp".to_owned()],
+            env: vec![],
             mcp_servers: serde_json::json!([]),
         })));
         tracing::info!("registered detected Devin ACP provider");
@@ -220,6 +221,7 @@ fn parse_acp_provider(spec: &str) -> Result<AcpProviderConfig, Box<dyn std::erro
         instance_id: instance_id.trim().to_owned(),
         program: program.to_owned(),
         args: parts.map(str::to_owned).collect(),
+        env: vec![],
         mcp_servers: serde_json::json!([]),
     })
 }
@@ -230,10 +232,10 @@ mod tests {
 
     #[test]
     fn acp_provider_spec_parses_program_and_args() {
-        let parsed = parse_acp_provider("devin=devin,--acp,--verbose").unwrap();
+        let parsed = parse_acp_provider("devin=devin,acp,--verbose").unwrap();
         assert_eq!(parsed.instance_id, "devin");
         assert_eq!(parsed.program, "devin");
-        assert_eq!(parsed.args, vec!["--acp", "--verbose"]);
+        assert_eq!(parsed.args, vec!["acp", "--verbose"]);
     }
 
     #[test]

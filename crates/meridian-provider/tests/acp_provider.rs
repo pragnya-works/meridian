@@ -1,19 +1,57 @@
+use async_trait::async_trait;
 use chrono::Utc;
 use meridian_core::domain::{
-    InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, Run, RunStatus,
-    RuntimeMode, Thread,
+    InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision,
+    ProviderRequestKind, Run, RunStatus, RuntimeMode, Thread, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::TerminalRunStatus;
-use meridian_provider::ProviderDriver;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
-use meridian_provider::{ProviderEvent, ProviderTurnRequest};
+use meridian_provider::{
+    PermissionHandler, PermissionRequest, ProviderDriver, ProviderError, ProviderEvent,
+    ProviderTurnRequest,
+};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
-fn request(prompt: &str, runtime_mode: RuntimeMode) -> ProviderTurnRequest {
+#[derive(Debug)]
+struct FixedDecision(PermissionDecision);
+
+#[async_trait]
+impl PermissionHandler for FixedDecision {
+    async fn request_permission(
+        &self,
+        _request: PermissionRequest,
+    ) -> Result<PermissionDecision, ProviderError> {
+        Ok(self.0.clone())
+    }
+}
+
+struct TurnSpec<'a> {
+    prompt: &'a str,
+    runtime_mode: RuntimeMode,
+    interaction_mode: InteractionMode,
+    model: Option<&'a str>,
+    workspace_root: String,
+    decision: PermissionDecision,
+}
+
+impl<'a> TurnSpec<'a> {
+    fn new(prompt: &'a str) -> Self {
+        Self {
+            prompt,
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            model: None,
+            workspace_root: std::env::temp_dir().display().to_string(),
+            decision: PermissionDecision::Accept,
+        }
+    }
+}
+
+fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
     let now = Utc::now();
-    let thread_id = ThreadId::new();
     let run_id = RunId::new();
     let message_id = MessageId::new();
     ProviderTurnRequest {
@@ -23,11 +61,11 @@ fn request(prompt: &str, runtime_mode: RuntimeMode) -> ProviderTurnRequest {
             title: "ACP test".to_owned(),
             model_selection: ModelSelection {
                 provider_instance_id: "acp-mock".to_owned(),
-                model: None,
+                model: spec.model.map(str::to_owned),
                 options: Default::default(),
             },
-            runtime_mode,
-            interaction_mode: InteractionMode::Default,
+            runtime_mode: spec.runtime_mode.clone(),
+            interaction_mode: spec.interaction_mode.clone(),
             branch: None,
             worktree_path: None,
             created_at: now,
@@ -51,16 +89,16 @@ fn request(prompt: &str, runtime_mode: RuntimeMode) -> ProviderTurnRequest {
         prompt: Message {
             id: message_id,
             thread_id,
-            run_id: Some(run_id.clone()),
+            run_id: Some(run_id),
             role: MessageRole::User,
-            text: prompt.to_owned(),
+            text: spec.prompt.to_owned(),
             attachments: vec![],
             status: MessageStatus::Completed,
             created_at: now,
             updated_at: now,
         },
-        workspace_root: "/tmp".to_owned(),
-        permission_handler: std::sync::Arc::new(meridian_provider::AutoPermissionHandler),
+        workspace_root: spec.workspace_root.clone(),
+        permission_handler: Arc::new(FixedDecision(spec.decision.clone())),
     }
 }
 
@@ -69,16 +107,24 @@ fn provider() -> AcpProvider {
         instance_id: "acp-mock".to_owned(),
         program: env!("CARGO_BIN_EXE_acp_mock_agent").to_owned(),
         args: vec![],
+        env: vec![],
         mcp_servers: serde_json::json!([]),
     })
 }
 
-async fn collect_turn(prompt: &str, runtime_mode: RuntimeMode) -> Vec<ProviderEvent> {
-    let provider = provider();
-    let (events, mut rx) = mpsc::channel(32);
+async fn run_turn(provider: &AcpProvider, spec: TurnSpec<'_>) -> Vec<ProviderEvent> {
+    run_turn_on(provider, spec, ThreadId::new()).await
+}
+
+async fn run_turn_on(
+    provider: &AcpProvider,
+    spec: TurnSpec<'_>,
+    thread_id: ThreadId,
+) -> Vec<ProviderEvent> {
+    let (events, mut rx) = mpsc::channel(512);
     timeout(
         Duration::from_secs(10),
-        provider.start_turn(request(prompt, runtime_mode), events),
+        provider.start_turn(request(&spec, thread_id), events),
     )
     .await
     .expect("ACP turn timed out")
@@ -90,71 +136,332 @@ async fn collect_turn(prompt: &str, runtime_mode: RuntimeMode) -> Vec<ProviderEv
     collected
 }
 
-#[tokio::test]
-async fn acp_process_streams_agent_messages_and_completion() {
-    let events = collect_turn("hello from acp", RuntimeMode::FullAccess).await;
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, ProviderEvent::TurnStarted { .. }))
-    );
-    let text = events
+fn assistant_text(events: &[ProviderEvent]) -> String {
+    events
         .iter()
         .filter_map(|event| match event {
             ProviderEvent::AssistantDelta { text, .. } => Some(text.as_str()),
             _ => None,
         })
-        .collect::<String>();
-    assert_eq!(text, "acp mock: hello from acp");
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ProviderEvent::TurnFinished {
-            status: TerminalRunStatus::Completed,
-            ..
-        }
-    )));
+        .collect()
+}
+
+fn finished(events: &[ProviderEvent]) -> Option<TerminalRunStatus> {
+    events.iter().find_map(|event| match event {
+        ProviderEvent::TurnFinished { status, .. } => Some(*status),
+        _ => None,
+    })
 }
 
 #[tokio::test]
-async fn acp_permission_request_is_allowed_in_full_access_mode() {
-    let events = collect_turn("needs permission", RuntimeMode::FullAccess).await;
-    let text = events
-        .iter()
-        .filter_map(|event| match event {
-            ProviderEvent::AssistantDelta { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<String>();
-    assert_eq!(text, "acp mock: needs permission");
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ProviderEvent::TurnFinished {
-            status: TerminalRunStatus::Completed,
-            ..
-        }
-    )));
+async fn acp_turn_streams_text_and_completes_on_stop_reason() {
+    let events = run_turn(&provider(), TurnSpec::new("hello from acp")).await;
+    assert!(matches!(events[0], ProviderEvent::TurnStarted { .. }));
+    assert_eq!(assistant_text(&events), "acp mock: hello from acp");
+    assert_eq!(finished(&events), Some(TerminalRunStatus::Completed));
+    assert!(matches!(
+        events.last(),
+        Some(ProviderEvent::TurnFinished { .. })
+    ));
 }
 
 #[tokio::test]
-async fn acp_tool_call_updates_are_forwarded_as_turn_items() {
-    let events = collect_turn("hello tools", RuntimeMode::FullAccess).await;
-    let tool_events = events
+async fn tool_call_updates_merge_into_one_item_with_original_title() {
+    let events = run_turn(&provider(), TurnSpec::new("hello tools")).await;
+    let tools = events
         .iter()
         .filter_map(|event| match event {
-            ProviderEvent::TurnItemUpdate { status, title, .. } => {
-                Some((status.clone(), title.clone()))
-            }
+            ProviderEvent::TurnItemUpdate {
+                kind: TurnItemKind::ToolCall,
+                item_id,
+                status,
+                title,
+                text,
+                ..
+            } => Some((item_id.clone(), status.clone(), title.clone(), text.clone())),
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(tool_events.len(), 2);
+    assert_eq!(tools.len(), 3);
+    assert!(tools.iter().all(|tool| tool.0 == tools[0].0));
     assert_eq!(
-        tool_events[0].0,
-        meridian_core::domain::TurnItemStatus::Streaming
+        tools.iter().map(|tool| tool.1.clone()).collect::<Vec<_>>(),
+        vec![
+            TurnItemStatus::Pending,
+            TurnItemStatus::Streaming,
+            TurnItemStatus::Completed
+        ]
     );
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool.2.as_deref() == Some("Run shell command"))
+    );
+    assert_eq!(tools[2].3.as_deref(), Some("Cargo.toml"));
+}
+
+#[tokio::test]
+async fn thoughts_append_and_plan_renders_checklist() {
+    let events = run_turn(&provider(), TurnSpec::new("hello")).await;
+    let thoughts = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::TurnItemUpdate {
+                kind: TurnItemKind::Reasoning,
+                text,
+                append_text,
+                ..
+            } => Some((text.clone().unwrap_or_default(), *append_text)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
-        tool_events[1].0,
-        meridian_core::domain::TurnItemStatus::Completed
+        thoughts,
+        vec![
+            ("Planning ".to_owned(), true),
+            ("the work".to_owned(), true)
+        ]
     );
-    assert_eq!(tool_events[0].1.as_deref(), Some("Run shell command"));
+    let plan = events
+        .iter()
+        .find_map(|event| match event {
+            ProviderEvent::TurnItemUpdate {
+                kind: TurnItemKind::Plan,
+                text,
+                ..
+            } => text.clone(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(plan, "[x] Inspect workspace\n[~] Answer");
+}
+
+#[tokio::test]
+async fn full_access_auto_approves_without_surfacing_a_request() {
+    let events = run_turn(&provider(), TurnSpec::new("needs permission")).await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ProviderEvent::PermissionRequested { .. }))
+    );
+    assert_eq!(assistant_text(&events), "acp mock: needs permission");
+}
+
+#[tokio::test]
+async fn approval_required_surfaces_command_request_and_honours_decline() {
+    let spec = TurnSpec {
+        runtime_mode: RuntimeMode::ApprovalRequired,
+        decision: PermissionDecision::Decline,
+        ..TurnSpec::new("needs permission")
+    };
+    let events = run_turn(&provider(), spec).await;
+    let (kind, prompt) = events
+        .iter()
+        .find_map(|event| match event {
+            ProviderEvent::PermissionRequested { kind, prompt, .. } => {
+                Some((kind.clone(), prompt.clone()))
+            }
+            _ => None,
+        })
+        .expect("permission request was not surfaced");
+    assert_eq!(kind, ProviderRequestKind::Command);
+    assert_eq!(prompt, "Run echo permission");
+    assert_eq!(assistant_text(&events), "permission denied");
+    assert_eq!(finished(&events), Some(TerminalRunStatus::Completed));
+}
+
+#[tokio::test]
+async fn agent_reads_workspace_files_through_the_client() {
+    let workspace = tempfile::tempdir().unwrap();
+    let file = workspace.path().join("notes.txt");
+    std::fs::write(&file, "workspace secret sauce").unwrap();
+    let prompt = format!("read:{}", file.display());
+    let spec = TurnSpec {
+        runtime_mode: RuntimeMode::ApprovalRequired,
+        workspace_root: workspace.path().display().to_string(),
+        ..TurnSpec::new(&prompt)
+    };
+    let events = run_turn(&provider(), spec).await;
+    assert_eq!(assistant_text(&events), "read: workspace secret sauce");
+}
+
+#[tokio::test]
+async fn reads_outside_the_workspace_are_refused_without_full_access() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let prompt = format!("read:{}", outside.path().display());
+    let spec = TurnSpec {
+        runtime_mode: RuntimeMode::AutoAcceptEdits,
+        workspace_root: workspace.path().display().to_string(),
+        ..TurnSpec::new(&prompt)
+    };
+    let events = run_turn(&provider(), spec).await;
+    let text = assistant_text(&events);
+    assert!(text.starts_with("read failed:"), "{text}");
+    assert!(text.contains("outside the workspace"), "{text}");
+}
+
+#[tokio::test]
+async fn unsupported_agent_requests_get_method_not_found() {
+    let events = run_turn(&provider(), TurnSpec::new("unknown request")).await;
+    assert_eq!(assistant_text(&events), "unknown rejected: -32601");
+}
+
+#[tokio::test]
+async fn model_and_plan_mode_are_applied_before_the_prompt() {
+    let spec = TurnSpec {
+        model: Some("smart"),
+        interaction_mode: InteractionMode::Plan,
+        ..TurnSpec::new("hi")
+    };
+    let events = run_turn(&provider(), spec).await;
+    assert_eq!(
+        assistant_text(&events),
+        "acp mock: hi [model=smart] [mode=plan]"
+    );
+}
+
+#[tokio::test]
+async fn config_option_agents_switch_model_and_mode_through_set_config_option() {
+    let provider = AcpProvider::new(AcpProviderConfig {
+        instance_id: "acp-mock".to_owned(),
+        program: env!("CARGO_BIN_EXE_acp_mock_agent").to_owned(),
+        args: vec![],
+        env: vec![("MOCK_CONFIG_OPTIONS".to_owned(), "1".to_owned())],
+        mcp_servers: serde_json::json!([]),
+    });
+    let spec = TurnSpec {
+        model: Some("smart"),
+        interaction_mode: InteractionMode::Plan,
+        ..TurnSpec::new("hi")
+    };
+    let events = run_turn(&provider, spec).await;
+    assert_eq!(
+        assistant_text(&events),
+        "acp mock: hi [model=smart] [mode=plan]"
+    );
+}
+
+#[tokio::test]
+async fn session_is_reused_across_turns_on_the_same_thread() {
+    let provider = provider();
+    let thread_id = ThreadId::new();
+    let spec = TurnSpec {
+        model: Some("smart"),
+        ..TurnSpec::new("first")
+    };
+    run_turn_on(&provider, spec, thread_id.clone()).await;
+    let events = run_turn_on(&provider, TurnSpec::new("second"), thread_id).await;
+    assert_eq!(assistant_text(&events), "acp mock: second [model=smart]");
+}
+
+#[tokio::test]
+async fn interrupt_cancels_the_running_turn() {
+    let provider = Arc::new(provider());
+    let thread_id = ThreadId::new();
+    let spec = TurnSpec::new("wait for cancel");
+    let turn_request = request(&spec, thread_id.clone());
+    let run_id = turn_request.run.id.clone();
+    let (events, mut rx) = mpsc::channel(64);
+    let turn = tokio::spawn({
+        let provider = provider.clone();
+        async move { provider.start_turn(turn_request, events).await }
+    });
+
+    timeout(Duration::from_secs(10), async {
+        while let Some(event) = rx.recv().await {
+            if matches!(event, ProviderEvent::AssistantDelta { .. }) {
+                return;
+            }
+        }
+        panic!("turn ended before streaming");
+    })
+    .await
+    .unwrap();
+    provider
+        .interrupt_turn(thread_id, run_id)
+        .await
+        .expect("interrupt failed");
+
+    let status = timeout(Duration::from_secs(10), async {
+        while let Some(event) = rx.recv().await {
+            if let ProviderEvent::TurnFinished { status, .. } = event {
+                return status;
+            }
+        }
+        panic!("turn never finished");
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, TerminalRunStatus::Interrupted);
+    turn.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn interrupt_while_awaiting_approval_cancels_the_permission() {
+    #[derive(Debug)]
+    struct NeverAnswers;
+    #[async_trait]
+    impl PermissionHandler for NeverAnswers {
+        async fn request_permission(
+            &self,
+            _request: PermissionRequest,
+        ) -> Result<PermissionDecision, ProviderError> {
+            std::future::pending().await
+        }
+    }
+
+    let provider = Arc::new(provider());
+    let thread_id = ThreadId::new();
+    let spec = TurnSpec {
+        runtime_mode: RuntimeMode::ApprovalRequired,
+        ..TurnSpec::new("needs permission")
+    };
+    let mut turn_request = request(&spec, thread_id.clone());
+    turn_request.permission_handler = Arc::new(NeverAnswers);
+    let run_id = turn_request.run.id.clone();
+    let (events, mut rx) = mpsc::channel(64);
+    let turn = tokio::spawn({
+        let provider = provider.clone();
+        async move { provider.start_turn(turn_request, events).await }
+    });
+    timeout(Duration::from_secs(10), async {
+        while let Some(event) = rx.recv().await {
+            if matches!(event, ProviderEvent::PermissionRequested { .. }) {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    provider.interrupt_turn(thread_id, run_id).await.unwrap();
+    let status = timeout(Duration::from_secs(10), async {
+        while let Some(event) = rx.recv().await {
+            if let ProviderEvent::TurnFinished { status, .. } = event {
+                return status;
+            }
+        }
+        panic!("turn never finished");
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, TerminalRunStatus::Interrupted);
+    turn.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn missing_agent_binary_reports_program_name() {
+    let provider = AcpProvider::new(AcpProviderConfig {
+        instance_id: "ghost".to_owned(),
+        program: "/nonexistent/meridian-agent".to_owned(),
+        args: vec![],
+        env: vec![],
+        mcp_servers: serde_json::json!([]),
+    });
+    let (events, _rx) = mpsc::channel(8);
+    let error = provider
+        .start_turn(request(&TurnSpec::new("hi"), ThreadId::new()), events)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("/nonexistent/meridian-agent"));
 }

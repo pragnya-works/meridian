@@ -1,38 +1,92 @@
-//! ACP v2 provider adapter.
+//! ACP v1 provider adapter.
+//!
+//! One agent process and ACP session is kept per Meridian thread. A pump task
+//! owns the agent's event stream for the life of the process and routes it to
+//! the active turn, so agent requests are always answered even between turns.
 
 use async_trait::async_trait;
-use meridian_acp::{AcpClient, AcpClientEvent, spawn_process};
+use meridian_acp::{
+    AcpClient, AcpClientEvent, AcpEvents, ClientCapabilities, FsCapabilities, JsonRpcError,
+    StderrTail, spawn_process,
+};
 use meridian_core::domain::{
-    PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind, TurnItemStatus,
+    InteractionMode, PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind,
+    TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::process::Child;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::{PermissionRequest, ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest};
 
+const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
 pub struct AcpProviderConfig {
     pub instance_id: String,
     pub program: String,
     pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
     pub mcp_servers: Value,
 }
 
 pub struct AcpProvider {
     config: AcpProviderConfig,
-    sessions: Mutex<HashMap<String, Arc<AcpSession>>>,
+    sessions: Mutex<HashMap<ThreadId, Arc<AcpSession>>>,
 }
+
+type TurnSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<AcpClientEvent>>>>;
 
 struct AcpSession {
     client: AcpClient,
     session_id: String,
+    agent_name: String,
     turn_lock: Mutex<()>,
+    sink: TurnSink,
+    cancel: std::sync::Mutex<Option<watch::Sender<bool>>>,
     child: Mutex<Child>,
+    stderr: StderrTail,
+    settings: Mutex<SessionSettings>,
+}
+
+struct SessionSettings {
+    available_models: Vec<String>,
+    /// Agents that expose model choice as a `configOptions` select (for
+    /// example OpenCode) are switched with `session/set_config_option`.
+    model_config_id: Option<String>,
+    model: Option<String>,
+    available_modes: Vec<String>,
+    mode_config_id: Option<String>,
+    default_mode: Option<String>,
+    mode: Option<String>,
+}
+
+impl AcpSession {
+    fn failure(&self, context: &str, error: impl std::fmt::Display) -> ProviderError {
+        let stderr = self.stderr.snapshot();
+        let detail = if stderr.is_empty() {
+            String::new()
+        } else {
+            format!("\nagent stderr:\n{}", last_lines(&stderr, 20))
+        };
+        ProviderError::Runtime(format!("{}: {context}: {error}{detail}", self.agent_name))
+    }
+}
+
+/// Clears the turn sink when a turn ends, including early returns.
+struct SinkGuard(TurnSink);
+
+impl Drop for SinkGuard {
+    fn drop(&mut self) {
+        if let Ok(mut sink) = self.0.lock() {
+            *sink = None;
+        }
+    }
 }
 
 impl AcpProvider {
@@ -47,36 +101,214 @@ impl AcpProvider {
         &self,
         request: &ProviderTurnRequest,
     ) -> Result<Arc<AcpSession>, ProviderError> {
-        let key = request.thread.id.to_string();
-        if let Some(session) = self.sessions.lock().await.get(&key).cloned() {
-            return Ok(session);
+        let key = request.thread.id.clone();
+        let mut sessions = self.sessions.lock().await;
+        if let Some(session) = sessions.get(&key) {
+            if session.client.close_reason().is_none() {
+                return Ok(session.clone());
+            }
+            sessions.remove(&key);
         }
+        let session = Arc::new(self.open_session(request).await?);
+        sessions.insert(key, session.clone());
+        Ok(session)
+    }
 
+    async fn open_session(
+        &self,
+        request: &ProviderTurnRequest,
+    ) -> Result<AcpSession, ProviderError> {
+        let cwd = turn_cwd(request);
         let process = spawn_process(
             &self.config.program,
             &self.config.args,
-            Some(PathBuf::from(&request.workspace_root)),
+            Some(PathBuf::from(&cwd)),
+            &self.config.env,
         )
         .await
-        .map_err(|error| ProviderError::Runtime(format!("failed to spawn ACP agent: {error}")))?;
-        let client = process.client;
-        client
-            .initialize("meridian", env!("CARGO_PKG_VERSION"))
-            .await
-            .map_err(|error| ProviderError::Runtime(format!("ACP initialize failed: {error}")))?;
-        let session_id = client
-            .session_new(&request.workspace_root, self.config.mcp_servers.clone())
-            .await
-            .map_err(|error| ProviderError::Runtime(format!("ACP session/new failed: {error}")))?;
-        let session = Arc::new(AcpSession {
-            client,
-            session_id,
+        .map_err(|error| {
+            ProviderError::Runtime(format!(
+                "{}: failed to start `{}`: {error}",
+                self.config.instance_id, self.config.program
+            ))
+        })?;
+        let sink: TurnSink = Arc::default();
+        spawn_pump(process.client.clone(), process.events, sink.clone());
+
+        let mut session = AcpSession {
+            client: process.client,
+            session_id: String::new(),
+            agent_name: self.config.instance_id.clone(),
             turn_lock: Mutex::new(()),
+            sink,
+            cancel: std::sync::Mutex::new(None),
             child: Mutex::new(process.child),
-        });
-        self.sessions.lock().await.insert(key, session.clone());
+            stderr: process.stderr,
+            settings: Mutex::new(SessionSettings {
+                available_models: vec![],
+                model_config_id: None,
+                model: None,
+                available_modes: vec![],
+                mode_config_id: None,
+                default_mode: None,
+                mode: None,
+            }),
+        };
+        let capabilities = ClientCapabilities {
+            fs: FsCapabilities {
+                read_text_file: true,
+                write_text_file: true,
+            },
+            terminal: false,
+        };
+        let init = session
+            .client
+            .initialize("meridian", env!("CARGO_PKG_VERSION"), &capabilities)
+            .await
+            .map_err(|error| session.failure("initialize failed", error))?;
+        if let Some(name) = init
+            .pointer("/agentInfo/title")
+            .or_else(|| init.pointer("/agentInfo/name"))
+            .and_then(Value::as_str)
+        {
+            session.agent_name = format!("{} ({name})", self.config.instance_id);
+        }
+        let created = session
+            .client
+            .session_new(&cwd, self.config.mcp_servers.clone())
+            .await
+            .map_err(|error| {
+                let hint = auth_hint(&init);
+                session.failure("session/new failed", format!("{error}{hint}"))
+            })?;
+        session.session_id = created.session_id;
+        let settings = session.settings.get_mut();
+        settings.available_models =
+            string_ids(created.result.pointer("/models/availableModels"), "modelId");
+        settings.model = created
+            .result
+            .pointer("/models/currentModelId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        settings.available_modes =
+            string_ids(created.result.pointer("/modes/availableModes"), "id");
+        settings.default_mode = created
+            .result
+            .pointer("/modes/currentModeId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        settings.mode = settings.default_mode.clone();
+        let config_option = |category: &str| {
+            created
+                .result
+                .get("configOptions")
+                .and_then(Value::as_array)
+                .and_then(|options| {
+                    options.iter().find(|option| {
+                        option.get("category").and_then(Value::as_str) == Some(category)
+                    })
+                })
+                .map(|option| {
+                    (
+                        option.get("id").and_then(Value::as_str).map(str::to_owned),
+                        string_ids(option.get("options"), "value"),
+                        option
+                            .get("currentValue")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    )
+                })
+        };
+        if settings.available_models.is_empty()
+            && let Some((id, values, current)) = config_option("model")
+        {
+            settings.model_config_id = id;
+            settings.available_models = values;
+            settings.model = current;
+        }
+        if settings.available_modes.is_empty()
+            && let Some((id, values, current)) = config_option("mode")
+        {
+            settings.mode_config_id = id;
+            settings.available_modes = values;
+            settings.default_mode = current.clone();
+            settings.mode = current;
+        }
         Ok(session)
     }
+
+    async fn apply_settings(&self, session: &AcpSession, request: &ProviderTurnRequest) {
+        let mut settings = session.settings.lock().await;
+        if let Some(model) = request.thread.model_selection.model.as_deref()
+            && settings.model.as_deref() != Some(model)
+            && settings.available_models.iter().any(|id| id == model)
+        {
+            let result = match &settings.model_config_id {
+                Some(config_id) => {
+                    session
+                        .client
+                        .set_config_option(&session.session_id, config_id, json!(model))
+                        .await
+                }
+                None => session.client.set_model(&session.session_id, model).await,
+            };
+            match result {
+                Ok(_) => settings.model = Some(model.to_owned()),
+                Err(error) => tracing::warn!(%error, model, "ACP session/set_model failed"),
+            }
+        }
+        let wanted_mode = match request.thread.interaction_mode {
+            InteractionMode::Plan => settings
+                .available_modes
+                .iter()
+                .find(|id| id.as_str() == "plan" || id.contains("plan"))
+                .cloned(),
+            InteractionMode::Default => settings.default_mode.clone(),
+        };
+        if let Some(mode) = wanted_mode
+            && settings.mode.as_deref() != Some(mode.as_str())
+        {
+            let result = match &settings.mode_config_id {
+                Some(config_id) => {
+                    session
+                        .client
+                        .set_config_option(&session.session_id, config_id, json!(mode))
+                        .await
+                }
+                None => session.client.set_mode(&session.session_id, &mode).await,
+            };
+            match result {
+                Ok(_) => settings.mode = Some(mode),
+                Err(error) => tracing::warn!(%error, mode, "ACP session/set_mode failed"),
+            }
+        }
+    }
+}
+
+fn spawn_pump(client: AcpClient, mut events: AcpEvents, sink: TurnSink) {
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            let unrouted = {
+                let sink = sink.lock().expect("ACP sink mutex poisoned");
+                match sink.as_ref() {
+                    Some(tx) => tx.send(event).err().map(|error| error.0),
+                    None => Some(event),
+                }
+            };
+            if let Some(AcpClientEvent::Request { id, method, .. }) = unrouted {
+                let _ = client
+                    .respond_error(
+                        id,
+                        JsonRpcError {
+                            code: -32603,
+                            message: format!("no active turn to handle {method}"),
+                            data: None,
+                        },
+                    )
+                    .await;
+            }
+        }
+    });
 }
 
 #[async_trait]
@@ -92,239 +324,75 @@ impl ProviderDriver for AcpProvider {
     ) -> Result<(), ProviderError> {
         let session = self.session_for(&request).await?;
         let _turn_guard = session.turn_lock.lock().await;
-        let mut client_events = session.client.subscribe();
-        let thread_id = request.thread.id.clone();
-        let run_id = request.run.id.clone();
-        let prompt = request.prompt.text.clone();
-        let runtime_mode = request.thread.runtime_mode.clone();
+        self.apply_settings(&session, &request).await;
 
-        session
-            .client
-            .prompt_text(&session.session_id, &prompt)
-            .await
-            .map_err(|error| {
-                ProviderError::Runtime(format!("ACP session/prompt failed: {error}"))
-            })?;
+        let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
+        *session.sink.lock().expect("ACP sink mutex poisoned") = Some(turn_tx);
+        let _sink_guard = SinkGuard(session.sink.clone());
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        *session.cancel.lock().expect("ACP cancel mutex poisoned") = Some(cancel_tx);
 
-        let mut assistant_ids = HashMap::<String, MessageId>::new();
-        let mut tool_ids = HashMap::<String, TurnItemId>::new();
-        let mut streamed_assistant_ids = Vec::<String>::new();
-        let mut turn_started = false;
+        let mut turn = TurnState {
+            session: session.clone(),
+            events: events.clone(),
+            thread_id: request.thread.id.clone(),
+            run_id: request.run.id.clone(),
+            runtime_mode: request.thread.runtime_mode.clone(),
+            workspace_root: PathBuf::from(turn_cwd(&request)),
+            permission_handler: request.permission_handler.clone(),
+            cancel: cancel_rx,
+            message: None,
+            reasoning: None,
+            plan: None,
+            tools: HashMap::new(),
+        };
+        turn.emit(ProviderEvent::TurnStarted {
+            thread_id: turn.thread_id.clone(),
+            run_id: turn.run_id.clone(),
+        })
+        .await?;
 
-        loop {
-            let event = client_events.recv().await.map_err(|error| {
-                ProviderError::Runtime(format!("ACP event stream closed during turn: {error}"))
-            })?;
-            match event {
-                AcpClientEvent::Notification { method, params } if method == "session/update" => {
-                    if params.get("sessionId").and_then(Value::as_str)
-                        != Some(session.session_id.as_str())
-                    {
-                        continue;
-                    }
-                    let update = params.get("update").cloned().unwrap_or(Value::Null);
-                    match update.get("sessionUpdate").and_then(Value::as_str) {
-                        Some("state_update")
-                            if update.get("state").and_then(Value::as_str) == Some("running")
-                                && !turn_started =>
-                        {
-                            turn_started = true;
-                            events
-                                .send(ProviderEvent::TurnStarted {
-                                    thread_id: thread_id.clone(),
-                                    run_id: run_id.clone(),
-                                })
-                                .await
-                                .map_err(|_| ProviderError::EventConsumerStopped)?;
-                        }
-                        Some("agent_message_chunk") => {
-                            let external_id = update
-                                .get("messageId")
-                                .and_then(Value::as_str)
-                                .unwrap_or("agent-message")
-                                .to_owned();
-                            let message_id = assistant_ids
-                                .entry(external_id.clone())
-                                .or_default()
-                                .clone();
-                            streamed_assistant_ids.push(external_id);
-                            if let Some(text) = content_text(update.get("content")) {
-                                events
-                                    .send(ProviderEvent::AssistantDelta {
-                                        thread_id: thread_id.clone(),
-                                        run_id: run_id.clone(),
-                                        message_id,
-                                        text,
-                                    })
-                                    .await
-                                    .map_err(|_| ProviderError::EventConsumerStopped)?;
-                            }
-                        }
-                        Some("agent_message") => {
-                            let external_id = update
-                                .get("messageId")
-                                .and_then(Value::as_str)
-                                .unwrap_or("agent-message")
-                                .to_owned();
-                            if streamed_assistant_ids.iter().any(|id| id == &external_id) {
-                                continue;
-                            }
-                            let text = update
-                                .get("content")
-                                .and_then(Value::as_array)
-                                .map(|blocks| {
-                                    blocks
-                                        .iter()
-                                        .filter_map(|block| content_text(Some(block)))
-                                        .collect::<String>()
-                                })
-                                .unwrap_or_default();
-                            if !text.is_empty() {
-                                events
-                                    .send(ProviderEvent::AssistantDelta {
-                                        thread_id: thread_id.clone(),
-                                        run_id: run_id.clone(),
-                                        message_id: assistant_ids
-                                            .entry(external_id)
-                                            .or_default()
-                                            .clone(),
-                                        text,
-                                    })
-                                    .await
-                                    .map_err(|_| ProviderError::EventConsumerStopped)?;
-                            }
-                        }
-                        Some("tool_call_update") => {
-                            let external_id = update
-                                .get("toolCallId")
-                                .and_then(Value::as_str)
-                                .unwrap_or("tool-call")
-                                .to_owned();
-                            let item_id = tool_ids.entry(external_id).or_default().clone();
-                            let status = match update
-                                .get("status")
-                                .and_then(Value::as_str)
-                                .unwrap_or("in_progress")
-                            {
-                                "pending" => TurnItemStatus::Pending,
-                                "completed" => TurnItemStatus::Completed,
-                                "failed" => TurnItemStatus::Failed,
-                                "cancelled" => TurnItemStatus::Cancelled,
-                                _ => TurnItemStatus::Streaming,
-                            };
-                            let title = update
-                                .get("title")
-                                .and_then(Value::as_str)
-                                .or_else(|| update.get("name").and_then(Value::as_str))
-                                .map(str::to_owned);
-                            events
-                                .send(ProviderEvent::TurnItemUpdate {
-                                    thread_id: thread_id.clone(),
-                                    run_id: run_id.clone(),
-                                    item_id,
-                                    kind: TurnItemKind::ToolCall,
-                                    status,
-                                    title,
-                                    text: None,
-                                    payload: Some(update.clone()),
-                                })
-                                .await
-                                .map_err(|_| ProviderError::EventConsumerStopped)?;
-                        }
-                        Some("state_update")
-                            if update.get("state").and_then(Value::as_str) == Some("idle") =>
-                        {
-                            let stop_reason = update
-                                .get("stopReason")
-                                .and_then(Value::as_str)
-                                .unwrap_or("end_turn");
-                            let (status, error) = match stop_reason {
-                                "end_turn" => (TerminalRunStatus::Completed, None),
-                                "cancelled" => (TerminalRunStatus::Cancelled, None),
-                                "max_tokens" | "max_turn_requests" | "refusal" => (
-                                    TerminalRunStatus::Failed,
-                                    Some(format!("agent stopped: {stop_reason}")),
-                                ),
-                                other => (
-                                    TerminalRunStatus::Failed,
-                                    Some(format!("agent stopped with unknown reason: {other}")),
-                                ),
-                            };
-                            events
-                                .send(ProviderEvent::TurnFinished {
-                                    thread_id,
-                                    run_id,
-                                    status,
-                                    error,
-                                })
-                                .await
-                                .map_err(|_| ProviderError::EventConsumerStopped)?;
-                            return Ok(());
-                        }
-                        _ => {}
-                    }
-                }
-                AcpClientEvent::Request { id, method, params }
-                    if method == "session/request_permission" =>
-                {
-                    let decision =
-                        if matches!(runtime_mode, RuntimeMode::Auto | RuntimeMode::FullAccess) {
-                            PermissionDecision::Accept
-                        } else {
-                            let request_id = RuntimeRequestId::new();
-                            let prompt = params
-                                .get("title")
-                                .and_then(Value::as_str)
-                                .or_else(|| {
-                                    params
-                                        .get("toolCall")
-                                        .and_then(|tool| tool.get("title"))
-                                        .and_then(Value::as_str)
-                                })
-                                .unwrap_or("The agent requested permission")
-                                .to_owned();
-                            events
-                                .send(ProviderEvent::PermissionRequested {
-                                    thread_id: thread_id.clone(),
-                                    run_id: run_id.clone(),
-                                    request_id: request_id.clone(),
-                                    kind: ProviderRequestKind::Permission,
-                                    prompt: prompt.clone(),
-                                    payload: Some(params.clone()),
-                                })
-                                .await
-                                .map_err(|_| ProviderError::EventConsumerStopped)?;
-                            request
-                                .permission_handler
-                                .request_permission(PermissionRequest {
-                                    request_id,
-                                    thread_id: thread_id.clone(),
-                                    run_id: run_id.clone(),
-                                    kind: ProviderRequestKind::Permission,
-                                    prompt,
-                                    payload: Some(params.clone()),
-                                })
-                                .await?
-                        };
-                    let response = permission_response(&decision, &params);
-                    session
-                        .client
-                        .respond(id, response)
-                        .await
-                        .map_err(|error| {
-                            ProviderError::Runtime(format!(
-                                "failed to answer ACP permission request: {error}"
-                            ))
-                        })?;
-                }
-                AcpClientEvent::Closed { reason } => {
-                    return Err(ProviderError::Runtime(format!(
-                        "ACP transport closed during turn: {reason}"
-                    )));
-                }
-                _ => {}
+        let prompt = json!([{ "type": "text", "text": request.prompt.text }]);
+        let prompt_future = session.client.prompt(&session.session_id, prompt);
+        tokio::pin!(prompt_future);
+        let result = loop {
+            tokio::select! {
+                biased;
+                Some(event) = turn_rx.recv() => turn.handle(event).await?,
+                result = &mut prompt_future => break result,
             }
+        };
+        // The reader queues every update before resolving the prompt
+        // response, so draining here observes the complete turn.
+        while let Ok(event) = turn_rx.try_recv() {
+            turn.handle(event).await?;
         }
+        let interrupted = *turn.cancel.borrow();
+        let (status, error) = match result {
+            Ok(result) => stop_status(
+                result.get("stopReason").and_then(Value::as_str),
+                interrupted,
+            ),
+            Err(error) => {
+                if session.client.close_reason().is_some() {
+                    return Err(session.failure("agent exited during turn", error));
+                }
+                (
+                    TerminalRunStatus::Failed,
+                    Some(match session.failure("session/prompt failed", error) {
+                        ProviderError::Runtime(message) => message,
+                        other => other.to_string(),
+                    }),
+                )
+            }
+        };
+        turn.emit(ProviderEvent::TurnFinished {
+            thread_id: turn.thread_id.clone(),
+            run_id: turn.run_id.clone(),
+            status,
+            error,
+        })
+        .await
     }
 
     async fn interrupt_turn(
@@ -332,20 +400,26 @@ impl ProviderDriver for AcpProvider {
         thread_id: ThreadId,
         _run_id: RunId,
     ) -> Result<(), ProviderError> {
-        let key = thread_id.to_string();
-        let Some(session) = self.sessions.lock().await.get(&key).cloned() else {
+        let Some(session) = self.sessions.lock().await.get(&thread_id).cloned() else {
             return Ok(());
         };
+        if let Some(cancel) = session
+            .cancel
+            .lock()
+            .expect("ACP cancel mutex poisoned")
+            .as_ref()
+        {
+            cancel.send_replace(true);
+        }
         session
             .client
             .cancel(&session.session_id)
             .await
-            .map_err(|error| ProviderError::Runtime(format!("ACP cancel failed: {error}")))
+            .map_err(|error| session.failure("session/cancel failed", error))
     }
 
     async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        let key = thread_id.to_string();
-        if let Some(session) = self.sessions.lock().await.remove(&key)
+        if let Some(session) = self.sessions.lock().await.remove(&thread_id)
             && let Err(error) = session.child.lock().await.kill().await
         {
             tracing::warn!(%error, "failed to kill ACP child process");
@@ -354,57 +428,562 @@ impl ProviderDriver for AcpProvider {
     }
 }
 
+struct ToolCall {
+    item_id: TurnItemId,
+    payload: Map<String, Value>,
+}
+
+struct TurnState {
+    session: Arc<AcpSession>,
+    events: mpsc::Sender<ProviderEvent>,
+    thread_id: ThreadId,
+    run_id: RunId,
+    runtime_mode: RuntimeMode,
+    workspace_root: PathBuf,
+    permission_handler: Arc<dyn crate::PermissionHandler>,
+    cancel: watch::Receiver<bool>,
+    /// Assistant text after a tool call or thought starts a new message so
+    /// the timeline keeps text and activity interleaved as the agent sent it.
+    message: Option<MessageId>,
+    reasoning: Option<TurnItemId>,
+    plan: Option<TurnItemId>,
+    tools: HashMap<String, ToolCall>,
+}
+
+impl TurnState {
+    async fn emit(&self, event: ProviderEvent) -> Result<(), ProviderError> {
+        self.events
+            .send(event)
+            .await
+            .map_err(|_| ProviderError::EventConsumerStopped)
+    }
+
+    async fn handle(&mut self, event: AcpClientEvent) -> Result<(), ProviderError> {
+        match event {
+            AcpClientEvent::Notification { method, params } if method == "session/update" => {
+                if params.get("sessionId").and_then(Value::as_str)
+                    != Some(self.session.session_id.as_str())
+                {
+                    return Ok(());
+                }
+                self.on_update(params.get("update").cloned().unwrap_or(Value::Null))
+                    .await
+            }
+            AcpClientEvent::Request { id, method, params } => {
+                self.on_request(id, &method, params).await
+            }
+            AcpClientEvent::Closed { reason } => {
+                Err(self.session.failure("agent transport closed", reason))
+            }
+            AcpClientEvent::Malformed { error } => {
+                tracing::debug!(%error, "ignored malformed ACP message");
+                Ok(())
+            }
+            AcpClientEvent::Notification { .. } => Ok(()),
+        }
+    }
+
+    async fn on_update(&mut self, update: Value) -> Result<(), ProviderError> {
+        match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("agent_message_chunk") => {
+                let Some(text) = content_text(update.get("content")) else {
+                    return Ok(());
+                };
+                self.reasoning = None;
+                let message_id = self.message.get_or_insert_with(MessageId::new).clone();
+                self.emit(ProviderEvent::AssistantDelta {
+                    thread_id: self.thread_id.clone(),
+                    run_id: self.run_id.clone(),
+                    message_id,
+                    text,
+                })
+                .await
+            }
+            Some("agent_thought_chunk") => {
+                let Some(text) = content_text(update.get("content")) else {
+                    return Ok(());
+                };
+                self.message = None;
+                let item_id = self.reasoning.get_or_insert_with(TurnItemId::new).clone();
+                self.emit(self.item(
+                    item_id,
+                    TurnItemKind::Reasoning,
+                    TurnItemStatus::Streaming,
+                    None,
+                    Some(text),
+                    None,
+                    true,
+                ))
+                .await
+            }
+            Some("plan") => {
+                self.message = None;
+                self.reasoning = None;
+                let entries = update.get("entries").cloned().unwrap_or(json!([]));
+                let item_id = self.plan.get_or_insert_with(TurnItemId::new).clone();
+                let text = plan_text(&entries);
+                self.emit(self.item(
+                    item_id,
+                    TurnItemKind::Plan,
+                    TurnItemStatus::Streaming,
+                    Some("Plan".to_owned()),
+                    Some(text),
+                    Some(json!({ "entries": entries })),
+                    false,
+                ))
+                .await
+            }
+            Some("tool_call") | Some("tool_call_update") => {
+                self.message = None;
+                self.reasoning = None;
+                let Some(external_id) = update.get("toolCallId").and_then(Value::as_str) else {
+                    return Ok(());
+                };
+                let tool = self
+                    .tools
+                    .entry(external_id.to_owned())
+                    .or_insert_with(|| ToolCall {
+                        item_id: TurnItemId::new(),
+                        payload: Map::new(),
+                    });
+                if let Value::Object(fields) = &update {
+                    for (key, value) in fields {
+                        if key != "sessionUpdate" && !value.is_null() {
+                            tool.payload.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                let payload = Value::Object(tool.payload.clone());
+                let item_id = tool.item_id.clone();
+                let status = tool_status(payload.get("status").and_then(Value::as_str));
+                let title = payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let text = tool_text(payload.get("content"));
+                self.emit(self.item(
+                    item_id,
+                    TurnItemKind::ToolCall,
+                    status,
+                    title,
+                    text,
+                    Some(payload),
+                    false,
+                ))
+                .await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn item(
+        &self,
+        item_id: TurnItemId,
+        kind: TurnItemKind,
+        status: TurnItemStatus,
+        title: Option<String>,
+        text: Option<String>,
+        payload: Option<Value>,
+        append_text: bool,
+    ) -> ProviderEvent {
+        ProviderEvent::TurnItemUpdate {
+            thread_id: self.thread_id.clone(),
+            run_id: self.run_id.clone(),
+            item_id,
+            kind,
+            status,
+            title,
+            text,
+            payload,
+            append_text,
+        }
+    }
+
+    async fn on_request(
+        &mut self,
+        id: Value,
+        method: &str,
+        params: Value,
+    ) -> Result<(), ProviderError> {
+        let response = match method {
+            "session/request_permission" => return self.on_permission(id, params).await,
+            "fs/read_text_file" => self.read_text_file(&params).await,
+            "fs/write_text_file" => self.write_text_file(&params).await,
+            _ => Err(JsonRpcError {
+                code: -32601,
+                message: format!("method not supported by Meridian: {method}"),
+                data: None,
+            }),
+        };
+        let sent = match response {
+            Ok(result) => self.session.client.respond(id, result).await,
+            Err(error) => self.session.client.respond_error(id, error).await,
+        };
+        sent.map_err(|error| {
+            self.session
+                .failure("failed to answer agent request", error)
+        })
+    }
+
+    async fn on_permission(&mut self, id: Value, params: Value) -> Result<(), ProviderError> {
+        let tool_kind = params
+            .pointer("/toolCall/kind")
+            .and_then(Value::as_str)
+            .unwrap_or("other");
+        let kind = match tool_kind {
+            "execute" => ProviderRequestKind::Command,
+            "edit" | "delete" | "move" => ProviderRequestKind::FileChange,
+            "read" | "search" => ProviderRequestKind::FileRead,
+            _ => ProviderRequestKind::Permission,
+        };
+        if auto_approves(&self.runtime_mode, &kind) {
+            let response = permission_response(&PermissionDecision::Accept, &params);
+            return self
+                .session
+                .client
+                .respond(id, response)
+                .await
+                .map_err(|error| self.session.failure("failed to answer permission", error));
+        }
+
+        let request_id = RuntimeRequestId::new();
+        let prompt = params
+            .pointer("/toolCall/title")
+            .or_else(|| params.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or("The agent requested permission")
+            .to_owned();
+        self.emit(ProviderEvent::PermissionRequested {
+            thread_id: self.thread_id.clone(),
+            run_id: self.run_id.clone(),
+            request_id: request_id.clone(),
+            kind: kind.clone(),
+            prompt: prompt.clone(),
+            payload: Some(params.clone()),
+        })
+        .await?;
+
+        // Approval can take minutes; answer it off the event loop so updates
+        // from parallel tool calls keep streaming meanwhile.
+        let handler = self.permission_handler.clone();
+        let client = self.session.client.clone();
+        let mut cancel = self.cancel.clone();
+        let permission = PermissionRequest {
+            request_id,
+            thread_id: self.thread_id.clone(),
+            run_id: self.run_id.clone(),
+            kind,
+            prompt,
+            payload: Some(params.clone()),
+        };
+        tokio::spawn(async move {
+            let decision = tokio::select! {
+                decision = handler.request_permission(permission) => {
+                    decision.unwrap_or(PermissionDecision::Cancel)
+                }
+                _ = cancel.wait_for(|cancelled| *cancelled) => PermissionDecision::Cancel,
+            };
+            let response = permission_response(&decision, &params);
+            if let Err(error) = client.respond(id, response).await {
+                tracing::warn!(%error, "failed to answer ACP permission request");
+            }
+        });
+        Ok(())
+    }
+
+    fn resolve_path(&self, params: &Value) -> Result<PathBuf, JsonRpcError> {
+        let raw = params
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid_params("path is required"))?;
+        let path = Path::new(raw);
+        if !path.is_absolute() {
+            return Err(invalid_params("path must be absolute"));
+        }
+        let path = normalize(path);
+        if self.runtime_mode != RuntimeMode::FullAccess
+            && !path.starts_with(normalize(&self.workspace_root))
+        {
+            return Err(JsonRpcError {
+                code: -32602,
+                message: format!(
+                    "{} is outside the workspace; full access is required",
+                    path.display()
+                ),
+                data: None,
+            });
+        }
+        Ok(path)
+    }
+
+    async fn read_text_file(&self, params: &Value) -> Result<Value, JsonRpcError> {
+        let path = self.resolve_path(params)?;
+        let metadata = tokio::fs::metadata(&path).await.map_err(io_error)?;
+        if metadata.len() > MAX_READ_BYTES {
+            return Err(invalid_params("file is larger than 8 MiB"));
+        }
+        let content = tokio::fs::read_to_string(&path).await.map_err(io_error)?;
+        let line = params
+            .get("line")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .max(1) as usize;
+        let limit = params
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|limit| limit as usize);
+        let content = if line == 1 && limit.is_none() {
+            content
+        } else {
+            content
+                .split_inclusive('\n')
+                .skip(line - 1)
+                .take(limit.unwrap_or(usize::MAX))
+                .collect()
+        };
+        Ok(json!({ "content": content }))
+    }
+
+    async fn write_text_file(&self, params: &Value) -> Result<Value, JsonRpcError> {
+        let path = self.resolve_path(params)?;
+        let content = params
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid_params("content is required"))?;
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
+        }
+        tokio::fs::write(&path, content).await.map_err(io_error)?;
+        Ok(Value::Null)
+    }
+}
+
+fn turn_cwd(request: &ProviderTurnRequest) -> String {
+    request
+        .thread
+        .worktree_path
+        .clone()
+        .unwrap_or_else(|| request.workspace_root.clone())
+}
+
+fn auto_approves(mode: &RuntimeMode, kind: &ProviderRequestKind) -> bool {
+    match mode {
+        RuntimeMode::FullAccess | RuntimeMode::Auto => true,
+        RuntimeMode::AutoAcceptEdits => matches!(
+            kind,
+            ProviderRequestKind::FileRead | ProviderRequestKind::FileChange
+        ),
+        RuntimeMode::ApprovalRequired => matches!(kind, ProviderRequestKind::FileRead),
+    }
+}
+
+fn stop_status(
+    stop_reason: Option<&str>,
+    interrupted: bool,
+) -> (TerminalRunStatus, Option<String>) {
+    match stop_reason.unwrap_or("end_turn") {
+        "end_turn" => (TerminalRunStatus::Completed, None),
+        "cancelled" if interrupted => (TerminalRunStatus::Interrupted, None),
+        "cancelled" => (TerminalRunStatus::Cancelled, None),
+        "max_tokens" => (
+            TerminalRunStatus::Failed,
+            Some("agent stopped: token limit reached".to_owned()),
+        ),
+        "max_turn_requests" => (
+            TerminalRunStatus::Failed,
+            Some("agent stopped: turn request limit reached".to_owned()),
+        ),
+        "refusal" => (
+            TerminalRunStatus::Failed,
+            Some("agent refused to continue".to_owned()),
+        ),
+        other => (
+            TerminalRunStatus::Failed,
+            Some(format!("agent stopped with unknown reason: {other}")),
+        ),
+    }
+}
+
+fn tool_status(status: Option<&str>) -> TurnItemStatus {
+    match status {
+        Some("pending") => TurnItemStatus::Pending,
+        Some("completed") => TurnItemStatus::Completed,
+        Some("failed") => TurnItemStatus::Failed,
+        Some("cancelled") => TurnItemStatus::Cancelled,
+        _ => TurnItemStatus::Streaming,
+    }
+}
+
 fn content_text(content: Option<&Value>) -> Option<String> {
     let content = content?;
-    if content.get("type").and_then(Value::as_str) == Some("text") {
-        return content
+    match content.get("type").and_then(Value::as_str) {
+        Some("text") => content
             .get("text")
             .and_then(Value::as_str)
-            .map(str::to_owned);
+            .map(str::to_owned),
+        Some("resource_link") => content
+            .get("uri")
+            .and_then(Value::as_str)
+            .map(|uri| format!("[{uri}]")),
+        _ => None,
     }
-    None
+}
+
+fn tool_text(content: Option<&Value>) -> Option<String> {
+    let blocks = content?.as_array()?;
+    let text = blocks
+        .iter()
+        .filter_map(|block| match block.get("type").and_then(Value::as_str) {
+            Some("content") => content_text(block.get("content")),
+            Some("diff") => block
+                .get("path")
+                .and_then(Value::as_str)
+                .map(|path| format!("Edited {path}")),
+            Some("terminal") => Some("Terminal output".to_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.is_empty()).then_some(text)
+}
+
+fn plan_text(entries: &Value) -> String {
+    entries
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    let mark = match entry.get("status").and_then(Value::as_str) {
+                        Some("completed") => "[x]",
+                        Some("in_progress") => "[~]",
+                        _ => "[ ]",
+                    };
+                    let content = entry.get("content").and_then(Value::as_str).unwrap_or("");
+                    format!("{mark} {content}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+fn string_ids(list: Option<&Value>, key: &str) -> Vec<String> {
+    list.and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get(key).and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn auth_hint(init: &Value) -> String {
+    let methods = init
+        .get("authMethods")
+        .and_then(Value::as_array)
+        .map(|methods| {
+            methods
+                .iter()
+                .filter_map(|method| {
+                    method
+                        .get("description")
+                        .or_else(|| method.get("name"))
+                        .and_then(Value::as_str)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if methods.is_empty() {
+        String::new()
+    } else {
+        format!(" (if the agent needs sign-in: {})", methods.join("; "))
+    }
+}
+
+fn last_lines(text: &str, count: usize) -> String {
+    let lines = text.lines().collect::<Vec<_>>();
+    lines[lines.len().saturating_sub(count)..].join("\n")
+}
+
+fn normalize(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::CurDir => {}
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
+fn invalid_params(message: &str) -> JsonRpcError {
+    JsonRpcError {
+        code: -32602,
+        message: message.to_owned(),
+        data: None,
+    }
+}
+
+fn io_error(error: std::io::Error) -> JsonRpcError {
+    JsonRpcError {
+        code: -32603,
+        message: error.to_string(),
+        data: None,
+    }
 }
 
 fn permission_response(decision: &PermissionDecision, params: &Value) -> Value {
-    if matches!(decision, PermissionDecision::Cancel) {
-        return serde_json::json!({"outcome":{"outcome":"cancelled"}});
-    }
     let options = params
         .get("options")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let wanted = match decision {
-        PermissionDecision::Accept => "allow_once",
-        PermissionDecision::AcceptForSession | PermissionDecision::AcceptAlways => "allow_always",
-        PermissionDecision::Decline => "reject_once",
-        PermissionDecision::Cancel => unreachable!(),
+    let preferred: &[&str] = match decision {
+        PermissionDecision::Cancel => return json!({"outcome":{"outcome":"cancelled"}}),
+        PermissionDecision::Accept => &["allow_once", "allow_always"],
+        PermissionDecision::AcceptForSession | PermissionDecision::AcceptAlways => {
+            &["allow_always", "allow_once"]
+        }
+        PermissionDecision::Decline => &["reject_once", "reject_always"],
     };
-    let fallback_prefix = match decision {
-        PermissionDecision::Accept
-        | PermissionDecision::AcceptForSession
-        | PermissionDecision::AcceptAlways => "allow",
-        PermissionDecision::Decline => "reject",
-        PermissionDecision::Cancel => unreachable!(),
-    };
-    let selected = options
-        .iter()
-        .find(|option| option.get("kind").and_then(Value::as_str) == Some(wanted))
-        .or_else(|| {
-            options.iter().find(|option| {
-                option
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .is_some_and(|kind| kind.starts_with(fallback_prefix))
-            })
-        })
-        .or_else(|| options.first());
-    if let Some(option_id) = selected
+    let selected = preferred.iter().find_map(|wanted| {
+        options
+            .iter()
+            .find(|option| option.get("kind").and_then(Value::as_str) == Some(wanted))
+    });
+    match selected
         .and_then(|option| option.get("optionId"))
         .and_then(Value::as_str)
     {
-        serde_json::json!({"outcome":{"outcome":"selected","optionId":option_id}})
-    } else {
-        serde_json::json!({"outcome":{"outcome":"cancelled"}})
+        Some(option_id) => json!({"outcome":{"outcome":"selected","optionId":option_id}}),
+        None => json!({"outcome":{"outcome":"cancelled"}}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decline_never_falls_back_to_an_allow_option() {
+        let params = json!({"options":[{"optionId":"allow","kind":"allow_once"}]});
+        assert_eq!(
+            permission_response(&PermissionDecision::Decline, &params),
+            json!({"outcome":{"outcome":"cancelled"}})
+        );
+    }
+
+    #[test]
+    fn normalize_removes_parent_traversal() {
+        assert_eq!(
+            normalize(Path::new("/work/project/../../etc/passwd")),
+            PathBuf::from("/etc/passwd")
+        );
     }
 }
