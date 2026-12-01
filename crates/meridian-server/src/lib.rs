@@ -753,6 +753,26 @@ async fn execute_effect(
                 .get_project(thread.project_id.clone())
                 .await?
                 .ok_or(RuntimeError::ProjectMissing)?;
+            if let Some(checkpoint_root) = checkpoint_root.clone() {
+                let baseline_project_id = thread.project_id.clone();
+                let baseline_workspace = project.workspace_root.clone();
+                let baseline_thread_id = thread_id.clone();
+                let baseline_run_id = run_id.clone();
+                let baseline = tokio::task::spawn_blocking(move || {
+                    CheckpointStore::new(checkpoint_root).capture(
+                        &baseline_project_id,
+                        &baseline_workspace,
+                        &baseline_thread_id,
+                        &baseline_run_id,
+                    )
+                })
+                .await;
+                if let Ok(capture) = baseline
+                    && let Some(error) = capture.error
+                {
+                    tracing::warn!(%error, "failed to capture pre-turn checkpoint baseline");
+                }
+            }
             let provider = providers.get(&thread.model_selection.provider_instance_id)?;
             let request = ProviderTurnRequest {
                 thread,
