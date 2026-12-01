@@ -311,7 +311,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
     };
     Frame::new()
         .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0, border))
+        .stroke(Stroke::new(1.0_f32, border))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .show(ui, |ui| {
             let width = ui.available_width();
@@ -409,7 +409,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
                 ui.painter().hline(
                     rect.x_range(),
                     rect.bottom(),
-                    Stroke::new(1.0, theme::BORDER),
+                    Stroke::new(1.0_f32, theme::BORDER),
                 );
                 Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
                     if let Some(command) = command {
