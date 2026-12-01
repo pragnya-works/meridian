@@ -105,73 +105,95 @@ impl Store {
     }
 
     pub async fn open_in_memory() -> StoreResult<Self> {
-        Self::spawn(Connection::open_in_memory()?)
+        Self::spawn(|| Ok(Connection::open_in_memory()?)).await
     }
 
     async fn open_with_worker(path: PathBuf) -> StoreResult<Self> {
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let connection = Connection::open(path)?;
-        Self::spawn(connection)
+        Self::spawn(move || {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            Ok(Connection::open(path)?)
+        })
+        .await
     }
 
-    fn spawn(mut connection: Connection) -> StoreResult<Self> {
-        migrate(&mut connection)?;
+    /// SQLite calls block, so the connection lives on its own OS thread and
+    /// async callers never stall a runtime worker on disk I/O or fsync.
+    async fn spawn(
+        open: impl FnOnce() -> StoreResult<Connection> + Send + 'static,
+    ) -> StoreResult<Self> {
         let (tx, mut rx) = mpsc::channel::<StoreRequest>(256);
-        tokio::spawn(async move {
-            while let Some(request) = rx.recv().await {
-                match request {
-                    StoreRequest::Append {
-                        command,
-                        decision,
-                        reply,
-                    } => {
-                        let _ = reply.send(append_command(&mut connection, &command, &decision));
+        let (ready_tx, ready_rx) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("meridian-store".to_owned())
+            .spawn(move || {
+                let mut connection = match open().and_then(|mut connection| {
+                    migrate(&mut connection)?;
+                    Ok(connection)
+                }) {
+                    Ok(connection) => {
+                        let _ = ready_tx.send(Ok(()));
+                        connection
                     }
-                    StoreRequest::LoadThread { thread_id, reply } => {
-                        let _ = reply.send(load_thread(&connection, &thread_id));
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                        return;
                     }
-                    StoreRequest::ListThreads { reply } => {
-                        let _ = reply.send(list_threads(&connection));
-                    }
-                    StoreRequest::ListProjects { reply } => {
-                        let _ = reply.send(list_projects(&connection));
-                    }
-                    StoreRequest::EventsAfter {
-                        sequence,
-                        limit,
-                        reply,
-                    } => {
-                        let _ = reply.send(events_after(&connection, sequence, limit));
-                    }
-                    StoreRequest::RequeueRunningEffects { reply } => {
-                        let _ = reply.send(requeue_running_effects(&mut connection));
-                    }
-                    StoreRequest::ClaimEffects { limit, reply } => {
-                        let _ = reply.send(claim_effects(&mut connection, limit));
-                    }
-                    StoreRequest::CompleteEffect {
-                        effect_id,
-                        error,
-                        reply,
-                    } => {
-                        let _ = reply.send(complete_effect(
-                            &mut connection,
-                            &effect_id,
-                            error.as_deref(),
-                        ));
-                    }
-                    StoreRequest::UpsertProject { project, reply } => {
-                        let _ = reply.send(upsert_project(&mut connection, &project));
-                    }
-                    StoreRequest::GetProject { project_id, reply } => {
-                        let _ = reply.send(get_project(&connection, &project_id));
-                    }
+                };
+                Self::serve(&mut connection, &mut rx);
+            })?;
+        ready_rx.await.map_err(|_| StoreError::WorkerStopped)??;
+        Ok(Self { tx })
+    }
+
+    fn serve(connection: &mut Connection, rx: &mut mpsc::Receiver<StoreRequest>) {
+        while let Some(request) = rx.blocking_recv() {
+            match request {
+                StoreRequest::Append {
+                    command,
+                    decision,
+                    reply,
+                } => {
+                    let _ = reply.send(append_command(connection, &command, &decision));
+                }
+                StoreRequest::LoadThread { thread_id, reply } => {
+                    let _ = reply.send(load_thread(connection, &thread_id));
+                }
+                StoreRequest::ListThreads { reply } => {
+                    let _ = reply.send(list_threads(connection));
+                }
+                StoreRequest::ListProjects { reply } => {
+                    let _ = reply.send(list_projects(connection));
+                }
+                StoreRequest::EventsAfter {
+                    sequence,
+                    limit,
+                    reply,
+                } => {
+                    let _ = reply.send(events_after(connection, sequence, limit));
+                }
+                StoreRequest::RequeueRunningEffects { reply } => {
+                    let _ = reply.send(requeue_running_effects(connection));
+                }
+                StoreRequest::ClaimEffects { limit, reply } => {
+                    let _ = reply.send(claim_effects(connection, limit));
+                }
+                StoreRequest::CompleteEffect {
+                    effect_id,
+                    error,
+                    reply,
+                } => {
+                    let _ = reply.send(complete_effect(connection, &effect_id, error.as_deref()));
+                }
+                StoreRequest::UpsertProject { project, reply } => {
+                    let _ = reply.send(upsert_project(connection, &project));
+                }
+                StoreRequest::GetProject { project_id, reply } => {
+                    let _ = reply.send(get_project(connection, &project_id));
                 }
             }
-        });
-        Ok(Self { tx })
+        }
     }
 
     async fn send<T>(

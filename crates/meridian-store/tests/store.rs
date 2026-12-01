@@ -162,3 +162,19 @@ async fn project_projection_round_trips() {
         Some(project)
     );
 }
+
+#[tokio::test]
+async fn open_failures_are_reported_instead_of_hanging() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("not-a-dir");
+    std::fs::write(&blocker, "file").unwrap();
+    let result = Store::open(blocker.join("state.sqlite")).await;
+    assert!(result.is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn store_serves_a_single_threaded_runtime_from_its_own_thread() {
+    let store = Store::open_in_memory().await.unwrap();
+    let (a, b) = tokio::join!(store.list_threads(), store.list_projects());
+    assert!(a.unwrap().is_empty() && b.unwrap().is_empty());
+}
