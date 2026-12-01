@@ -191,10 +191,9 @@ async fn build_runtime(
     let database = data_dir.join("state.sqlite");
     let store = Store::open(&database).await?;
     let providers = build_providers(&data_dir, acp_providers)?;
-    Ok((
-        Runtime::with_checkpointing(store, providers, Some(data_dir.join("checkpoints"))).await?,
-        database,
-    ))
+    let checkpoints = std::env::var("MERIDIAN_CHECKPOINTS").as_deref() == Ok("1");
+    let runtime = Runtime::with_workspace(store, providers, data_dir, checkpoints).await?;
+    Ok((runtime, database))
 }
 
 fn build_providers(

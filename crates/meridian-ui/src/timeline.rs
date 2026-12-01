@@ -130,7 +130,10 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
             .runtime_requests
             .iter()
             .any(|request| request.resolved_at.is_none());
-        show_working(ui, run, waiting, cx.now);
+        let has_activity = state.turn_items.iter().any(|item| {
+            item.run_id.as_ref() == Some(&run.id) && item.kind != TurnItemKind::UserMessage
+        });
+        show_working(ui, run, waiting, has_activity, cx.now);
     }
 }
 
@@ -827,9 +830,8 @@ fn show_outcome(ui: &mut Ui, run: &Run) {
     });
 }
 
-fn show_working(ui: &mut Ui, run: &Run, waiting: bool, now: DateTime<Utc>) {
-    let started = run.started_at.unwrap_or(run.created_at);
-    let elapsed = (now - started).num_milliseconds();
+fn show_working(ui: &mut Ui, run: &Run, waiting: bool, has_activity: bool, now: DateTime<Utc>) {
+    let elapsed = (now - run.created_at).num_milliseconds();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         if waiting {
@@ -841,10 +843,11 @@ fn show_working(ui: &mut Ui, run: &Run, waiting: bool, now: DateTime<Utc>) {
             );
         } else {
             ui.add(egui::Spinner::new().size(13.0).color(theme::ACCENT));
-            let label = if run.status == RunStatus::Interrupting {
-                "Stopping"
-            } else {
-                "Working"
+            let label = match run.status {
+                RunStatus::Interrupting => "Stopping",
+                _ if run.started_at.is_none() => "Starting agent",
+                _ if !has_activity => "Waiting for agent response",
+                _ => "Working",
             };
             ui.label(
                 RichText::new(label)

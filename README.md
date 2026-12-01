@@ -9,7 +9,7 @@ The project is independent and unaffiliated with T3 Tools, Inc. It uses ideas vi
 - Runs multiple coding agents in separate persistent threads.
 - Streams assistant messages, reasoning, plans, tool calls, command output, approvals, and turn outcomes.
 - Persists commands, events, projections, receipts, and side-effect intents in SQLite before executing effects.
-- Captures per-turn Git checkpoints and shows an expandable file-change summary only when there are changes to review.
+- Optionally captures per-turn Git checkpoints and shows an expandable file-change summary only when there are changes to review.
 - Uses hidden bare Git repositories under Meridian's data directory; checkpoints never write to the project's normal index, branch, or refs.
 - Discovers installed agents, exposes provider capabilities to clients, and avoids provider-name branching in orchestration.
 - Can also run as a stdio MCP server so other tools can orchestrate Meridian threads.
@@ -130,7 +130,9 @@ Do not put secrets in `providers.json` unless you intentionally accept that they
 
 ## Git checkpoints
 
-After a run reaches a terminal state, the runtime emits a durable `CaptureCheckpoint` outbox intent. The checkpoint worker:
+Meridian does not scan or snapshot the workspace on a normal turn. To opt in to per-turn file diffs, start the process that hosts the Meridian runtime with `MERIDIAN_CHECKPOINTS=1` (for example, `MERIDIAN_CHECKPOINTS=1 meridian ui`). This applies to new turns; historic diffs remain visible either way. The option snapshots the workspace, including nested repositories, so point the project at the directory you actually want to track.
+
+With checkpoints enabled, Meridian records a baseline before calling the provider without generating a diff against the previous turn. After a run reaches a terminal state, the runtime emits a durable `CaptureCheckpoint` outbox intent. The checkpoint worker:
 
 1. uses a hidden bare repository at `<data-dir>/checkpoints/<project-id>/git`;
 2. stages the workspace through that repository's temporary index, never the user's normal `.git/index` when the project itself is a Git repository;
@@ -140,7 +142,7 @@ After a run reaches a terminal state, the runtime emits a durable `CaptureCheckp
 
 The timeline hides unchanged snapshots. When a turn changes files, expand its file-change summary to see the affected paths and unified diff. If capture fails, the timeline shows **File changes unavailable** with expandable details.
 
-Threads can opt into per-thread Git worktree isolation with the composer's **Worktree** control. On the first turn Meridian creates or reuses `<data-dir>/worktrees/<thread-id>` on a deterministic `meridian/<thread-id>` branch based on the project repository's current `HEAD`. Provider processes, filesystem access, baselines, and post-turn checkpoints then all use that isolated worktree. Agent edits do not appear in the original checkout. Worktree isolation requires the project root to be inside a Git repository with a commit; non-Git projects can still run with the control off. A worktree starts from committed `HEAD`, so uncommitted changes in the original checkout are not copied into it.
+Threads can opt into per-thread Git worktree isolation with the composer's **Worktree** control. On the first turn Meridian creates or reuses `<data-dir>/worktrees/<thread-id>` on a deterministic `meridian/<thread-id>` branch based on the project repository's current `HEAD`. Provider processes and filesystem access use that isolated worktree, as do checkpoints if enabled. Agent edits do not appear in the original checkout. Worktree isolation requires the project root to be inside a Git repository with a commit; non-Git projects can still run with the control off. A worktree starts from committed `HEAD`, so uncommitted changes in the original checkout are not copied into it.
 
 ## Tests
 

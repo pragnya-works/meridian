@@ -7,6 +7,7 @@
 use meridian_core::domain::CheckpointFile;
 use meridian_core::ids::{ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::CheckpointCapture;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -16,14 +17,14 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 #[derive(Clone)]
 pub struct CheckpointStore {
     root: PathBuf,
-    lock: Arc<Mutex<()>>,
+    project_locks: Arc<Mutex<HashMap<ProjectId, Arc<Mutex<()>>>>>,
 }
 
 impl CheckpointStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
-            lock: Arc::new(Mutex::new(())),
+            project_locks: Arc::default(),
         }
     }
 
@@ -37,8 +38,38 @@ impl CheckpointStore {
         thread_id: &ThreadId,
         run_id: &RunId,
     ) -> CheckpointCapture {
-        let _guard = self.lock.lock().expect("checkpoint lock poisoned");
-        match self.capture_inner(project_id, workspace_root, thread_id, run_id) {
+        self.capture_snapshot(project_id, workspace_root, thread_id, run_id, true)
+    }
+
+    /// Record the comparison point before the agent can edit. There is no
+    /// user-facing patch to compute against the previous turn at this point.
+    pub fn capture_baseline(
+        &self,
+        project_id: &ProjectId,
+        workspace_root: &str,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+    ) -> CheckpointCapture {
+        self.capture_snapshot(project_id, workspace_root, thread_id, run_id, false)
+    }
+
+    fn capture_snapshot(
+        &self,
+        project_id: &ProjectId,
+        workspace_root: &str,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        summarize: bool,
+    ) -> CheckpointCapture {
+        let lock = self
+            .project_locks
+            .lock()
+            .expect("checkpoint lock map poisoned")
+            .entry(project_id.clone())
+            .or_default()
+            .clone();
+        let _guard = lock.lock().expect("checkpoint lock poisoned");
+        match self.capture_inner(project_id, workspace_root, thread_id, run_id, summarize) {
             Ok(capture) => capture,
             Err(error) => CheckpointCapture {
                 commit_id: None,
@@ -56,12 +87,20 @@ impl CheckpointStore {
         workspace_root: &str,
         thread_id: &ThreadId,
         run_id: &RunId,
+        summarize: bool,
     ) -> Result<CheckpointCapture, String> {
         let workspace = PathBuf::from(workspace_root);
         if !workspace.is_dir() {
             return Err(format!("workspace does not exist: {workspace_root}"));
         }
-        self.capture_level(project_id, &workspace, thread_id, run_id, "", 0)
+        self.capture_level(
+            project_id,
+            &workspace,
+            thread_id,
+            run_id,
+            ("", 0),
+            summarize,
+        )
     }
 
     /// Capture one workspace. Independent nested Git repositories are captured
@@ -74,9 +113,10 @@ impl CheckpointStore {
         workspace: &PathBuf,
         thread_id: &ThreadId,
         run_id: &RunId,
-        relative_workspace: &str,
-        depth: usize,
+        scope: (&str, usize),
+        summarize: bool,
     ) -> Result<CheckpointCapture, String> {
+        let (relative_workspace, depth) = scope;
         if depth > 8 {
             return Err("nested repository depth exceeds checkpoint limit".to_owned());
         }
@@ -94,8 +134,8 @@ impl CheckpointStore {
                 &child_workspace,
                 thread_id,
                 run_id,
-                &child_key,
-                depth + 1,
+                (&child_key, depth + 1),
+                summarize,
             )?;
             nested_changed |= child.commit_id != child.parent_commit_id;
             nested_state.push(format!(
@@ -169,6 +209,15 @@ impl CheckpointStore {
             base.git(&["update-ref", &reference, &commit], false)?;
             commit
         };
+        if !summarize || unchanged {
+            return Ok(CheckpointCapture {
+                commit_id: Some(commit),
+                parent_commit_id: parent,
+                files: vec![],
+                diff: None,
+                error: None,
+            });
+        }
         let base_commit = parent.clone().unwrap_or_else(|| EMPTY_TREE.to_owned());
         let stat_output =
             base.git_stdout(&["diff", "--numstat", &base_commit, &commit, "--"], false)?;
@@ -483,16 +532,16 @@ mod tests {
         let store = CheckpointStore::new(temp.path().join("checkpoints"));
         let project = ProjectId::new();
         let thread = ThreadId::new();
-        let first = store.capture(
+        let first = store.capture_baseline(
             &project,
             workspace.to_str().unwrap(),
             &thread,
             &RunId::new(),
         );
         assert_eq!(first.error, None);
-        assert!(first.files.iter().any(|file| file.path == "root.txt"));
-        assert!(first.files.iter().any(|file| file.path == "nested/lib.rs"));
-        assert!(!first.files.iter().any(|file| file.path.contains(".git/")));
+        assert!(first.commit_id.is_some());
+        assert!(first.files.is_empty());
+        assert!(first.diff.is_none());
 
         std::fs::write(nested.join("lib.rs"), "one\ntwo\n").unwrap();
         let second = store.capture(
@@ -508,6 +557,7 @@ mod tests {
                 .iter()
                 .any(|file| file.path == "nested/lib.rs" && file.added_lines == 1)
         );
+        assert_eq!(second.files.len(), 1);
         let diff = second.diff.as_deref().unwrap_or_default();
         assert!(diff.contains("diff --git a/nested/lib.rs b/nested/lib.rs"));
         assert!(diff.contains("+two"));

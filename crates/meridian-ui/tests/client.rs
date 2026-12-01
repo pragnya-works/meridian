@@ -2,15 +2,19 @@ use meridian_core::domain::{
     InteractionMode, MessageRole, ModelSelection, RuntimeMode, ThreadState,
 };
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
-use meridian_provider::{ProviderRegistry, ReplayProvider};
+use meridian_provider::{
+    ModelOption, ProviderDriver, ProviderError, ProviderEvent, ProviderRegistry,
+    ProviderTurnRequest, ReplayProvider,
+};
 use meridian_server::transport::{TransportConfig, serve};
 use meridian_server::{CreateThreadInput, Runtime};
 use meridian_store::Store;
 use meridian_ui::client::{ClientCommand, UiClient};
 use meridian_ui::model::{AppModel, ConnectionState, ModelCatalog, ThreadStatus};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
 
 /// Drives the model the way the app does: apply each update, send follow-ups.
 struct Harness {
@@ -49,8 +53,79 @@ fn final_reply(state: &ThreadState) -> Option<&str> {
         .map(|message| message.text.as_str())
 }
 
+struct GatedProvider(Mutex<Option<oneshot::Receiver<()>>>);
+
+#[async_trait::async_trait]
+impl ProviderDriver for GatedProvider {
+    fn instance_id(&self) -> &str {
+        "replay"
+    }
+
+    async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
+        ReplayProvider::default().list_models(cwd).await
+    }
+
+    async fn start_turn(
+        &self,
+        request: ProviderTurnRequest,
+        events: mpsc::Sender<ProviderEvent>,
+    ) -> Result<(), ProviderError> {
+        let thread_id = request.thread.id;
+        let run_id = request.run.id;
+        let message_id = MessageId::new();
+        let send = |event| async {
+            events
+                .send(event)
+                .await
+                .map_err(|_| ProviderError::EventConsumerStopped)
+        };
+        send(ProviderEvent::TurnStarted {
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+        })
+        .await?;
+        send(ProviderEvent::AssistantDelta {
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+            message_id: message_id.clone(),
+            text: "First chunk".to_owned(),
+        })
+        .await?;
+        let gate = self.0.lock().unwrap().take().unwrap();
+        gate.await
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
+        send(ProviderEvent::AssistantDelta {
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+            message_id,
+            text: ", final chunk".to_owned(),
+        })
+        .await?;
+        send(ProviderEvent::TurnFinished {
+            thread_id,
+            run_id,
+            status: meridian_core::orchestration::TerminalRunStatus::Completed,
+            error: None,
+        })
+        .await
+    }
+}
+
 #[test]
-fn native_ui_model_tracks_a_replay_turn_from_live_events() {
+fn native_ui_receives_partial_text_without_waiting_for_turn_completion() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let nested = workspace.path().join("nested-repo");
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&nested)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(nested.join("existing.txt"), "existing source\n").unwrap();
+    let (release, gate) = oneshot::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -58,8 +133,11 @@ fn native_ui_model_tracks_a_replay_turn_from_live_events() {
     let (orchestration, server) = runtime.block_on(async {
         let store = Store::open_in_memory().await.unwrap();
         let mut providers = ProviderRegistry::default();
-        providers.register(Arc::new(ReplayProvider::default()));
-        let orchestration = Runtime::new(store, providers).await.unwrap();
+        providers.register(Arc::new(GatedProvider(Mutex::new(Some(gate)))));
+        let orchestration =
+            Runtime::with_workspace(store, providers, data.path().to_owned(), false)
+                .await
+                .unwrap();
         let server = serve(
             orchestration.clone(),
             TransportConfig {
@@ -93,7 +171,7 @@ fn native_ui_model_tracks_a_replay_turn_from_live_events() {
     harness.send([ClientCommand::CreateProject {
         project_id: ProjectId::new(),
         title: "UI test".to_owned(),
-        workspace_root: "/tmp/meridian-ui-test".to_owned(),
+        workspace_root: workspace.path().to_string_lossy().into_owned(),
     }]);
     harness.wait_until("project", |model| model.selected_project.is_some());
 
@@ -131,14 +209,25 @@ fn native_ui_model_tracks_a_replay_turn_from_live_events() {
             && model.threads.iter().any(|thread| thread.id == thread_id)
     });
 
+    let sent = Instant::now();
     harness.send([ClientCommand::SendMessage {
         thread_id: thread_id.clone(),
         message_id: MessageId::new(),
         text: "hello from the native client".to_owned(),
     }]);
+    harness.wait_until("first chunk while the provider is blocked", |model| {
+        model.thread.as_ref().and_then(final_reply) == Some("First chunk")
+            && model
+                .thread
+                .as_ref()
+                .is_some_and(|state| state.active_run().is_some())
+    });
+    eprintln!("native client saw the first chunk in {:?}", sent.elapsed());
+    assert!(!data.path().join("checkpoints").exists());
+    release.send(()).unwrap();
+
     harness.wait_until("reply", |model| {
-        model.thread.as_ref().and_then(final_reply)
-            == Some("Replay response to: hello from the native client")
+        model.thread.as_ref().and_then(final_reply) == Some("First chunk, final chunk")
             && model.thread_status(&thread_id) == ThreadStatus::Idle
             && model
                 .thread
@@ -155,6 +244,7 @@ fn native_ui_model_tracks_a_replay_turn_from_live_events() {
         "incremental events converge on the server projection"
     );
 
+    assert!(server_state.checkpoints.is_empty());
     drop(harness);
     runtime.block_on(server.shutdown()).unwrap();
 }

@@ -213,6 +213,12 @@ enum RuntimeRequest {
     },
 }
 
+#[derive(Clone, Default)]
+struct WorkspaceEffects {
+    worktrees: Option<PathBuf>,
+    checkpoints: Option<CheckpointStore>,
+}
+
 struct RuntimeActor {
     store: Store,
     providers: Arc<ProviderRegistry>,
@@ -220,7 +226,7 @@ struct RuntimeActor {
     tx: mpsc::Sender<RuntimeRequest>,
     notifications: broadcast::Sender<Vec<StoredEvent>>,
     permissions: PermissionBroker,
-    checkpoint_root: Option<PathBuf>,
+    workspace_effects: WorkspaceEffects,
 }
 
 impl RuntimeActor {
@@ -273,7 +279,12 @@ impl RuntimeActor {
     ) -> RuntimeResult<AcceptedCommand> {
         let thread_id = command.thread_id().clone();
         let state = self.store.load_thread(thread_id).await?;
-        let decision = Orchestrator::decide(&state, &command, Utc::now())?;
+        let mut decision = Orchestrator::decide(&state, &command, Utc::now())?;
+        if self.workspace_effects.checkpoints.is_none() {
+            decision
+                .effects
+                .retain(|effect| !matches!(effect, EffectIntent::CaptureCheckpoint { .. }));
+        }
         let outcome = self.store.append_command(command, decision.clone()).await?;
         let accepted = AcceptedCommand {
             duplicate: outcome.duplicate,
@@ -303,7 +314,7 @@ impl RuntimeActor {
                 self.providers.clone(),
                 self.tx.clone(),
                 self.permissions.clone(),
-                self.checkpoint_root.clone(),
+                self.workspace_effects.clone(),
             );
         }
         Ok(accepted)
@@ -323,13 +334,33 @@ pub struct Runtime {
 
 impl Runtime {
     pub async fn new(store: Store, providers: ProviderRegistry) -> RuntimeResult<Self> {
-        Self::with_checkpointing(store, providers, None).await
+        Self::with_workspace_effects(store, providers, WorkspaceEffects::default()).await
     }
 
-    pub async fn with_checkpointing(
+    /// Managed worktrees and file-change checkpoints are independent. A normal
+    /// turn can start without running any project filesystem or Git work.
+    pub async fn with_workspace(
         store: Store,
         providers: ProviderRegistry,
-        checkpoint_root: Option<PathBuf>,
+        data_dir: PathBuf,
+        checkpoints: bool,
+    ) -> RuntimeResult<Self> {
+        Self::with_workspace_effects(
+            store,
+            providers,
+            WorkspaceEffects {
+                worktrees: Some(data_dir.join("worktrees")),
+                checkpoints: checkpoints
+                    .then(|| CheckpointStore::new(data_dir.join("checkpoints"))),
+            },
+        )
+        .await
+    }
+
+    async fn with_workspace_effects(
+        store: Store,
+        providers: ProviderRegistry,
+        workspace_effects: WorkspaceEffects,
     ) -> RuntimeResult<Self> {
         let providers = Arc::new(providers);
         let (tx, rx) = mpsc::channel(1024);
@@ -342,7 +373,7 @@ impl Runtime {
             tx: tx.clone(),
             notifications: notifications.clone(),
             permissions: permissions.clone(),
-            checkpoint_root: checkpoint_root.clone(),
+            workspace_effects: workspace_effects.clone(),
         };
         tokio::spawn(actor.run());
 
@@ -352,7 +383,7 @@ impl Runtime {
             providers.clone(),
             tx.clone(),
             permissions.clone(),
-            checkpoint_root.clone(),
+            workspace_effects.clone(),
         );
 
         Ok(Self {
@@ -585,7 +616,7 @@ fn spawn_outbox_drain(
     providers: Arc<ProviderRegistry>,
     tx: mpsc::Sender<RuntimeRequest>,
     permissions: PermissionBroker,
-    checkpoint_root: Option<PathBuf>,
+    workspace_effects: WorkspaceEffects,
 ) {
     tokio::spawn(async move {
         loop {
@@ -606,7 +637,7 @@ fn spawn_outbox_drain(
                     providers.clone(),
                     tx.clone(),
                     permissions.clone(),
-                    checkpoint_root.clone(),
+                    workspace_effects.clone(),
                 );
             }
         }
@@ -619,7 +650,7 @@ fn spawn_outbox_effect(
     providers: Arc<ProviderRegistry>,
     tx: mpsc::Sender<RuntimeRequest>,
     permissions: PermissionBroker,
-    checkpoint_root: Option<PathBuf>,
+    workspace_effects: WorkspaceEffects,
 ) {
     let effect_id = effect.effect_id.clone();
     tokio::spawn(async move {
@@ -635,7 +666,7 @@ fn spawn_outbox_effect(
             providers,
             tx.clone(),
             permissions,
-            checkpoint_root,
+            workspace_effects,
         )
         .await;
         let error = result.as_ref().err().map(ToString::to_string);
@@ -714,12 +745,12 @@ async fn execute_effect(
     providers: Arc<ProviderRegistry>,
     tx: mpsc::Sender<RuntimeRequest>,
     permissions: PermissionBroker,
-    checkpoint_root: Option<PathBuf>,
+    workspace_effects: WorkspaceEffects,
 ) -> RuntimeResult<()> {
     match effect {
         EffectIntent::OpenProviderSession { .. } => Ok(()),
         EffectIntent::CaptureCheckpoint { thread_id, run_id } => {
-            let Some(checkpoint_root) = checkpoint_root else {
+            let Some(checkpoints) = workspace_effects.checkpoints else {
                 return Ok(());
             };
             let state = store.load_thread(thread_id.clone()).await?;
@@ -730,7 +761,7 @@ async fn execute_effect(
                 .ok_or(RuntimeError::ProjectMissing)?;
             let capture_run_id = run_id.clone();
             let capture = tokio::task::spawn_blocking(move || {
-                CheckpointStore::new(checkpoint_root).capture(
+                checkpoints.capture(
                     &thread.project_id,
                     thread
                         .worktree_path
@@ -784,11 +815,7 @@ async fn execute_effect(
                 .await?
                 .ok_or(RuntimeError::ProjectMissing)?;
             if thread.worktree_isolation && thread.worktree_path.is_none() {
-                let Some(root) = checkpoint_root
-                    .as_deref()
-                    .and_then(std::path::Path::parent)
-                    .map(|path| path.join("worktrees"))
-                else {
+                let Some(root) = workspace_effects.worktrees else {
                     return Err(RuntimeError::Worktree(
                         "worktree isolation requires a configured data directory".to_owned(),
                     ));
@@ -821,7 +848,7 @@ async fn execute_effect(
                 thread.branch = Some(branch);
                 thread.worktree_path = Some(path);
             }
-            if let Some(checkpoint_root) = checkpoint_root.clone() {
+            if let Some(checkpoints) = workspace_effects.checkpoints {
                 let baseline_project_id = thread.project_id.clone();
                 let baseline_workspace = thread
                     .worktree_path
@@ -830,7 +857,7 @@ async fn execute_effect(
                 let baseline_thread_id = thread_id.clone();
                 let baseline_run_id = run_id.clone();
                 let baseline = tokio::task::spawn_blocking(move || {
-                    CheckpointStore::new(checkpoint_root).capture(
+                    checkpoints.capture_baseline(
                         &baseline_project_id,
                         &baseline_workspace,
                         &baseline_thread_id,

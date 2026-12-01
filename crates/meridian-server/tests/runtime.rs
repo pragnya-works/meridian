@@ -583,10 +583,9 @@ async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
     let store = Store::open_in_memory().await.unwrap();
     let mut providers = ProviderRegistry::default();
     providers.register(Arc::new(FileWritingProvider));
-    let runtime =
-        Runtime::with_checkpointing(store, providers, Some(temp.path().join("checkpoints")))
-            .await
-            .unwrap();
+    let runtime = Runtime::with_workspace(store, providers, temp.path().to_owned(), true)
+        .await
+        .unwrap();
     let mut events = runtime.subscribe_events();
 
     let project_id = ProjectId::new();
@@ -704,10 +703,9 @@ async fn isolated_thread_uses_a_git_worktree_end_to_end() {
     let store = Store::open_in_memory().await.unwrap();
     let mut providers = ProviderRegistry::default();
     providers.register(Arc::new(FileWritingProvider));
-    let runtime =
-        Runtime::with_checkpointing(store, providers, Some(temp.path().join("checkpoints")))
-            .await
-            .unwrap();
+    let runtime = Runtime::with_workspace(store, providers, temp.path().to_owned(), false)
+        .await
+        .unwrap();
     let mut events = runtime.subscribe_events();
     let project_id = ProjectId::new();
     runtime
@@ -744,29 +742,8 @@ async fn isolated_thread_uses_a_git_worktree_end_to_end() {
         .await
         .unwrap();
 
-    timeout(Duration::from_secs(5), async {
-        loop {
-            match events.recv().await {
-                Ok(batch)
-                    if batch.iter().any(|stored| {
-                        matches!(
-                            &stored.event.kind,
-                            DomainEventKind::CheckpointUpdated { checkpoint }
-                                if checkpoint.thread_id == thread_id
-                        )
-                    }) =>
-                {
-                    return;
-                }
-                Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => panic!("event stream closed"),
-            }
-        }
-    })
-    .await
-    .expect("timed out waiting for checkpoint");
-
+    let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+    wait_for_run_status(&mut events, &state.runs[0].id, RunStatus::Completed).await;
     let state = runtime.load_thread(thread_id.clone()).await.unwrap();
     let thread = state.thread.unwrap();
     let worktree = thread.worktree_path.expect("worktree path missing");
@@ -778,15 +755,6 @@ async fn isolated_thread_uses_a_git_worktree_end_to_end() {
             .exists()
     );
     assert!(std::path::Path::new(&worktree).starts_with(temp.path()));
-    let checkpoint = &state.checkpoints[0];
-    assert_eq!(
-        checkpoint.status,
-        meridian_core::domain::CheckpointStatus::Completed
-    );
-    assert!(
-        checkpoint
-            .files
-            .iter()
-            .any(|file| file.path == "nested-repo/src/lib.rs")
-    );
+    assert!(state.checkpoints.is_empty());
+    assert!(!temp.path().join("checkpoints").exists());
 }
