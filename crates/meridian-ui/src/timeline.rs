@@ -145,7 +145,7 @@ fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
             if text.is_empty() && item.status == TurnItemStatus::Streaming {
                 ui.label(RichText::new("…").color(theme::TEXT_MUTED));
             } else {
-                CommonMarkViewer::new().show(ui, cx.markdown, text);
+                show_markdown(ui, cx.markdown, text);
             }
         }
         TurnItemKind::Reasoning => reasoning(ui, item, cx),
@@ -154,7 +154,7 @@ fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
         TurnItemKind::ProposedPlan => card(ui, theme::SURFACE, theme::BORDER, |ui| {
             header(ui, Icon::List, theme::ACCENT, "Proposed plan");
             ui.add_space(6.0);
-            CommonMarkViewer::new().show(ui, cx.markdown, text);
+            show_markdown(ui, cx.markdown, text);
         }),
         TurnItemKind::Error => card(
             ui,
@@ -173,6 +173,15 @@ fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
             notice(ui, item.title.as_deref().unwrap_or(text));
         }
     }
+}
+
+fn show_markdown(ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) {
+    ui.scope(|ui| {
+        // CommonMark aligns markers to a body line and centers item text
+        // inside a horizontal row sized by interact_size.
+        ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
+        CommonMarkViewer::new().show(ui, cache, text);
+    });
 }
 
 fn user_message(ui: &mut Ui, text: &str) {

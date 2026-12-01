@@ -88,3 +88,97 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
     harness.run();
     harness.get_by_label("Git could not read the workspace");
 }
+
+#[test]
+fn markdown_list_markers_align_with_the_first_line_at_both_display_scales() {
+    use egui::epaint::Shape;
+    use meridian_core::domain::{TurnItem, TurnItemKind, TurnItemStatus};
+    use meridian_core::ids::TurnItemId;
+
+    for scale in [1.0, 2.0] {
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+        let state = ThreadState {
+            turn_items: vec![TurnItem {
+                id: TurnItemId::new(),
+                thread_id: ThreadId::new(),
+                run_id: None,
+                ordinal: 1,
+                kind: TurnItemKind::AssistantMessage,
+                status: TurnItemStatus::Completed,
+                title: None,
+                text: Some(
+                    "- Project summary\n  - Nested details with a description long enough to wrap inside the window\n- Source links\n\n9. First numbered entry\n10. Next numbered entry".to_owned(),
+                ),
+                payload: None,
+                created_at: now,
+                updated_at: now,
+            }],
+            ..Default::default()
+        };
+        let mut styled = false;
+        let mut toggled = Default::default();
+        let mut markdown = Default::default();
+        let mut commands = Vec::new();
+        let harness = Harness::builder()
+            .with_size(egui::vec2(280.0, 260.0))
+            .with_pixels_per_point(scale)
+            .build_ui(move |ui| {
+                if !styled {
+                    meridian_ui::theme::install(ui.ctx());
+                    styled = true;
+                    ui.ctx().request_discard("installing fonts");
+                    return;
+                }
+                timeline::show(
+                    ui,
+                    &state,
+                    &mut TimelineContext {
+                        toggled: &mut toggled,
+                        markdown: &mut markdown,
+                        commands: &mut commands,
+                        now,
+                    },
+                );
+            });
+        let shapes = &harness.output().shapes;
+        let text_shape = |prefix: &str| {
+            shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text.starts_with(prefix) => Some(text),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("expected {prefix}"))
+        };
+        let first_line_center = |prefix: &str| {
+            let text = text_shape(prefix);
+            let row = &text.galley.rows[0];
+            text.pos.y + row.pos.y + row.visuals.mesh_bounds.center().y
+        };
+        let bullets = shapes
+            .iter()
+            .filter_map(|entry| match &entry.shape {
+                Shape::Circle(circle) => Some(circle.center),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(bullets.len(), 3);
+        assert!(bullets[1].x > bullets[0].x);
+        assert!(text_shape("Nested details").galley.rows.len() > 1);
+        for (marker, title) in
+            bullets
+                .iter()
+                .zip(["Project summary", "Nested details", "Source links"])
+        {
+            let offset = (marker.y - first_line_center(title)).abs();
+            assert!(offset <= 1.5, "{title} at {scale}×: {offset} points");
+        }
+        for (marker, title) in [
+            ("9.", "First numbered entry"),
+            ("10.", "Next numbered entry"),
+        ] {
+            let offset = (first_line_center(marker) - first_line_center(title)).abs();
+            assert!(offset <= 1.5, "{title} at {scale}×: {offset} points");
+        }
+    }
+}
