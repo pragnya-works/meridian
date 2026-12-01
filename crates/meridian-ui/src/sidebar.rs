@@ -223,6 +223,9 @@ pub fn show(
                         ui.add_space(17.0);
                         ui.spacing_mut().item_spacing.x = 8.0;
                         match status {
+                            ThreadStatus::Working if thread.queue_paused => {
+                                widgets::status_dot(ui, theme::WARNING, false);
+                            }
                             ThreadStatus::Working => widgets::status_dot(ui, theme::ACCENT, true),
                             ThreadStatus::NeedsApproval => {
                                 widgets::status_dot(ui, theme::WARNING, true)

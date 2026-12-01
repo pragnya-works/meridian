@@ -16,10 +16,10 @@ use egui::{
     Popup, RichText, Sense, Stroke, Ui, ViewportCommand, vec2,
 };
 use egui_commonmark::CommonMarkCache;
-use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode, Thread};
+use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeMode, Thread};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::MessageInput;
-use meridian_server::{CreateThreadInput, UpdateThreadInput};
+use meridian_server::{CreateThreadInput, DispatchMessageInput, UpdateThreadInput};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -49,6 +49,7 @@ enum CustomModelDialog {
 #[derive(Default)]
 pub struct ViewState {
     composers: HashMap<ComposerKey, String>,
+    pending_messages: Vec<DispatchMessageInput>,
     draft: Option<TurnSettings>,
     toggled: HashSet<String>,
     markdown: CommonMarkCache,
@@ -105,6 +106,39 @@ impl Shell {
     }
 
     pub fn apply(&mut self, update: ClientUpdate) {
+        if let ClientUpdate::MessageSent { message_id, result } = &update
+            && let Some(position) = self
+                .view
+                .pending_messages
+                .iter()
+                .position(|message| message.message_id == *message_id)
+        {
+            let message = self.view.pending_messages.remove(position);
+            if result.is_err() {
+                self.restore_message_draft(message);
+            }
+        }
+        if matches!(update, ClientUpdate::Disconnected) {
+            let mut restored = false;
+            for message in std::mem::take(&mut self.view.pending_messages)
+                .into_iter()
+                .rev()
+            {
+                let committed = self.model.thread.as_ref().is_some_and(|state| {
+                    state
+                        .messages
+                        .iter()
+                        .any(|saved| saved.id == message.message_id)
+                });
+                if !committed {
+                    self.restore_message_draft(message);
+                    restored = true;
+                }
+            }
+            if restored {
+                self.model.apply(ClientUpdate::Error("Delivery could not be confirmed. Check the thread before resending the restored draft.".into()));
+            }
+        }
         if let Some(CustomModelDialog::List(list)) = &mut self.view.custom_model {
             match &update {
                 ClientUpdate::CustomModelsListed(result) => {
@@ -177,6 +211,18 @@ impl Shell {
             self.view.add_project = None;
             self.start_draft(Some(id));
         }
+    }
+
+    fn restore_message_draft(&mut self, message: DispatchMessageInput) {
+        let draft = self
+            .view
+            .composers
+            .entry(ComposerKey::Thread(message.thread_id))
+            .or_default();
+        if !draft.is_empty() {
+            draft.insert_str(0, "\n\n");
+        }
+        draft.insert_str(0, &message.text);
     }
 
     pub fn take_commands(&mut self) -> Vec<ClientCommand> {
@@ -256,16 +302,17 @@ impl Shell {
         }
         self.toasts(&context);
 
-        let animating = self
-            .model
-            .thread
-            .as_ref()
-            .is_some_and(|state| state.active_run().is_some())
-            || self
-                .model
-                .threads
-                .iter()
-                .any(|thread| self.model.thread_status(&thread.id) != ThreadStatus::Idle);
+        let animating = self.model.thread.as_ref().is_some_and(|state| {
+            state.active_run().is_some_and(|run| {
+                run.status != RunStatus::Queued
+                    || !state
+                        .thread
+                        .as_ref()
+                        .is_some_and(|thread| thread.queue_paused)
+            })
+        }) || self.model.threads.iter().any(|thread| {
+            !thread.queue_paused && self.model.thread_status(&thread.id) != ThreadStatus::Idle
+        });
         if animating {
             context.request_repaint_after(Duration::from_millis(66));
         }
@@ -445,7 +492,25 @@ impl Shell {
                     runtime_mode: thread.runtime_mode.clone(),
                     interaction_mode: thread.interaction_mode.clone(),
                 };
-                let active_run = state.active_run().map(|run| run.id.clone());
+                let active = state.active_run();
+                let active_run = active.map(|run| run.id.clone());
+                let can_submit = self.model.connection == ConnectionState::Connected;
+                let can_stop = can_submit
+                    && active.is_some_and(|run| {
+                        matches!(
+                            run.status,
+                            RunStatus::Preparing
+                                | RunStatus::Starting
+                                | RunStatus::Running
+                                | RunStatus::Waiting
+                        )
+                    });
+                let can_steer = can_submit
+                    && active.is_some_and(|run| run.status == RunStatus::Running)
+                    && self
+                        .model
+                        .provider(&settings.provider)
+                        .is_some_and(|provider| provider.capabilities.steer);
                 let empty = state.turn_items.is_empty();
                 let provider_name = self
                     .model
@@ -466,6 +531,14 @@ impl Shell {
                 let key = ComposerKey::Thread(thread_id.clone());
                 let mut text = self.view.composers.remove(&key).unwrap_or_default();
                 let output = column(ui, theme::COLUMN_WIDTH, |ui| {
+                    if let Some(state) = self.model.thread.as_ref() {
+                        composer::show_queue(
+                            ui,
+                            state,
+                            active_run.as_ref().filter(|_| can_steer),
+                            &mut self.outbox,
+                        );
+                    }
                     let output = composer::show(
                         ui,
                         &mut self.model,
@@ -473,6 +546,9 @@ impl Shell {
                             text: &mut text,
                             settings: &settings,
                             busy: active_run.is_some(),
+                            can_submit,
+                            can_stop,
+                            can_steer,
                             cwd: cwd.clone(),
                             request_focus: focus,
                             hint: &hint,
@@ -484,11 +560,29 @@ impl Shell {
                 });
                 self.view.composers.insert(key, text);
                 if let Some(text) = output.submit {
-                    self.outbox.push(ClientCommand::SendMessage {
+                    let message_id = MessageId::new();
+                    self.view.pending_messages.push(DispatchMessageInput {
                         thread_id: thread_id.clone(),
-                        message_id: MessageId::new(),
-                        text,
+                        message_id: message_id.clone(),
+                        text: text.clone(),
                     });
+                    let command = if output.steer
+                        && let Some(target_run_id) = active_run.clone()
+                    {
+                        ClientCommand::SteerMessage {
+                            thread_id: thread_id.clone(),
+                            target_run_id,
+                            message_id,
+                            text,
+                        }
+                    } else {
+                        ClientCommand::SendMessage {
+                            thread_id: thread_id.clone(),
+                            message_id,
+                            text,
+                        }
+                    };
+                    self.outbox.push(command);
                 }
                 if output.stop
                     && let Some(run_id) = active_run
@@ -717,6 +811,7 @@ impl Shell {
                     provider.display_name.clone()
                 });
             let hint = format!("Ask {provider_name} to build, fix, or explain…");
+            let can_submit = self.model.connection == ConnectionState::Connected;
             let output = composer::show(
                 ui,
                 &mut self.model,
@@ -724,6 +819,9 @@ impl Shell {
                     text: &mut text,
                     settings: &settings,
                     busy: false,
+                    can_submit,
+                    can_stop: false,
+                    can_steer: false,
                     cwd: Some(project.workspace_root.clone()),
                     request_focus: focus,
                     hint: &hint,
@@ -976,7 +1074,7 @@ fn footer_hint(ui: &mut Ui, cwd: Option<&str>, busy: bool) {
     ui.horizontal(|ui| {
         ui.add_space(6.0);
         let shortcut = if busy {
-            "You can draft a follow-up while the agent works"
+            "Enter to queue for the next turn"
         } else if ui.available_width() < 420.0 {
             "Enter to send"
         } else {

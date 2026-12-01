@@ -1,15 +1,15 @@
 use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{
-    AssistantStreamTiming, InteractionMode, MessageRole, ModelSelection, RunStatus, RuntimeMode,
-    ThreadState, TurnItemKind,
+    AssistantStreamTiming, InteractionMode, Message, MessageRole, ModelSelection, RunStatus,
+    RuntimeMode, ThreadState, TurnItemKind,
 };
-use meridian_core::ids::{MessageId, ProjectId, ThreadId};
+use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::{
-    ModelOption, ProviderDriver, ProviderError, ProviderEvent, ProviderRegistry,
-    ProviderTurnRequest, ReplayProvider,
+    ModelOption, ProviderCapabilities, ProviderDescriptor, ProviderDriver, ProviderError,
+    ProviderEvent, ProviderRegistry, ProviderTurnRequest, ReplayProvider, SteerDelivery,
 };
-use meridian_server::transport::{TransportConfig, serve};
+use meridian_server::transport::{TransportConfig, TransportHandle, serve};
 use meridian_server::{CreateProjectInput, CreateThreadInput, Runtime};
 use meridian_store::Store;
 use meridian_ui::client::{ClientCommand, UiClient};
@@ -324,13 +324,16 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
 
 enum ReplyStep {
     Text(&'static str),
+    Steered(String),
     Finish,
     Interrupt,
+    Fail,
 }
 
 struct ControlledReply {
     thread_id: ThreadId,
-    run_id: meridian_core::ids::RunId,
+    run_id: RunId,
+    prompt: String,
     steps: mpsc::UnboundedSender<ReplyStep>,
 }
 
@@ -345,6 +348,18 @@ impl ProviderDriver for NavigationProvider {
         "navigation-test"
     }
 
+    fn descriptor(&self) -> ProviderDescriptor {
+        ProviderDescriptor {
+            instance_id: self.instance_id().to_owned(),
+            display_name: "Test provider".into(),
+            driver: "test".into(),
+            capabilities: ProviderCapabilities {
+                steer: true,
+                ..Default::default()
+            },
+        }
+    }
+
     async fn start_turn(
         &self,
         request: ProviderTurnRequest,
@@ -357,6 +372,7 @@ impl ProviderDriver for NavigationProvider {
         let reply = || ControlledReply {
             thread_id: thread_id.clone(),
             run_id: run_id.clone(),
+            prompt: request.prompt.text.clone(),
             steps: steps.clone(),
         };
         self.active
@@ -378,21 +394,22 @@ impl ProviderDriver for NavigationProvider {
             .send(reply())
             .map_err(|_| ProviderError::EventConsumerStopped)?;
         let status = loop {
-            match receiver.recv().await {
-                Some(ReplyStep::Text(text)) => {
-                    send(ProviderEvent::AssistantDelta {
-                        thread_id: thread_id.clone(),
-                        run_id: run_id.clone(),
-                        message_id: message_id.clone(),
-                        text: text.to_owned(),
-                        stream_timing: None,
-                    })
-                    .await?
-                }
+            let text = match receiver.recv().await {
+                Some(ReplyStep::Text(text)) => text.to_owned(),
+                Some(ReplyStep::Steered(text)) => format!(" | steered with {text}"),
                 Some(ReplyStep::Finish) => break TerminalRunStatus::Completed,
                 Some(ReplyStep::Interrupt) => break TerminalRunStatus::Interrupted,
+                Some(ReplyStep::Fail) => break TerminalRunStatus::Failed,
                 None => return Err(ProviderError::EventConsumerStopped),
-            }
+            };
+            send(ProviderEvent::AssistantDelta {
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+                message_id: message_id.clone(),
+                text,
+                stream_timing: None,
+            })
+            .await?;
         };
         self.active.lock().unwrap().remove(&thread_id);
         send(ProviderEvent::TurnFinished {
@@ -402,6 +419,35 @@ impl ProviderDriver for NavigationProvider {
             error: None,
         })
         .await
+    }
+
+    async fn steer_turn(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        message: &Message,
+    ) -> Result<SteerDelivery, ProviderError> {
+        match message.text.as_str() {
+            "Provider rejects this steer" => return Ok(SteerDelivery::Unavailable),
+            "Provider loses this acknowledgment" => {
+                return Err(ProviderError::Runtime(
+                    "Steering delivery could not be confirmed".into(),
+                ));
+            }
+            _ => {}
+        }
+        let active = self.active.lock().unwrap();
+        let Some(reply) = active
+            .get(thread_id)
+            .filter(|reply| reply.run_id == *run_id)
+        else {
+            return Ok(SteerDelivery::Unavailable);
+        };
+        reply
+            .steps
+            .send(ReplyStep::Steered(message.text.clone()))
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
+        Ok(SteerDelivery::Accepted)
     }
 
     async fn interrupt_turn(
@@ -441,7 +487,17 @@ impl Desktop {
                 .client
                 .updates
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|_| panic!("timed out waiting for {reason}"));
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "timed out waiting for {reason}; errors: {:?}; statuses: {:?}",
+                        self.window.state().model.errors,
+                        self.window.state().model.thread.as_ref().map(|state| state
+                            .runs
+                            .iter()
+                            .map(|run| run.status)
+                            .collect::<Vec<_>>())
+                    )
+                });
             self.window.state_mut().apply(update);
             self.draw();
         }
@@ -593,11 +649,21 @@ fn projects_form_preserves_the_path_and_opens_the_saved_project() {
     );
 }
 
-#[test]
-fn switching_live_threads_preserves_both_runs_and_stop_targets_only_the_current_thread() {
+struct LiveDesktop {
+    _data: tempfile::TempDir,
+    runtime: tokio::runtime::Runtime,
+    orchestration: Runtime,
+    server: TransportHandle,
+    replies: mpsc::UnboundedReceiver<ControlledReply>,
+    desktop: Desktop,
+    alpha: ThreadId,
+    beta: ThreadId,
+}
+
+fn live_desktop() -> LiveDesktop {
     let data = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let (started, mut replies) = mpsc::unbounded_channel();
+    let (started, replies) = mpsc::unbounded_channel();
     let alpha = ThreadId::new();
     let beta = ThreadId::new();
     let (orchestration, server) = runtime.block_on(async {
@@ -662,17 +728,235 @@ fn switching_live_threads_preserves_both_runs_and_stop_targets_only_the_current_
             Arc::new(|| {}),
         ),
     };
-    let mut next_run = || {
-        runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), replies.recv())
-                .await
-                .unwrap()
-                .unwrap()
-        })
-    };
     desktop.wait("both sidebar rows", |model| {
         model.projects.len() == 1 && model.threads.len() == 2
     });
+    LiveDesktop {
+        _data: data,
+        runtime,
+        orchestration,
+        server,
+        replies,
+        desktop,
+        alpha,
+        beta,
+    }
+}
+
+fn next_run(
+    runtime: &tokio::runtime::Runtime,
+    replies: &mut mpsc::UnboundedReceiver<ControlledReply>,
+) -> ControlledReply {
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), replies.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    })
+}
+
+#[test]
+fn desktop_queues_cancels_steers_and_resumes_live_followups() {
+    use egui::accesskit::Role;
+
+    let LiveDesktop {
+        _data,
+        runtime,
+        orchestration,
+        server,
+        mut replies,
+        mut desktop,
+        alpha,
+        ..
+    } = live_desktop();
+    desktop.open("Alpha thread", &alpha);
+    desktop.type_message("First prompt");
+    desktop.click("Send");
+    let first = next_run(&runtime, &mut replies);
+    first
+        .steps
+        .send(ReplyStep::Text("First is running"))
+        .unwrap();
+    desktop.wait_for_text("First is running");
+
+    desktop.type_message("First in queue");
+    desktop.window.key_press(egui::Key::Enter);
+    desktop.draw();
+    wait_for_prompt_status(&mut desktop, "First in queue", RunStatus::Queued);
+    desktop.type_message("Steer this queued prompt");
+    desktop.click("Queue message");
+    wait_for_prompt_status(&mut desktop, "Steer this queued prompt", RunStatus::Queued);
+    desktop
+        .window
+        .get_by_role_and_label(
+            Role::Button,
+            "Steer queued message “Steer this queued prompt”",
+        )
+        .click();
+    desktop.draw();
+    desktop.wait_for_text("First is running | steered with Steer this queued prompt");
+    wait_for_prompt_status(
+        &mut desktop,
+        "Steer this queued prompt",
+        RunStatus::Completed,
+    );
+
+    desktop.type_message("Second in queue");
+    desktop.click("Queue message");
+    wait_for_prompt_status(&mut desktop, "Second in queue", RunStatus::Queued);
+    desktop.type_message("Remove this queued prompt");
+    desktop.click("Queue message");
+    wait_for_prompt_status(&mut desktop, "Remove this queued prompt", RunStatus::Queued);
+    desktop
+        .window
+        .get_by_role_and_label(
+            Role::Button,
+            "Cancel queued message “Remove this queued prompt”",
+        )
+        .click();
+    desktop.draw();
+    wait_for_prompt_status(
+        &mut desktop,
+        "Remove this queued prompt",
+        RunStatus::Cancelled,
+    );
+    assert!(
+        desktop
+            .window
+            .query_by_label("Remove this queued prompt")
+            .is_none()
+    );
+
+    desktop.type_message("Steer this draft");
+    desktop
+        .window
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    desktop.draw();
+    desktop.wait_for_text(
+        "First is running | steered with Steer this queued prompt | steered with Steer this draft",
+    );
+    wait_for_prompt_status(&mut desktop, "Steer this draft", RunStatus::Completed);
+    desktop.type_message("Provider rejects this steer");
+    desktop.click("Steer active turn");
+    wait_for_prompt_status(
+        &mut desktop,
+        "Provider rejects this steer",
+        RunStatus::Steering,
+    );
+    wait_for_prompt_status(
+        &mut desktop,
+        "Provider rejects this steer",
+        RunStatus::Queued,
+    );
+    desktop.type_message("Provider loses this acknowledgment");
+    desktop.click("Steer active turn");
+    wait_for_prompt_status(
+        &mut desktop,
+        "Provider loses this acknowledgment",
+        RunStatus::Failed,
+    );
+    desktop
+        .window
+        .get_by_label_contains("Steering delivery could not be confirmed");
+    assert!(
+        replies.try_recv().is_err(),
+        "queued prompts leave the provider turn alone"
+    );
+    first.steps.send(ReplyStep::Text(" and finishes")).unwrap();
+    first.steps.send(ReplyStep::Finish).unwrap();
+
+    let next = next_run(&runtime, &mut replies);
+    assert_eq!(next.prompt, "First in queue");
+    next.steps.send(ReplyStep::Finish).unwrap();
+    let next = next_run(&runtime, &mut replies);
+    assert_eq!(next.prompt, "Second in queue");
+    wait_for_prompt_status(&mut desktop, "Second in queue", RunStatus::Running);
+    desktop.click("Stop the agent");
+    wait_for_prompt_status(&mut desktop, "Second in queue", RunStatus::Interrupted);
+    desktop.window.get_by_label("Queue paused");
+    assert!(replies.try_recv().is_err(), "Stop holds later queued work");
+    desktop.click("Resume queue");
+    let next = next_run(&runtime, &mut replies);
+    assert_eq!(next.prompt, "Provider rejects this steer");
+    wait_for_prompt_status(
+        &mut desktop,
+        "Provider rejects this steer",
+        RunStatus::Running,
+    );
+    desktop.type_message("After a failed turn");
+    desktop.click("Queue message");
+    wait_for_prompt_status(&mut desktop, "After a failed turn", RunStatus::Queued);
+    next.steps.send(ReplyStep::Fail).unwrap();
+    wait_for_prompt_status(
+        &mut desktop,
+        "Provider rejects this steer",
+        RunStatus::Failed,
+    );
+    desktop.window.get_by_label("Queue paused");
+    desktop.click("Resume queue");
+    let next = next_run(&runtime, &mut replies);
+    assert_eq!(next.prompt, "After a failed turn");
+    next.steps.send(ReplyStep::Finish).unwrap();
+    wait_for_prompt_status(&mut desktop, "After a failed turn", RunStatus::Completed);
+
+    let state = runtime.block_on(orchestration.load_thread(alpha)).unwrap();
+    for text in ["Steer this queued prompt", "Steer this draft"] {
+        assert!(
+            state
+                .messages
+                .iter()
+                .any(|message| message.text == text
+                    && message.run_id.as_ref() == Some(&first.run_id))
+        );
+    }
+    let first_reply = state
+        .turn_items
+        .iter()
+        .find(|item| {
+            item.run_id.as_ref() == Some(&first.run_id)
+                && item.kind == TurnItemKind::AssistantMessage
+        })
+        .unwrap();
+    let first_queued_prompt = state
+        .turn_items
+        .iter()
+        .find(|item| item.text.as_deref() == Some("First in queue"))
+        .unwrap();
+    assert!(first_reply.ordinal < first_queued_prompt.ordinal);
+    assert_eq!(state.active_run(), None);
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+fn wait_for_prompt_status(desktop: &mut Desktop, text: &str, status: RunStatus) {
+    desktop.wait(&format!("{text} to become {status:?}"), |model| {
+        model.thread.as_ref().is_some_and(|state| {
+            state
+                .messages
+                .iter()
+                .find(|message| message.role == MessageRole::User && message.text == text)
+                .is_some_and(|message| {
+                    state.runs.iter().any(|run| {
+                        run.trigger_message_id.as_ref() == Some(&message.id) && run.status == status
+                    })
+                })
+        })
+    });
+}
+
+#[test]
+fn switching_live_threads_preserves_both_runs_and_stop_targets_only_the_current_thread() {
+    let LiveDesktop {
+        _data,
+        runtime,
+        orchestration,
+        server,
+        mut replies,
+        mut desktop,
+        alpha,
+        beta,
+    } = live_desktop();
+    let mut next_run = || next_run(&runtime, &mut replies);
     desktop.open("Alpha thread", &alpha);
     desktop.type_message("Start Alpha");
     desktop.click("Send");
@@ -681,8 +965,6 @@ fn switching_live_threads_preserves_both_runs_and_stop_targets_only_the_current_
     a.steps.send(ReplyStep::Text("Alpha started")).unwrap();
     desktop.wait_for_text("Alpha started");
     desktop.type_message("Draft stays with Alpha");
-    desktop.window.key_press(egui::Key::Enter);
-    desktop.draw();
     assert_eq!(
         desktop.window.state().composer_text(),
         Some("Draft stays with Alpha")

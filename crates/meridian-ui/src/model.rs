@@ -138,6 +138,10 @@ impl AppModel {
             ClientUpdate::Disconnected => self.connection = ConnectionState::Disconnected,
             ClientUpdate::Error(error)
             | ClientUpdate::ProjectCreationFailed { message: error, .. } => self.push_error(error),
+            ClientUpdate::MessageSent {
+                result: Err(error), ..
+            } => self.push_error(error),
+            ClientUpdate::MessageSent { result: Ok(()), .. } => {}
             ClientUpdate::Projects(projects) => {
                 self.projects = projects;
                 let selection_valid = self

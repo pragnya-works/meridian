@@ -9,7 +9,8 @@ use egui::{
     Align, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup, RichText,
     Sense, Stroke, Ui, Vec2, vec2,
 };
-use meridian_core::domain::{InteractionMode, RuntimeMode};
+use meridian_core::domain::{InteractionMode, RunStatus, RuntimeMode, ThreadState};
+use meridian_core::ids::RunId;
 
 pub const COMPOSER_ID: &str = "meridian-composer";
 
@@ -38,6 +39,7 @@ pub enum SettingChange {
 pub struct ComposerOutput {
     pub submit: Option<String>,
     pub stop: bool,
+    pub steer: bool,
     pub change: Option<SettingChange>,
 }
 
@@ -45,6 +47,9 @@ pub struct ComposerInput<'a> {
     pub text: &'a mut String,
     pub settings: &'a TurnSettings,
     pub busy: bool,
+    pub can_submit: bool,
+    pub can_stop: bool,
+    pub can_steer: bool,
     pub cwd: Option<String>,
     pub request_focus: bool,
     pub hint: &'a str,
@@ -105,8 +110,13 @@ pub fn show(
     }
     let id = ui.make_persistent_id(COMPOSER_ID);
     let focused = ui.memory(|memory| memory.has_focus(id));
+    let steer_key = focused
+        && input.can_submit
+        && input.can_steer
+        && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Enter));
     let submit_key = focused
-        && !input.busy
+        && input.can_submit
+        && !steer_key
         && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
 
     let frame = Frame::new()
@@ -133,6 +143,7 @@ pub fn show(
             color: egui::Color32::from_black_alpha(60),
         });
     let mut send_clicked = false;
+    let mut steer_clicked = false;
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::ScrollArea::vertical()
@@ -158,7 +169,41 @@ pub fn show(
         ui.add_space(8.0);
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if input.busy {
+            let empty = input.text.trim().is_empty();
+            let (bg, fg) = if empty {
+                (theme::SURFACE_HOVER, theme::TEXT_FAINT)
+            } else {
+                (theme::ACCENT, theme::ON_ACCENT)
+            };
+            let (icon, label, hint) = if input.busy {
+                (
+                    Icon::List,
+                    "Queue message",
+                    "Queue for the next turn (Enter)",
+                )
+            } else {
+                (Icon::ArrowUp, "Send", "Send (Enter)")
+            };
+            send_clicked = round_button(ui, icon, bg, fg, !empty && input.can_submit, label)
+                .on_hover_text(hint)
+                .clicked();
+            if input.can_steer {
+                steer_clicked = round_button(
+                    ui,
+                    Icon::ArrowUp,
+                    theme::SURFACE_HOVER,
+                    theme::TEXT_STRONG,
+                    !empty,
+                    "Steer active turn",
+                )
+                .on_hover_text(if cfg!(target_os = "macos") {
+                    "Steer active turn (⌘Enter)"
+                } else {
+                    "Steer active turn (Ctrl+Enter)"
+                })
+                .clicked();
+            }
+            if input.can_stop {
                 output.stop = round_button(
                     ui,
                     Icon::Stop,
@@ -169,16 +214,6 @@ pub fn show(
                 )
                 .on_hover_text("Stop the agent")
                 .clicked();
-            } else {
-                let empty = input.text.trim().is_empty();
-                let (bg, fg) = if empty {
-                    (theme::SURFACE_HOVER, theme::TEXT_FAINT)
-                } else {
-                    (theme::ACCENT, theme::ON_ACCENT)
-                };
-                send_clicked = round_button(ui, Icon::ArrowUp, bg, fg, !empty, "Send")
-                    .on_hover_text("Send (Enter)")
-                    .clicked();
             }
             ui.with_layout(
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
@@ -199,7 +234,8 @@ pub fn show(
         });
     });
 
-    if submit_key || send_clicked {
+    output.steer = steer_key || steer_clicked;
+    if submit_key || send_clicked || output.steer {
         let text = input.text.trim().to_owned();
         if !text.is_empty() {
             output.submit = Some(text);
@@ -207,6 +243,114 @@ pub fn show(
         }
     }
     output
+}
+
+pub fn show_queue(
+    ui: &mut Ui,
+    state: &ThreadState,
+    steer_target: Option<&RunId>,
+    commands: &mut Vec<ClientCommand>,
+) {
+    let pending = state
+        .runs
+        .iter()
+        .filter(|run| matches!(run.status, RunStatus::Queued | RunStatus::Steering));
+    if pending.clone().next().is_none() {
+        return;
+    }
+    if let Some(thread) = state.thread.as_ref().filter(|thread| thread.queue_paused) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Queue paused").color(theme::TEXT_MUTED));
+            let can_resume = state
+                .active_run()
+                .is_some_and(|run| run.status == RunStatus::Queued);
+            ui.add_enabled_ui(can_resume, |ui| {
+                if widgets::button(ui, widgets::ButtonKind::Ghost, None, "Resume queue").clicked() {
+                    commands.push(ClientCommand::ResumeQueue {
+                        thread_id: thread.id.clone(),
+                    });
+                }
+            });
+        });
+    }
+    let messages: std::collections::HashMap<_, _> = state
+        .messages
+        .iter()
+        .map(|message| (&message.id, &message.text))
+        .collect();
+    egui::ScrollArea::vertical()
+        .id_salt((
+            "follow-up-queue",
+            state.thread.as_ref().map(|thread| &thread.id),
+        ))
+        .max_height(108.0)
+        .min_scrolled_height(108.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for run in pending {
+                let Some(text) = run
+                    .trigger_message_id
+                    .as_ref()
+                    .and_then(|id| messages.get(id))
+                else {
+                    continue;
+                };
+                let preview = text.lines().next().unwrap_or_default();
+                let accessible_preview = preview.chars().take(60).collect::<String>();
+                ui.push_id(&run.id, |ui| {
+                    ui.horizontal(|ui| {
+                        let label = if run.status == RunStatus::Steering {
+                            "Steering…"
+                        } else {
+                            "Queued"
+                        };
+                        ui.label(
+                            RichText::new(label)
+                                .font(theme::medium(12.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if run.status == RunStatus::Queued {
+                                let button = widgets::icon_button(
+                                    ui,
+                                    Icon::Cross,
+                                    24.0,
+                                    &format!("Cancel queued message “{accessible_preview}”"),
+                                );
+                                if button.clicked() {
+                                    commands.push(ClientCommand::CancelQueuedRun {
+                                        thread_id: run.thread_id.clone(),
+                                        run_id: run.id.clone(),
+                                    });
+                                }
+                            }
+                            if let Some(target_run_id) =
+                                steer_target.filter(|_| run.status == RunStatus::Queued)
+                                && widgets::icon_button(
+                                    ui,
+                                    Icon::ArrowUp,
+                                    24.0,
+                                    &format!("Steer queued message “{accessible_preview}”"),
+                                )
+                                .clicked()
+                            {
+                                commands.push(ClientCommand::SteerQueuedRun {
+                                    thread_id: run.thread_id.clone(),
+                                    run_id: run.id.clone(),
+                                    target_run_id: target_run_id.clone(),
+                                });
+                            }
+                            widgets::truncated(
+                                ui,
+                                RichText::new(preview).color(theme::TEXT_STRONG),
+                            );
+                        });
+                    });
+                });
+            }
+        });
+    ui.add_space(6.0);
 }
 
 fn round_button(

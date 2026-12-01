@@ -65,7 +65,25 @@ impl Entry<'_> {
 /// that ended badly with an outcome row. Only surface reviewable file changes
 /// or a capture failure, not empty snapshots.
 fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
-    let mut entries = state.turn_items.iter().map(Entry::Item).collect::<Vec<_>>();
+    let pending = state
+        .runs
+        .iter()
+        .filter(|run| matches!(run.status, RunStatus::Queued | RunStatus::Steering))
+        .map(|run| &run.id)
+        .collect::<HashSet<_>>();
+    let mut entries = state
+        .turn_items
+        .iter()
+        .filter(|item| {
+            item.kind != TurnItemKind::UserMessage
+                || (item.status != TurnItemStatus::Cancelled
+                    && item
+                        .run_id
+                        .as_ref()
+                        .is_none_or(|run_id| !pending.contains(run_id)))
+        })
+        .map(Entry::Item)
+        .collect::<Vec<_>>();
     for request in &state.runtime_requests {
         let index = entries
             .iter()
@@ -76,10 +94,12 @@ fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
         entries.insert(index, Entry::Request(request));
     }
     for run in &state.runs {
-        if !matches!(
-            run.status,
-            RunStatus::Failed | RunStatus::Interrupted | RunStatus::Cancelled
-        ) {
+        if (run.status == RunStatus::Cancelled && run.started_at.is_none())
+            || !matches!(
+                run.status,
+                RunStatus::Failed | RunStatus::Interrupted | RunStatus::Cancelled
+            )
+        {
             continue;
         }
         let index = entries
@@ -123,7 +143,13 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
             Entry::Checkpoint(checkpoint) => show_checkpoint(ui, checkpoint, cx),
         }
     }
-    if let Some(run) = state.active_run() {
+    if let Some(run) = state.active_run().filter(|run| {
+        run.status != RunStatus::Queued
+            || !state
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.queue_paused)
+    }) {
         if !entries.is_empty() {
             ui.add_space(16.0);
         }
@@ -975,7 +1001,10 @@ fn show_outcome(ui: &mut Ui, run: &Run) {
                 |error| format!("Run failed: {error}"),
             ),
         ),
-        RunStatus::Interrupted => (theme::TEXT_FAINT, "Stopped".to_owned()),
+        RunStatus::Interrupted => (
+            theme::TEXT_FAINT,
+            run.error.as_deref().unwrap_or("Stopped").to_owned(),
+        ),
         _ => (theme::TEXT_FAINT, "Cancelled".to_owned()),
     };
     ui.horizontal(|ui| {
@@ -1005,6 +1034,8 @@ fn show_working(ui: &mut Ui, run: &Run, waiting: bool, has_activity: bool, now: 
             ui.add(egui::Spinner::new().size(13.0).color(theme::ACCENT));
             let label = match run.status {
                 RunStatus::Interrupting => "Stopping",
+                RunStatus::Queued => "Waiting to start",
+                RunStatus::Steering => "Delivering follow-up",
                 _ if run.started_at.is_none() => "Starting agent",
                 _ if !has_activity => "Waiting for agent response",
                 _ => "Working",

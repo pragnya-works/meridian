@@ -31,6 +31,10 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub enum ClientUpdate {
     Connected,
     Error(String),
+    MessageSent {
+        message_id: MessageId,
+        result: Result<(), String>,
+    },
     Projects(Vec<Project>),
     ProjectCreationFailed {
         project_id: ProjectId,
@@ -89,6 +93,12 @@ pub enum ClientCommand {
         message_id: MessageId,
         text: String,
     },
+    SteerMessage {
+        thread_id: ThreadId,
+        target_run_id: RunId,
+        message_id: MessageId,
+        text: String,
+    },
     ResolvePermission {
         thread_id: ThreadId,
         request_id: RuntimeRequestId,
@@ -97,6 +107,18 @@ pub enum ClientCommand {
     InterruptRun {
         thread_id: ThreadId,
         run_id: RunId,
+    },
+    CancelQueuedRun {
+        thread_id: ThreadId,
+        run_id: RunId,
+    },
+    SteerQueuedRun {
+        thread_id: ThreadId,
+        run_id: RunId,
+        target_run_id: RunId,
+    },
+    ResumeQueue {
+        thread_id: ThreadId,
     },
     Refresh,
     Shutdown,
@@ -180,6 +202,7 @@ enum Pending {
     Models(String, Option<String>),
     Thread(ThreadId, u64),
     ProjectCreated(ProjectId),
+    Submit(MessageId),
     Ack(&'static str),
 }
 
@@ -331,10 +354,18 @@ where
                 };
                 self.call(
                     "message.dispatch",
-                    encode(input)?,
-                    Pending::Ack("message.dispatch"),
+                    encode(&input)?,
+                    Pending::Submit(input.message_id),
                 )
                 .await?;
+            }
+            ClientCommand::SteerMessage {
+                thread_id,
+                target_run_id,
+                message_id,
+                text,
+            } => {
+                self.call("message.steer", json!({ "thread_id": thread_id, "message_id": message_id, "text": text, "target_run_id": target_run_id }), Pending::Submit(message_id)).await?;
             }
             ClientCommand::ResolvePermission {
                 thread_id,
@@ -357,6 +388,29 @@ where
                     "run.interrupt",
                     json!({ "thread_id": thread_id, "run_id": run_id }),
                     Pending::Ack("run.interrupt"),
+                )
+                .await?;
+            }
+            ClientCommand::CancelQueuedRun { thread_id, run_id } => {
+                self.call(
+                    "run.cancel-queued",
+                    json!({ "thread_id": thread_id, "run_id": run_id }),
+                    Pending::Ack("run.cancel-queued"),
+                )
+                .await?;
+            }
+            ClientCommand::SteerQueuedRun {
+                thread_id,
+                run_id,
+                target_run_id,
+            } => {
+                self.call("run.steer-queued", json!({ "thread_id": thread_id, "run_id": run_id, "target_run_id": target_run_id }), Pending::Ack("run.steer-queued")).await?;
+            }
+            ClientCommand::ResumeQueue { thread_id } => {
+                self.call(
+                    "queue.resume",
+                    json!({ "thread_id": thread_id }),
+                    Pending::Ack("queue.resume"),
                 )
                 .await?;
             }
@@ -419,6 +473,12 @@ where
                 notifier.send(ClientUpdate::CustomReasoningSaved(result));
             }
             (Pending::Obsolete, _) => {}
+            (Pending::Submit(message_id), result) => {
+                notifier.send(ClientUpdate::MessageSent {
+                    message_id,
+                    result: result.map(|_| ()),
+                });
+            }
             (Pending::Models(provider_instance_id, model), result) => {
                 let result = result.and_then(decode);
                 notifier.send(ClientUpdate::Models {
@@ -485,6 +545,7 @@ impl Pending {
             Self::Models(..) => "provider.models",
             Self::Thread(..) => "thread.get",
             Self::ProjectCreated(_) => "project.create",
+            Self::Submit(_) => "send message",
             Self::Ack(method) => method,
         }
     }

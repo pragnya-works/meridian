@@ -60,6 +60,14 @@ MERIDIAN_AUTH_TOKEN='<token>' cargo run -p meridian-cli -- ui --connect ws://127
 
 Use `serve` when several clients should share one runtime, or when the server should outlive the desktop window. Use plain `ui` for the normal local single-user path.
 
+### Follow-up messages
+
+While the agent works, press Enter or click **Queue message** to send a follow-up after the current turn finishes. Meridian saves queued prompts on the server and runs them in submission order within each thread. The queue appears above the composer, where you can cancel any prompt that has yet to start. Each new turn uses the thread settings in effect when it starts.
+
+For Codex, click **Steer active turn** or press Cmd+Enter on macOS or Ctrl+Enter elsewhere to send your draft to the current turn. You can also steer a prompt that's already queued. If the turn has finished or cannot accept the input, the prompt goes through the regular queue. Meridian flags unconfirmed delivery so you can check the transcript before resending.
+
+Stopping a turn, a turn failure, or recovering an interrupted turn after restart pauses any pending prompts. Click **Resume queue** to continue. Use one Meridian runtime per database. Multiple clients can connect to the same `serve` process.
+
 ### MCP server
 
 ```sh
