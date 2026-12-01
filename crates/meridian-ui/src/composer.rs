@@ -440,35 +440,51 @@ fn effort_picker(
     if !capable {
         return;
     }
-    const EFFORTS: [(&str, &str, &str); 4] = [
-        ("minimal", "Minimal", "Fastest, least deliberation"),
-        ("low", "Low", "Light deliberation"),
-        ("medium", "Medium", "Balanced deliberation"),
-        ("high", "High", "Most deliberation"),
-    ];
-    let label = settings
-        .effort
-        .as_deref()
-        .and_then(|effort| {
-            EFFORTS
+    let Some(ModelCatalog::Ready(models)) = model.models(&settings.provider) else {
+        picker_button(ui, Some(Icon::Sparkle), "Reasoning", false);
+        return;
+    };
+    let active_model = settings
+        .model
+        .as_ref()
+        .and_then(|selected| models.iter().find(|option| &option.id == selected))
+        .or_else(|| models.iter().find(|option| option.is_default))
+        .or_else(|| {
+            models
                 .iter()
-                .find(|(id, ..)| *id == effort)
-                .map(|(_, label, _)| *label)
-        })
-        .unwrap_or("Reasoning");
+                .find(|option| !option.reasoning_efforts.is_empty())
+        });
+    let Some(active_model) = active_model else {
+        return;
+    };
+    if active_model.reasoning_efforts.is_empty() {
+        return;
+    }
+    let label = settings.effort.as_deref().unwrap_or("Reasoning");
     let response = picker_button(ui, Some(Icon::Sparkle), label, true);
     Popup::menu(&response)
         .frame(menu_frame())
-        .width(260.0)
+        .width(300.0)
         .gap(6.0)
         .show(|ui| {
-            if menu_option(ui, settings.effort.is_none(), "Provider default", None) {
+            let default_detail = active_model
+                .default_reasoning_effort
+                .as_deref()
+                .map(|effort| format!("Model default: {effort}"));
+            if menu_option(
+                ui,
+                settings.effort.is_none(),
+                "Model default",
+                default_detail.as_deref(),
+            ) {
                 output.change = Some(SettingChange::Effort(None));
             }
-            for (id, title, detail) in EFFORTS {
-                let selected = settings.effort.as_deref() == Some(id);
-                if menu_option(ui, selected, title, Some(detail)) && !selected {
-                    output.change = Some(SettingChange::Effort(Some(id.to_owned())));
+            for effort in &active_model.reasoning_efforts {
+                let selected = settings.effort.as_ref() == Some(&effort.id);
+                let detail =
+                    (!effort.description.is_empty()).then_some(effort.description.as_str());
+                if menu_option(ui, selected, &effort.id, detail) && !selected {
+                    output.change = Some(SettingChange::Effort(Some(effort.id.clone())));
                 }
             }
         });

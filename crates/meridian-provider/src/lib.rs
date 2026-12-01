@@ -155,10 +155,22 @@ pub struct ProviderDescriptor {
     pub capabilities: ProviderCapabilities,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReasoningEffortOption {
+    pub id: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<ReasoningEffortOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 #[async_trait]
@@ -276,6 +288,7 @@ impl ProviderDriver for ReplayProvider {
         Ok(vec![ModelOption {
             id: "replay-small".to_owned(),
             name: "Replay small".to_owned(),
+            ..ModelOption::default()
         }])
     }
 

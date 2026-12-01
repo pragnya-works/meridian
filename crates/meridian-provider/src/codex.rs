@@ -383,9 +383,35 @@ impl ProviderDriver for CodexProvider {
                     .get("displayName")
                     .and_then(Value::as_str)
                     .unwrap_or(id);
+                let reasoning_efforts = model
+                    .get("supportedReasoningEfforts")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|effort| {
+                        let id = effort
+                            .get("reasoningEffort")
+                            .or_else(|| effort.get("id"))
+                            .and_then(Value::as_str)?;
+                        Some(crate::ReasoningEffortOption {
+                            id: id.to_owned(),
+                            description: effort
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                        })
+                    })
+                    .collect();
                 models.push(ModelOption {
                     id: id.to_owned(),
                     name: name.to_owned(),
+                    reasoning_efforts,
+                    default_reasoning_effort: model
+                        .get("defaultReasoningEffort")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    is_default: model.get("isDefault").and_then(Value::as_bool) == Some(true),
                 });
             }
             cursor = page.get("nextCursor").cloned().unwrap_or(Value::Null);

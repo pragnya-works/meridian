@@ -441,11 +441,28 @@ async fn models_are_paginated_without_hidden_entries_and_selection_is_sent() {
         vec![
             ModelOption {
                 id: "gpt-fast".to_owned(),
-                name: "GPT Fast".to_owned()
+                name: "GPT Fast".to_owned(),
+                ..ModelOption::default()
             },
             ModelOption {
                 id: "gpt-smart".to_owned(),
-                name: "GPT Smart".to_owned()
+                name: "GPT Smart".to_owned(),
+                reasoning_efforts: vec![
+                    meridian_provider::ReasoningEffortOption {
+                        id: "low".to_owned(),
+                        description: "Light reasoning".to_owned(),
+                    },
+                    meridian_provider::ReasoningEffortOption {
+                        id: "medium".to_owned(),
+                        description: "Balanced reasoning".to_owned(),
+                    },
+                    meridian_provider::ReasoningEffortOption {
+                        id: "high".to_owned(),
+                        description: "Deep reasoning".to_owned(),
+                    },
+                ],
+                default_reasoning_effort: Some("medium".to_owned()),
+                is_default: true,
             },
         ]
     );

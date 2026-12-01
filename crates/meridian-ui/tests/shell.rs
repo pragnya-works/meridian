@@ -7,7 +7,9 @@ use meridian_core::domain::{
     RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
 };
 use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId};
-use meridian_provider::{ProviderCapabilities, ProviderDescriptor};
+use meridian_provider::{
+    ModelOption, ProviderCapabilities, ProviderDescriptor, ReasoningEffortOption,
+};
 use meridian_ui::client::{ClientCommand, ClientUpdate};
 use meridian_ui::shell::Shell;
 
@@ -245,11 +247,30 @@ fn choosing_reasoning_effort_updates_the_model_options() {
     {
         thread.model_selection.provider_instance_id = "codex".to_owned();
     }
+    shell.apply(ClientUpdate::Models {
+        provider_instance_id: "codex".to_owned(),
+        result: Ok(vec![ModelOption {
+            id: "test-model".to_owned(),
+            name: "Test model".to_owned(),
+            reasoning_efforts: vec![
+                ReasoningEffortOption {
+                    id: "xhigh".to_owned(),
+                    description: "Model supplied extra-high effort".to_owned(),
+                },
+                ReasoningEffortOption {
+                    id: "ultra".to_owned(),
+                    description: "Model supplied ultra effort".to_owned(),
+                },
+            ],
+            default_reasoning_effort: Some("medium".to_owned()),
+            is_default: true,
+        }]),
+    });
     let mut harness = harness(shell);
 
     harness.get_by_label("Reasoning").click();
     steps(&mut harness, 5);
-    harness.get_by_label("High").click();
+    harness.get_by_label("xhigh").click();
     steps(&mut harness, 5);
 
     let commands = harness.state_mut().take_commands();
@@ -259,7 +280,7 @@ fn choosing_reasoning_effort_updates_the_model_options() {
             ClientCommand::UpdateThread(input)
                 if input.thread_id == thread.id
                     && input.model_selection.as_ref().is_some_and(|selection| {
-                        selection.options.get("effort").and_then(|value| value.as_str()) == Some("high")
+                        selection.options.get("effort").and_then(|value| value.as_str()) == Some("xhigh")
                     })
         )),
         "unexpected commands: {commands:?}"

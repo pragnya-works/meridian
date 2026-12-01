@@ -969,6 +969,7 @@ fn options(list: Option<&Value>, id_key: &str, name_key: &str) -> Vec<ModelOptio
                     Some(ModelOption {
                         id: id.to_owned(),
                         name: name.to_owned(),
+                        ..ModelOption::default()
                     })
                 })
                 .collect()

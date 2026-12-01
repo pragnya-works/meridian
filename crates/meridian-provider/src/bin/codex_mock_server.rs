@@ -283,7 +283,11 @@ impl Server {
             "initialize" => write(json!({ "id": id, "result": { "userAgent": "codex-mock/0.1" } })),
             "model/list" => {
                 let page = if params["cursor"].as_str() == Some("page-2") {
-                    json!({ "data": [{ "id": "gpt-smart", "model": "gpt-smart", "displayName": "GPT Smart", "hidden": false }], "nextCursor": null })
+                    json!({ "data": [{ "id": "gpt-smart", "model": "gpt-smart", "displayName": "GPT Smart", "hidden": false, "isDefault": true, "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
+                            { "reasoningEffort": "low", "description": "Light reasoning" },
+                            { "reasoningEffort": "medium", "description": "Balanced reasoning" },
+                            { "reasoningEffort": "high", "description": "Deep reasoning" }
+                        ] }], "nextCursor": null })
                 } else {
                     json!({ "data": [
                         { "id": "gpt-fast", "model": "gpt-fast", "displayName": "GPT Fast", "hidden": false },

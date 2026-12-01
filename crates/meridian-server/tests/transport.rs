@@ -328,7 +328,7 @@ async fn provider_list_and_models_describe_registered_providers() {
     .await;
     assert_eq!(
         models,
-        json!([{ "id": "replay-small", "name": "Replay small" }])
+        json!([{ "id": "replay-small", "name": "Replay small", "is_default": false }])
     );
 
     socket
