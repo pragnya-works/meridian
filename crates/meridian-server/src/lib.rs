@@ -642,6 +642,7 @@ fn provider_event_command(event: ProviderEvent) -> Option<OrchestrationCommand> 
             title,
             text,
             payload,
+            append_text: false,
         }),
         ProviderEvent::PermissionRequested {
             thread_id,

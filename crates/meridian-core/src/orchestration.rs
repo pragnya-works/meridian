@@ -98,6 +98,9 @@ pub enum OrchestrationCommand {
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<Value>,
+        /// Append `text` to the existing item text instead of replacing it.
+        #[serde(default)]
+        append_text: bool,
     },
     ProviderTurnFinished {
         command_id: CommandId,
@@ -443,33 +446,32 @@ impl Orchestrator {
                 }
                 message.updated_at = now;
 
-                let ordinal = state
-                    .turn_items
-                    .iter()
-                    .find(|item| {
-                        item.run_id.as_ref() == Some(run_id)
-                            && item.kind == TurnItemKind::AssistantMessage
-                    })
-                    .map(|item| item.ordinal)
-                    .unwrap_or_else(|| state.next_item_ordinal());
+                // Each assistant message owns one timeline item so text that
+                // arrives between tool calls keeps its position in the turn.
+                let existing_item = state.turn_items.iter().find(|item| {
+                    item.kind == TurnItemKind::AssistantMessage
+                        && item
+                            .payload
+                            .as_ref()
+                            .and_then(|payload| payload.get("message_id"))
+                            .and_then(Value::as_str)
+                            == Some(message_id.as_str())
+                });
                 let item = TurnItem {
-                    id: state
-                        .turn_items
-                        .iter()
-                        .find(|item| {
-                            item.ordinal == ordinal && item.kind == TurnItemKind::AssistantMessage
-                        })
+                    id: existing_item
                         .map(|item| item.id.clone())
                         .unwrap_or_else(TurnItemId::new),
                     thread_id: thread_id.clone(),
                     run_id: Some(run_id.clone()),
-                    ordinal,
+                    ordinal: existing_item
+                        .map(|item| item.ordinal)
+                        .unwrap_or_else(|| state.next_item_ordinal()),
                     kind: TurnItemKind::AssistantMessage,
                     status: TurnItemStatus::Streaming,
                     title: None,
                     text: Some(message.text.clone()),
-                    payload: None,
-                    created_at: existing.map(|_| now).unwrap_or(now),
+                    payload: Some(serde_json::json!({ "message_id": message_id })),
+                    created_at: existing_item.map(|item| item.created_at).unwrap_or(now),
                     updated_at: now,
                 };
 
@@ -567,6 +569,7 @@ impl Orchestrator {
                 title,
                 text,
                 payload,
+                append_text,
                 ..
             } => {
                 find_run(state, thread_id, run_id)?;
@@ -586,9 +589,13 @@ impl Orchestrator {
                     title: title
                         .clone()
                         .or_else(|| existing.and_then(|item| item.title.clone())),
-                    text: text
-                        .clone()
-                        .or_else(|| existing.and_then(|item| item.text.clone())),
+                    text: match (text, existing.and_then(|item| item.text.as_ref())) {
+                        (Some(text), Some(previous)) if *append_text => {
+                            Some(format!("{previous}{text}"))
+                        }
+                        (Some(text), _) => Some(text.clone()),
+                        (None, previous) => previous.cloned(),
+                    },
                     payload: payload
                         .clone()
                         .or_else(|| existing.and_then(|item| item.payload.clone())),

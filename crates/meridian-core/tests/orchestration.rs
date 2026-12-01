@@ -260,6 +260,7 @@ fn provider_turn_items_upsert_without_reordering_existing_work() {
                 title: Some("Run tests".to_owned()),
                 text: None,
                 payload: None,
+                append_text: false,
             },
             now(),
         )
@@ -278,4 +279,168 @@ fn provider_turn_items_upsert_without_reordering_existing_work() {
         meridian_core::domain::TurnItemStatus::Completed
     );
     assert_eq!(item.title.as_deref(), Some("Run tests"));
+}
+
+fn started_thread() -> (ThreadState, ThreadId, meridian_core::ids::RunId) {
+    let thread_id = ThreadId::new();
+    let mut state = ThreadState::default();
+    let create = Orchestrator::decide(
+        &state,
+        &create_command(
+            thread_id.clone(),
+            Some(MessageInput {
+                message_id: MessageId::new(),
+                text: "go".to_owned(),
+                attachments: vec![],
+                output_schema: None,
+            }),
+        ),
+        now(),
+    )
+    .unwrap();
+    apply(&mut state, &create);
+    let run_id = state.runs[0].id.clone();
+    (state, thread_id, run_id)
+}
+
+fn assistant_text(
+    state: &mut ThreadState,
+    thread_id: &ThreadId,
+    run_id: &meridian_core::ids::RunId,
+    message_id: &MessageId,
+    text: &str,
+) {
+    let decision = Orchestrator::decide(
+        state,
+        &OrchestrationCommand::ProviderAssistantMessage {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+            message_id: message_id.clone(),
+            text: text.to_owned(),
+            delta: true,
+        },
+        now(),
+    )
+    .unwrap();
+    apply(state, &decision);
+}
+
+fn tool_update(
+    state: &mut ThreadState,
+    thread_id: &ThreadId,
+    run_id: &meridian_core::ids::RunId,
+    item_id: &meridian_core::ids::TurnItemId,
+    kind: meridian_core::domain::TurnItemKind,
+    text: &str,
+    append_text: bool,
+) {
+    let decision = Orchestrator::decide(
+        state,
+        &OrchestrationCommand::ProviderTurnItemUpdate {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+            item_id: item_id.clone(),
+            kind,
+            status: meridian_core::domain::TurnItemStatus::Streaming,
+            title: None,
+            text: Some(text.to_owned()),
+            payload: None,
+            append_text,
+        },
+        now(),
+    )
+    .unwrap();
+    apply(state, &decision);
+}
+
+#[test]
+fn assistant_messages_around_a_tool_call_keep_separate_ordered_items() {
+    use meridian_core::domain::TurnItemKind;
+    let (mut state, thread_id, run_id) = started_thread();
+    let before = MessageId::new();
+    let after = MessageId::new();
+    let tool = meridian_core::ids::TurnItemId::new();
+
+    assistant_text(&mut state, &thread_id, &run_id, &before, "Looking");
+    assistant_text(&mut state, &thread_id, &run_id, &before, " around.");
+    tool_update(
+        &mut state,
+        &thread_id,
+        &run_id,
+        &tool,
+        TurnItemKind::ToolCall,
+        "ls",
+        false,
+    );
+    assistant_text(&mut state, &thread_id, &run_id, &after, "Done.");
+
+    let mut items = state.turn_items.clone();
+    items.sort_by_key(|item| item.ordinal);
+    let timeline = items
+        .iter()
+        .map(|item| (item.kind.clone(), item.text.clone().unwrap_or_default()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        timeline,
+        vec![
+            (TurnItemKind::UserMessage, "go".to_owned()),
+            (TurnItemKind::AssistantMessage, "Looking around.".to_owned()),
+            (TurnItemKind::ToolCall, "ls".to_owned()),
+            (TurnItemKind::AssistantMessage, "Done.".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn turn_item_append_text_accumulates_reasoning_stream() {
+    use meridian_core::domain::TurnItemKind;
+    let (mut state, thread_id, run_id) = started_thread();
+    let reasoning = meridian_core::ids::TurnItemId::new();
+    for chunk in ["Think", "ing ", "hard"] {
+        tool_update(
+            &mut state,
+            &thread_id,
+            &run_id,
+            &reasoning,
+            TurnItemKind::Reasoning,
+            chunk,
+            true,
+        );
+    }
+    tool_update(
+        &mut state,
+        &thread_id,
+        &run_id,
+        &reasoning,
+        TurnItemKind::Reasoning,
+        "Replaced",
+        false,
+    );
+    let item = state
+        .turn_items
+        .iter()
+        .find(|item| item.id == reasoning)
+        .unwrap();
+    assert_eq!(item.text.as_deref(), Some("Replaced"));
+
+    let other = meridian_core::ids::TurnItemId::new();
+    for chunk in ["a", "b", "c"] {
+        tool_update(
+            &mut state,
+            &thread_id,
+            &run_id,
+            &other,
+            TurnItemKind::Reasoning,
+            chunk,
+            true,
+        );
+    }
+    let item = state
+        .turn_items
+        .iter()
+        .find(|item| item.id == other)
+        .unwrap();
+    assert_eq!(item.text.as_deref(), Some("abc"));
 }
