@@ -1,22 +1,18 @@
 # Meridian
 
-Meridian is a Rust-native control plane for coding agents. It runs agent processes on the machine that owns the workspace, keeps durable thread state in SQLite, and exposes one fast interface for local and remote clients.
+Meridian is a Rust-native control plane for coding agents. It runs agent processes on the machine that owns the workspace, keeps durable thread state in SQLite, and exposes local desktop, WebSocket, and MCP clients against the same orchestration runtime.
 
 The project is independent and unaffiliated with T3 Tools, Inc. It uses ideas visible in public agent-orchestration systems, but the implementation is clean-room Rust.
 
-## Goals
+## What it does
 
-- Run many agent harnesses and CLI tools through one adapter boundary.
-- Support ACP agents, MCP servers and tools, and provider-specific CLI adapters.
-- Keep user subscriptions and credentials on the host machine. Meridian does not resell tokens.
-- Persist intent before side effects, then execute provider, Git, and checkpoint work through an outbox worker.
-- Stream live agent output without flooding the event store.
-- Use capabilities reported by each provider instead of provider-name branching.
-- Treat end-to-end tests as part of the feature, not a later cleanup task.
-
-## Current state
-
-The repository is in its first implementation phase. The core domain model and pure orchestration decision layer exist with unit coverage. Server, GUI, provider adapters, MCP, ACP, Git checkpoints, and end-to-end scenarios are being added in small commits on `main`.
+- Runs multiple coding agents in separate persistent threads.
+- Streams assistant messages, reasoning, plans, tool calls, command output, approvals, and turn outcomes.
+- Persists commands, events, projections, receipts, and side-effect intents in SQLite before executing effects.
+- Captures a per-turn Git checkpoint after every terminal turn and shows the files, line counts, and full unified diff in the timeline.
+- Uses hidden bare Git repositories under Meridian's data directory; checkpoints never write to the project's normal index, branch, or refs.
+- Discovers installed agents, exposes provider capabilities to clients, and avoids provider-name branching in orchestration.
+- Can also run as a stdio MCP server so other tools can orchestrate Meridian threads.
 
 ## Architecture
 
@@ -24,15 +20,131 @@ The repository is in its first implementation phase. The core domain model and p
 | --- | --- |
 | `meridian-core` | Domain types, commands, events, pure orchestration decisions |
 | `meridian-store` | SQLite event store, projections, command receipts, outbox rows |
-| `meridian-acp` | ACP v1/v2 JSON-RPC clients over stdio |
-| `meridian-mcp` | MCP client and server protocol support |
-| `meridian-provider` | Provider adapter trait, process control, replay and CLI adapters |
-| `meridian-server` | HTTP, WebSocket, orchestration runtime, effect worker, auth |
-| `meridian-ui` | Rust desktop GUI |
+| `meridian-acp` | ACP JSON-RPC clients over stdio |
+| `meridian-mcp` | MCP client/server protocol support and Meridian's MCP server |
+| `meridian-provider` | Provider adapter trait, agent catalog, process control, replay provider |
+| `meridian-server` | Serialized runtime actor, effect workers, HTTP/WebSocket transport, auth |
+| `meridian-ui` | Rust desktop GUI and client-side event model |
 | `meridian-cli` | `meridian` command line entry point |
-| `meridian-testkit` | Scripted agents, fixtures, end-to-end helpers |
+| `meridian-testkit` | Shared end-to-end test helpers (currently minimal) |
 
-## Development checks
+The important invariant is that `meridian-core` is pure. A client command is first turned into a deterministic orchestration decision. The store commits command receipt, events, projections, and outbox intents in one SQLite transaction. Provider launches, permission waiting, interruption, and checkpoint capture happen later in effect workers and report results back as new commands.
+
+## Running
+
+### Desktop app with an embedded server
+
+```sh
+cargo run -p meridian-cli -- ui
+```
+
+This starts a private loopback server in the same process and opens the desktop interface. The default data directory is platform-specific; pass one explicitly when testing:
+
+```sh
+cargo run -p meridian-cli -- ui --data-dir /tmp/meridian-data
+```
+
+### Standalone server
+
+```sh
+cargo run -p meridian-cli -- serve --bind 127.0.0.1:7373 --data-dir /tmp/meridian-data
+```
+
+The server prints its master auth token. A UI can connect to it with:
+
+```sh
+MERIDIAN_AUTH_TOKEN='<token>' cargo run -p meridian-cli -- ui --connect ws://127.0.0.1:7373
+```
+
+Use `serve` when several clients should share one runtime, or when the server should outlive the desktop window. Use plain `ui` for the normal local single-user path.
+
+### MCP server
+
+```sh
+cargo run -p meridian-cli -- mcp --data-dir /tmp/meridian-data
+```
+
+The MCP server exposes project/thread/message orchestration over stdio. Thread rename and archive are currently desktop/server operations and are not yet exposed as MCP tools.
+
+### Provider health
+
+```sh
+cargo run -p meridian-cli -- doctor
+```
+
+`doctor` lists configured and discovered agents, whether their executables were found, and install hints.
+
+## Supported agents and connection mechanisms
+
+Codex is special: Meridian speaks directly to `codex app-server` using its JSON-RPC protocol. Other agents are launched as stdio processes and spoken to through ACP.
+
+| Agent preset | Protocol | Launch command | Live-test status |
+| --- | --- | --- | --- |
+| Codex | Codex app-server JSON-RPC | `codex app-server` | Tested with real prompts |
+| OpenCode | ACP | `opencode acp` | Tested with real prompts; default model may require a paid account |
+| Kiro | ACP | `kiro-cli acp` | Tested with real prompts |
+| Devin | ACP | `devin acp` | Tested with real prompts |
+| Claude Code | ACP bridge | `claude-code-acp` or the Zed npm bridge | Configured, untested here because the binary is absent |
+| Gemini CLI | ACP | `gemini --experimental-acp` | Configured, untested here because the binary is absent |
+| Qwen Code | ACP | `qwen --experimental-acp` | Configured, untested here because the binary is absent |
+| Kilo Code | ACP | `kilo acp` | Configured, untested here because the binary is absent |
+| Goose | ACP | `goose acp` | Configured, untested here because the binary is absent |
+| Auggie | ACP | `auggie --acp` | Configured, untested here because the binary is absent |
+
+Claude Code currently uses the ACP bridge preset. A direct adapter for Claude's own streaming output mode remains a design decision, not a partially hidden implementation.
+
+## `providers.json`
+
+Meridian reads optional provider configuration from `<data-dir>/providers.json`. Missing file means defaults. Example:
+
+```json
+{
+  "disabled": ["goose"],
+  "providers": [
+    {
+      "id": "my-agent",
+      "name": "My Agent",
+      "command": "my-agent-cli",
+      "args": ["acp"],
+      "protocol": "acp",
+      "env": {
+        "MY_AGENT_PROFILE": "work"
+      },
+      "mcp_servers": []
+    }
+  ]
+}
+```
+
+Fields:
+
+- `disabled`: preset ids that should not be registered even if installed.
+- `providers[].id`: unique instance id shown to clients.
+- `name`: optional display name.
+- `command`, `args`: process used to start the agent.
+- `protocol`: `acp` or `codex-app-server`.
+- `env`: extra environment variables for the process.
+- `mcp_servers`: provider-specific MCP configuration forwarded to ACP agents.
+
+Do not put secrets in `providers.json` unless you intentionally accept that they are local plaintext configuration. Prefer agent-native sign-in and credentials.
+
+## Git checkpoints
+
+After a run reaches a terminal state, the runtime emits a durable `CaptureCheckpoint` outbox intent. The checkpoint worker:
+
+1. uses a hidden bare repository at `<data-dir>/checkpoints/<project-id>/git`;
+2. stages the workspace through that repository's temporary index, never the user's normal `.git/index` when the project itself is a Git repository;
+3. respects `.gitignore` rules in the workspace;
+4. writes a tree and commit on a hidden per-thread ref;
+5. records file paths, added/removed line counts, and the unified diff as durable domain state.
+
+The timeline shows one checkpoint row per turn. Expand it to see changed files and the full diff. Capture failures are also durable and visible instead of disappearing into worker logs.
+
+Per-thread Git worktrees are designed into the domain (`Thread::branch` and `Thread::worktree_path`) and provider execution already prefers a worktree when one is assigned, but automatic worktree provisioning is not implemented yet. Concurrent threads still share the project directory unless the caller supplies separate worktree paths.
+
+## Tests
+
+Required before pushing:
 
 ```sh
 cargo fmt --all --check
@@ -40,7 +152,45 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-End-to-end scenarios live in `tests/` and use scripted providers. They must pass before each push once the server runtime lands.
+The workspace includes:
+
+- pure orchestration tests;
+- SQLite atomicity, reopen, receipt, projection, and outbox tests;
+- runtime/provider end-to-end tests using real event broadcast and persistence boundaries;
+- checkpoint tests using real temporary Git repositories;
+- WebSocket/UI-client tests using a live server;
+- egui click-through tests for sending, approval, switching agents, renaming, and archiving.
+
+### Live agent smoke tests
+
+These are intentionally ignored because they require installed, signed-in agents and can consume model quota.
+
+Any ACP agent:
+
+```sh
+MERIDIAN_ACP_SMOKE='opencode acp' \
+  cargo test -p meridian-provider --test real_agent real_agent_answers_a_prompt -- --ignored --nocapture
+```
+
+Use another agent by replacing the command, for example `kiro-cli acp`, `devin acp`, or `gemini --experimental-acp`. `MERIDIAN_ACP_SMOKE_MODEL` optionally exercises a model switch.
+
+Codex:
+
+```sh
+cargo test -p meridian-provider --test real_agent real_codex_answers_a_prompt -- --ignored --nocapture
+cargo test -p meridian-provider --test real_agent real_codex_asks_before_writing -- --ignored --nocapture
+```
+
+`MERIDIAN_CODEX_SMOKE` can point at a nonstandard `codex` binary.
+
+## Known limitations
+
+- The desktop client does not reconnect after losing the server; it shows a banner and asks for a restart.
+- Codex MCP tool prompts and custom tool calls are only partly handled.
+- Codex plan mode is disabled because upstream support is experimental.
+- Automatic per-thread Git worktrees are not yet implemented.
+- CI currently runs on macOS only.
+- There is no signed `.app`, installer, or auto-updater yet.
 
 ## License
 

@@ -94,7 +94,7 @@ pub fn show(
     let frame = Frame::new()
         .fill(theme::RAISED)
         .stroke(Stroke::new(
-            1.0,
+            1.0_f32,
             if focused {
                 theme::ACCENT.gamma_multiply(0.55)
             } else {
