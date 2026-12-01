@@ -20,21 +20,27 @@ pub struct ServerConnection {
     pub auth_token: String,
 }
 
-pub fn run(server: ServerConnection) -> eframe::Result<()> {
+fn native_options() -> eframe::NativeOptions {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png"))
+        .expect("embedded Meridian app icon is a valid PNG");
     let macos = cfg!(target_os = "macos");
-    let options = eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Meridian")
+            .with_icon(icon)
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([860.0, 560.0])
             .with_fullsize_content_view(macos)
             .with_titlebar_shown(!macos)
             .with_title_shown(!macos),
         ..Default::default()
-    };
+    }
+}
+
+pub fn run(server: ServerConnection) -> eframe::Result<()> {
     eframe::run_native(
         "Meridian",
-        options,
+        native_options(),
         Box::new(move |creation| {
             let context = creation.egui_ctx.clone();
             let client = UiClient::connect(
@@ -43,7 +49,7 @@ pub fn run(server: ServerConnection) -> eframe::Result<()> {
                 Arc::new(move || context.request_repaint()),
             );
             let shell = Shell::default()
-                .with_top_inset(if macos { 28.0 } else { 0.0 })
+                .with_top_inset(if cfg!(target_os = "macos") { 28.0 } else { 0.0 })
                 .with_folder_picker(Box::new(|| {
                     rfd::FileDialog::new()
                         .set_title("Add project folder")
@@ -78,5 +84,16 @@ impl eframe::App for MeridianApp {
         self.drain_updates();
         self.shell.ui(context);
         self.flush_commands();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn native_window_uses_the_embedded_meridian_icon() {
+        let icon = super::native_options().viewport.icon.unwrap();
+        assert_eq!((icon.width, icon.height), (512, 512));
+        assert_eq!(icon.rgba[3], 0, "transparent corner");
+        assert_eq!(icon.rgba[(256 * 512 + 256) * 4 + 3], 255, "opaque tile");
     }
 }
