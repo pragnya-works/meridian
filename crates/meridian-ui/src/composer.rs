@@ -158,6 +158,7 @@ pub fn show(
                         theme::SURFACE_HOVER,
                         theme::TEXT_STRONG,
                         true,
+                        "Stop the agent",
                     )
                     .on_hover_text("Stop the agent")
                     .clicked()
@@ -170,7 +171,7 @@ pub fn show(
                     } else {
                         (theme::ACCENT, theme::ON_ACCENT)
                     };
-                    send_clicked = round_button(ui, Icon::ArrowUp, bg, fg, !empty)
+                    send_clicked = round_button(ui, Icon::ArrowUp, bg, fg, !empty, "Send")
                         .on_hover_text("Send (Enter)")
                         .clicked();
                 }
@@ -194,6 +195,7 @@ fn round_button(
     bg: egui::Color32,
     fg: egui::Color32,
     enabled: bool,
+    label: &str,
 ) -> egui::Response {
     let sense = if enabled {
         Sense::click()
@@ -201,6 +203,9 @@ fn round_button(
         Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled() && enabled, label)
+    });
     let fill = if enabled && response.hovered() {
         if bg == theme::ACCENT {
             theme::ACCENT_STRONG
@@ -241,6 +246,9 @@ fn picker_button(ui: &mut Ui, leading: Option<Icon>, label: &str, enabled: bool)
         Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled() && enabled, label)
+    });
     let hovered = enabled && response.hovered();
     if hovered {
         ui.painter().rect_filled(
@@ -284,6 +292,9 @@ fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -
     let height = if detail.is_some() { 44.0 } else { 30.0 };
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)
+    });
     if response.hovered() {
         ui.painter().rect_filled(
             rect,

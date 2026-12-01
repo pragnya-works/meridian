@@ -131,6 +131,8 @@ impl Shell {
         if !self.styled {
             theme::install(context);
             self.styled = true;
+            context.request_discard("fonts become active on the next pass");
+            return;
         }
         let now = self.clock.unwrap_or_else(Utc::now);
         if context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::N)) {

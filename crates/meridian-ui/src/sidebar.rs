@@ -39,6 +39,9 @@ pub fn show(
     ui.add_space(14.0);
 
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "New thread")
+    });
     let fill = if response.hovered() {
         theme::SURFACE_HOVER
     } else {
@@ -173,37 +176,38 @@ pub fn show(
                     .collect::<Vec<_>>();
                 let selected_project = model.selected_project.as_ref() == Some(&project.id)
                     && model.selected_thread.is_none();
-                let (response, _) = widgets::row(ui, selected_project, 30.0, |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    widgets::icon(
-                        ui,
-                        if collapsed {
-                            Icon::ChevronRight
-                        } else {
-                            Icon::ChevronDown
-                        },
-                        9.0,
-                        theme::TEXT_FAINT,
-                    );
-                    widgets::icon(ui, Icon::Folder, 13.0, theme::TEXT_MUTED);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !threads.is_empty() {
-                            ui.label(
-                                RichText::new(threads.len().to_string())
-                                    .font(theme::body(11.5))
-                                    .color(theme::TEXT_FAINT),
-                            );
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            widgets::truncated(
-                                ui,
-                                RichText::new(&project.title)
-                                    .font(theme::medium(13.0))
-                                    .color(theme::TEXT),
-                            );
+                let (response, _) =
+                    widgets::row(ui, selected_project, 30.0, &project.title, |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        widgets::icon(
+                            ui,
+                            if collapsed {
+                                Icon::ChevronRight
+                            } else {
+                                Icon::ChevronDown
+                            },
+                            9.0,
+                            theme::TEXT_FAINT,
+                        );
+                        widgets::icon(ui, Icon::Folder, 13.0, theme::TEXT_MUTED);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !threads.is_empty() {
+                                ui.label(
+                                    RichText::new(threads.len().to_string())
+                                        .font(theme::body(11.5))
+                                        .color(theme::TEXT_FAINT),
+                                );
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                widgets::truncated(
+                                    ui,
+                                    RichText::new(&project.title)
+                                        .font(theme::medium(13.0))
+                                        .color(theme::TEXT),
+                                );
+                            });
                         });
                     });
-                });
                 let response = response.on_hover_text(&project.workspace_root);
                 if response.clicked() {
                     if (model.selected_project.as_ref() == Some(&project.id) || collapsed)
@@ -219,7 +223,7 @@ pub fn show(
                 for thread in &threads {
                     let selected = model.selected_thread.as_ref() == Some(&thread.id);
                     let status = model.thread_status(&thread.id);
-                    let (response, _) = widgets::row(ui, selected, 30.0, |ui| {
+                    let (response, _) = widgets::row(ui, selected, 30.0, &thread.title, |ui| {
                         ui.add_space(17.0);
                         ui.spacing_mut().item_spacing.x = 8.0;
                         match status {
