@@ -96,6 +96,22 @@ Codex is special: Meridian speaks directly to `codex app-server` using its JSON-
 
 Claude Code currently uses the ACP bridge preset. A direct adapter for Claude's own streaming output mode remains a design decision, not a partially hidden implementation.
 
+## Custom models
+
+Install [OpenCode 2.x](https://opencode.ai/docs/) on the machine running Meridian. In the desktop sidebar, click **Custom model**, then enter:
+
+- **API compatibility:** OpenAI Chat Completions or Anthropic Messages. The endpoint and model must support streaming and tool calls to work as a coding agent. OpenAI Responses-only endpoints are not supported.
+- **Display name**, a unique **Custom ID** for Meridian, and the exact **Upstream model ID** expected by the endpoint. The two IDs can differ.
+- **Endpoint URL:** the API base, such as `https://gateway.example.com/v1`, or the full Chat Completions or Messages URL. A bare host defaults to `/v1`. HTTP is allowed only on loopback, for example `http://127.0.0.1:11434/v1`. For a connected desktop, loopback refers to the machine running Meridian.
+- **API key:** optional for a keyless endpoint. OpenAI uses bearer authentication. Anthropic uses `x-api-key` by default and can use bearer authentication if your gateway requires it.
+- **Token limits:** set the model's context window and maximum output based on the endpoint's documentation.
+
+Use **Test connection** to send a short prompt from the Meridian host with the selected API, model ID, and key. It does not save the model or send workspace data. It checks that the model answers, not that it supports streaming or tool calls.
+
+Save the model, then select its display name in the composer's agent picker. OpenCode runs the tools in the selected project, and Meridian handles the thread, approvals, and run history. The configured endpoint receives conversation and tool data, including workspace content read by the agent; use only endpoints you trust.
+
+Model settings persist on the host in `<data-dir>/custom-models.json`. On macOS and Linux, pasted keys are stored in this owner-only file, not in the event log or the agent's configuration. The file is not encrypted at rest. Do not share or commit it. Keyed setups require a local desktop connection or WebSocket TLS. Other host platforms support keyless endpoints only. To edit or remove an entry, shut down the Meridian host before editing the file, preserve its permissions, and restart. Changing an existing custom ID leaves threads pointing at the old ID.
+
 ## `providers.json`
 
 For a custom ACP agent, add it to `<data-dir>/providers.json` and restart the Meridian process hosting the workspace. The default path on macOS and Linux is `~/.meridian/providers.json`. The `disabled` array hides built-in agents by ID. You can also pass `--acp id=command,arg1,arg2` for a single launch.
@@ -169,6 +185,12 @@ The workspace includes:
 ### Live agent smoke tests
 
 These are intentionally ignored because they require installed, signed-in agents and can consume model quota.
+
+The custom-model tests use OpenCode 2.x and local streaming test endpoints. They do not need sign-in or consume model quota:
+
+```sh
+cargo test -p meridian-server --test custom_models -- --ignored
+```
 
 Any ACP agent:
 

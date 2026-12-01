@@ -15,6 +15,137 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 type TestSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn custom_model_probe_validates_both_apis_without_saving() {
+    use axum::extract::OriginalUri;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::{Json, Router};
+    use meridian_server::custom_models::{CustomModelInput, ModelProtocol};
+    use tokio::net::TcpListener;
+
+    timeout(Duration::from_secs(5), async {
+        let key = uuid::Uuid::new_v4().to_string();
+        let expected_key = key.clone();
+        let app = Router::new().route(
+            "/v1/{*operation}",
+            axum::routing::post(
+                move |OriginalUri(uri): OriginalUri, headers: HeaderMap, Json(body): Json<Value>| {
+                    let key = expected_key.clone();
+                    async move {
+                        let openai = uri.path() == "/v1/chat/completions";
+                        let authorized = if openai {
+                            headers.get("authorization").and_then(|v| v.to_str().ok())
+                                == Some(&format!("Bearer {key}"))
+                        } else {
+                            assert_eq!(uri.path(), "/v1/messages");
+                            assert_eq!(headers["anthropic-version"], "2023-06-01");
+                            headers.get("x-api-key").and_then(|v| v.to_str().ok()) == Some(&key)
+                        };
+                        assert_eq!(body["messages"], json!([{"role": "user", "content": "Reply with OK."}]));
+                        assert_eq!(body["stream"], false);
+                        if !authorized {
+                            return (StatusCode::UNAUTHORIZED, key).into_response();
+                        }
+                        match body["model"].as_str().unwrap() {
+                            "missing" => return StatusCode::NOT_FOUND.into_response(),
+                            "malformed" => return Json(json!({"ready": true})).into_response(),
+                            "vendor/model" => {}
+                            _ => panic!("unexpected model for test"),
+                        }
+                        if openai && body.get("max_completion_tokens").is_some() {
+                            assert_eq!(body["max_completion_tokens"], 64);
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"error": {"param": "max_completion_tokens"}})),
+                            ).into_response();
+                        }
+                        assert_eq!(body["max_tokens"], 64);
+                        Json(if openai {
+                            json!({"choices": [{"message": {"role": "assistant", "content": "OK"}}]})
+                        } else {
+                            json!({"type": "message", "role": "assistant", "content": [{"type": "text", "text": "OK"}]})
+                        }).into_response()
+                    }
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let upstream = tokio::spawn(axum::serve(listener, app).into_future());
+        let data = tempfile::tempdir().unwrap();
+        let runtime = Runtime::with_workspace(
+            Store::open_in_memory().await.unwrap(),
+            ProviderRegistry::default(),
+            data.path().into(),
+            false,
+        )
+        .await
+        .unwrap();
+        let token = uuid::Uuid::new_v4().to_string();
+        let server = serve(
+            runtime.clone(),
+            TransportConfig {
+                bind_addr: "127.0.0.1:0".parse().unwrap(),
+                auth_token: Some(token.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        let address = server.local_addr();
+        let ticket = reqwest::Client::new()
+            .post(format!("http://{address}/auth/tickets"))
+            .bearer_auth(token)
+            .send().await.unwrap().error_for_status().unwrap()
+            .json::<Value>().await.unwrap();
+        let (mut socket, _) = connect_async(format!(
+            "ws://{address}/ws?ticket={}",
+            ticket["ticket"].as_str().unwrap()
+        ))
+        .await
+        .unwrap();
+        for protocol in [ModelProtocol::OpenAi, ModelProtocol::Anthropic] {
+            for (model, use_key, expected_error) in [
+                ("vendor/model", true, None),
+                ("vendor/model", false, Some("rejected the API key")),
+                ("missing", true, Some("was not found")),
+                ("malformed", true, Some("selected API format")),
+            ] {
+                let input = CustomModelInput {
+                    model: model.into(),
+                    protocol,
+                    endpoint: endpoint.clone(),
+                    api_key: if use_key { key.clone() } else { String::new() },
+                    ..CustomModelInput::default()
+                };
+                socket.send(Message::Text(json!({
+                    "id": "probe", "method": "provider.testCustomModel", "params": input,
+                }).to_string().into())).await.unwrap();
+                let ServerEnvelope::Response { result, error, .. } = read_envelope(&mut socket).await else {
+                    panic!("expected probe response");
+                };
+                if let Some(expected) = expected_error {
+                    assert!(result.is_none());
+                    let message = error.unwrap().message;
+                    assert!(!message.contains(&key));
+                    assert!(message.contains(expected), "{message}");
+                } else {
+                    assert_eq!(error, None);
+                    assert_eq!(result, Some(json!(true)));
+                }
+            }
+        }
+        assert!(runtime.providers().is_empty());
+        assert!(!data.path().join("custom-models.json").exists());
+        socket.close(None).await.unwrap();
+        server.shutdown().await.unwrap();
+        upstream.abort();
+    })
+    .await
+    .expect("connection probe did not settle");
+}
+
 fn selection() -> ModelSelection {
     ModelSelection {
         provider_instance_id: "replay".to_owned(),

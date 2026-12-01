@@ -619,10 +619,7 @@ fn model_menu(
 }
 
 fn model_search(ui: &mut Ui, query: &mut String, autofocus: bool) -> bool {
-    Frame::new()
-        .fill(theme::CODE)
-        .corner_radius(CornerRadius::same(theme::RADIUS))
-        .inner_margin(Margin::symmetric(10, 4))
+    widgets::input_bar()
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 const CLEAR_SIZE: f32 = 24.0;
@@ -645,15 +642,9 @@ fn model_search(ui: &mut Ui, query: &mut String, autofocus: bool) -> bool {
                     CLEAR_SIZE + ui.spacing().item_spacing.x
                 };
                 let search = ui.add(
-                    egui::TextEdit::singleline(query)
+                    widgets::bar_text(query, "Search models")
                         .id(id)
-                        .frame(Frame::NONE)
-                        .margin(Margin::ZERO)
-                        .font(theme::body(13.0))
-                        .hint_text(RichText::new("Search models").color(theme::TEXT_MUTED))
-                        .desired_width((ui.available_width() - clear_space).max(0.0))
-                        .min_size(vec2(0.0, CLEAR_SIZE))
-                        .align(egui::Align2::LEFT_CENTER),
+                        .desired_width((ui.available_width() - clear_space).max(0.0)),
                 );
                 let cleared = clear_space > 0.0
                     && widgets::icon_button(ui, Icon::Cross, CLEAR_SIZE, "Clear search").clicked();

@@ -9,6 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
 use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_provider::{ModelOption, ProviderDescriptor};
+use meridian_server::custom_models::CustomModelInput;
 use meridian_server::transport::ServerEnvelope;
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, UpdateThreadInput,
@@ -37,6 +38,8 @@ pub enum ClientUpdate {
     },
     Threads(Vec<Thread>),
     Providers(Vec<ProviderDescriptor>),
+    CustomModelAdded(Result<String, String>),
+    CustomModelTested(Result<(), String>),
     Models {
         provider_instance_id: String,
         model: Option<String>,
@@ -55,6 +58,8 @@ pub enum ClientUpdate {
 
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    AddCustomModel(CustomModelInput),
+    TestCustomModel(CustomModelInput),
     CreateProject {
         project_id: ProjectId,
         title: String,
@@ -163,6 +168,8 @@ enum Pending {
     Projects(Option<ProjectId>),
     Threads,
     Providers,
+    CustomModel,
+    CustomModelTest,
     Models(String, Option<String>),
     Thread(ThreadId, u64),
     ProjectCreated(ProjectId),
@@ -204,6 +211,22 @@ where
 
     async fn execute(&mut self, command: ClientCommand) -> Result<bool, String> {
         match command {
+            ClientCommand::AddCustomModel(input) => {
+                self.call(
+                    "provider.addCustomModel",
+                    encode(input)?,
+                    Pending::CustomModel,
+                )
+                .await?;
+            }
+            ClientCommand::TestCustomModel(input) => {
+                self.call(
+                    "provider.testCustomModel",
+                    encode(input)?,
+                    Pending::CustomModelTest,
+                )
+                .await?;
+            }
             ClientCommand::CreateProject {
                 project_id,
                 title,
@@ -338,6 +361,25 @@ where
             None => Ok(result.unwrap_or(Value::Null)),
         };
         match (pending, result) {
+            (Pending::CustomModel, result) => {
+                let result = result.and_then(decode);
+                let saved = result.is_ok();
+                notifier.send(ClientUpdate::CustomModelAdded(result));
+                if saved {
+                    self.call("provider.list", json!({}), Pending::Providers)
+                        .await?;
+                }
+            }
+            (Pending::CustomModelTest, result) => {
+                let result = result.and_then(|value| {
+                    if value == Value::Bool(true) {
+                        Ok(())
+                    } else {
+                        Err("Meridian did not confirm the connection test.".into())
+                    }
+                });
+                notifier.send(ClientUpdate::CustomModelTested(result));
+            }
             (Pending::Models(provider_instance_id, model), result) => {
                 let result = result.and_then(decode);
                 notifier.send(ClientUpdate::Models {
@@ -396,6 +438,8 @@ impl Pending {
             Self::Projects(_) => "project.list",
             Self::Threads => "thread.list",
             Self::Providers => "provider.list",
+            Self::CustomModel => "provider.addCustomModel",
+            Self::CustomModelTest => "provider.testCustomModel",
             Self::Models(..) => "provider.models",
             Self::Thread(..) => "thread.get",
             Self::ProjectCreated(_) => "project.create",
@@ -424,6 +468,14 @@ async fn run_connection(
 ) -> Result<(), String> {
     let ticket = issue_ticket(&server_url, &master_token).await?;
     let ws_url = format!("{}/ws?ticket={ticket}", normalize_ws_url(&server_url));
+    let private_connection = reqwest::Url::parse(&ws_url).is_ok_and(|url| {
+        url.scheme() == "wss"
+            || url.host_str().is_some_and(|host| {
+                host.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+            })
+    });
     let (socket, _) = connect_async(ws_url)
         .await
         .map_err(|error| format!("websocket connect failed: {error}"))?;
@@ -440,6 +492,16 @@ async fn run_connection(
         tokio::select! {
             command = commands.recv() => {
                 let Some(command) = command else { break };
+                if matches!(&command, ClientCommand::AddCustomModel(input) | ClientCommand::TestCustomModel(input) if !input.api_key.is_empty())
+                    && !private_connection
+                {
+                    let message = "Connect over TLS or run Meridian locally to send an API key.".into();
+                    notifier.send(match command {
+                        ClientCommand::TestCustomModel(_) => ClientUpdate::CustomModelTested(Err(message)),
+                        _ => ClientUpdate::CustomModelAdded(Err(message)),
+                    });
+                    continue;
+                }
                 if !connection.execute(command).await? {
                     break;
                 }

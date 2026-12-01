@@ -232,27 +232,39 @@ pub trait ProviderDriver: Send + Sync {
 
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
-    drivers: BTreeMap<String, Arc<dyn ProviderDriver>>,
+    drivers: Arc<std::sync::RwLock<BTreeMap<String, Arc<dyn ProviderDriver>>>>,
 }
 
 impl ProviderRegistry {
     pub fn register(&mut self, driver: Arc<dyn ProviderDriver>) {
-        self.drivers.insert(driver.instance_id().to_owned(), driver);
+        self.drivers
+            .write()
+            .expect("provider registry poisoned")
+            .insert(driver.instance_id().to_owned(), driver);
     }
 
     pub fn get(&self, instance_id: &str) -> Result<Arc<dyn ProviderDriver>, ProviderError> {
         self.drivers
+            .read()
+            .expect("provider registry poisoned")
             .get(instance_id)
             .cloned()
             .ok_or_else(|| ProviderError::NotRegistered(instance_id.to_owned()))
     }
 
-    pub fn instance_ids(&self) -> Vec<&str> {
-        self.drivers.keys().map(String::as_str).collect()
+    pub fn instance_ids(&self) -> Vec<String> {
+        self.drivers
+            .read()
+            .expect("provider registry poisoned")
+            .keys()
+            .cloned()
+            .collect()
     }
 
     pub fn descriptors(&self) -> Vec<ProviderDescriptor> {
         self.drivers
+            .read()
+            .expect("provider registry poisoned")
             .values()
             .map(|driver| driver.descriptor())
             .collect()

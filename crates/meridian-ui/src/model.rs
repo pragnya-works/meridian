@@ -154,6 +154,8 @@ impl AppModel {
                 }
             }
             ClientUpdate::Providers(providers) => self.providers = providers,
+            ClientUpdate::CustomModelAdded(Ok(_)) | ClientUpdate::CustomModelTested(_) => {}
+            ClientUpdate::CustomModelAdded(Err(error)) => self.push_error(error),
             ClientUpdate::Models {
                 provider_instance_id,
                 model,

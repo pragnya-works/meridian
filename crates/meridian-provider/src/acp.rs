@@ -44,6 +44,7 @@ pub struct AcpProvider {
     config: AcpProviderConfig,
     sessions: Mutex<HashMap<ThreadId, Arc<AcpSession>>>,
     discovered: std::sync::Mutex<Option<Discovery>>,
+    fixed_model: Option<(ModelOption, Box<dyn Send + Sync>)>,
 }
 
 type TurnSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<AcpClientEvent>>>>;
@@ -262,7 +263,28 @@ impl AcpProvider {
             config,
             sessions: Mutex::new(HashMap::new()),
             discovered: std::sync::Mutex::new(None),
+            fixed_model: None,
         }
+    }
+
+    /// Pin this instance to the configured model. The resource owns any
+    /// isolated launch configuration needed while the driver is registered.
+    pub fn with_fixed_model(
+        mut self,
+        id: &str,
+        name: &str,
+        resource: impl Send + Sync + 'static,
+    ) -> Self {
+        self.fixed_model = Some((
+            ModelOption {
+                id: id.into(),
+                name: name.into(),
+                is_default: true,
+                ..ModelOption::default()
+            },
+            Box::new(resource),
+        ));
+        self
     }
 
     fn remember(&self, discovery: &Discovery) {
@@ -433,6 +455,15 @@ impl AcpProvider {
     ) -> Result<(), ProviderError> {
         let mut settings = session.settings.lock().await;
         let selection = &request.thread.model_selection;
+        if let Some((model, _)) = &self.fixed_model
+            && (settings.discovery.current_model.as_deref() != Some(model.id.as_str())
+                || selection.model.as_deref().is_some_and(|id| id != model.id))
+        {
+            return Err(ProviderError::Runtime(
+                "The coding agent did not select the configured model. Custom models require OpenCode 2.x."
+                    .into(),
+            ));
+        }
         let wanted_model = selection.model.clone().or_else(|| {
             settings.discovery.model_config_id.as_ref()?;
             settings.default_model.clone()
@@ -586,7 +617,7 @@ impl ProviderDriver for AcpProvider {
                 interrupt: true,
                 approvals: true,
                 plan_mode: discovered.plan_mode().is_some(),
-                model_selection: !discovered.models.is_empty(),
+                model_selection: self.fixed_model.is_some() || !discovered.models.is_empty(),
                 reasoning: true,
                 reasoning_effort: discovered.reasoning.is_some(),
             },
@@ -594,6 +625,9 @@ impl ProviderDriver for AcpProvider {
     }
 
     async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
+        if let Some((model, _)) = &self.fixed_model {
+            return Ok(vec![model.clone()]);
+        }
         let cached = self
             .discovered
             .lock()
@@ -610,6 +644,15 @@ impl ProviderDriver for AcpProvider {
         cwd: &str,
         model: &str,
     ) -> Result<Vec<ModelOption>, ProviderError> {
+        if let Some((fixed, _)) = &self.fixed_model {
+            return if fixed.id == model {
+                Ok(vec![fixed.clone()])
+            } else {
+                Err(ProviderError::Runtime(
+                    "This agent has one configured model.".into(),
+                ))
+            };
+        }
         Ok(self.probe(cwd, Some(model)).await?.catalog())
     }
 

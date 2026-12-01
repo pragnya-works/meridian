@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod composer;
+mod custom_models;
 pub mod model;
 pub mod shell;
 pub mod sidebar;

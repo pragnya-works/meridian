@@ -1,6 +1,7 @@
 //! Orchestration runtime and client-facing server services.
 
 pub mod checkpoint;
+pub mod custom_models;
 pub mod transport;
 pub mod worktree;
 
@@ -127,6 +128,8 @@ pub enum RuntimeError {
     Worktree(String),
     #[error("provider error: {0}")]
     Provider(#[from] meridian_provider::ProviderError),
+    #[error("{0}")]
+    CustomModel(String),
 }
 
 pub type RuntimeResult<T> = Result<T, RuntimeError>;
@@ -330,11 +333,12 @@ pub struct Runtime {
     notifications: broadcast::Sender<Vec<StoredEvent>>,
     permissions: PermissionBroker,
     providers: Arc<ProviderRegistry>,
+    custom_models: Option<Arc<custom_models::CustomModels>>,
 }
 
 impl Runtime {
     pub async fn new(store: Store, providers: ProviderRegistry) -> RuntimeResult<Self> {
-        Self::with_workspace_effects(store, providers, WorkspaceEffects::default()).await
+        Self::with_workspace_effects(store, providers, WorkspaceEffects::default(), None).await
     }
 
     /// Managed worktrees and file-change checkpoints are independent. A normal
@@ -345,6 +349,12 @@ impl Runtime {
         data_dir: PathBuf,
         checkpoints: bool,
     ) -> RuntimeResult<Self> {
+        let custom_models = custom_models::CustomModels::open(
+            data_dir.join("custom-models.json"),
+            providers.clone(),
+        )
+        .await
+        .map_err(RuntimeError::CustomModel)?;
         Self::with_workspace_effects(
             store,
             providers,
@@ -353,6 +363,7 @@ impl Runtime {
                 checkpoints: checkpoints
                     .then(|| CheckpointStore::new(data_dir.join("checkpoints"))),
             },
+            Some(Arc::new(custom_models)),
         )
         .await
     }
@@ -361,6 +372,7 @@ impl Runtime {
         store: Store,
         providers: ProviderRegistry,
         workspace_effects: WorkspaceEffects,
+        custom_models: Option<Arc<custom_models::CustomModels>>,
     ) -> RuntimeResult<Self> {
         let providers = Arc::new(providers);
         let (tx, rx) = mpsc::channel(1024);
@@ -391,7 +403,34 @@ impl Runtime {
             notifications,
             permissions,
             providers,
+            custom_models,
         })
+    }
+
+    pub async fn add_custom_model(
+        &self,
+        input: custom_models::CustomModelInput,
+    ) -> RuntimeResult<String> {
+        let custom_models = self.custom_models.as_ref().ok_or_else(|| {
+            RuntimeError::CustomModel("Custom models are unavailable on this server.".into())
+        })?;
+        custom_models
+            .add(input)
+            .await
+            .map_err(RuntimeError::CustomModel)
+    }
+
+    pub async fn test_custom_model(
+        &self,
+        input: custom_models::CustomModelInput,
+    ) -> RuntimeResult<()> {
+        let custom_models = self.custom_models.as_ref().ok_or_else(|| {
+            RuntimeError::CustomModel("Custom models are unavailable on this server.".into())
+        })?;
+        custom_models
+            .test_connection(input)
+            .await
+            .map_err(RuntimeError::CustomModel)
     }
 
     pub fn providers(&self) -> Vec<ProviderDescriptor> {

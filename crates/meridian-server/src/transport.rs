@@ -332,16 +332,20 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
             Message::Ping(_) | Message::Pong(_) | Message::Binary(_) => continue,
         };
         let response = match serde_json::from_str::<WireRequest>(&text) {
-            Ok(request) if request.method == "provider.models" => {
-                // Discovery can start an agent. Keep this off the socket's
-                // ordered command path so Send and Stop can pass it.
+            Ok(request)
+                if matches!(
+                    request.method.as_str(),
+                    "provider.models" | "provider.testCustomModel"
+                ) =>
+            {
+                // Discovery and endpoint probes can take time. Let Send and Stop pass them.
                 if model_requests.len() >= 4 {
                     ServerEnvelope::Response {
                         id: request.id,
                         result: None,
                         error: Some(WireError {
                             code: -32000,
-                            message: "Too many model queries in progress".to_owned(),
+                            message: "Too many model requests in progress".to_owned(),
                         }),
                     }
                 } else {
@@ -511,6 +515,25 @@ async fn dispatch_request(
             })
         }
         "provider.list" => to_value(runtime.providers()),
+        "provider.addCustomModel" | "provider.testCustomModel" => {
+            let input = serde_json::from_value(params).map_err(|_| WireError {
+                code: -32602,
+                message: "Invalid custom-model settings.".into(),
+            })?;
+            if method == "provider.testCustomModel" {
+                runtime
+                    .test_custom_model(input)
+                    .await
+                    .map_err(WireError::internal)?;
+                return Ok(Value::Bool(true));
+            }
+            to_value(
+                runtime
+                    .add_custom_model(input)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
         "provider.models" => {
             let input: ProviderModelsInput =
                 serde_json::from_value(params).map_err(WireError::invalid_params)?;

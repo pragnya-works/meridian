@@ -4,6 +4,7 @@
 
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::{self, ComposerInput, SettingChange, TurnSettings};
+use crate::custom_models::{CustomModelForm, FormAction};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::sidebar::{self, ProjectForm, SidebarAction};
 use crate::theme;
@@ -49,6 +50,7 @@ pub struct ViewState {
     rename: Option<Rename>,
     focus_composer: bool,
     pub(crate) add_project: Option<ProjectForm>,
+    custom_model: Option<CustomModelForm>,
     pub(crate) show_archived: bool,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
 }
@@ -98,6 +100,24 @@ impl Shell {
     }
 
     pub fn apply(&mut self, update: ClientUpdate) {
+        if let Some(form) = &mut self.view.custom_model {
+            match update {
+                ClientUpdate::CustomModelAdded(Ok(id)) => {
+                    form.saved(id);
+                    return;
+                }
+                ClientUpdate::CustomModelAdded(Err(message)) => {
+                    form.failed(message);
+                    return;
+                }
+                ClientUpdate::CustomModelTested(result) => {
+                    form.tested(result);
+                    return;
+                }
+                ClientUpdate::Disconnected => form.disconnected(),
+                _ => {}
+            }
+        }
         if let Some(form) = &mut self.view.add_project
             && let Some(pending) = &form.pending
         {
@@ -186,6 +206,21 @@ impl Shell {
         CentralPanel::default()
             .frame(Frame::new().fill(theme::BG))
             .show(ui, |ui| self.main(ui, now));
+        if let Some(form) = &mut self.view.custom_model {
+            let result = form.show(
+                &context,
+                self.model.connection == ConnectionState::Connected,
+            );
+            if result.close {
+                self.view.custom_model = None;
+            }
+            if let Some((action, input)) = result.submit {
+                self.outbox.push(match action {
+                    FormAction::Save => ClientCommand::AddCustomModel(input),
+                    FormAction::Test => ClientCommand::TestCustomModel(input),
+                });
+            }
+        }
         self.toasts(&context);
 
         let animating = self
@@ -207,6 +242,12 @@ impl Shell {
         match action {
             SidebarAction::NewThread(project) => self.start_draft(project),
             SidebarAction::AddProject => self.add_project(),
+            SidebarAction::CustomModels => {
+                self.view
+                    .custom_model
+                    .get_or_insert_with(CustomModelForm::default);
+                self.view.add_project = None;
+            }
             SidebarAction::BrowseForProject => {
                 if let Some(form) = &mut self.view.add_project {
                     if let Some(path) = (self.pick_folder)() {

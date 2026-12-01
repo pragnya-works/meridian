@@ -16,6 +16,7 @@ pub enum SidebarAction {
     NewThread(Option<ProjectId>),
     AddProject,
     BrowseForProject,
+    CustomModels,
 }
 
 pub(crate) struct ProjectForm {
@@ -137,7 +138,7 @@ pub fn show(
         ui.add_space(8.0);
     }
 
-    let footer_height = 36.0;
+    let footer_height = 72.0;
     let list_height = (ui.available_height() - footer_height).max(0.0);
     egui::ScrollArea::vertical()
         .id_salt("sidebar-list")
@@ -313,6 +314,9 @@ pub fn show(
                 }
             });
         });
+        if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Plus), "Custom model").clicked() {
+            action = Some(SidebarAction::CustomModels);
+        }
     });
     action
 }

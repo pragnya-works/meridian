@@ -1,12 +1,29 @@
-//! Small drawing primitives shared by the views: vector icons, pills, status
+//! Small widgets shared by the views: input bars, vector icons, pills, status
 //! dots, and buttons. Icons are painted as strokes so they stay crisp at any
 //! scale without an icon font.
 
 use crate::theme;
 use egui::{
-    Align2, Color32, CornerRadius, Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind,
-    Ui, Vec2, WidgetInfo, WidgetText, pos2, vec2,
+    Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Response, RichText, Role, Sense,
+    Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetText, pos2, vec2,
 };
+
+pub fn input_bar() -> Frame {
+    Frame::new()
+        .fill(theme::CODE)
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(10, 4))
+}
+
+pub fn bar_text<'a>(value: &'a mut String, hint: &str) -> TextEdit<'a> {
+    TextEdit::singleline(value)
+        .frame(Frame::NONE)
+        .margin(Margin::ZERO)
+        .font(theme::body(13.0))
+        .hint_text(RichText::new(hint).color(theme::TEXT_MUTED))
+        .min_size(vec2(0.0, 24.0))
+        .align(Align2::LEFT_CENTER)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
