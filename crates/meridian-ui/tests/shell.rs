@@ -322,7 +322,32 @@ fn model_menu_keeps_long_labels_inside_the_popup_and_searches_the_full_catalog()
     assert!(harness.query_by_label("Catalog model 999").is_none());
 
     let search = harness.get_by_role(Role::TextInput);
-    search.click();
+    assert!(search.accesskit_node().is_focused());
+    let bounds = search.accesskit_node().bounding_box().unwrap();
+    let search_rect = egui::Rect::from_min_max(
+        egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+        egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+    );
+    assert!(harness.output().shapes.iter().any(|shape| matches!(
+        &shape.shape,
+        egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::CODE
+            && rect.stroke.is_empty()
+            && rect.rect.contains_rect(search_rect)
+            && search_rect.left() - rect.rect.left() >= 24.0
+    )));
+
+    search.type_text("no results for this");
+    harness.run();
+    harness.get_by_label("No matching models");
+    harness
+        .get_by_role_and_label(Role::Button, "Clear search")
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("No matching models").is_none());
+    assert!(harness.query_by_label("Catalog model 999").is_none());
+
+    let search = harness.get_by_role(Role::TextInput);
+    assert!(search.accesskit_node().is_focused());
     search.type_text("PROVIDER/MODEL-999");
     harness.run();
     harness.get_by_label("Catalog model 999").click();

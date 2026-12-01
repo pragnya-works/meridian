@@ -331,7 +331,7 @@ fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)
     });
-    if response.hovered() {
+    if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(theme::RADIUS_SM),
@@ -476,20 +476,14 @@ fn model_menu(
     let screen = ui.ctx().screen_rect();
     let room = (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom());
     Popup::menu(button)
-        .frame(menu_frame())
+        .frame(menu_frame().inner_margin(Margin::same(8)))
         .width(WIDTH)
         .gap(6.0)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_width(WIDTH);
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut query)
-                    .hint_text("Search models")
-                    .desired_width(WIDTH),
-            );
-            if button.clicked() {
-                search.request_focus();
-            }
+            let changed = model_search(ui, &mut query, button.clicked());
+            ui.add_space(3.0);
             if query.trim().is_empty() && menu_option(ui, selected.is_none(), "Default model", None)
             {
                 output.change = Some(SettingChange::Model(None));
@@ -506,15 +500,28 @@ fn model_menu(
                 })
                 .collect::<Vec<_>>();
             if matches.is_empty() {
-                ui.label(RichText::new("No matching models").color(theme::TEXT_MUTED));
+                Frame::new()
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("No matching models")
+                                .font(theme::body(13.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
             } else {
+                const ROW_HEIGHT: f32 = 30.0;
+                let spacing = ui.spacing().item_spacing.y;
+                let stride = ROW_HEIGHT + spacing;
+                let budget = (room - 110.0).clamp(60.0, 320.0);
+                let list_height = (budget / stride).floor() * stride - spacing;
                 let mut list = egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
-                    .max_height((room - 88.0).clamp(60.0, 320.0));
-                if button.clicked() || search.changed() {
+                    .max_height(list_height.max(ROW_HEIGHT));
+                if button.clicked() || changed {
                     list = list.vertical_scroll_offset(0.0);
                 }
-                list.show_rows(ui, 30.0, matches.len(), |ui, rows| {
+                list.show_rows(ui, ROW_HEIGHT, matches.len(), |ui, rows| {
                     for model in &matches[rows] {
                         if menu_option(ui, selected == Some(model.id.as_str()), &model.name, None) {
                             output.change = Some(SettingChange::Model(Some(model.id.clone())));
@@ -525,6 +532,58 @@ fn model_menu(
             }
             ui.data_mut(|data| data.insert_temp(query_id, query));
         });
+}
+
+fn model_search(ui: &mut Ui, query: &mut String, autofocus: bool) -> bool {
+    Frame::new()
+        .fill(theme::CODE)
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                const CLEAR_SIZE: f32 = 24.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let id = ui.make_persistent_id("model-search");
+                let focused = autofocus || ui.memory(|memory| memory.has_focus(id));
+                widgets::icon(
+                    ui,
+                    Icon::Search,
+                    14.0,
+                    if focused {
+                        theme::ACCENT_STRONG
+                    } else {
+                        theme::TEXT_MUTED
+                    },
+                );
+                let clear_space = if query.is_empty() {
+                    0.0
+                } else {
+                    CLEAR_SIZE + ui.spacing().item_spacing.x
+                };
+                let search = ui.add(
+                    egui::TextEdit::singleline(query)
+                        .id(id)
+                        .frame(false)
+                        .margin(Margin::ZERO)
+                        .font(theme::body(13.0))
+                        .hint_text(RichText::new("Search models").color(theme::TEXT_MUTED))
+                        .desired_width((ui.available_width() - clear_space).max(0.0))
+                        .min_size(vec2(0.0, CLEAR_SIZE))
+                        .vertical_align(Align::Center),
+                );
+                let cleared = clear_space > 0.0
+                    && widgets::icon_button(ui, Icon::Cross, CLEAR_SIZE, "Clear search").clicked();
+                if cleared {
+                    query.clear();
+                }
+                if autofocus || cleared {
+                    search.request_focus();
+                }
+                search.changed() || cleared
+            })
+            .inner
+        })
+        .inner
 }
 
 fn effort_picker(
