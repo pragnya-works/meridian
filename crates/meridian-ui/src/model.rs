@@ -1,0 +1,598 @@
+//! View-independent UI state. Server updates are folded in here so the
+//! rendering code only reads; every rule about ordering and staleness lives in
+//! one place that tests can drive without a window.
+
+use crate::client::{ClientCommand, ClientUpdate};
+use meridian_core::domain::{Project, Thread, ThreadState};
+use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId};
+use meridian_core::orchestration::{DomainEvent, DomainEventKind};
+use meridian_provider::{ModelOption, ProviderDescriptor};
+use std::collections::{HashMap, HashSet};
+
+const MAX_ERRORS: usize = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnectionState {
+    Connecting,
+    Connected,
+    Disconnected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelCatalog {
+    Loading,
+    Ready(Vec<ModelOption>),
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadStatus {
+    Idle,
+    Working,
+    NeedsApproval,
+}
+
+#[derive(Default)]
+struct Activity {
+    active_runs: HashSet<RunId>,
+    open_requests: HashSet<RuntimeRequestId>,
+}
+
+impl Activity {
+    fn from_state(state: &ThreadState) -> Self {
+        Self {
+            active_runs: state
+                .runs
+                .iter()
+                .filter(|run| run.status.is_active())
+                .map(|run| run.id.clone())
+                .collect(),
+            open_requests: state
+                .runtime_requests
+                .iter()
+                .filter(|request| request.resolved_at.is_none())
+                .map(|request| request.id.clone())
+                .collect(),
+        }
+    }
+
+    fn observe(&mut self, event: &DomainEvent) {
+        match &event.kind {
+            DomainEventKind::RunUpdated { run } => {
+                if run.status.is_active() {
+                    self.active_runs.insert(run.id.clone());
+                } else {
+                    self.active_runs.remove(&run.id);
+                }
+            }
+            DomainEventKind::RuntimeRequestUpdated { request } => {
+                if request.resolved_at.is_none() {
+                    self.open_requests.insert(request.id.clone());
+                } else {
+                    self.open_requests.remove(&request.id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn status(&self) -> ThreadStatus {
+        if !self.open_requests.is_empty() {
+            ThreadStatus::NeedsApproval
+        } else if !self.active_runs.is_empty() {
+            ThreadStatus::Working
+        } else {
+            ThreadStatus::Idle
+        }
+    }
+}
+
+/// A `thread.get` in flight. Events for that thread that arrive meanwhile are
+/// replayed onto the response: they are full snapshots, so replay is safe even
+/// when the response already includes them.
+struct PendingLoad {
+    thread_id: ThreadId,
+    events: Vec<DomainEvent>,
+}
+
+pub struct AppModel {
+    pub connection: ConnectionState,
+    pub projects: Vec<Project>,
+    pub threads: Vec<Thread>,
+    pub providers: Vec<ProviderDescriptor>,
+    pub selected_project: Option<ProjectId>,
+    pub selected_thread: Option<ThreadId>,
+    pub thread: Option<ThreadState>,
+    pub errors: Vec<String>,
+    models: HashMap<String, ModelCatalog>,
+    loading: Option<PendingLoad>,
+    activity: HashMap<ThreadId, Activity>,
+}
+
+impl Default for AppModel {
+    fn default() -> Self {
+        Self {
+            connection: ConnectionState::Connecting,
+            projects: vec![],
+            threads: vec![],
+            providers: vec![],
+            selected_project: None,
+            selected_thread: None,
+            thread: None,
+            errors: vec![],
+            models: HashMap::new(),
+            loading: None,
+            activity: HashMap::new(),
+        }
+    }
+}
+
+impl AppModel {
+    /// Folds one client update into the model and returns follow-up commands.
+    pub fn apply(&mut self, update: ClientUpdate) -> Vec<ClientCommand> {
+        match update {
+            ClientUpdate::Connected => self.connection = ConnectionState::Connected,
+            ClientUpdate::Disconnected => self.connection = ConnectionState::Disconnected,
+            ClientUpdate::Error(error) => self.push_error(error),
+            ClientUpdate::Projects(projects) => {
+                self.projects = projects;
+                let selection_valid = self
+                    .selected_project
+                    .as_ref()
+                    .is_some_and(|id| self.projects.iter().any(|project| &project.id == id));
+                if !selection_valid {
+                    self.selected_project = self.projects.first().map(|project| project.id.clone());
+                }
+            }
+            ClientUpdate::Threads(threads) => {
+                for thread in threads {
+                    self.upsert_thread(thread);
+                }
+            }
+            ClientUpdate::Providers(providers) => self.providers = providers,
+            ClientUpdate::Models {
+                provider_instance_id,
+                result,
+            } => {
+                let catalog = match result {
+                    Ok(models) => ModelCatalog::Ready(models),
+                    Err(error) => ModelCatalog::Failed(error),
+                };
+                self.models.insert(provider_instance_id, catalog);
+            }
+            ClientUpdate::ThreadState { thread_id, state } => self.finish_load(thread_id, *state),
+            ClientUpdate::Events(events) => {
+                for stored in events {
+                    self.apply_event(stored.event);
+                }
+            }
+            ClientUpdate::ResyncRequired => {
+                let mut commands = vec![ClientCommand::Refresh];
+                if let Some(thread_id) = self.selected_thread.clone() {
+                    commands.extend(self.begin_load(thread_id));
+                }
+                return commands;
+            }
+        }
+        vec![]
+    }
+
+    pub fn select_thread(&mut self, thread_id: ThreadId) -> Vec<ClientCommand> {
+        if self.selected_thread.as_ref() == Some(&thread_id) {
+            return vec![];
+        }
+        if let Some(thread) = self.threads.iter().find(|thread| thread.id == thread_id) {
+            self.selected_project = Some(thread.project_id.clone());
+        }
+        self.selected_thread = Some(thread_id.clone());
+        self.thread = None;
+        self.begin_load(thread_id)
+    }
+
+    pub fn clear_thread_selection(&mut self) {
+        self.selected_thread = None;
+        self.thread = None;
+        self.loading = None;
+    }
+
+    pub fn select_project(&mut self, project_id: ProjectId) {
+        self.selected_project = Some(project_id);
+    }
+
+    pub fn selected_project(&self) -> Option<&Project> {
+        let id = self.selected_project.as_ref()?;
+        self.projects.iter().find(|project| &project.id == id)
+    }
+
+    pub fn project(&self, project_id: &ProjectId) -> Option<&Project> {
+        self.projects
+            .iter()
+            .find(|project| &project.id == project_id)
+    }
+
+    pub fn selected_thread_summary(&self) -> Option<&Thread> {
+        let id = self.selected_thread.as_ref()?;
+        self.threads.iter().find(|thread| &thread.id == id)
+    }
+
+    pub fn is_loading_thread(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub fn thread_status(&self, thread_id: &ThreadId) -> ThreadStatus {
+        self.activity
+            .get(thread_id)
+            .map_or(ThreadStatus::Idle, Activity::status)
+    }
+
+    pub fn provider(&self, instance_id: &str) -> Option<&ProviderDescriptor> {
+        self.providers
+            .iter()
+            .find(|provider| provider.instance_id == instance_id)
+    }
+
+    pub fn models(&self, provider_instance_id: &str) -> Option<&ModelCatalog> {
+        self.models.get(provider_instance_id)
+    }
+
+    /// Requests a provider's models once; later calls reuse the result.
+    pub fn ensure_models(
+        &mut self,
+        provider_instance_id: &str,
+        cwd: Option<String>,
+    ) -> Option<ClientCommand> {
+        if self.models.contains_key(provider_instance_id) {
+            return None;
+        }
+        self.models
+            .insert(provider_instance_id.to_owned(), ModelCatalog::Loading);
+        Some(ClientCommand::LoadModels {
+            provider_instance_id: provider_instance_id.to_owned(),
+            cwd,
+        })
+    }
+
+    pub fn dismiss_error(&mut self, index: usize) {
+        if index < self.errors.len() {
+            self.errors.remove(index);
+        }
+    }
+
+    pub fn push_error(&mut self, error: String) {
+        self.errors.push(error);
+        if self.errors.len() > MAX_ERRORS {
+            self.errors.remove(0);
+        }
+    }
+
+    fn begin_load(&mut self, thread_id: ThreadId) -> Vec<ClientCommand> {
+        self.loading = Some(PendingLoad {
+            thread_id: thread_id.clone(),
+            events: vec![],
+        });
+        vec![ClientCommand::LoadThread(thread_id)]
+    }
+
+    fn finish_load(&mut self, thread_id: ThreadId, mut state: ThreadState) {
+        if self.selected_thread.as_ref() != Some(&thread_id) {
+            return;
+        }
+        if let Some(pending) = self.loading.take() {
+            if pending.thread_id == thread_id {
+                for event in &pending.events {
+                    state.apply(event);
+                }
+            } else {
+                self.loading = Some(pending);
+            }
+        }
+        self.activity
+            .insert(thread_id, Activity::from_state(&state));
+        self.thread = Some(state);
+    }
+
+    fn apply_event(&mut self, event: DomainEvent) {
+        self.activity
+            .entry(event.thread_id.clone())
+            .or_default()
+            .observe(&event);
+        if let DomainEventKind::ThreadCreated { thread }
+        | DomainEventKind::ThreadUpdated { thread } = &event.kind
+        {
+            self.upsert_thread(thread.clone());
+        }
+        if self.selected_thread.as_ref() != Some(&event.thread_id) {
+            return;
+        }
+        if let Some(pending) = &mut self.loading
+            && pending.thread_id == event.thread_id
+        {
+            pending.events.push(event);
+            return;
+        }
+        if let Some(state) = &mut self.thread {
+            state.apply(&event);
+        }
+    }
+
+    /// Threads are never deleted, so list responses merge into what events
+    /// already delivered, keeping whichever snapshot is newer.
+    fn upsert_thread(&mut self, thread: Thread) {
+        match self
+            .threads
+            .iter_mut()
+            .find(|existing| existing.id == thread.id)
+        {
+            Some(existing) if existing.updated_at > thread.updated_at => {}
+            Some(existing) => *existing = thread,
+            None => self.threads.push(thread),
+        }
+        self.threads
+            .sort_by_key(|thread| std::cmp::Reverse(thread.updated_at));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, TimeZone, Utc};
+    use meridian_core::domain::{
+        InteractionMode, ModelSelection, PermissionDecision, ProviderRequestKind, RuntimeMode,
+    };
+    use meridian_core::ids::{CommandId, MessageId};
+    use meridian_core::orchestration::{
+        MessageInput, OrchestrationCommand, Orchestrator, TerminalRunStatus,
+    };
+    use meridian_store::StoredEvent;
+
+    struct Fixture {
+        state: ThreadState,
+        sequence: i64,
+        clock: chrono::DateTime<Utc>,
+        reply_id: MessageId,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                state: ThreadState::default(),
+                sequence: 0,
+                clock: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
+                reply_id: MessageId::new(),
+            }
+        }
+
+        fn run(&mut self, command: OrchestrationCommand) -> Vec<StoredEvent> {
+            self.clock += Duration::seconds(1);
+            let decision = Orchestrator::decide(&self.state, &command, self.clock).unwrap();
+            decision
+                .events
+                .into_iter()
+                .map(|event| {
+                    self.state.apply(&event);
+                    self.sequence += 1;
+                    StoredEvent {
+                        sequence: self.sequence,
+                        event,
+                    }
+                })
+                .collect()
+        }
+
+        fn thread_id(&self) -> ThreadId {
+            self.state.thread.as_ref().unwrap().id.clone()
+        }
+
+        fn run_id(&self) -> RunId {
+            self.state.runs.last().unwrap().id.clone()
+        }
+
+        fn create(&mut self, text: &str) -> Vec<StoredEvent> {
+            self.run(OrchestrationCommand::ThreadCreate {
+                command_id: CommandId::new(),
+                thread_id: ThreadId::new(),
+                project_id: ProjectId::new(),
+                title: "Thread".to_owned(),
+                model_selection: ModelSelection {
+                    provider_instance_id: "replay".to_owned(),
+                    model: None,
+                    options: Default::default(),
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                interaction_mode: InteractionMode::Default,
+                branch: None,
+                worktree_path: None,
+                initial_message: Some(MessageInput {
+                    message_id: MessageId::new(),
+                    text: text.to_owned(),
+                    attachments: vec![],
+                    output_schema: None,
+                }),
+            })
+        }
+
+        fn assistant(&mut self, text: &str) -> Vec<StoredEvent> {
+            let (thread_id, run_id) = (self.thread_id(), self.run_id());
+            self.run(OrchestrationCommand::ProviderAssistantMessage {
+                command_id: CommandId::new(),
+                thread_id,
+                run_id,
+                message_id: self.reply_id.clone(),
+                text: text.to_owned(),
+                delta: true,
+            })
+        }
+
+        fn finish(&mut self) -> Vec<StoredEvent> {
+            let (thread_id, run_id) = (self.thread_id(), self.run_id());
+            self.run(OrchestrationCommand::ProviderTurnFinished {
+                command_id: CommandId::new(),
+                thread_id,
+                run_id,
+                status: TerminalRunStatus::Completed,
+                error: None,
+            })
+        }
+    }
+
+    fn assistant_text(model: &AppModel) -> String {
+        model
+            .thread
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|message| message.role == meridian_core::domain::MessageRole::Assistant)
+            .map(|message| message.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn events_during_a_thread_load_are_replayed_onto_the_snapshot() {
+        let mut fixture = Fixture::new();
+        let mut model = AppModel::default();
+        let created = fixture.create("hello");
+        model.apply(ClientUpdate::Events(created));
+        let thread_id = fixture.thread_id();
+
+        let commands = model.select_thread(thread_id.clone());
+        assert!(matches!(commands.as_slice(), [ClientCommand::LoadThread(id)] if *id == thread_id));
+        let snapshot = fixture.state.clone();
+        model.apply(ClientUpdate::Events(fixture.assistant("Hi")));
+        model.apply(ClientUpdate::Events(fixture.assistant(" there")));
+        assert!(
+            model.thread.is_none(),
+            "nothing renders until the load lands"
+        );
+
+        model.apply(ClientUpdate::ThreadState {
+            thread_id: thread_id.clone(),
+            state: Box::new(snapshot),
+        });
+        assert_eq!(assistant_text(&model), "Hi there");
+        assert!(!model.is_loading_thread());
+
+        model.apply(ClientUpdate::Events(fixture.assistant("!")));
+        assert_eq!(assistant_text(&model), "Hi there!");
+        assert_eq!(model.thread.as_ref(), Some(&fixture.state));
+    }
+
+    #[test]
+    fn a_late_load_for_a_previous_selection_is_ignored() {
+        let mut first = Fixture::new();
+        let mut second = Fixture::new();
+        let mut model = AppModel::default();
+        model.apply(ClientUpdate::Events(first.create("one")));
+        model.apply(ClientUpdate::Events(second.create("two")));
+
+        model.select_thread(first.thread_id());
+        model.select_thread(second.thread_id());
+        model.apply(ClientUpdate::ThreadState {
+            thread_id: first.thread_id(),
+            state: Box::new(first.state.clone()),
+        });
+        assert!(model.thread.is_none());
+        assert!(model.is_loading_thread());
+
+        model.apply(ClientUpdate::ThreadState {
+            thread_id: second.thread_id(),
+            state: Box::new(second.state.clone()),
+        });
+        assert_eq!(model.thread.as_ref(), Some(&second.state));
+    }
+
+    #[test]
+    fn stale_thread_lists_do_not_roll_back_newer_snapshots() {
+        let mut fixture = Fixture::new();
+        let mut model = AppModel::default();
+        fixture.create("hi");
+        let stale = fixture.state.thread.clone().unwrap();
+        let mut renamed = stale.clone();
+        renamed.title = "Renamed".to_owned();
+        renamed.updated_at = stale.updated_at + Duration::seconds(5);
+        let created_later = {
+            let mut other = Fixture::new();
+            other.create("later");
+            other.state.thread.unwrap()
+        };
+
+        model.apply(ClientUpdate::Threads(vec![renamed.clone()]));
+        model.apply(ClientUpdate::Threads(vec![stale]));
+        model.apply(ClientUpdate::Threads(vec![created_later.clone()]));
+
+        assert_eq!(model.threads.len(), 2, "list responses merge, never drop");
+        let kept = model.threads.iter().find(|t| t.id == renamed.id).unwrap();
+        assert_eq!(kept.title, "Renamed");
+    }
+
+    #[test]
+    fn thread_status_follows_runs_and_approvals_without_loading_the_thread() {
+        let mut fixture = Fixture::new();
+        let mut model = AppModel::default();
+        model.apply(ClientUpdate::Events(fixture.create("go")));
+        let thread_id = fixture.thread_id();
+        assert_eq!(model.thread_status(&thread_id), ThreadStatus::Working);
+
+        let request_id = RuntimeRequestId::new();
+        let (tid, run_id) = (fixture.thread_id(), fixture.run_id());
+        model.apply(ClientUpdate::Events(fixture.run(
+            OrchestrationCommand::ProviderPermissionRequest {
+                command_id: CommandId::new(),
+                thread_id: tid.clone(),
+                run_id,
+                request_id: request_id.clone(),
+                kind: ProviderRequestKind::Command,
+                prompt: "run ls".to_owned(),
+                payload: None,
+            },
+        )));
+        assert_eq!(model.thread_status(&thread_id), ThreadStatus::NeedsApproval);
+
+        model.apply(ClientUpdate::Events(fixture.run(
+            OrchestrationCommand::PermissionResolve {
+                command_id: CommandId::new(),
+                thread_id: tid,
+                request_id,
+                decision: PermissionDecision::Accept,
+            },
+        )));
+        assert_eq!(model.thread_status(&thread_id), ThreadStatus::Working);
+
+        model.apply(ClientUpdate::Events(fixture.finish()));
+        assert_eq!(model.thread_status(&thread_id), ThreadStatus::Idle);
+    }
+
+    #[test]
+    fn resync_reloads_the_selected_thread() {
+        let mut fixture = Fixture::new();
+        let mut model = AppModel::default();
+        model.apply(ClientUpdate::Events(fixture.create("hi")));
+        model.select_thread(fixture.thread_id());
+        model.apply(ClientUpdate::ThreadState {
+            thread_id: fixture.thread_id(),
+            state: Box::new(fixture.state.clone()),
+        });
+
+        let commands = model.apply(ClientUpdate::ResyncRequired);
+        assert!(
+            matches!(commands.as_slice(), [ClientCommand::Refresh, ClientCommand::LoadThread(id)] if *id == fixture.thread_id())
+        );
+        assert!(model.is_loading_thread());
+    }
+
+    #[test]
+    fn models_are_requested_once_per_provider() {
+        let mut model = AppModel::default();
+        assert!(model.ensure_models("codex", None).is_some());
+        assert!(model.ensure_models("codex", None).is_none());
+        assert_eq!(model.models("codex"), Some(&ModelCatalog::Loading));
+        model.apply(ClientUpdate::Models {
+            provider_instance_id: "codex".to_owned(),
+            result: Err("not installed".to_owned()),
+        });
+        assert_eq!(
+            model.models("codex"),
+            Some(&ModelCatalog::Failed("not installed".to_owned()))
+        );
+    }
+}

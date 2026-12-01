@@ -1,18 +1,30 @@
 //! Background websocket client used by the native UI.
+//!
+//! The client owns one websocket on its own thread and translates between
+//! typed UI commands and the server's JSON-RPC methods. It keeps no view
+//! state: committed events are forwarded as they arrive and the UI folds them
+//! into its own model.
 
 use futures_util::{SinkExt, StreamExt};
-use meridian_core::domain::{
-    InteractionMode, PermissionDecision, Project, RuntimeMode, Thread, ThreadState,
+use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
+use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
+use meridian_provider::{ModelOption, ProviderDescriptor};
+use meridian_server::transport::ServerEnvelope;
+use meridian_server::{
+    CreateProjectInput, CreateThreadInput, DispatchMessageInput, UpdateThreadInput,
 };
-use meridian_core::ids::{MessageId, ProjectId, RuntimeRequestId, ThreadId};
-use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput};
 use meridian_store::StoredEvent;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
+
+/// Called after every update is queued so the UI can repaint on demand
+/// instead of polling.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub enum ClientUpdate {
@@ -20,26 +32,42 @@ pub enum ClientUpdate {
     Error(String),
     Projects(Vec<Project>),
     Threads(Vec<Thread>),
-    ThreadState(Box<ThreadState>),
+    Providers(Vec<ProviderDescriptor>),
+    Models {
+        provider_instance_id: String,
+        result: Result<Vec<ModelOption>, String>,
+    },
+    ThreadState {
+        thread_id: ThreadId,
+        state: Box<ThreadState>,
+    },
     Events(Vec<StoredEvent>),
+    /// The server dropped events for this connection; cached state is stale.
+    ResyncRequired,
     Disconnected,
 }
 
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
     CreateProject {
+        project_id: ProjectId,
         title: String,
         workspace_root: String,
     },
-    CreateThread {
-        project_id: ProjectId,
-        title: String,
-        provider_instance_id: String,
-        model: Option<String>,
+    CreateThread(Box<CreateThreadInput>),
+    UpdateThread(Box<UpdateThreadInput>),
+    SetArchived {
+        thread_id: ThreadId,
+        archived: bool,
     },
-    SelectThread(ThreadId),
+    LoadThread(ThreadId),
+    LoadModels {
+        provider_instance_id: String,
+        cwd: Option<String>,
+    },
     SendMessage {
         thread_id: ThreadId,
+        message_id: MessageId,
         text: String,
     },
     ResolvePermission {
@@ -47,32 +75,300 @@ pub enum ClientCommand {
         request_id: RuntimeRequestId,
         decision: PermissionDecision,
     },
+    InterruptRun {
+        thread_id: ThreadId,
+        run_id: RunId,
+    },
     Refresh,
     Shutdown,
 }
 
 pub struct UiClient {
-    pub commands: tokio_mpsc::UnboundedSender<ClientCommand>,
+    commands: tokio_mpsc::UnboundedSender<ClientCommand>,
     pub updates: std_mpsc::Receiver<ClientUpdate>,
 }
 
 impl UiClient {
-    pub fn connect(server_url: String, master_token: String) -> Self {
+    pub fn connect(server_url: String, master_token: String, waker: Waker) -> Self {
         let (commands, command_rx) = tokio_mpsc::unbounded_channel();
         let (updates_tx, updates) = std_mpsc::channel();
-        std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("failed to create UI client runtime");
-            runtime.block_on(client_worker(
-                server_url,
-                master_token,
-                command_rx,
-                updates_tx,
-            ));
-        });
+        let notifier = Notifier {
+            updates: updates_tx,
+            waker,
+        };
+        std::thread::Builder::new()
+            .name("meridian-ui-client".to_owned())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        notifier.send(ClientUpdate::Error(format!(
+                            "failed to start client runtime: {error}"
+                        )));
+                        notifier.send(ClientUpdate::Disconnected);
+                        return;
+                    }
+                };
+                runtime.block_on(client_worker(
+                    server_url,
+                    master_token,
+                    command_rx,
+                    notifier,
+                ));
+            })
+            .expect("failed to spawn UI client thread");
         Self { commands, updates }
+    }
+
+    pub fn send(&self, command: ClientCommand) {
+        let _ = self.commands.send(command);
+    }
+}
+
+impl Drop for UiClient {
+    fn drop(&mut self) {
+        let _ = self.commands.send(ClientCommand::Shutdown);
+    }
+}
+
+struct Notifier {
+    updates: std_mpsc::Sender<ClientUpdate>,
+    waker: Waker,
+}
+
+impl Notifier {
+    fn send(&self, update: ClientUpdate) {
+        if self.updates.send(update).is_ok() {
+            (self.waker)();
+        }
+    }
+}
+
+/// What a response id was issued for, so results can be routed by meaning
+/// rather than by method name alone.
+enum Pending {
+    Projects,
+    Threads,
+    Providers,
+    Models(String),
+    Thread(ThreadId),
+    ProjectCreated,
+    Ack(&'static str),
+}
+
+struct Connection<S> {
+    socket: S,
+    pending: HashMap<String, Pending>,
+    next_id: u64,
+}
+
+impl<S> Connection<S>
+where
+    S: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    async fn call(&mut self, method: &str, params: Value, pending: Pending) -> Result<(), String> {
+        let id = format!("ui-{}", self.next_id);
+        self.next_id += 1;
+        self.pending.insert(id.clone(), pending);
+        self.socket
+            .send(Message::Text(
+                json!({"id": id, "method": method, "params": params})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .map_err(|error| format!("websocket write failed: {error}"))
+    }
+
+    async fn refresh(&mut self) -> Result<(), String> {
+        self.call("project.list", json!({}), Pending::Projects)
+            .await?;
+        self.call("thread.list", json!({}), Pending::Threads)
+            .await?;
+        self.call("provider.list", json!({}), Pending::Providers)
+            .await
+    }
+
+    async fn execute(&mut self, command: ClientCommand) -> Result<bool, String> {
+        match command {
+            ClientCommand::CreateProject {
+                project_id,
+                title,
+                workspace_root,
+            } => {
+                let input = CreateProjectInput {
+                    project_id,
+                    title,
+                    workspace_root,
+                };
+                self.call("project.create", encode(input)?, Pending::ProjectCreated)
+                    .await?;
+            }
+            ClientCommand::CreateThread(input) => {
+                self.call(
+                    "thread.create",
+                    encode(*input)?,
+                    Pending::Ack("thread.create"),
+                )
+                .await?;
+            }
+            ClientCommand::UpdateThread(input) => {
+                self.call(
+                    "thread.update",
+                    encode(*input)?,
+                    Pending::Ack("thread.update"),
+                )
+                .await?;
+            }
+            ClientCommand::SetArchived {
+                thread_id,
+                archived,
+            } => {
+                let method = if archived {
+                    "thread.archive"
+                } else {
+                    "thread.unarchive"
+                };
+                self.call(
+                    method,
+                    json!({ "thread_id": thread_id }),
+                    Pending::Ack(method),
+                )
+                .await?;
+            }
+            ClientCommand::LoadThread(thread_id) => {
+                self.call(
+                    "thread.get",
+                    json!({ "thread_id": thread_id }),
+                    Pending::Thread(thread_id),
+                )
+                .await?;
+            }
+            ClientCommand::LoadModels {
+                provider_instance_id,
+                cwd,
+            } => {
+                self.call(
+                    "provider.models",
+                    json!({ "provider_instance_id": provider_instance_id, "cwd": cwd }),
+                    Pending::Models(provider_instance_id),
+                )
+                .await?;
+            }
+            ClientCommand::SendMessage {
+                thread_id,
+                message_id,
+                text,
+            } => {
+                let input = DispatchMessageInput {
+                    thread_id,
+                    message_id,
+                    text,
+                };
+                self.call(
+                    "message.dispatch",
+                    encode(input)?,
+                    Pending::Ack("message.dispatch"),
+                )
+                .await?;
+            }
+            ClientCommand::ResolvePermission {
+                thread_id,
+                request_id,
+                decision,
+            } => {
+                self.call(
+                    "permission.resolve",
+                    json!({
+                        "thread_id": thread_id,
+                        "request_id": request_id,
+                        "decision": decision,
+                    }),
+                    Pending::Ack("permission.resolve"),
+                )
+                .await?;
+            }
+            ClientCommand::InterruptRun { thread_id, run_id } => {
+                self.call(
+                    "run.interrupt",
+                    json!({ "thread_id": thread_id, "run_id": run_id }),
+                    Pending::Ack("run.interrupt"),
+                )
+                .await?;
+            }
+            ClientCommand::Refresh => self.refresh().await?,
+            ClientCommand::Shutdown => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    async fn handle_response(
+        &mut self,
+        id: String,
+        result: Option<Value>,
+        error: Option<meridian_server::transport::WireError>,
+        notifier: &Notifier,
+    ) -> Result<(), String> {
+        let Some(pending) = self.pending.remove(&id) else {
+            if let Some(error) = error {
+                notifier.send(ClientUpdate::Error(error.message));
+            }
+            return Ok(());
+        };
+        let result = match error {
+            Some(error) => Err(error.message),
+            None => Ok(result.unwrap_or(Value::Null)),
+        };
+        match (pending, result) {
+            (Pending::Models(provider_instance_id), result) => {
+                let result = result.and_then(decode);
+                notifier.send(ClientUpdate::Models {
+                    provider_instance_id,
+                    result,
+                });
+            }
+            (pending, Err(message)) => {
+                notifier.send(ClientUpdate::Error(format!(
+                    "{}: {message}",
+                    pending.describe()
+                )));
+            }
+            (Pending::Projects, Ok(value)) => notifier.send(ClientUpdate::Projects(decode(value)?)),
+            (Pending::Threads, Ok(value)) => notifier.send(ClientUpdate::Threads(decode(value)?)),
+            (Pending::Providers, Ok(value)) => {
+                notifier.send(ClientUpdate::Providers(decode(value)?));
+            }
+            (Pending::Thread(thread_id), Ok(value)) => {
+                notifier.send(ClientUpdate::ThreadState {
+                    thread_id,
+                    state: Box::new(decode(value)?),
+                });
+            }
+            // Projects have no domain events, so the list is re-read instead.
+            (Pending::ProjectCreated, Ok(_)) => {
+                self.call("project.list", json!({}), Pending::Projects)
+                    .await?;
+            }
+            (Pending::Ack(_), Ok(_)) => {}
+        }
+        Ok(())
+    }
+}
+
+impl Pending {
+    fn describe(&self) -> &'static str {
+        match self {
+            Self::Projects => "project.list",
+            Self::Threads => "thread.list",
+            Self::Providers => "provider.list",
+            Self::Models(_) => "provider.models",
+            Self::Thread(_) => "thread.get",
+            Self::ProjectCreated => "project.create",
+            Self::Ack(method) => method,
+        }
     }
 }
 
@@ -80,25 +376,65 @@ async fn client_worker(
     server_url: String,
     master_token: String,
     mut commands: tokio_mpsc::UnboundedReceiver<ClientCommand>,
-    updates: std_mpsc::Sender<ClientUpdate>,
+    notifier: Notifier,
 ) {
-    if let Err(error) =
-        client_worker_result(server_url, master_token, &mut commands, &updates).await
-    {
-        let _ = updates.send(ClientUpdate::Error(error));
+    if let Err(error) = run_connection(server_url, master_token, &mut commands, &notifier).await {
+        notifier.send(ClientUpdate::Error(error));
     }
-    let _ = updates.send(ClientUpdate::Disconnected);
+    notifier.send(ClientUpdate::Disconnected);
 }
 
-async fn client_worker_result(
+async fn run_connection(
     server_url: String,
     master_token: String,
     commands: &mut tokio_mpsc::UnboundedReceiver<ClientCommand>,
-    updates: &std_mpsc::Sender<ClientUpdate>,
+    notifier: &Notifier,
 ) -> Result<(), String> {
-    let http_url = normalize_http_url(&server_url);
-    let ticket = reqwest::Client::new()
-        .post(format!("{http_url}/auth/tickets"))
+    let ticket = issue_ticket(&server_url, &master_token).await?;
+    let ws_url = format!("{}/ws?ticket={ticket}", normalize_ws_url(&server_url));
+    let (socket, _) = connect_async(ws_url)
+        .await
+        .map_err(|error| format!("websocket connect failed: {error}"))?;
+    let (sink, mut stream) = socket.split();
+    let mut connection = Connection {
+        socket: sink,
+        pending: HashMap::new(),
+        next_id: 1,
+    };
+    notifier.send(ClientUpdate::Connected);
+    connection.refresh().await?;
+
+    loop {
+        tokio::select! {
+            command = commands.recv() => {
+                let Some(command) = command else { break };
+                if !connection.execute(command).await? {
+                    break;
+                }
+            }
+            message = stream.next() => {
+                let Some(message) = message else { break };
+                let message = message.map_err(|error| format!("websocket read failed: {error}"))?;
+                let Message::Text(text) = message else { continue };
+                let envelope: ServerEnvelope = serde_json::from_str(&text)
+                    .map_err(|error| format!("invalid server envelope: {error}"))?;
+                match envelope {
+                    ServerEnvelope::Response { id, result, error } => {
+                        connection.handle_response(id, result, error, notifier).await?;
+                    }
+                    ServerEnvelope::Events { events } => notifier.send(ClientUpdate::Events(events)),
+                    ServerEnvelope::ResyncRequired => notifier.send(ClientUpdate::ResyncRequired),
+                }
+            }
+        }
+    }
+    let _ = connection.socket.close().await;
+    Ok(())
+}
+
+async fn issue_ticket(server_url: &str, master_token: &str) -> Result<String, String> {
+    let response = reqwest::Client::new()
+        .post(format!("{}/auth/tickets", normalize_http_url(server_url)))
         .bearer_auth(master_token)
         .send()
         .await
@@ -107,190 +443,39 @@ async fn client_worker_result(
         .map_err(|error| format!("ticket request rejected: {error}"))?
         .json::<Value>()
         .await
-        .map_err(|error| format!("ticket response invalid: {error}"))?["ticket"]
+        .map_err(|error| format!("ticket response invalid: {error}"))?;
+    response["ticket"]
         .as_str()
-        .ok_or_else(|| "ticket response missing ticket".to_owned())?
-        .to_owned();
-    let ws_url = format!("{}/ws?ticket={ticket}", normalize_ws_url(&server_url));
-    let (mut socket, _) = connect_async(ws_url)
-        .await
-        .map_err(|error| format!("websocket connect failed: {error}"))?;
-    let _ = updates.send(ClientUpdate::Connected);
-
-    let mut pending = HashMap::<String, String>::new();
-    let mut next_id = 1_u64;
-    send_rpc(
-        &mut socket,
-        &mut pending,
-        &mut next_id,
-        "project.list",
-        json!({}),
-    )
-    .await?;
-    send_rpc(
-        &mut socket,
-        &mut pending,
-        &mut next_id,
-        "thread.list",
-        json!({}),
-    )
-    .await?;
-    let mut selected_thread: Option<ThreadId> = None;
-
-    loop {
-        tokio::select! {
-            command = commands.recv() => {
-                let Some(command) = command else { break };
-                match command {
-                    ClientCommand::CreateProject { title, workspace_root } => {
-                        let input = CreateProjectInput { project_id: ProjectId::new(), title, workspace_root };
-                        send_rpc(&mut socket, &mut pending, &mut next_id, "project.create", serde_json::to_value(input).map_err(|e| e.to_string())?).await?;
-                    }
-                    ClientCommand::CreateThread {
-                        project_id,
-                        title,
-                        provider_instance_id,
-                        model,
-                    } => {
-                        let input = CreateThreadInput {
-                            thread_id: ThreadId::new(),
-                            project_id,
-                            title,
-                            model_selection: meridian_core::domain::ModelSelection {
-                                provider_instance_id,
-                                model,
-                                options: Default::default(),
-                            },
-                            runtime_mode: RuntimeMode::FullAccess,
-                            interaction_mode: InteractionMode::Default,
-                            branch: None,
-                            worktree_path: None,
-                            initial_message: None,
-                        };
-                        send_rpc(&mut socket, &mut pending, &mut next_id, "thread.create", serde_json::to_value(input).map_err(|e| e.to_string())?).await?;
-                    }
-                    ClientCommand::SelectThread(thread_id) => {
-                        selected_thread = Some(thread_id.clone());
-                        send_rpc(&mut socket, &mut pending, &mut next_id, "thread.get", json!({"thread_id": thread_id})).await?;
-                    }
-                    ClientCommand::SendMessage { thread_id, text } => {
-                        let input = DispatchMessageInput { thread_id, message_id: MessageId::new(), text };
-                        send_rpc(&mut socket, &mut pending, &mut next_id, "message.dispatch", serde_json::to_value(input).map_err(|e| e.to_string())?).await?;
-                    }
-                    ClientCommand::ResolvePermission { thread_id, request_id, decision } => {
-                        send_rpc(&mut socket, &mut pending, &mut next_id, "permission.resolve", json!({
-                            "thread_id": thread_id,
-                            "request_id": request_id,
-                            "decision": decision,
-                        })).await?;
-                    }
-                    ClientCommand::Refresh => {
-                        send_rpc(&mut socket, &mut pending, &mut next_id, "project.list", json!({})).await?;
-                        send_rpc(&mut socket, &mut pending, &mut next_id, "thread.list", json!({})).await?;
-                    }
-                    ClientCommand::Shutdown => break,
-                }
-            }
-            message = socket.next() => {
-                let Some(message) = message else { break };
-                let message = message.map_err(|error| format!("websocket read failed: {error}"))?;
-                let Message::Text(text) = message else { continue };
-                let envelope: meridian_server::transport::ServerEnvelope = serde_json::from_str(&text).map_err(|error| format!("invalid server envelope: {error}"))?;
-                match envelope {
-                    meridian_server::transport::ServerEnvelope::Response { id, result, error } => {
-                        if let Some(error) = error {
-                            let _ = updates.send(ClientUpdate::Error(error.message));
-                            continue;
-                        }
-                        let method = pending.remove(&id).unwrap_or_default();
-                        let result = result.unwrap_or(Value::Null);
-                        match method.as_str() {
-                            "project.list" => send_typed(updates, result, ClientUpdate::Projects)?,
-                            "thread.list" => send_typed(updates, result, ClientUpdate::Threads)?,
-                            "thread.get" => send_typed(updates, result, |state| ClientUpdate::ThreadState(Box::new(state)))?,
-                            "project.create" | "thread.create" => {
-                                send_rpc(&mut socket, &mut pending, &mut next_id, "project.list", json!({})).await?;
-                                send_rpc(&mut socket, &mut pending, &mut next_id, "thread.list", json!({})).await?;
-                            }
-                            "message.dispatch" => {
-                                if let Some(thread_id) = &selected_thread {
-                                    send_rpc(&mut socket, &mut pending, &mut next_id, "thread.get", json!({"thread_id": thread_id})).await?;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    meridian_server::transport::ServerEnvelope::Events { events } => {
-                        let touches_selected = selected_thread.as_ref().is_some_and(|selected| {
-                            events.iter().any(|event| event.event.thread_id == *selected)
-                        });
-                        let _ = updates.send(ClientUpdate::Events(events));
-                        if touches_selected && let Some(thread_id) = &selected_thread {
-                            send_rpc(&mut socket, &mut pending, &mut next_id, "thread.get", json!({"thread_id": thread_id})).await?;
-                        }
-                    }
-                    meridian_server::transport::ServerEnvelope::ResyncRequired => {
-                        if let Some(thread_id) = &selected_thread {
-                            send_rpc(&mut socket, &mut pending, &mut next_id, "thread.get", json!({"thread_id": thread_id})).await?;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
+        .map(str::to_owned)
+        .ok_or_else(|| "ticket response missing ticket".to_owned())
 }
 
-async fn send_rpc(
-    socket: &mut (impl SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
-    pending: &mut HashMap<String, String>,
-    next_id: &mut u64,
-    method: &str,
-    params: Value,
-) -> Result<(), String> {
-    let id = format!("ui-{next_id}");
-    *next_id += 1;
-    pending.insert(id.clone(), method.to_owned());
-    socket
-        .send(Message::Text(
-            json!({"id": id, "method": method, "params": params})
-                .to_string()
-                .into(),
-        ))
-        .await
-        .map_err(|error| format!("websocket write failed: {error}"))
+fn encode(value: impl serde::Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|error| error.to_string())
 }
 
-fn send_typed<T>(
-    updates: &std_mpsc::Sender<ClientUpdate>,
-    value: Value,
-    wrap: impl FnOnce(T) -> ClientUpdate,
-) -> Result<(), String>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let typed = serde_json::from_value(value)
-        .map_err(|error| format!("invalid response payload: {error}"))?;
-    let _ = updates.send(wrap(typed));
-    Ok(())
+fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|error| format!("invalid response payload: {error}"))
 }
 
 fn normalize_http_url(url: &str) -> String {
+    let url = url.trim_end_matches('/');
     if let Some(rest) = url.strip_prefix("ws://") {
         format!("http://{rest}")
     } else if let Some(rest) = url.strip_prefix("wss://") {
         format!("https://{rest}")
     } else {
-        url.trim_end_matches('/').to_owned()
+        url.to_owned()
     }
 }
 
 fn normalize_ws_url(url: &str) -> String {
+    let url = url.trim_end_matches('/');
     if let Some(rest) = url.strip_prefix("http://") {
         format!("ws://{rest}")
     } else if let Some(rest) = url.strip_prefix("https://") {
         format!("wss://{rest}")
     } else {
-        url.trim_end_matches('/').to_owned()
+        url.to_owned()
     }
 }

@@ -3,8 +3,8 @@ use meridian_core::domain::{InteractionMode, MessageRole, ModelSelection, RunSta
 use meridian_core::domain::{Message, ThreadState};
 use meridian_core::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
-    CommandDecision, CommandRejection, DomainEventKind, EffectIntent, MessageInput,
-    OrchestrationCommand, Orchestrator, TerminalRunStatus,
+    CommandDecision, CommandRejection, EffectIntent, MessageInput, OrchestrationCommand,
+    Orchestrator, TerminalRunStatus,
 };
 
 fn now() -> chrono::DateTime<Utc> {
@@ -39,32 +39,7 @@ fn create_command(
 
 fn apply(state: &mut ThreadState, decision: &CommandDecision) {
     for event in &decision.events {
-        match &event.kind {
-            DomainEventKind::ThreadCreated { thread }
-            | DomainEventKind::ThreadUpdated { thread } => {
-                state.thread = Some(thread.clone());
-            }
-            DomainEventKind::MessageUpdated { message } => {
-                upsert(&mut state.messages, message, |a, b| a.id == b.id)
-            }
-            DomainEventKind::RunUpdated { run } => {
-                upsert(&mut state.runs, run, |a, b| a.id == b.id)
-            }
-            DomainEventKind::TurnItemUpdated { item } => {
-                upsert(&mut state.turn_items, item, |a, b| a.id == b.id)
-            }
-            DomainEventKind::RuntimeRequestUpdated { request } => {
-                upsert(&mut state.runtime_requests, request, |a, b| a.id == b.id)
-            }
-        }
-    }
-}
-
-fn upsert<T: Clone>(items: &mut Vec<T>, item: &T, eq: impl Fn(&T, &T) -> bool) {
-    if let Some(existing) = items.iter_mut().find(|existing| eq(existing, item)) {
-        *existing = item.clone();
-    } else {
-        items.push(item.clone());
+        state.apply(event);
     }
 }
 

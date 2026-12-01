@@ -1,88 +1,255 @@
 //! Native Meridian desktop UI.
 
 pub mod client;
+pub mod model;
 
-use client::{ClientCommand, ClientUpdate, UiClient};
+use client::{ClientCommand, UiClient};
 use egui::{CentralPanel, SidePanel, TopBottomPanel};
-use meridian_core::domain::{Project, Thread, ThreadState};
-use meridian_core::ids::{ProjectId, ThreadId};
+use meridian_core::domain::{
+    InteractionMode, ModelSelection, PermissionDecision, RuntimeMode, TurnItemKind,
+};
+use meridian_core::ids::{MessageId, ProjectId, ThreadId};
+use meridian_server::CreateThreadInput;
+use model::{AppModel, ConnectionState, ModelCatalog};
+use std::sync::Arc;
 
-pub fn run() -> eframe::Result<()> {
-    let options = eframe::NativeOptions::default();
+/// Where the UI finds its server. `meridian ui` starts one in-process and
+/// passes its loopback address and a per-launch token.
+pub struct ServerConnection {
+    pub url: String,
+    pub auth_token: String,
+}
+
+pub fn run(server: ServerConnection) -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Meridian")
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([860.0, 560.0]),
+        ..Default::default()
+    };
     eframe::run_native(
         "Meridian",
         options,
-        Box::new(|_creation| Ok(Box::new(MeridianApp::default()))),
+        Box::new(move |creation| {
+            let context = creation.egui_ctx.clone();
+            let client = UiClient::connect(
+                server.url,
+                server.auth_token,
+                Arc::new(move || context.request_repaint()),
+            );
+            Ok(Box::new(MeridianApp::new(client)))
+        }),
     )
 }
 
 struct MeridianApp {
-    server_url: String,
-    auth_token: String,
-    client: Option<UiClient>,
-    status: String,
-    projects: Vec<Project>,
-    threads: Vec<Thread>,
-    selected_project: Option<ProjectId>,
-    selected_thread: Option<ThreadId>,
-    thread_state: Option<ThreadState>,
+    client: UiClient,
+    model: AppModel,
     project_title: String,
     workspace_root: String,
     thread_title: String,
     provider_instance_id: String,
-    model: String,
+    model_id: String,
     composer: String,
 }
 
-impl Default for MeridianApp {
-    fn default() -> Self {
+impl MeridianApp {
+    fn new(client: UiClient) -> Self {
         Self {
-            server_url: "http://127.0.0.1:7373".to_owned(),
-            auth_token: String::new(),
-            client: None,
-            status: "not connected".to_owned(),
-            projects: vec![],
-            threads: vec![],
-            selected_project: None,
-            selected_thread: None,
-            thread_state: None,
+            client,
+            model: AppModel::default(),
             project_title: "Default project".to_owned(),
             workspace_root: std::env::current_dir()
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|_| "/tmp".to_owned()),
             thread_title: "New thread".to_owned(),
             provider_instance_id: "replay".to_owned(),
-            model: "replay-small".to_owned(),
+            model_id: String::new(),
             composer: String::new(),
         }
     }
-}
 
-impl MeridianApp {
     fn send(&self, command: ClientCommand) {
-        if let Some(client) = &self.client {
-            let _ = client.commands.send(command);
+        self.client.send(command);
+    }
+
+    fn send_all(&self, commands: Vec<ClientCommand>) {
+        for command in commands {
+            self.send(command);
         }
     }
 
     fn drain_updates(&mut self) {
-        let Some(client) = &self.client else { return };
-        while let Ok(update) = client.updates.try_recv() {
-            match update {
-                ClientUpdate::Connected => self.status = "connected".to_owned(),
-                ClientUpdate::Error(error) => self.status = error,
-                ClientUpdate::Projects(projects) => {
-                    if self.selected_project.is_none() {
-                        self.selected_project = projects.first().map(|project| project.id.clone());
-                    }
-                    self.projects = projects;
-                }
-                ClientUpdate::Threads(threads) => self.threads = threads,
-                ClientUpdate::ThreadState(state) => self.thread_state = Some(*state),
-                ClientUpdate::Events(_) => {}
-                ClientUpdate::Disconnected => self.status = "disconnected".to_owned(),
+        while let Ok(update) = self.client.updates.try_recv() {
+            let follow_ups = self.model.apply(update);
+            self.send_all(follow_ups);
+        }
+    }
+
+    fn select_thread(&mut self, thread_id: ThreadId) {
+        let commands = self.model.select_thread(thread_id);
+        self.send_all(commands);
+    }
+
+    fn create_thread(&mut self, project_id: ProjectId) {
+        let thread_id = ThreadId::new();
+        let model = Some(self.model_id.trim().to_owned()).filter(|model| !model.is_empty());
+        self.send(ClientCommand::CreateThread(Box::new(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id,
+            title: self.thread_title.clone(),
+            model_selection: ModelSelection {
+                provider_instance_id: self.provider_instance_id.clone(),
+                model,
+                options: Default::default(),
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            initial_message: None,
+        })));
+        self.select_thread(thread_id);
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Projects");
+        ui.text_edit_singleline(&mut self.project_title);
+        ui.text_edit_singleline(&mut self.workspace_root);
+        if ui.button("Create project").clicked() {
+            self.send(ClientCommand::CreateProject {
+                project_id: ProjectId::new(),
+                title: self.project_title.clone(),
+                workspace_root: self.workspace_root.clone(),
+            });
+        }
+        for project in self.model.projects.clone() {
+            let selected = self.model.selected_project.as_ref() == Some(&project.id);
+            if ui.selectable_label(selected, &project.title).clicked() {
+                self.model.select_project(project.id.clone());
             }
         }
+        ui.separator();
+        ui.heading("Threads");
+        ui.text_edit_singleline(&mut self.thread_title);
+        egui::ComboBox::from_label("Provider")
+            .selected_text(&self.provider_instance_id)
+            .show_ui(ui, |ui| {
+                for provider in &self.model.providers {
+                    ui.selectable_value(
+                        &mut self.provider_instance_id,
+                        provider.instance_id.clone(),
+                        &provider.display_name,
+                    );
+                }
+            });
+        let cwd = self
+            .model
+            .selected_project()
+            .map(|project| project.workspace_root.clone());
+        if let Some(command) = self.model.ensure_models(&self.provider_instance_id, cwd) {
+            self.send(command);
+        }
+        match self.model.models(&self.provider_instance_id) {
+            Some(ModelCatalog::Ready(models)) if !models.is_empty() => {
+                egui::ComboBox::from_label("Model")
+                    .selected_text(if self.model_id.is_empty() {
+                        "default"
+                    } else {
+                        &self.model_id
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.model_id, String::new(), "default");
+                        for model in models {
+                            ui.selectable_value(&mut self.model_id, model.id.clone(), &model.name);
+                        }
+                    });
+            }
+            Some(ModelCatalog::Loading) => {
+                ui.spinner();
+            }
+            Some(ModelCatalog::Failed(error)) => {
+                ui.small(error);
+            }
+            _ => {}
+        }
+        if ui.button("Create thread").clicked()
+            && let Some(project_id) = self.model.selected_project.clone()
+        {
+            self.create_thread(project_id);
+        }
+        for thread in self.model.threads.clone() {
+            let selected = self.model.selected_thread.as_ref() == Some(&thread.id);
+            let label = format!(
+                "{} · {:?}",
+                thread.title,
+                self.model.thread_status(&thread.id)
+            );
+            if ui.selectable_label(selected, label).clicked() {
+                self.select_thread(thread.id);
+            }
+        }
+    }
+
+    fn timeline(&mut self, ui: &mut egui::Ui) {
+        let Some(state) = &self.model.thread else {
+            ui.label(if self.model.is_loading_thread() {
+                "Loading…"
+            } else {
+                "No thread selected"
+            });
+            return;
+        };
+        let mut commands = vec![];
+        for item in &state.turn_items {
+            let role = match item.kind {
+                TurnItemKind::UserMessage => "You",
+                TurnItemKind::AssistantMessage => "Agent",
+                TurnItemKind::ToolCall => "Tool",
+                _ => "Activity",
+            };
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(role);
+                    ui.small(format!("{:?}", item.status));
+                });
+                if let Some(title) = &item.title {
+                    ui.strong(title);
+                }
+                if let Some(text) = &item.text {
+                    ui.label(text);
+                }
+            });
+        }
+        for request in state
+            .runtime_requests
+            .iter()
+            .filter(|request| request.resolved_at.is_none())
+        {
+            ui.group(|ui| {
+                ui.strong("Approval required");
+                ui.label(&request.prompt);
+                ui.horizontal(|ui| {
+                    for (label, decision) in [
+                        ("Allow", PermissionDecision::Accept),
+                        ("Decline", PermissionDecision::Decline),
+                    ] {
+                        if ui.button(label).clicked() {
+                            commands.push(ClientCommand::ResolvePermission {
+                                thread_id: request.thread_id.clone(),
+                                request_id: request.id.clone(),
+                                decision,
+                            });
+                        }
+                    }
+                });
+            });
+        }
+        for run in &state.runs {
+            ui.small(format!("run {}: {:?}", run.ordinal, run.status));
+        }
+        self.send_all(commands);
     }
 }
 
@@ -93,146 +260,34 @@ impl eframe::App for MeridianApp {
             ui.horizontal(|ui| {
                 ui.heading("Meridian");
                 ui.separator();
-                ui.label(&self.status);
+                ui.label(match self.model.connection {
+                    ConnectionState::Connecting => "connecting",
+                    ConnectionState::Connected => "connected",
+                    ConnectionState::Disconnected => "disconnected",
+                });
+                if let Some(error) = self.model.errors.last() {
+                    ui.separator();
+                    ui.colored_label(egui::Color32::LIGHT_RED, error);
+                }
             });
         });
 
-        if self.client.is_none() {
-            CentralPanel::default().show(context, |ui| {
-                ui.heading("Connect to a Meridian server");
-                ui.label("Server URL");
-                ui.text_edit_singleline(&mut self.server_url);
-                ui.label("Master auth token");
-                ui.add(egui::TextEdit::singleline(&mut self.auth_token).password(true));
-                if ui.button("Connect").clicked() {
-                    self.client = Some(UiClient::connect(
-                        self.server_url.clone(),
-                        self.auth_token.clone(),
-                    ));
-                    self.status = "connecting".to_owned();
-                }
-            });
-            return;
-        }
-
         SidePanel::left("sidebar")
             .resizable(true)
-            .show(context, |ui| {
-                ui.heading("Projects");
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.project_title);
-                });
-                ui.text_edit_singleline(&mut self.workspace_root);
-                if ui.button("Create project").clicked() {
-                    self.send(ClientCommand::CreateProject {
-                        title: self.project_title.clone(),
-                        workspace_root: self.workspace_root.clone(),
-                    });
-                }
-                for project in self.projects.clone() {
-                    let selected = self.selected_project.as_ref() == Some(&project.id);
-                    if ui.selectable_label(selected, &project.title).clicked() {
-                        self.selected_project = Some(project.id.clone());
-                    }
-                }
-                ui.separator();
-                ui.heading("Threads");
-                ui.text_edit_singleline(&mut self.thread_title);
-                ui.horizontal(|ui| {
-                    ui.label("Provider");
-                    ui.text_edit_singleline(&mut self.provider_instance_id);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Model");
-                    ui.text_edit_singleline(&mut self.model);
-                });
-                if ui.button("Create thread").clicked()
-                    && let Some(project_id) = self.selected_project.clone()
-                {
-                    self.send(ClientCommand::CreateThread {
-                        project_id,
-                        title: self.thread_title.clone(),
-                        provider_instance_id: self.provider_instance_id.clone(),
-                        model: (!self.model.trim().is_empty())
-                            .then(|| self.model.trim().to_owned()),
-                    });
-                }
-                for thread in self.threads.clone() {
-                    let selected = self.selected_thread.as_ref() == Some(&thread.id);
-                    if ui.selectable_label(selected, &thread.title).clicked() {
-                        self.selected_thread = Some(thread.id.clone());
-                        self.send(ClientCommand::SelectThread(thread.id));
-                    }
-                }
-            });
+            .show(context, |ui| self.sidebar(ui));
 
         CentralPanel::default().show(context, |ui| {
             ui.heading(
-                self.thread_state
-                    .as_ref()
-                    .and_then(|state| state.thread.as_ref())
+                self.model
+                    .selected_thread_summary()
                     .map(|thread| thread.title.as_str())
                     .unwrap_or("Select a thread"),
             );
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if let Some(state) = &self.thread_state {
-                        for item in &state.turn_items {
-                            let role = match item.kind {
-                                meridian_core::domain::TurnItemKind::UserMessage => "You",
-                                meridian_core::domain::TurnItemKind::AssistantMessage => "Agent",
-                                meridian_core::domain::TurnItemKind::ToolCall => "Tool",
-                                _ => "Activity",
-                            };
-                            ui.group(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(role);
-                                    ui.small(format!("{:?}", item.status));
-                                });
-                                if let Some(title) = &item.title {
-                                    ui.strong(title);
-                                }
-                                if let Some(text) = &item.text {
-                                    ui.label(text);
-                                }
-                            });
-                        }
-                        for request in state
-                            .runtime_requests
-                            .iter()
-                            .filter(|request| request.resolved_at.is_none())
-                        {
-                            ui.group(|ui| {
-                                ui.strong("Approval required");
-                                ui.label(&request.prompt);
-                                ui.horizontal(|ui| {
-                                    if ui.button("Allow").clicked() {
-                                        self.send(ClientCommand::ResolvePermission {
-                                            thread_id: request.thread_id.clone(),
-                                            request_id: request.id.clone(),
-                                            decision:
-                                                meridian_core::domain::PermissionDecision::Accept,
-                                        });
-                                    }
-                                    if ui.button("Decline").clicked() {
-                                        self.send(ClientCommand::ResolvePermission {
-                                            thread_id: request.thread_id.clone(),
-                                            request_id: request.id.clone(),
-                                            decision:
-                                                meridian_core::domain::PermissionDecision::Decline,
-                                        });
-                                    }
-                                });
-                            });
-                        }
-                        for run in &state.runs {
-                            ui.small(format!("run {}: {:?}", run.ordinal, run.status));
-                        }
-                    } else {
-                        ui.label("No thread selected");
-                    }
-                });
+                .stick_to_bottom(true)
+                .max_height(ui.available_height() - 40.0)
+                .show(ui, |ui| self.timeline(ui));
             ui.separator();
             ui.horizontal(|ui| {
                 let response = ui.add(
@@ -242,16 +297,19 @@ impl eframe::App for MeridianApp {
                 let enter_pressed =
                     response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 if (send_clicked || enter_pressed)
-                    && let Some(thread_id) = self.selected_thread.clone()
+                    && let Some(thread_id) = self.model.selected_thread.clone()
                 {
                     let text = self.composer.trim().to_owned();
                     if !text.is_empty() {
-                        self.send(ClientCommand::SendMessage { thread_id, text });
+                        self.send(ClientCommand::SendMessage {
+                            thread_id,
+                            message_id: MessageId::new(),
+                            text,
+                        });
                         self.composer.clear();
                     }
                 }
             });
         });
-        context.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }

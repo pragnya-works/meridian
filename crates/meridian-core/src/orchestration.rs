@@ -300,6 +300,45 @@ pub enum CommandRejection {
     ThreadBusy,
 }
 
+impl ThreadState {
+    /// Folds a committed event into this projection. Events carry full entity
+    /// snapshots, so applying one twice, or applying an older snapshot before
+    /// a newer one, converges on the newest state. Events for other threads
+    /// are ignored.
+    pub fn apply(&mut self, event: &DomainEvent) {
+        if self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| thread.id != event.thread_id)
+        {
+            return;
+        }
+        match &event.kind {
+            DomainEventKind::ThreadCreated { thread }
+            | DomainEventKind::ThreadUpdated { thread } => {
+                self.thread = Some(thread.clone());
+            }
+            DomainEventKind::MessageUpdated { message } => {
+                upsert_by(&mut self.messages, message, |item| &item.id);
+            }
+            DomainEventKind::RunUpdated { run } => upsert_by(&mut self.runs, run, |item| &item.id),
+            DomainEventKind::TurnItemUpdated { item } => {
+                upsert_by(&mut self.turn_items, item, |item| &item.id);
+            }
+            DomainEventKind::RuntimeRequestUpdated { request } => {
+                upsert_by(&mut self.runtime_requests, request, |item| &item.id);
+            }
+        }
+    }
+}
+
+fn upsert_by<T: Clone, K: PartialEq>(items: &mut Vec<T>, item: &T, key: impl Fn(&T) -> &K) {
+    match items.iter_mut().find(|existing| key(existing) == key(item)) {
+        Some(existing) => *existing = item.clone(),
+        None => items.push(item.clone()),
+    }
+}
+
 pub struct Orchestrator;
 
 impl Orchestrator {

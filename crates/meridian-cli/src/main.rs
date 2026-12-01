@@ -9,6 +9,7 @@ use meridian_store::Store;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Parser)]
 #[command(
@@ -43,8 +44,19 @@ enum Command {
         #[arg(long = "acp")]
         acp_providers: Vec<String>,
     },
-    /// Open the desktop interface.
-    Ui,
+    /// Open the desktop interface. Starts a private in-process server unless
+    /// --connect points at a running one.
+    Ui {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Register an ACP provider as instance=program,arg1,arg2.
+        #[arg(long = "acp")]
+        acp_providers: Vec<String>,
+        /// URL of a running `meridian serve`; its master token is read from
+        /// MERIDIAN_AUTH_TOKEN.
+        #[arg(long)]
+        connect: Option<String>,
+    },
     /// Check provider and environment health.
     Doctor {
         #[arg(long)]
@@ -52,30 +64,97 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() {
+type CliResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
-    let result = match cli.command.unwrap_or(Command::Ui) {
+    let command = cli.command.unwrap_or(Command::Ui {
+        data_dir: None,
+        acp_providers: vec![],
+        connect: None,
+    });
+    let result = match command {
         Command::Serve {
             bind,
             data_dir,
             auth_token,
             acp_providers,
-        } => serve_command(bind, data_dir, auth_token, acp_providers).await,
+        } => block_on(serve_command(bind, data_dir, auth_token, acp_providers)),
         Command::Mcp {
             data_dir,
             acp_providers,
-        } => mcp_command(data_dir, acp_providers).await,
-        Command::Ui => meridian_ui::run().map_err(|error| error.to_string().into()),
+        } => block_on(mcp_command(data_dir, acp_providers)),
+        Command::Ui {
+            data_dir,
+            acp_providers,
+            connect,
+        } => ui_command(data_dir, acp_providers, connect),
         Command::Doctor { data_dir } => doctor_command(data_dir),
     };
     if let Err(error) = result {
         eprintln!("meridian: {error}");
         std::process::exit(1);
     }
+}
+
+fn block_on(future: impl std::future::Future<Output = CliResult>) -> CliResult {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(future)
+}
+
+/// The window must own the main thread (macOS requires it), so the server
+/// runs on a small runtime alongside it and the UI talks to it over loopback
+/// with a token that lives only for this launch.
+fn ui_command(
+    data_dir: Option<PathBuf>,
+    acp_providers: Vec<String>,
+    connect: Option<String>,
+) -> CliResult {
+    if let Some(url) = connect {
+        let auth_token = std::env::var("MERIDIAN_AUTH_TOKEN")
+            .map_err(|_| "--connect needs MERIDIAN_AUTH_TOKEN set to the server's master token")?;
+        return meridian_ui::run(meridian_ui::ServerConnection { url, auth_token })
+            .map_err(|error| error.to_string().into());
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("meridian-server")
+        .enable_all()
+        .build()?;
+    let auth_token = uuid::Uuid::new_v4().simple().to_string();
+    let transport = runtime.block_on(async {
+        let (orchestration, database) = build_runtime(data_dir, acp_providers).await?;
+        tracing::info!(database = %database.display(), "embedded server ready");
+        let transport = serve(
+            orchestration,
+            TransportConfig {
+                bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                auth_token: Some(auth_token.clone()),
+            },
+        )
+        .await?;
+        CliResult::Ok(transport)
+    })?;
+    let url = format!("http://{}", transport.local_addr());
+
+    let result = meridian_ui::run(meridian_ui::ServerConnection { url, auth_token });
+    runtime.block_on(async {
+        if tokio::time::timeout(Duration::from_secs(2), transport.shutdown())
+            .await
+            .is_err()
+        {
+            tracing::warn!("embedded server did not stop within 2s");
+        }
+    });
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result.map_err(|error| error.to_string().into())
 }
 
 async fn serve_command(
