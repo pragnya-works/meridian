@@ -11,6 +11,7 @@ use meridian_provider::{
     PermissionHandler, PermissionRequest, ProviderDriver, ProviderError, ProviderEvent,
     ProviderTurnRequest,
 };
+
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
@@ -105,6 +106,7 @@ fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
 fn provider() -> AcpProvider {
     AcpProvider::new(AcpProviderConfig {
         instance_id: "acp-mock".to_owned(),
+        display_name: "ACP mock".to_owned(),
         program: env!("CARGO_BIN_EXE_acp_mock_agent").to_owned(),
         args: vec![],
         env: vec![],
@@ -325,6 +327,7 @@ async fn model_and_plan_mode_are_applied_before_the_prompt() {
 async fn config_option_agents_switch_model_and_mode_through_set_config_option() {
     let provider = AcpProvider::new(AcpProviderConfig {
         instance_id: "acp-mock".to_owned(),
+        display_name: "ACP mock".to_owned(),
         program: env!("CARGO_BIN_EXE_acp_mock_agent").to_owned(),
         args: vec![],
         env: vec![("MOCK_CONFIG_OPTIONS".to_owned(), "1".to_owned())],
@@ -453,6 +456,7 @@ async fn interrupt_while_awaiting_approval_cancels_the_permission() {
 async fn missing_agent_binary_reports_program_name() {
     let provider = AcpProvider::new(AcpProviderConfig {
         instance_id: "ghost".to_owned(),
+        display_name: "Ghost".to_owned(),
         program: "/nonexistent/meridian-agent".to_owned(),
         args: vec![],
         env: vec![],
@@ -464,4 +468,25 @@ async fn missing_agent_binary_reports_program_name() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("/nonexistent/meridian-agent"));
+}
+
+#[tokio::test]
+async fn list_models_probes_the_agent_and_updates_capabilities() {
+    let provider = provider();
+    assert!(!provider.descriptor().capabilities.model_selection);
+    let models = provider
+        .list_models(&std::env::temp_dir().display().to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| (model.id.as_str(), model.name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("fast", "Fast"), ("smart", "Smart")]
+    );
+    let descriptor = provider.descriptor();
+    assert_eq!(descriptor.display_name, "ACP mock");
+    assert!(descriptor.capabilities.model_selection);
+    assert!(descriptor.capabilities.plan_mode);
 }

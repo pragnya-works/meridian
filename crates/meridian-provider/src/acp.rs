@@ -22,13 +22,17 @@ use std::sync::Arc;
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, watch};
 
-use crate::{PermissionRequest, ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest};
+use crate::{
+    ModelOption, PermissionRequest, ProviderCapabilities, ProviderDescriptor, ProviderDriver,
+    ProviderError, ProviderEvent, ProviderTurnRequest,
+};
 
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct AcpProviderConfig {
     pub instance_id: String,
+    pub display_name: String,
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
@@ -38,6 +42,7 @@ pub struct AcpProviderConfig {
 pub struct AcpProvider {
     config: AcpProviderConfig,
     sessions: Mutex<HashMap<ThreadId, Arc<AcpSession>>>,
+    discovered: std::sync::Mutex<Option<Discovery>>,
 }
 
 type TurnSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<AcpClientEvent>>>>;
@@ -54,15 +59,73 @@ struct AcpSession {
     settings: Mutex<SessionSettings>,
 }
 
-struct SessionSettings {
-    available_models: Vec<String>,
+/// Model and mode controls an agent advertised in `session/new`.
+#[derive(Clone, Debug, Default)]
+struct Discovery {
+    models: Vec<ModelOption>,
     /// Agents that expose model choice as a `configOptions` select (for
     /// example OpenCode) are switched with `session/set_config_option`.
     model_config_id: Option<String>,
-    model: Option<String>,
-    available_modes: Vec<String>,
+    current_model: Option<String>,
+    modes: Vec<String>,
     mode_config_id: Option<String>,
+    current_mode: Option<String>,
+}
+
+impl Discovery {
+    fn from_session(result: &Value) -> Self {
+        let mut discovery = Self {
+            models: options(result.pointer("/models/availableModels"), "modelId", "name"),
+            current_model: str_at(result, "/models/currentModelId"),
+            modes: options(result.pointer("/modes/availableModes"), "id", "name")
+                .into_iter()
+                .map(|mode| mode.id)
+                .collect(),
+            current_mode: str_at(result, "/modes/currentModeId"),
+            ..Self::default()
+        };
+        let config_option = |category: &str| {
+            result
+                .get("configOptions")
+                .and_then(Value::as_array)
+                .and_then(|options| {
+                    options.iter().find(|option| {
+                        option.get("category").and_then(Value::as_str) == Some(category)
+                    })
+                })
+        };
+        if discovery.models.is_empty()
+            && let Some(option) = config_option("model")
+        {
+            discovery.model_config_id = str_at(option, "/id");
+            discovery.models = options(option.get("options"), "value", "name");
+            discovery.current_model = str_at(option, "/currentValue");
+        }
+        if discovery.modes.is_empty()
+            && let Some(option) = config_option("mode")
+        {
+            discovery.mode_config_id = str_at(option, "/id");
+            discovery.modes = options(option.get("options"), "value", "name")
+                .into_iter()
+                .map(|mode| mode.id)
+                .collect();
+            discovery.current_mode = str_at(option, "/currentValue");
+        }
+        discovery
+    }
+
+    fn plan_mode(&self) -> Option<&String> {
+        self.modes
+            .iter()
+            .find(|id| id.as_str() == "plan")
+            .or_else(|| self.modes.iter().find(|id| id.contains("plan")))
+    }
+}
+
+struct SessionSettings {
+    discovery: Discovery,
     default_mode: Option<String>,
+    model: Option<String>,
     mode: Option<String>,
 }
 
@@ -94,7 +157,63 @@ impl AcpProvider {
         Self {
             config,
             sessions: Mutex::new(HashMap::new()),
+            discovered: std::sync::Mutex::new(None),
         }
+    }
+
+    fn remember(&self, discovery: &Discovery) {
+        *self
+            .discovered
+            .lock()
+            .expect("ACP discovery mutex poisoned") = Some(discovery.clone());
+    }
+
+    /// Starts the agent just long enough to read its session options.
+    async fn probe(&self, cwd: &str) -> Result<Discovery, ProviderError> {
+        let process = spawn_process(
+            &self.config.program,
+            &self.config.args,
+            Some(PathBuf::from(cwd)),
+            &self.config.env,
+        )
+        .await
+        .map_err(|error| self.spawn_error(error))?;
+        let mut child = process.child;
+        let sink: TurnSink = Arc::default();
+        spawn_pump(process.client.clone(), process.events, sink);
+        let result = async {
+            let init = process
+                .client
+                .initialize(
+                    "meridian",
+                    env!("CARGO_PKG_VERSION"),
+                    &client_capabilities(),
+                )
+                .await
+                .map_err(|error| ProviderError::Runtime(format!("initialize failed: {error}")))?;
+            process
+                .client
+                .session_new(cwd, self.config.mcp_servers.clone())
+                .await
+                .map_err(|error| {
+                    ProviderError::Runtime(format!(
+                        "session/new failed: {error}{}",
+                        auth_hint(&init)
+                    ))
+                })
+        }
+        .await;
+        let _ = child.kill().await;
+        let discovery = Discovery::from_session(&result?.result);
+        self.remember(&discovery);
+        Ok(discovery)
+    }
+
+    fn spawn_error(&self, error: std::io::Error) -> ProviderError {
+        ProviderError::Runtime(format!(
+            "{}: failed to start `{}`: {error}",
+            self.config.instance_id, self.config.program
+        ))
     }
 
     async fn session_for(
@@ -126,12 +245,7 @@ impl AcpProvider {
             &self.config.env,
         )
         .await
-        .map_err(|error| {
-            ProviderError::Runtime(format!(
-                "{}: failed to start `{}`: {error}",
-                self.config.instance_id, self.config.program
-            ))
-        })?;
+        .map_err(|error| self.spawn_error(error))?;
         let sink: TurnSink = Arc::default();
         spawn_pump(process.client.clone(), process.events, sink.clone());
 
@@ -145,25 +259,19 @@ impl AcpProvider {
             child: Mutex::new(process.child),
             stderr: process.stderr,
             settings: Mutex::new(SessionSettings {
-                available_models: vec![],
-                model_config_id: None,
-                model: None,
-                available_modes: vec![],
-                mode_config_id: None,
+                discovery: Discovery::default(),
                 default_mode: None,
+                model: None,
                 mode: None,
             }),
         };
-        let capabilities = ClientCapabilities {
-            fs: FsCapabilities {
-                read_text_file: true,
-                write_text_file: true,
-            },
-            terminal: false,
-        };
         let init = session
             .client
-            .initialize("meridian", env!("CARGO_PKG_VERSION"), &capabilities)
+            .initialize(
+                "meridian",
+                env!("CARGO_PKG_VERSION"),
+                &client_capabilities(),
+            )
             .await
             .map_err(|error| session.failure("initialize failed", error))?;
         if let Some(name) = init
@@ -182,58 +290,13 @@ impl AcpProvider {
                 session.failure("session/new failed", format!("{error}{hint}"))
             })?;
         session.session_id = created.session_id;
+        let discovery = Discovery::from_session(&created.result);
+        self.remember(&discovery);
         let settings = session.settings.get_mut();
-        settings.available_models =
-            string_ids(created.result.pointer("/models/availableModels"), "modelId");
-        settings.model = created
-            .result
-            .pointer("/models/currentModelId")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        settings.available_modes =
-            string_ids(created.result.pointer("/modes/availableModes"), "id");
-        settings.default_mode = created
-            .result
-            .pointer("/modes/currentModeId")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        settings.mode = settings.default_mode.clone();
-        let config_option = |category: &str| {
-            created
-                .result
-                .get("configOptions")
-                .and_then(Value::as_array)
-                .and_then(|options| {
-                    options.iter().find(|option| {
-                        option.get("category").and_then(Value::as_str) == Some(category)
-                    })
-                })
-                .map(|option| {
-                    (
-                        option.get("id").and_then(Value::as_str).map(str::to_owned),
-                        string_ids(option.get("options"), "value"),
-                        option
-                            .get("currentValue")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
-                    )
-                })
-        };
-        if settings.available_models.is_empty()
-            && let Some((id, values, current)) = config_option("model")
-        {
-            settings.model_config_id = id;
-            settings.available_models = values;
-            settings.model = current;
-        }
-        if settings.available_modes.is_empty()
-            && let Some((id, values, current)) = config_option("mode")
-        {
-            settings.mode_config_id = id;
-            settings.available_modes = values;
-            settings.default_mode = current.clone();
-            settings.mode = current;
-        }
+        settings.model = discovery.current_model.clone();
+        settings.mode = discovery.current_mode.clone();
+        settings.default_mode = discovery.current_mode.clone();
+        settings.discovery = discovery;
         Ok(session)
     }
 
@@ -241,9 +304,13 @@ impl AcpProvider {
         let mut settings = session.settings.lock().await;
         if let Some(model) = request.thread.model_selection.model.as_deref()
             && settings.model.as_deref() != Some(model)
-            && settings.available_models.iter().any(|id| id == model)
+            && settings
+                .discovery
+                .models
+                .iter()
+                .any(|option| option.id == model)
         {
-            let result = match &settings.model_config_id {
+            let result = match &settings.discovery.model_config_id {
                 Some(config_id) => {
                     session
                         .client
@@ -254,21 +321,17 @@ impl AcpProvider {
             };
             match result {
                 Ok(_) => settings.model = Some(model.to_owned()),
-                Err(error) => tracing::warn!(%error, model, "ACP session/set_model failed"),
+                Err(error) => tracing::warn!(%error, model, "ACP model switch failed"),
             }
         }
         let wanted_mode = match request.thread.interaction_mode {
-            InteractionMode::Plan => settings
-                .available_modes
-                .iter()
-                .find(|id| id.as_str() == "plan" || id.contains("plan"))
-                .cloned(),
+            InteractionMode::Plan => settings.discovery.plan_mode().cloned(),
             InteractionMode::Default => settings.default_mode.clone(),
         };
         if let Some(mode) = wanted_mode
             && settings.mode.as_deref() != Some(mode.as_str())
         {
-            let result = match &settings.mode_config_id {
+            let result = match &settings.discovery.mode_config_id {
                 Some(config_id) => {
                     session
                         .client
@@ -279,9 +342,19 @@ impl AcpProvider {
             };
             match result {
                 Ok(_) => settings.mode = Some(mode),
-                Err(error) => tracing::warn!(%error, mode, "ACP session/set_mode failed"),
+                Err(error) => tracing::warn!(%error, mode, "ACP mode switch failed"),
             }
         }
+    }
+}
+
+fn client_capabilities() -> ClientCapabilities {
+    ClientCapabilities {
+        fs: FsCapabilities {
+            read_text_file: true,
+            write_text_file: true,
+        },
+        terminal: false,
     }
 }
 
@@ -315,6 +388,40 @@ fn spawn_pump(client: AcpClient, mut events: AcpEvents, sink: TurnSink) {
 impl ProviderDriver for AcpProvider {
     fn instance_id(&self) -> &str {
         &self.config.instance_id
+    }
+
+    fn descriptor(&self) -> ProviderDescriptor {
+        let discovered = self
+            .discovered
+            .lock()
+            .expect("ACP discovery mutex poisoned")
+            .clone()
+            .unwrap_or_default();
+        ProviderDescriptor {
+            instance_id: self.config.instance_id.clone(),
+            display_name: self.config.display_name.clone(),
+            driver: "acp".to_owned(),
+            capabilities: ProviderCapabilities {
+                interrupt: true,
+                approvals: true,
+                plan_mode: discovered.plan_mode().is_some(),
+                model_selection: !discovered.models.is_empty(),
+                reasoning: true,
+            },
+        }
+    }
+
+    async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
+        let cached = self
+            .discovered
+            .lock()
+            .expect("ACP discovery mutex poisoned")
+            .as_ref()
+            .map(|discovery| discovery.models.clone());
+        match cached {
+            Some(models) => Ok(models),
+            None => Ok(self.probe(cwd).await?.models),
+        }
     }
 
     async fn start_turn(
@@ -869,15 +976,29 @@ fn plan_text(entries: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn string_ids(list: Option<&Value>, key: &str) -> Vec<String> {
+fn options(list: Option<&Value>, id_key: &str, name_key: &str) -> Vec<ModelOption> {
     list.and_then(Value::as_array)
         .map(|items| {
             items
                 .iter()
-                .filter_map(|item| item.get(key).and_then(Value::as_str).map(str::to_owned))
+                .filter_map(|item| {
+                    let id = item.get(id_key).and_then(Value::as_str)?;
+                    let name = item.get(name_key).and_then(Value::as_str).unwrap_or(id);
+                    Some(ModelOption {
+                        id: id.to_owned(),
+                        name: name.to_owned(),
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn str_at(value: &Value, pointer: &str) -> Option<String> {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 fn auth_hint(init: &Value) -> String {

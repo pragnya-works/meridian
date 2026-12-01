@@ -1,0 +1,458 @@
+//! Known agent presets, user provider configuration, and executable lookup.
+//!
+//! Desktop launches inherit a minimal PATH, so lookup also searches the
+//! directories agent installers commonly use, and spawned agents receive the
+//! same search path.
+
+use crate::acp::AcpProviderConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// How an agent is reached when its preferred ACP binary is missing.
+#[derive(Clone, Copy, Debug)]
+pub struct NpxFallback {
+    /// npm package that implements the ACP adapter.
+    pub package: &'static str,
+    /// CLI the adapter drives; it must be installed and signed in.
+    pub requires: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AgentPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub program: &'static str,
+    pub args: &'static [&'static str],
+    pub npx: Option<NpxFallback>,
+    pub install_hint: &'static str,
+}
+
+pub const PRESETS: &[AgentPreset] = &[
+    AgentPreset {
+        id: "claude",
+        name: "Claude Code",
+        program: "claude-code-acp",
+        args: &[],
+        npx: Some(NpxFallback {
+            package: "@zed-industries/claude-code-acp",
+            requires: "claude",
+        }),
+        install_hint: "npm i -g @anthropic-ai/claude-code @zed-industries/claude-code-acp",
+    },
+    AgentPreset {
+        id: "codex",
+        name: "Codex",
+        program: "codex-acp",
+        args: &[],
+        npx: Some(NpxFallback {
+            package: "@zed-industries/codex-acp",
+            requires: "codex",
+        }),
+        install_hint: "npm i -g @openai/codex @zed-industries/codex-acp",
+    },
+    AgentPreset {
+        id: "opencode",
+        name: "OpenCode",
+        program: "opencode",
+        args: &["acp"],
+        npx: None,
+        install_hint: "curl -fsSL https://opencode.ai/install | bash",
+    },
+    AgentPreset {
+        id: "kiro",
+        name: "Kiro",
+        program: "kiro-cli",
+        args: &["acp"],
+        npx: None,
+        install_hint: "Install Kiro CLI from https://kiro.dev",
+    },
+    AgentPreset {
+        id: "devin",
+        name: "Devin",
+        program: "devin",
+        args: &["acp"],
+        npx: None,
+        install_hint: "Install Devin CLI from https://devin.ai",
+    },
+    AgentPreset {
+        id: "gemini",
+        name: "Gemini CLI",
+        program: "gemini",
+        args: &["--experimental-acp"],
+        npx: None,
+        install_hint: "npm i -g @google/gemini-cli",
+    },
+    AgentPreset {
+        id: "qwen",
+        name: "Qwen Code",
+        program: "qwen",
+        args: &["--experimental-acp"],
+        npx: None,
+        install_hint: "npm i -g @qwen-code/qwen-code",
+    },
+    AgentPreset {
+        id: "kilo",
+        name: "Kilo Code",
+        program: "kilo",
+        args: &["acp"],
+        npx: None,
+        install_hint: "npm i -g @kilocode/cli",
+    },
+    AgentPreset {
+        id: "goose",
+        name: "Goose",
+        program: "goose",
+        args: &["acp"],
+        npx: None,
+        install_hint: "Install Goose from https://block.github.io/goose",
+    },
+    AgentPreset {
+        id: "auggie",
+        name: "Auggie",
+        program: "auggie",
+        args: &["--acp"],
+        npx: None,
+        install_hint: "npm i -g @augmentcode/auggie",
+    },
+];
+
+/// User provider configuration, stored as JSON next to the database.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProvidersFile {
+    #[serde(default)]
+    pub providers: Vec<CustomProvider>,
+    /// Preset ids that should not be registered even when installed.
+    #[serde(default)]
+    pub disabled: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomProvider {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub mcp_servers: Vec<serde_json::Value>,
+}
+
+impl ProvidersFile {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|error| format!("invalid provider config {}: {error}", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+        }
+    }
+}
+
+/// A preset or custom agent resolved against this machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedAgent {
+    pub id: String,
+    pub name: String,
+    /// Launch command when available, otherwise `None` with a reason.
+    pub command: Option<Vec<String>>,
+    pub source: AgentSource,
+    pub status: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentSource {
+    Preset,
+    Config,
+}
+
+pub struct Catalog {
+    search_path: OsString,
+    dirs: Vec<PathBuf>,
+}
+
+impl Catalog {
+    pub fn from_env() -> Self {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        Self::new(std::env::var_os("PATH"), home.as_deref())
+    }
+
+    pub fn new(path: Option<OsString>, home: Option<&Path>) -> Self {
+        let mut dirs = path
+            .as_ref()
+            .map(|path| std::env::split_paths(path).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut extras = vec![
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ];
+        if let Some(home) = home {
+            for relative in [
+                ".local/bin",
+                ".cargo/bin",
+                ".opencode/bin",
+                ".bun/bin",
+                ".npm-global/bin",
+                ".volta/bin",
+                ".deno/bin",
+            ] {
+                extras.push(home.join(relative));
+            }
+        }
+        for extra in extras {
+            if !dirs.contains(&extra) {
+                dirs.push(extra);
+            }
+        }
+        let search_path = std::env::join_paths(&dirs).unwrap_or_default();
+        Self { search_path, dirs }
+    }
+
+    pub fn search_path(&self) -> &OsString {
+        &self.search_path
+    }
+
+    pub fn which(&self, program: &str) -> Option<PathBuf> {
+        let candidate = Path::new(program);
+        if candidate.components().count() > 1 {
+            return is_executable(candidate).then(|| candidate.to_path_buf());
+        }
+        self.dirs
+            .iter()
+            .map(|dir| dir.join(program))
+            .find(|path| is_executable(path))
+    }
+
+    pub fn resolve_preset(&self, preset: &AgentPreset) -> ResolvedAgent {
+        let resolved = |command: Vec<String>, status: String| ResolvedAgent {
+            id: preset.id.to_owned(),
+            name: preset.name.to_owned(),
+            command: Some(command),
+            source: AgentSource::Preset,
+            status,
+        };
+        if let Some(path) = self.which(preset.program) {
+            let mut command = vec![path.display().to_string()];
+            command.extend(preset.args.iter().map(|arg| (*arg).to_owned()));
+            return resolved(command, format!("found {}", path.display()));
+        }
+        if let Some(npx) = preset.npx
+            && let Some(cli) = self.which(npx.requires)
+            && let Some(npx_path) = self.which("npx")
+        {
+            return resolved(
+                vec![
+                    npx_path.display().to_string(),
+                    "-y".to_owned(),
+                    npx.package.to_owned(),
+                ],
+                format!("via npx {} (uses {})", npx.package, cli.display()),
+            );
+        }
+        ResolvedAgent {
+            id: preset.id.to_owned(),
+            name: preset.name.to_owned(),
+            command: None,
+            source: AgentSource::Preset,
+            status: format!("not installed; {}", preset.install_hint),
+        }
+    }
+
+    /// Resolves every preset and custom provider. Custom entries replace a
+    /// preset with the same id.
+    pub fn resolve_all(&self, file: &ProvidersFile) -> Vec<ResolvedAgent> {
+        let mut agents = PRESETS
+            .iter()
+            .filter(|preset| !file.disabled.iter().any(|id| id == preset.id))
+            .filter(|preset| !file.providers.iter().any(|custom| custom.id == preset.id))
+            .map(|preset| self.resolve_preset(preset))
+            .collect::<Vec<_>>();
+        for custom in &file.providers {
+            let command = self.which(&custom.command).map(|path| {
+                let mut command = vec![path.display().to_string()];
+                command.extend(custom.args.iter().cloned());
+                command
+            });
+            agents.push(ResolvedAgent {
+                id: custom.id.clone(),
+                name: custom.name.clone().unwrap_or_else(|| custom.id.clone()),
+                status: match &command {
+                    Some(command) => format!("configured {}", command[0]),
+                    None => format!("command not found: {}", custom.command),
+                },
+                command,
+                source: AgentSource::Config,
+            });
+        }
+        agents
+    }
+
+    /// Builds the ACP launch config for an available agent.
+    pub fn acp_config(
+        &self,
+        agent: &ResolvedAgent,
+        file: &ProvidersFile,
+    ) -> Option<AcpProviderConfig> {
+        let command = agent.command.as_ref()?;
+        let custom = file.providers.iter().find(|custom| custom.id == agent.id);
+        let mut env = vec![(
+            "PATH".to_owned(),
+            self.search_path.to_string_lossy().into_owned(),
+        )];
+        if let Some(custom) = custom {
+            env.extend(
+                custom
+                    .env
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
+        Some(AcpProviderConfig {
+            instance_id: agent.id.clone(),
+            display_name: agent.name.clone(),
+            program: command[0].clone(),
+            args: command[1..].to_vec(),
+            env,
+            mcp_servers: serde_json::Value::Array(
+                custom
+                    .map(|custom| custom.mcp_servers.clone())
+                    .unwrap_or_default(),
+            ),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn executable(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
+    fn isolated(dir: &Path) -> Catalog {
+        Catalog {
+            search_path: dir.as_os_str().to_owned(),
+            dirs: vec![dir.to_path_buf()],
+        }
+    }
+
+    #[test]
+    fn home_install_dirs_are_searched_even_with_a_minimal_path() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".opencode/bin")).unwrap();
+        let opencode = executable(&home.path().join(".opencode/bin"), "opencode");
+        let catalog = Catalog::new(Some("/usr/bin".into()), Some(home.path()));
+        assert_eq!(catalog.which("opencode"), Some(opencode));
+    }
+
+    #[test]
+    fn preset_prefers_native_binary_then_npx_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        executable(dir.path(), "codex");
+        executable(dir.path(), "npx");
+        let catalog = isolated(dir.path());
+        let codex = PRESETS.iter().find(|preset| preset.id == "codex").unwrap();
+        let resolved = catalog.resolve_preset(codex);
+        let command = resolved.command.unwrap();
+        assert!(command[0].ends_with("npx"));
+        assert_eq!(command[1..], ["-y", "@zed-industries/codex-acp"]);
+
+        executable(dir.path(), "codex-acp");
+        let resolved = catalog.resolve_preset(codex);
+        assert!(resolved.command.unwrap()[0].ends_with("codex-acp"));
+    }
+
+    #[test]
+    fn npx_fallback_requires_the_underlying_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        executable(dir.path(), "npx");
+        let catalog = isolated(dir.path());
+        let claude = PRESETS.iter().find(|preset| preset.id == "claude").unwrap();
+        let resolved = catalog.resolve_preset(claude);
+        assert!(resolved.command.is_none());
+        assert!(resolved.status.contains("not installed"));
+    }
+
+    #[test]
+    fn config_overrides_presets_and_disables_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        executable(dir.path(), "devin");
+        executable(dir.path(), "kiro-cli");
+        let my_agent = executable(dir.path(), "my-agent");
+        let file: ProvidersFile = serde_json::from_str(&format!(
+            r#"{{
+                "disabled": ["kiro"],
+                "providers": [{{
+                    "id": "devin", "name": "Devin (staging)",
+                    "command": "{}", "args": ["acp", "--staging"],
+                    "env": {{"DEVIN_ENV": "staging"}}
+                }}]
+            }}"#,
+            my_agent.display()
+        ))
+        .unwrap();
+        let catalog = isolated(dir.path());
+        let agents = catalog.resolve_all(&file);
+        assert!(!agents.iter().any(|agent| agent.id == "kiro"));
+        let devin = agents
+            .iter()
+            .filter(|agent| agent.id == "devin")
+            .collect::<Vec<_>>();
+        assert_eq!(devin.len(), 1);
+        assert_eq!(devin[0].source, AgentSource::Config);
+        let config = catalog.acp_config(devin[0], &file).unwrap();
+        assert_eq!(config.args, ["acp", "--staging"]);
+        assert!(
+            config
+                .env
+                .iter()
+                .any(|(key, value)| key == "DEVIN_ENV" && value == "staging")
+        );
+        assert!(config.env.iter().any(|(key, _)| key == "PATH"));
+        assert_eq!(config.display_name, "Devin (staging)");
+    }
+
+    #[test]
+    fn missing_config_file_is_empty_and_invalid_json_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            ProvidersFile::load(&dir.path().join("missing.json")).unwrap(),
+            ProvidersFile::default()
+        );
+        let bad = dir.path().join("bad.json");
+        std::fs::write(&bad, "{").unwrap();
+        assert!(
+            ProvidersFile::load(&bad)
+                .unwrap_err()
+                .contains("invalid provider config")
+        );
+    }
+}

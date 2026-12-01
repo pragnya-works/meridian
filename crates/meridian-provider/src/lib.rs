@@ -1,6 +1,7 @@
 //! Provider driver contracts and deterministic local providers.
 
 pub mod acp;
+pub mod catalog;
 
 use async_trait::async_trait;
 use meridian_core::domain::{
@@ -107,9 +108,50 @@ pub enum ProviderEvent {
     },
 }
 
+/// What a provider can do. Orchestration and clients branch on these, never
+/// on provider names.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCapabilities {
+    pub interrupt: bool,
+    pub approvals: bool,
+    pub plan_mode: bool,
+    pub model_selection: bool,
+    pub reasoning: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderDescriptor {
+    pub instance_id: String,
+    pub display_name: String,
+    /// Driver family, for display and diagnostics only.
+    pub driver: String,
+    pub capabilities: ProviderCapabilities,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOption {
+    pub id: String,
+    pub name: String,
+}
+
 #[async_trait]
 pub trait ProviderDriver: Send + Sync {
     fn instance_id(&self) -> &str;
+
+    fn descriptor(&self) -> ProviderDescriptor {
+        ProviderDescriptor {
+            instance_id: self.instance_id().to_owned(),
+            display_name: self.instance_id().to_owned(),
+            driver: "custom".to_owned(),
+            capabilities: ProviderCapabilities::default(),
+        }
+    }
+
+    /// Models the provider offers for a workspace. Drivers may start the
+    /// agent briefly to discover them; results are cached by the driver.
+    async fn list_models(&self, _cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
+        Ok(vec![])
+    }
 
     async fn start_turn(
         &self,
@@ -150,6 +192,13 @@ impl ProviderRegistry {
     pub fn instance_ids(&self) -> Vec<&str> {
         self.drivers.keys().map(String::as_str).collect()
     }
+
+    pub fn descriptors(&self) -> Vec<ProviderDescriptor> {
+        self.drivers
+            .values()
+            .map(|driver| driver.descriptor())
+            .collect()
+    }
 }
 
 /// Deterministic provider used by tests and local development. It performs no
@@ -182,6 +231,25 @@ impl ReplayProvider {
 impl ProviderDriver for ReplayProvider {
     fn instance_id(&self) -> &str {
         &self.instance_id
+    }
+
+    fn descriptor(&self) -> ProviderDescriptor {
+        ProviderDescriptor {
+            instance_id: self.instance_id.clone(),
+            display_name: "Replay (offline)".to_owned(),
+            driver: "replay".to_owned(),
+            capabilities: ProviderCapabilities {
+                interrupt: true,
+                ..ProviderCapabilities::default()
+            },
+        }
+    }
+
+    async fn list_models(&self, _cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
+        Ok(vec![ModelOption {
+            id: "replay-small".to_owned(),
+            name: "Replay small".to_owned(),
+        }])
     }
 
     async fn start_turn(

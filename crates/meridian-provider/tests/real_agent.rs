@@ -27,6 +27,7 @@ async fn real_agent_answers_a_prompt() {
     let program = parts.next().expect("program");
     let provider = AcpProvider::new(AcpProviderConfig {
         instance_id: program.clone(),
+        display_name: program.clone(),
         program,
         args: parts.collect(),
         env: vec![],

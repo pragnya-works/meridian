@@ -140,6 +140,13 @@ fn default_event_limit() -> usize {
     500
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderModelsInput {
+    pub provider_instance_id: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
 struct AuthState {
     master_token: Option<String>,
     tickets: Mutex<HashMap<String, Instant>>,
@@ -454,6 +461,26 @@ async fn dispatch_request(
                 message: error.to_string(),
             })
         }
+        "provider.list" => to_value(runtime.providers()),
+        "provider.models" => {
+            let input: ProviderModelsInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let cwd = input
+                .cwd
+                .unwrap_or_else(|| std::env::temp_dir().display().to_string());
+            let models = runtime
+                .provider_models(&input.provider_instance_id, &cwd)
+                .await
+                .map_err(WireError::internal)?;
+            to_value(models)
+        }
         _ => Err(WireError::method_not_found(method)),
     }
+}
+
+fn to_value(value: impl Serialize) -> Result<Value, WireError> {
+    serde_json::to_value(value).map_err(|error| WireError {
+        code: -32603,
+        message: error.to_string(),
+    })
 }

@@ -259,3 +259,60 @@ async fn websocket_reports_unknown_methods_and_invalid_params() {
 
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn provider_list_and_models_describe_registered_providers() {
+    let store = Store::open_in_memory().await.unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(ReplayProvider::default()));
+    let runtime = Runtime::new(store, providers).await.unwrap();
+    let server = serve(
+        runtime,
+        TransportConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            auth_token: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (mut socket, _) = connect_async(format!("ws://{}/ws", server.local_addr()))
+        .await
+        .unwrap();
+    let mut backlog = Vec::new();
+
+    let listed = call(&mut socket, &mut backlog, "1", "provider.list", json!({})).await;
+    assert_eq!(listed[0]["instance_id"], "replay");
+    assert_eq!(listed[0]["display_name"], "Replay (offline)");
+    assert_eq!(listed[0]["capabilities"]["interrupt"], true);
+
+    let models = call(
+        &mut socket,
+        &mut backlog,
+        "2",
+        "provider.models",
+        json!({ "provider_instance_id": "replay" }),
+    )
+    .await;
+    assert_eq!(
+        models,
+        json!([{ "id": "replay-small", "name": "Replay small" }])
+    );
+
+    socket
+        .send(Message::Text(
+            json!({"id":"3","method":"provider.models","params":{"provider_instance_id":"ghost"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let error = loop {
+        if let ServerEnvelope::Response { id, error, .. } = read_envelope(&mut socket).await
+            && id == "3"
+        {
+            break error.expect("unknown provider must fail");
+        }
+    };
+    assert!(error.message.contains("ghost"));
+    server.shutdown().await.unwrap();
+}

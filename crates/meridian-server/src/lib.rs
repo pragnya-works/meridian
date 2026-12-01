@@ -13,7 +13,8 @@ use meridian_core::orchestration::{
     TerminalRunStatus,
 };
 use meridian_provider::{
-    PermissionHandler, PermissionRequest, ProviderEvent, ProviderRegistry, ProviderTurnRequest,
+    ModelOption, PermissionHandler, PermissionRequest, ProviderDescriptor, ProviderEvent,
+    ProviderRegistry, ProviderTurnRequest,
 };
 use meridian_store::{OutboxEffect, Store, StoreError, StoredEvent};
 use serde::{Deserialize, Serialize};
@@ -290,6 +291,7 @@ pub struct Runtime {
     tx: mpsc::Sender<RuntimeRequest>,
     notifications: broadcast::Sender<Vec<StoredEvent>>,
     permissions: PermissionBroker,
+    providers: Arc<ProviderRegistry>,
 }
 
 impl Runtime {
@@ -320,7 +322,20 @@ impl Runtime {
             tx,
             notifications,
             permissions,
+            providers,
         })
+    }
+
+    pub fn providers(&self) -> Vec<ProviderDescriptor> {
+        self.providers.descriptors()
+    }
+
+    pub async fn provider_models(
+        &self,
+        instance_id: &str,
+        cwd: &str,
+    ) -> RuntimeResult<Vec<ModelOption>> {
+        Ok(self.providers.get(instance_id)?.list_models(cwd).await?)
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<Vec<StoredEvent>> {

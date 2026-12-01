@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use meridian_mcp::McpServer;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
+use meridian_provider::catalog::{Catalog, ProvidersFile};
 use meridian_provider::{ProviderRegistry, ReplayProvider};
 use meridian_server::Runtime;
 use meridian_server::transport::{TransportConfig, serve};
@@ -45,7 +46,10 @@ enum Command {
     /// Open the desktop interface.
     Ui,
     /// Check provider and environment health.
-    Doctor,
+    Doctor {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
 }
 
 #[tokio::main]
@@ -66,10 +70,7 @@ async fn main() {
             acp_providers,
         } => mcp_command(data_dir, acp_providers).await,
         Command::Ui => meridian_ui::run().map_err(|error| error.to_string().into()),
-        Command::Doctor => {
-            doctor_command();
-            Ok(())
-        }
+        Command::Doctor { data_dir } => doctor_command(data_dir),
     };
     if let Err(error) = result {
         eprintln!("meridian: {error}");
@@ -110,24 +111,34 @@ async fn build_runtime(
     let data_dir = data_dir.unwrap_or_else(default_data_dir);
     let database = data_dir.join("state.sqlite");
     let store = Store::open(&database).await?;
+    let providers = build_providers(&data_dir, acp_providers)?;
+    Ok((Runtime::new(store, providers).await?, database))
+}
+
+fn build_providers(
+    data_dir: &std::path::Path,
+    acp_providers: Vec<String>,
+) -> Result<ProviderRegistry, Box<dyn std::error::Error>> {
     let mut providers = ProviderRegistry::default();
     providers.register(Arc::new(ReplayProvider::default()));
+    let catalog = Catalog::from_env();
+    let file = ProvidersFile::load(&data_dir.join("providers.json"))?;
+    for agent in catalog.resolve_all(&file) {
+        if let Some(config) = catalog.acp_config(&agent, &file) {
+            tracing::info!(instance = %config.instance_id, program = %config.program, "registered ACP agent");
+            providers.register(Arc::new(AcpProvider::new(config)));
+        }
+    }
     for spec in acp_providers {
-        let config = parse_acp_provider(&spec)?;
+        let mut config = parse_acp_provider(&spec)?;
+        config.env.push((
+            "PATH".to_owned(),
+            catalog.search_path().to_string_lossy().into_owned(),
+        ));
         tracing::info!(instance = %config.instance_id, program = %config.program, "registered ACP provider");
         providers.register(Arc::new(AcpProvider::new(config)));
     }
-    if command_exists("devin") {
-        providers.register(Arc::new(AcpProvider::new(AcpProviderConfig {
-            instance_id: "devin".to_owned(),
-            program: "devin".to_owned(),
-            args: vec!["acp".to_owned()],
-            env: vec![],
-            mcp_servers: serde_json::json!([]),
-        })));
-        tracing::info!("registered detected Devin ACP provider");
-    }
-    Ok((Runtime::new(store, providers).await?, database))
+    Ok(providers)
 }
 
 async fn mcp_command(
@@ -142,52 +153,23 @@ async fn mcp_command(
     Ok(())
 }
 
-fn doctor_command() {
+fn doctor_command(data_dir: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let data_dir = data_dir.unwrap_or_else(default_data_dir);
+    let config_path = data_dir.join("providers.json");
+    let file = ProvidersFile::load(&config_path)?;
+    let catalog = Catalog::from_env();
     println!("meridian doctor");
-    println!("  replay provider: available");
-    for command in [
-        "devin",
-        "claude",
-        "codex",
-        "opencode",
-        "kiro",
-        "kilocode",
-        "cursor-agent",
-    ] {
-        let status = if command_exists(command) {
-            "found"
-        } else {
-            "missing"
-        };
-        let driver = match command {
-            "devin" => "ACP driver",
-            _ => "adapter not wired yet",
-        };
-        println!("  {command}: {status} ({driver})");
+    println!("  data dir: {}", data_dir.display());
+    println!("  provider config: {}", config_path.display());
+    println!("  replay: available (offline test provider)");
+    for agent in catalog.resolve_all(&file) {
+        let mark = if agent.command.is_some() { "ok" } else { "--" };
+        println!(
+            "  [{mark}] {:<10} {:<14} {}",
+            agent.id, agent.name, agent.status
+        );
     }
-}
-
-fn command_exists(command: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|directory| {
-        let candidate = directory.join(command);
-        candidate.is_file() && is_executable(&candidate)
-    })
-}
-
-#[cfg(unix)]
-fn is_executable(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable(_path: &std::path::Path) -> bool {
-    true
+    Ok(())
 }
 
 fn default_data_dir() -> PathBuf {
@@ -219,6 +201,7 @@ fn parse_acp_provider(spec: &str) -> Result<AcpProviderConfig, Box<dyn std::erro
     }
     Ok(AcpProviderConfig {
         instance_id: instance_id.trim().to_owned(),
+        display_name: instance_id.trim().to_owned(),
         program: program.to_owned(),
         args: parts.map(str::to_owned).collect(),
         env: vec![],
