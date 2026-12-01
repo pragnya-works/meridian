@@ -1,4 +1,4 @@
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{
     InteractionMode, MessageRole, ModelSelection, RunStatus, RuntimeMode, ThreadState,
 };
@@ -458,6 +458,114 @@ impl Desktop {
         });
         self.window.get_by_label_contains(text);
     }
+}
+
+#[test]
+fn projects_form_preserves_the_path_and_opens_the_saved_project() {
+    use egui::accesskit::Role;
+    use std::cell::Cell;
+
+    let data = tempfile::tempdir().unwrap();
+    let folder = data.path().join("Design workspace");
+    std::fs::create_dir(&folder).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (orchestration, server) = runtime.block_on(async {
+        let store = Store::open(data.path().join("state.sqlite")).await.unwrap();
+        let orchestration = Runtime::with_workspace(
+            store,
+            ProviderRegistry::default(),
+            data.path().into(),
+            false,
+        )
+        .await
+        .unwrap();
+        let server = serve(
+            orchestration.clone(),
+            TransportConfig {
+                bind_addr: "127.0.0.1:0".parse().unwrap(),
+                auth_token: None,
+            },
+        )
+        .await
+        .unwrap();
+        (orchestration, server)
+    });
+    let picked_folder = folder.clone();
+    let cancelled = Cell::new(false);
+    let shell = Shell::default().with_folder_picker(Box::new(move || {
+        cancelled.replace(true).then(|| picked_folder.clone())
+    }));
+    let mut desktop = Desktop {
+        window: egui_kittest::Harness::builder()
+            .with_size(egui::vec2(860.0, 560.0))
+            .build_ui_state(|ui, shell| shell.ui(ui), shell),
+        client: UiClient::connect(
+            format!("http://{}", server.local_addr()),
+            String::new(),
+            Arc::new(|| {}),
+        ),
+    };
+    desktop.wait("connection", |model| {
+        model.connection == ConnectionState::Connected
+    });
+    desktop.click("Add your first project");
+    let editor = desktop.window.get_by_role(Role::TextInput);
+    assert!(editor.accesskit_node().is_focused());
+    assert!(
+        desktop
+            .window
+            .get_by_label("Add project")
+            .accesskit_node()
+            .is_disabled()
+    );
+    editor.type_text("/draft/workspace");
+    desktop.draw();
+    desktop.click("Browse…");
+    let editor = desktop.window.get_by_role(Role::TextInput).accesskit_node();
+    assert_eq!(editor.value().as_deref(), Some("/draft/workspace"));
+    assert!(editor.is_focused());
+
+    desktop.window.key_press(egui::Key::Escape);
+    desktop.draw();
+    assert!(desktop.window.query_by_role(Role::TextInput).is_none());
+    assert!(
+        desktop
+            .window
+            .get_by_label("Add")
+            .accesskit_node()
+            .is_focused()
+    );
+    desktop.click("Add");
+    desktop.click("Browse…");
+    assert_eq!(
+        desktop
+            .window
+            .get_by_role(Role::TextInput)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        folder.to_str()
+    );
+    assert!(
+        runtime
+            .block_on(orchestration.list_projects())
+            .unwrap()
+            .is_empty()
+    );
+
+    desktop.window.key_press(egui::Key::Enter);
+    desktop.draw();
+    desktop.window.get_by_label("Adding project…");
+    desktop.wait("saved project", |model| model.selected_project().is_some());
+    assert!(desktop.window.query_by_role(Role::TextInput).is_none());
+    let projects = runtime.block_on(orchestration.list_projects()).unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].title, "Design workspace");
+    assert_eq!(Some(projects[0].workspace_root.as_str()), folder.to_str());
+    assert_eq!(
+        desktop.window.state().model.selected_project.as_ref(),
+        Some(&projects[0].id)
+    );
 }
 
 #[test]

@@ -136,7 +136,8 @@ impl AppModel {
         match update {
             ClientUpdate::Connected => self.connection = ConnectionState::Connected,
             ClientUpdate::Disconnected => self.connection = ConnectionState::Disconnected,
-            ClientUpdate::Error(error) => self.push_error(error),
+            ClientUpdate::Error(error)
+            | ClientUpdate::ProjectCreationFailed { message: error, .. } => self.push_error(error),
             ClientUpdate::Projects(projects) => {
                 self.projects = projects;
                 let selection_valid = self

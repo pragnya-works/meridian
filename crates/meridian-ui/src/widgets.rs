@@ -315,6 +315,11 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str)
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let fill = if response.hovered() { hover_bg } else { bg };
+    let border = if response.has_focus() {
+        Some(theme::ACCENT_STRONG)
+    } else {
+        border
+    };
     ui.painter().rect(
         rect,
         CornerRadius::same(theme::RADIUS),
@@ -347,6 +352,14 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, tooltip: &str) -> Respons
             theme::SURFACE_HOVER,
         );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.0, theme::ACCENT_STRONG),
+            StrokeKind::Inside,
+        );
     }
     let color = if response.hovered() {
         theme::TEXT_STRONG

@@ -31,6 +31,10 @@ pub enum ClientUpdate {
     Connected,
     Error(String),
     Projects(Vec<Project>),
+    ProjectCreationFailed {
+        project_id: ProjectId,
+        message: String,
+    },
     Threads(Vec<Thread>),
     Providers(Vec<ProviderDescriptor>),
     Models {
@@ -156,12 +160,12 @@ impl Notifier {
 /// What a response id was issued for, so results can be routed by meaning
 /// rather than by method name alone.
 enum Pending {
-    Projects,
+    Projects(Option<ProjectId>),
     Threads,
     Providers,
     Models(String, Option<String>),
     Thread(ThreadId, u64),
-    ProjectCreated,
+    ProjectCreated(ProjectId),
     Ack(&'static str),
 }
 
@@ -190,7 +194,7 @@ where
     }
 
     async fn refresh(&mut self) -> Result<(), String> {
-        self.call("project.list", json!({}), Pending::Projects)
+        self.call("project.list", json!({}), Pending::Projects(None))
             .await?;
         self.call("thread.list", json!({}), Pending::Threads)
             .await?;
@@ -206,12 +210,16 @@ where
                 workspace_root,
             } => {
                 let input = CreateProjectInput {
-                    project_id,
+                    project_id: project_id.clone(),
                     title,
                     workspace_root,
                 };
-                self.call("project.create", encode(input)?, Pending::ProjectCreated)
-                    .await?;
+                self.call(
+                    "project.create",
+                    encode(input)?,
+                    Pending::ProjectCreated(project_id),
+                )
+                .await?;
             }
             ClientCommand::CreateThread(input) => {
                 self.call(
@@ -338,13 +346,24 @@ where
                     result,
                 });
             }
+            (
+                Pending::ProjectCreated(project_id) | Pending::Projects(Some(project_id)),
+                Err(message),
+            ) => {
+                notifier.send(ClientUpdate::ProjectCreationFailed {
+                    project_id,
+                    message,
+                });
+            }
             (pending, Err(message)) => {
                 notifier.send(ClientUpdate::Error(format!(
                     "{}: {message}",
                     pending.describe()
                 )));
             }
-            (Pending::Projects, Ok(value)) => notifier.send(ClientUpdate::Projects(decode(value)?)),
+            (Pending::Projects(_), Ok(value)) => {
+                notifier.send(ClientUpdate::Projects(decode(value)?))
+            }
             (Pending::Threads, Ok(value)) => notifier.send(ClientUpdate::Threads(decode(value)?)),
             (Pending::Providers, Ok(value)) => {
                 notifier.send(ClientUpdate::Providers(decode(value)?));
@@ -357,9 +376,13 @@ where
                 });
             }
             // Projects have no domain events, so the list is re-read instead.
-            (Pending::ProjectCreated, Ok(_)) => {
-                self.call("project.list", json!({}), Pending::Projects)
-                    .await?;
+            (Pending::ProjectCreated(project_id), Ok(_)) => {
+                self.call(
+                    "project.list",
+                    json!({}),
+                    Pending::Projects(Some(project_id)),
+                )
+                .await?;
             }
             (Pending::Ack(_), Ok(_)) => {}
         }
@@ -370,12 +393,12 @@ where
 impl Pending {
     fn describe(&self) -> &'static str {
         match self {
-            Self::Projects => "project.list",
+            Self::Projects(_) => "project.list",
             Self::Threads => "thread.list",
             Self::Providers => "provider.list",
             Self::Models(..) => "provider.models",
             Self::Thread(..) => "thread.get",
-            Self::ProjectCreated => "project.create",
+            Self::ProjectCreated(_) => "project.create",
             Self::Ack(method) => method,
         }
     }

@@ -101,6 +101,54 @@ fn steps(harness: &mut Harness<'_, Shell>, count: usize) {
 }
 
 #[test]
+fn rejected_project_keeps_the_existing_thread_and_the_entered_path() {
+    let (shell, _, thread) = shell_with_thread("Existing thread");
+    let mut harness = harness(shell);
+    harness.get_by_label("Add").click();
+    harness.run();
+    harness
+        .get_by_role(Role::TextInput)
+        .type_text("/example/workspace");
+    harness.run();
+    harness.state_mut().take_commands();
+    harness.get_by_label("Add project").click();
+    harness.run();
+
+    let commands = harness.state_mut().take_commands();
+    let [ClientCommand::CreateProject { project_id, .. }] = commands.as_slice() else {
+        panic!("expected a single project creation command, got {commands:?}");
+    };
+    harness.key_press(egui::Key::Enter);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state_mut().take_commands().is_empty());
+    harness.get_by_label("Adding project…");
+    assert_eq!(
+        harness.state().model.selected_thread.as_ref(),
+        Some(&thread.id)
+    );
+
+    harness
+        .state_mut()
+        .apply(ClientUpdate::ProjectCreationFailed {
+            project_id: project_id.clone(),
+            message: "Project storage is unavailable.".into(),
+        });
+    harness.run();
+    harness.get_by_label("Couldn’t add project: Project storage is unavailable.");
+    let editor = harness.get_by_role(Role::TextInput).accesskit_node();
+    assert_eq!(editor.value().as_deref(), Some("/example/workspace"));
+    assert!(editor.is_focused());
+    harness.get_by_label("Close add project").click();
+    harness.run();
+    assert!(harness.query_by_role(Role::TextInput).is_none());
+    assert_eq!(
+        harness.state().model.selected_thread.as_ref(),
+        Some(&thread.id)
+    );
+}
+
+#[test]
 fn clicking_send_dispatches_the_composer_message() {
     let (shell, _, thread) = shell_with_thread("Existing thread");
     let mut harness = harness(shell);

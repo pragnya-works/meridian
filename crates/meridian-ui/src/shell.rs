@@ -5,7 +5,7 @@
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::{self, ComposerInput, SettingChange, TurnSettings};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
-use crate::sidebar::{self, SidebarAction};
+use crate::sidebar::{self, ProjectForm, SidebarAction};
 use crate::theme;
 use crate::timeline::{self, TimelineContext};
 use crate::widgets::{self, ButtonKind, Icon};
@@ -31,20 +31,6 @@ const TITLE_LIMIT: usize = 56;
 enum ComposerKey {
     Thread(ThreadId),
     Draft(ProjectId),
-}
-
-pub struct ProjectForm {
-    pub path: String,
-    pub focus: bool,
-}
-
-impl Default for ProjectForm {
-    fn default() -> Self {
-        Self {
-            path: String::new(),
-            focus: true,
-        }
-    }
 }
 
 struct Rename {
@@ -112,8 +98,40 @@ impl Shell {
     }
 
     pub fn apply(&mut self, update: ClientUpdate) {
+        if let Some(form) = &mut self.view.add_project
+            && let Some(pending) = &form.pending
+        {
+            match &update {
+                ClientUpdate::ProjectCreationFailed {
+                    project_id,
+                    message,
+                } if pending == project_id => {
+                    form.pending = None;
+                    form.error = Some(format!("Couldn’t add project: {message}"));
+                    form.focus = true;
+                    return;
+                }
+                ClientUpdate::Disconnected => {
+                    form.pending = None;
+                    form.error =
+                        Some("Connection lost before the project could be confirmed.".into());
+                }
+                _ => {}
+            }
+        }
         let commands = self.model.apply(update);
         self.outbox.extend(commands);
+        if let Some(id) = self
+            .view
+            .add_project
+            .as_ref()
+            .and_then(|form| form.pending.as_ref())
+            && self.model.project(id).is_some()
+        {
+            let id = id.clone();
+            self.view.add_project = None;
+            self.start_draft(Some(id));
+        }
     }
 
     pub fn take_commands(&mut self) -> Vec<ClientCommand> {
@@ -188,10 +206,19 @@ impl Shell {
     fn handle_sidebar(&mut self, action: SidebarAction) {
         match action {
             SidebarAction::NewThread(project) => self.start_draft(project),
-            SidebarAction::AddProject(path) => self.add_project(&path),
+            SidebarAction::AddProject => self.add_project(),
             SidebarAction::BrowseForProject => {
-                if let Some(path) = (self.pick_folder)() {
-                    self.add_project(&path.display().to_string());
+                if let Some(form) = &mut self.view.add_project {
+                    if let Some(path) = (self.pick_folder)() {
+                        if let Some(path) = path.to_str() {
+                            form.path = path.to_owned();
+                            form.error = None;
+                        } else {
+                            form.error =
+                                Some("This folder path contains unsupported characters.".into());
+                        }
+                    }
+                    form.focus = true;
                 }
             }
         }
@@ -205,20 +232,30 @@ impl Shell {
         self.view.focus_composer = true;
     }
 
-    fn add_project(&mut self, path: &str) {
-        let path = expand_home(path.trim());
+    fn add_project(&mut self) {
+        let Some(form) = &mut self.view.add_project else {
+            return;
+        };
+        let path = form.path.trim();
+        if path.is_empty()
+            || form.pending.is_some()
+            || self.model.connection != ConnectionState::Connected
+        {
+            return;
+        }
+        let path = expand_home(path);
         let title = std::path::Path::new(&path)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| path.clone());
         let project_id = ProjectId::new();
+        form.pending = Some(project_id.clone());
         self.outbox.push(ClientCommand::CreateProject {
-            project_id: project_id.clone(),
+            project_id,
             title,
             workspace_root: path,
         });
-        self.start_draft(Some(project_id));
     }
 
     fn composer_key(&self) -> Option<ComposerKey> {
@@ -701,22 +738,18 @@ impl Shell {
                 .wrap(),
             );
             ui.add_space(20.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if widgets::button(
+            if self.view.add_project.is_none()
+                && widgets::button(
                     ui,
                     ButtonKind::Primary,
                     Some(Icon::Folder),
-                    "Add project folder",
+                    "Add your first project",
                 )
                 .clicked()
-                {
-                    self.handle_sidebar(SidebarAction::BrowseForProject);
-                }
-                if widgets::button(ui, ButtonKind::Secondary, None, "Enter a path").clicked() {
-                    self.view.add_project = Some(ProjectForm::default());
-                }
-            });
+            {
+                self.view.add_project = Some(ProjectForm::default());
+                ui.ctx().request_repaint();
+            }
             let agents = self
                 .model
                 .providers
