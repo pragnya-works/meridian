@@ -293,7 +293,7 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str)
         rect,
         CornerRadius::same(theme::RADIUS),
         fill,
-        border.map_or(Stroke::NONE, |color| Stroke::new(1.0, color)),
+        border.map_or(Stroke::NONE, |color| Stroke::new(1.0_f32, color)),
         StrokeKind::Inside,
     );
     let mut x = rect.left() + 11.0;

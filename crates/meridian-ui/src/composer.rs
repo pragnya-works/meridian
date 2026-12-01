@@ -325,7 +325,7 @@ fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -
 fn menu_frame() -> Frame {
     Frame::new()
         .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(5))
         .shadow(egui::epaint::Shadow {

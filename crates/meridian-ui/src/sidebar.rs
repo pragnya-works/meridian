@@ -48,7 +48,7 @@ pub fn show(
         rect,
         CornerRadius::same(theme::RADIUS),
         fill,
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0_f32, theme::BORDER),
         egui::StrokeKind::Inside,
     );
     widgets::paint_icon(
@@ -97,7 +97,7 @@ pub fn show(
         let mut close = false;
         egui::Frame::new()
             .fill(theme::SURFACE)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .stroke(Stroke::new(1.0_f32, theme::BORDER))
             .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(egui::Margin::same(8))
             .show(ui, |ui| {

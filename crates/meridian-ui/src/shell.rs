@@ -415,7 +415,7 @@ impl Shell {
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
-            Stroke::new(1.0, theme::BORDER),
+            Stroke::new(1.0_f32, theme::BORDER),
         );
         let Some(thread) = thread else { return };
         ui.scope_builder(
@@ -714,7 +714,7 @@ impl Shell {
                 for (index, error) in self.model.errors.iter().enumerate() {
                     Frame::new()
                         .fill(theme::RAISED)
-                        .stroke(Stroke::new(1.0, theme::DANGER.gamma_multiply(0.4)))
+                        .stroke(Stroke::new(1.0_f32, theme::DANGER.gamma_multiply(0.4)))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::symmetric(12, 10))
                         .shadow(egui::epaint::Shadow {

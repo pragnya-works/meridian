@@ -160,7 +160,7 @@ fn user_message(ui: &mut Ui, text: &str) {
         let max_width = (ui.available_width() * 0.82).min(620.0);
         Frame::new()
             .fill(theme::RAISED)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .stroke(Stroke::new(1.0_f32, theme::BORDER))
             .corner_radius(CornerRadius {
                 nw: 14,
                 ne: 14,
@@ -243,7 +243,7 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
                 rect.left_top() + vec2(4.0, 0.0),
                 rect.left_bottom() + vec2(4.0, 0.0),
             ],
-            Stroke::new(1.0, theme::BORDER_STRONG),
+            Stroke::new(1.0_f32, theme::BORDER_STRONG),
         );
     }
 }
@@ -270,7 +270,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
 
     let frame = Frame::new()
         .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -343,7 +343,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
                 ui.painter().hline(
                     ui.min_rect().x_range(),
                     ui.cursor().top(),
-                    Stroke::new(1.0, theme::BORDER),
+                    Stroke::new(1.0_f32, theme::BORDER),
                 );
                 Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
                     for diff in &diffs {
@@ -541,8 +541,11 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
                         );
                     }
                     "in_progress" => {
-                        ui.painter()
-                            .circle_stroke(center, 6.5, Stroke::new(1.5, theme::ACCENT));
+                        ui.painter().circle_stroke(
+                            center,
+                            6.5,
+                            Stroke::new(1.5_f32, theme::ACCENT),
+                        );
                         ui.painter()
                             .circle_filled(center, 3.0, shimmer(ui, theme::ACCENT));
                     }
@@ -550,7 +553,7 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
                         ui.painter().circle_stroke(
                             center,
                             6.5,
-                            Stroke::new(1.2, theme::BORDER_STRONG),
+                            Stroke::new(1.2_f32, theme::BORDER_STRONG),
                         );
                     }
                 }
@@ -756,7 +759,7 @@ fn header(ui: &mut Ui, icon: Icon, color: egui::Color32, title: &str) {
 fn card(ui: &mut Ui, fill: egui::Color32, border: egui::Color32, add: impl FnOnce(&mut Ui)) {
     Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0, border))
+        .stroke(Stroke::new(1.0_f32, border))
         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
@@ -775,7 +778,7 @@ fn notice(ui: &mut Ui, text: &str) {
         let text_width = galley.size().x.min(width - 40.0);
         let center = rect.center();
         let gap = text_width / 2.0 + 12.0;
-        let stroke = Stroke::new(1.0, theme::BORDER);
+        let stroke = Stroke::new(1.0_f32, theme::BORDER);
         ui.painter()
             .hline(rect.left()..=center.x - gap, center.y, stroke);
         ui.painter()

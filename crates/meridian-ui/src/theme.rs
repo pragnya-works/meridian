@@ -144,7 +144,7 @@ fn visuals() -> Visuals {
     visuals.override_text_color = None;
     visuals.panel_fill = BG;
     visuals.window_fill = RAISED;
-    visuals.window_stroke = Stroke::new(1.0, BORDER_STRONG);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     visuals.window_corner_radius = CornerRadius::same(RADIUS_LG);
     visuals.menu_corner_radius = CornerRadius::same(10);
     visuals.window_shadow = Shadow {
@@ -166,8 +166,8 @@ fn visuals() -> Visuals {
     visuals.warn_fg_color = WARNING;
     visuals.error_fg_color = DANGER;
     visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(0x8b, 0x93, 0xff, 0x55);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT_STRONG);
-    visuals.text_cursor.stroke = Stroke::new(1.5, ACCENT_STRONG);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_STRONG);
+    visuals.text_cursor.stroke = Stroke::new(1.5_f32, ACCENT_STRONG);
     visuals.striped = false;
     visuals.indent_has_left_vline = false;
     visuals.collapsing_header_frame = false;
@@ -177,35 +177,35 @@ fn visuals() -> Visuals {
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = BG;
     widgets.noninteractive.weak_bg_fill = SURFACE;
-    widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     widgets.noninteractive.corner_radius = radius;
 
     widgets.inactive.bg_fill = SURFACE;
     widgets.inactive.weak_bg_fill = SURFACE;
-    widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+    widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     widgets.inactive.corner_radius = radius;
     widgets.inactive.expansion = 0.0;
 
     widgets.hovered.bg_fill = SURFACE_HOVER;
     widgets.hovered.weak_bg_fill = SURFACE_HOVER;
-    widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-    widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_STRONG);
+    widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+    widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_STRONG);
     widgets.hovered.corner_radius = radius;
     widgets.hovered.expansion = 0.0;
 
     widgets.active.bg_fill = RAISED;
     widgets.active.weak_bg_fill = RAISED;
-    widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    widgets.active.fg_stroke = Stroke::new(1.0, TEXT_STRONG);
+    widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_STRONG);
     widgets.active.corner_radius = radius;
     widgets.active.expansion = 0.0;
 
     widgets.open.bg_fill = RAISED;
     widgets.open.weak_bg_fill = RAISED;
-    widgets.open.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-    widgets.open.fg_stroke = Stroke::new(1.0, TEXT_STRONG);
+    widgets.open.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+    widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_STRONG);
     widgets.open.corner_radius = radius;
     visuals
 }
