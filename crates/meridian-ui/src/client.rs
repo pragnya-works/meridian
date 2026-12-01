@@ -40,6 +40,7 @@ pub enum ClientUpdate {
     },
     ThreadState {
         thread_id: ThreadId,
+        load_id: u64,
         state: Box<ThreadState>,
     },
     Events(Vec<StoredEvent>),
@@ -61,7 +62,10 @@ pub enum ClientCommand {
         thread_id: ThreadId,
         archived: bool,
     },
-    LoadThread(ThreadId),
+    LoadThread {
+        thread_id: ThreadId,
+        load_id: u64,
+    },
     LoadModels {
         provider_instance_id: String,
         model: Option<String>,
@@ -156,7 +160,7 @@ enum Pending {
     Threads,
     Providers,
     Models(String, Option<String>),
-    Thread(ThreadId),
+    Thread(ThreadId, u64),
     ProjectCreated,
     Ack(&'static str),
 }
@@ -241,11 +245,11 @@ where
                 )
                 .await?;
             }
-            ClientCommand::LoadThread(thread_id) => {
+            ClientCommand::LoadThread { thread_id, load_id } => {
                 self.call(
                     "thread.get",
                     json!({ "thread_id": thread_id }),
-                    Pending::Thread(thread_id),
+                    Pending::Thread(thread_id, load_id),
                 )
                 .await?;
             }
@@ -345,9 +349,10 @@ where
             (Pending::Providers, Ok(value)) => {
                 notifier.send(ClientUpdate::Providers(decode(value)?));
             }
-            (Pending::Thread(thread_id), Ok(value)) => {
+            (Pending::Thread(thread_id, load_id), Ok(value)) => {
                 notifier.send(ClientUpdate::ThreadState {
                     thread_id,
+                    load_id,
                     state: Box::new(decode(value)?),
                 });
             }
@@ -369,7 +374,7 @@ impl Pending {
             Self::Threads => "thread.list",
             Self::Providers => "provider.list",
             Self::Models(..) => "provider.models",
-            Self::Thread(_) => "thread.get",
+            Self::Thread(..) => "thread.get",
             Self::ProjectCreated => "project.create",
             Self::Ack(method) => method,
         }

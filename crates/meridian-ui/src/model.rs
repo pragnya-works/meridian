@@ -92,6 +92,7 @@ impl Activity {
 /// when the response already includes them.
 struct PendingLoad {
     thread_id: ThreadId,
+    id: u64,
     events: Vec<DomainEvent>,
 }
 
@@ -106,6 +107,7 @@ pub struct AppModel {
     pub errors: Vec<String>,
     models: HashMap<String, HashMap<Option<String>, ModelCatalog>>,
     loading: Option<PendingLoad>,
+    next_load_id: u64,
     activity: HashMap<ThreadId, Activity>,
 }
 
@@ -122,6 +124,7 @@ impl Default for AppModel {
             errors: vec![],
             models: HashMap::new(),
             loading: None,
+            next_load_id: 1,
             activity: HashMap::new(),
         }
     }
@@ -164,7 +167,11 @@ impl AppModel {
                     .or_default()
                     .insert(model, catalog);
             }
-            ClientUpdate::ThreadState { thread_id, state } => self.finish_load(thread_id, *state),
+            ClientUpdate::ThreadState {
+                thread_id,
+                load_id,
+                state,
+            } => self.finish_load(thread_id, load_id, *state),
             ClientUpdate::Events(events) => {
                 for stored in events {
                     self.apply_event(stored.event);
@@ -286,25 +293,27 @@ impl AppModel {
     }
 
     fn begin_load(&mut self, thread_id: ThreadId) -> Vec<ClientCommand> {
+        let load_id = self.next_load_id;
+        self.next_load_id += 1;
         self.loading = Some(PendingLoad {
             thread_id: thread_id.clone(),
+            id: load_id,
             events: vec![],
         });
-        vec![ClientCommand::LoadThread(thread_id)]
+        vec![ClientCommand::LoadThread { thread_id, load_id }]
     }
 
-    fn finish_load(&mut self, thread_id: ThreadId, mut state: ThreadState) {
-        if self.selected_thread.as_ref() != Some(&thread_id) {
+    fn finish_load(&mut self, thread_id: ThreadId, load_id: u64, mut state: ThreadState) {
+        // A → B → A can leave two requests for A in flight. Only the latest
+        // one owns the events buffered since the current selection began.
+        let Some(pending) = self
+            .loading
+            .take_if(|pending| pending.id == load_id && pending.thread_id == thread_id)
+        else {
             return;
-        }
-        if let Some(pending) = self.loading.take() {
-            if pending.thread_id == thread_id {
-                for event in &pending.events {
-                    state.apply(event);
-                }
-            } else {
-                self.loading = Some(pending);
-            }
+        };
+        for event in &pending.events {
+            state.apply(event);
         }
         self.activity
             .insert(thread_id, Activity::from_state(&state));
@@ -477,7 +486,9 @@ mod tests {
         let thread_id = fixture.thread_id();
 
         let commands = model.select_thread(thread_id.clone());
-        assert!(matches!(commands.as_slice(), [ClientCommand::LoadThread(id)] if *id == thread_id));
+        assert!(
+            matches!(commands.as_slice(), [ClientCommand::LoadThread { thread_id: id, .. }] if *id == thread_id)
+        );
         let snapshot = fixture.state.clone();
         model.apply(ClientUpdate::Events(fixture.assistant("Hi")));
         model.apply(ClientUpdate::Events(fixture.assistant(" there")));
@@ -487,6 +498,7 @@ mod tests {
         );
 
         model.apply(ClientUpdate::ThreadState {
+            load_id: 1,
             thread_id: thread_id.clone(),
             state: Box::new(snapshot),
         });
@@ -509,6 +521,7 @@ mod tests {
         model.select_thread(first.thread_id());
         model.select_thread(second.thread_id());
         model.apply(ClientUpdate::ThreadState {
+            load_id: 1,
             thread_id: first.thread_id(),
             state: Box::new(first.state.clone()),
         });
@@ -516,10 +529,38 @@ mod tests {
         assert!(model.is_loading_thread());
 
         model.apply(ClientUpdate::ThreadState {
+            load_id: 2,
             thread_id: second.thread_id(),
             state: Box::new(second.state.clone()),
         });
         assert_eq!(model.thread.as_ref(), Some(&second.state));
+    }
+
+    #[test]
+    fn reopening_a_thread_ignores_the_first_load_and_keeps_buffered_text() {
+        let mut first = Fixture::new();
+        let mut second = Fixture::new();
+        let mut model = AppModel::default();
+        model.apply(ClientUpdate::Events(first.create("one")));
+        model.apply(ClientUpdate::Events(second.create("two")));
+        let snapshot = first.state.clone();
+
+        model.select_thread(first.thread_id());
+        model.select_thread(second.thread_id());
+        model.select_thread(first.thread_id());
+        model.apply(ClientUpdate::ThreadState {
+            load_id: 1,
+            thread_id: first.thread_id(),
+            state: Box::new(snapshot.clone()),
+        });
+        assert!(model.thread.is_none());
+        model.apply(ClientUpdate::Events(first.assistant("new text")));
+        model.apply(ClientUpdate::ThreadState {
+            load_id: 3,
+            thread_id: first.thread_id(),
+            state: Box::new(snapshot),
+        });
+        assert_eq!(assistant_text(&model), "new text");
     }
 
     #[test]
@@ -590,13 +631,14 @@ mod tests {
         model.apply(ClientUpdate::Events(fixture.create("hi")));
         model.select_thread(fixture.thread_id());
         model.apply(ClientUpdate::ThreadState {
+            load_id: 1,
             thread_id: fixture.thread_id(),
             state: Box::new(fixture.state.clone()),
         });
 
         let commands = model.apply(ClientUpdate::ResyncRequired);
         assert!(
-            matches!(commands.as_slice(), [ClientCommand::Refresh, ClientCommand::LoadThread(id)] if *id == fixture.thread_id())
+            matches!(commands.as_slice(), [ClientCommand::Refresh, ClientCommand::LoadThread { thread_id: id, .. }] if *id == fixture.thread_id())
         );
         assert!(model.is_loading_thread());
     }

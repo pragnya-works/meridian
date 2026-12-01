@@ -6,8 +6,8 @@ use crate::model::{AppModel, ModelCatalog};
 use crate::theme;
 use crate::widgets::{self, Icon};
 use egui::{
-    Align, CornerRadius, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup,
-    RichText, Sense, Stroke, Ui, Vec2, vec2,
+    Align, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup, RichText,
+    Sense, Stroke, Ui, Vec2, vec2,
 };
 use meridian_core::domain::{InteractionMode, RuntimeMode};
 
@@ -103,10 +103,11 @@ pub fn show(
     {
         commands.push(command);
     }
-    let id = Id::new(COMPOSER_ID);
+    let id = ui.make_persistent_id(COMPOSER_ID);
     let focused = ui.memory(|memory| memory.has_focus(id));
-    let submit_key =
-        focused && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+    let submit_key = focused
+        && !input.busy
+        && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
 
     let frame = Frame::new()
         .fill(theme::RAISED)
@@ -155,46 +156,46 @@ pub fn show(
                 }
             });
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            provider_picker(ui, model, input.settings, &mut output);
-            model_picker(ui, model, input.settings, &mut output);
-            effort_picker(ui, model, input.settings, &mut output);
-            mode_picker(ui, input.settings, &mut output);
-            let plan_capable = model
-                .provider(&input.settings.provider)
-                .is_some_and(|provider| provider.capabilities.plan_mode);
-            if plan_capable {
-                plan_toggle(ui, input.settings, &mut output);
-                worktree_toggle(ui, input.settings, &mut output);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if input.busy {
+                output.stop = round_button(
+                    ui,
+                    Icon::Stop,
+                    theme::SURFACE_HOVER,
+                    theme::TEXT_STRONG,
+                    true,
+                    "Stop the agent",
+                )
+                .on_hover_text("Stop the agent")
+                .clicked();
+            } else {
                 let empty = input.text.trim().is_empty();
-                if input.busy && empty {
-                    if round_button(
-                        ui,
-                        Icon::Stop,
-                        theme::SURFACE_HOVER,
-                        theme::TEXT_STRONG,
-                        true,
-                        "Stop the agent",
-                    )
-                    .on_hover_text("Stop the agent")
-                    .clicked()
-                    {
-                        output.stop = true;
-                    }
+                let (bg, fg) = if empty {
+                    (theme::SURFACE_HOVER, theme::TEXT_FAINT)
                 } else {
-                    let (bg, fg) = if empty {
-                        (theme::SURFACE_HOVER, theme::TEXT_FAINT)
-                    } else {
-                        (theme::ACCENT, theme::ON_ACCENT)
-                    };
-                    send_clicked = round_button(ui, Icon::ArrowUp, bg, fg, !empty, "Send")
-                        .on_hover_text("Send (Enter)")
-                        .clicked();
-                }
-            });
+                    (theme::ACCENT, theme::ON_ACCENT)
+                };
+                send_clicked = round_button(ui, Icon::ArrowUp, bg, fg, !empty, "Send")
+                    .on_hover_text("Send (Enter)")
+                    .clicked();
+            }
+            ui.with_layout(
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| {
+                    provider_picker(ui, model, input.settings, &mut output);
+                    model_picker(ui, model, input.settings, &mut output);
+                    effort_picker(ui, model, input.settings, &mut output);
+                    mode_picker(ui, input.settings, &mut output);
+                    let plan_capable = model
+                        .provider(&input.settings.provider)
+                        .is_some_and(|provider| provider.capabilities.plan_mode);
+                    if plan_capable {
+                        plan_toggle(ui, input.settings, &mut output);
+                        worktree_toggle(ui, input.settings, &mut output);
+                    }
+                },
+            );
         });
     });
 
@@ -261,27 +262,13 @@ fn worktree_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOu
     }
 }
 
-fn single_line(
-    ui: &Ui,
-    label: &str,
-    font: egui::FontId,
-    color: egui::Color32,
-    width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
-    job.wrap.max_width = width.max(0.0);
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    ui.painter().layout_job(job)
-}
-
 fn picker_button(ui: &mut Ui, leading: Option<Icon>, label: &str, enabled: bool) -> egui::Response {
     let color = if enabled {
         theme::TEXT_MUTED
     } else {
         theme::TEXT_FAINT
     };
-    let galley = single_line(ui, label, theme::medium(12.5), color, 132.0);
+    let galley = widgets::single_line(ui, label, theme::medium(12.5), color, 132.0);
     let elided = galley.elided;
     let leading_width = if leading.is_some() { 18.0 } else { 0.0 };
     let width = galley.size().x + leading_width + 30.0;
@@ -365,7 +352,8 @@ fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -
     };
     let text_width = rect.width() - 38.0;
     let painter = ui.painter().with_clip_rect(rect);
-    let title_galley = single_line(ui, title, theme::medium(13.0), title_color, text_width);
+    let title_galley =
+        widgets::single_line(ui, title, theme::medium(13.0), title_color, text_width);
     let mut elided = title_galley.elided;
     painter.galley(
         egui::pos2(
@@ -376,7 +364,8 @@ fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -
         title_color,
     );
     if let Some(detail) = detail {
-        let galley = single_line(ui, detail, theme::body(11.5), theme::TEXT_FAINT, text_width);
+        let galley =
+            widgets::single_line(ui, detail, theme::body(11.5), theme::TEXT_FAINT, text_width);
         elided |= galley.elided;
         painter.galley(
             egui::pos2(

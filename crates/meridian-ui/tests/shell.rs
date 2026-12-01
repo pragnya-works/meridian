@@ -80,6 +80,7 @@ fn shell_with_thread(thread_title: &str) -> (Shell, Project, Thread) {
         ..ThreadState::default()
     };
     shell.apply(ClientUpdate::ThreadState {
+        load_id: 1,
         thread_id: thread.id.clone(),
         state: Box::new(state),
     });
@@ -372,4 +373,128 @@ fn model_menu_keeps_long_labels_inside_the_popup_and_searches_the_full_catalog()
             .x1
             <= 860.0
     );
+}
+
+#[test]
+fn compact_thread_keeps_tool_details_and_composer_controls_inside_the_window() {
+    use meridian_core::domain::{TurnItem, TurnItemKind, TurnItemStatus};
+    use meridian_core::ids::TurnItemId;
+
+    let (mut shell, _, mut thread) = shell_with_thread("Narrow tool timeline");
+    let provider = "Provider name ".repeat(10);
+    let model_name = "Long model name ".repeat(10);
+    let effort = "Extended reasoning effort ".repeat(10);
+    shell.model.providers[0].display_name = provider.clone();
+    thread.model_selection.model = Some("model".to_owned());
+    thread
+        .model_selection
+        .options
+        .insert("effort".to_owned(), serde_json::json!("high"));
+    shell.model.threads[0] = thread.clone();
+    shell.apply(ClientUpdate::Models {
+        model: None,
+        provider_instance_id: "replay".to_owned(),
+        result: Ok(vec![ModelOption {
+            id: "model".to_owned(),
+            name: model_name.clone(),
+            reasoning_efforts: vec![ReasoningEffortOption {
+                id: "high".to_owned(),
+                name: Some(effort.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]),
+    });
+
+    let command = format!("cargo test -- {}", "long-argument-".repeat(30));
+    let tool = TurnItem {
+        id: TurnItemId::new(),
+        thread_id: thread.id.clone(),
+        run_id: None,
+        ordinal: 1,
+        kind: TurnItemKind::ToolCall,
+        status: TurnItemStatus::Failed,
+        title: Some(command.clone()),
+        text: Some("Test executable returned an error".to_owned()),
+        payload: Some(serde_json::json!({"kind": "execute", "exitCode": 101, "durationMs": 1200})),
+        created_at: now(),
+        updated_at: now(),
+    };
+    shell.model.clear_thread_selection();
+    shell.model.select_thread(thread.id.clone());
+    shell.apply(ClientUpdate::ThreadState {
+        load_id: 2,
+        thread_id: thread.id.clone(),
+        state: Box::new(ThreadState {
+            thread: Some(thread),
+            turn_items: vec![tool],
+            ..Default::default()
+        }),
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(860.0, 560.0))
+        .build_state(|ctx, shell| shell.ui(ctx), shell);
+    let tool_label = format!("Command: {command}");
+
+    let in_window = |node: egui_kittest::Node<'_>| {
+        let rect = node.accesskit_node().bounding_box().unwrap();
+        assert!(
+            rect.x0 >= 268.0 && rect.x1 <= 860.0 && rect.y0 >= 0.0 && rect.y1 <= 560.0,
+            "{rect:?}"
+        );
+    };
+    for label in [
+        &provider,
+        &model_name,
+        &effort,
+        &"Auto".to_owned(),
+        &"Send".to_owned(),
+        &tool_label,
+    ] {
+        in_window(harness.get_by_role_and_label(Role::Button, label));
+    }
+    let (text, clip) = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == command => {
+                Some((text, shape.clip_rect))
+            }
+            _ => None,
+        })
+        .expect("the collapsed card draws the command");
+    assert!(text.galley.elided);
+    assert!(
+        clip.contains_rect(text.visual_bounding_rect()),
+        "the summary glyphs must be fully visible"
+    );
+    harness.get_by_label("Failed");
+    assert!(harness.query_by_label("Output").is_none());
+    harness
+        .get_by_role_and_label(Role::Button, &tool_label)
+        .click();
+    harness.run();
+    let header = harness
+        .get_by_role_and_label(Role::Button, &tool_label)
+        .accesskit_node()
+        .bounding_box()
+        .unwrap();
+    let details = harness
+        .get_by_label("Exit code 101")
+        .accesskit_node()
+        .bounding_box()
+        .unwrap();
+    assert!(
+        details.y0 >= header.y1 + 4.0,
+        "details overlap the tool header"
+    );
+    harness.get_by_label("Test executable returned an error");
+    in_window(harness.get_by_role_and_label(Role::Button, "Send"));
+
+    harness
+        .get_by_role_and_label(Role::Button, &tool_label)
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("Output").is_none());
 }

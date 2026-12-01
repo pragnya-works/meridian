@@ -1,16 +1,19 @@
+use egui_kittest::kittest::Queryable;
 use meridian_core::domain::{
-    InteractionMode, MessageRole, ModelSelection, RuntimeMode, ThreadState,
+    InteractionMode, MessageRole, ModelSelection, RunStatus, RuntimeMode, ThreadState,
 };
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
+use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::{
     ModelOption, ProviderDriver, ProviderError, ProviderEvent, ProviderRegistry,
     ProviderTurnRequest, ReplayProvider,
 };
 use meridian_server::transport::{TransportConfig, serve};
-use meridian_server::{CreateThreadInput, Runtime};
+use meridian_server::{CreateProjectInput, CreateThreadInput, Runtime};
 use meridian_store::Store;
 use meridian_ui::client::{ClientCommand, UiClient};
 use meridian_ui::model::{AppModel, ConnectionState, ModelCatalog, ThreadStatus};
+use meridian_ui::shell::Shell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -293,4 +296,371 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
     assert!(server_state.checkpoints.is_empty());
     drop(harness);
     runtime.block_on(server.shutdown()).unwrap();
+}
+
+enum ReplyStep {
+    Text(&'static str),
+    Finish,
+    Interrupt,
+}
+
+struct ControlledReply {
+    thread_id: ThreadId,
+    run_id: meridian_core::ids::RunId,
+    steps: mpsc::UnboundedSender<ReplyStep>,
+}
+
+struct NavigationProvider {
+    replies: mpsc::UnboundedSender<ControlledReply>,
+    active: Mutex<std::collections::HashMap<ThreadId, ControlledReply>>,
+}
+
+#[async_trait::async_trait]
+impl ProviderDriver for NavigationProvider {
+    fn instance_id(&self) -> &str {
+        "navigation-test"
+    }
+
+    async fn start_turn(
+        &self,
+        request: ProviderTurnRequest,
+        events: mpsc::Sender<ProviderEvent>,
+    ) -> Result<(), ProviderError> {
+        let thread_id = request.thread.id;
+        let run_id = request.run.id;
+        let message_id = MessageId::new();
+        let (steps, mut receiver) = mpsc::unbounded_channel();
+        let reply = || ControlledReply {
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+            steps: steps.clone(),
+        };
+        self.active
+            .lock()
+            .unwrap()
+            .insert(thread_id.clone(), reply());
+        let send = |event| async {
+            events
+                .send(event)
+                .await
+                .map_err(|_| ProviderError::EventConsumerStopped)
+        };
+        send(ProviderEvent::TurnStarted {
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+        })
+        .await?;
+        self.replies
+            .send(reply())
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
+        let status = loop {
+            match receiver.recv().await {
+                Some(ReplyStep::Text(text)) => {
+                    send(ProviderEvent::AssistantDelta {
+                        thread_id: thread_id.clone(),
+                        run_id: run_id.clone(),
+                        message_id: message_id.clone(),
+                        text: text.to_owned(),
+                    })
+                    .await?
+                }
+                Some(ReplyStep::Finish) => break TerminalRunStatus::Completed,
+                Some(ReplyStep::Interrupt) => break TerminalRunStatus::Interrupted,
+                None => return Err(ProviderError::EventConsumerStopped),
+            }
+        };
+        self.active.lock().unwrap().remove(&thread_id);
+        send(ProviderEvent::TurnFinished {
+            thread_id,
+            run_id,
+            status,
+            error: None,
+        })
+        .await
+    }
+
+    async fn interrupt_turn(
+        &self,
+        thread_id: ThreadId,
+        run_id: meridian_core::ids::RunId,
+    ) -> Result<(), ProviderError> {
+        let active = self.active.lock().unwrap();
+        let reply = active
+            .get(&thread_id)
+            .filter(|reply| reply.run_id == run_id)
+            .ok_or_else(|| ProviderError::Runtime("wrong run was interrupted".to_owned()))?;
+        reply
+            .steps
+            .send(ReplyStep::Interrupt)
+            .map_err(|_| ProviderError::EventConsumerStopped)
+    }
+}
+
+struct Desktop {
+    window: egui_kittest::Harness<'static, Shell>,
+    client: UiClient,
+}
+
+impl Desktop {
+    fn draw(&mut self) {
+        self.window.run_steps(3);
+        for command in self.window.state_mut().take_commands() {
+            self.client.send(command);
+        }
+    }
+
+    fn wait(&mut self, reason: &str, until: impl Fn(&AppModel) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !until(&self.window.state().model) {
+            let update = self
+                .client
+                .updates
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("timed out waiting for {reason}"));
+            self.window.state_mut().apply(update);
+            self.draw();
+        }
+    }
+
+    fn open(&mut self, title: &str, thread: &ThreadId) {
+        self.window
+            .get_by_role_and_label(egui::accesskit::Role::Button, title)
+            .click();
+        self.draw();
+        self.wait(title, |model| {
+            model
+                .thread
+                .as_ref()
+                .and_then(|state| state.thread.as_ref())
+                .is_some_and(|loaded| &loaded.id == thread)
+        });
+    }
+
+    fn type_message(&mut self, text: &str) {
+        let editor = self
+            .window
+            .get_by_role(egui::accesskit::Role::MultilineTextInput);
+        editor.click();
+        editor.type_text(text);
+        self.draw();
+    }
+
+    fn click(&mut self, label: &str) {
+        self.window
+            .get_by_role_and_label(egui::accesskit::Role::Button, label)
+            .click();
+        self.draw();
+    }
+
+    fn wait_for_text(&mut self, text: &str) {
+        self.wait(text, |model| {
+            model.thread.as_ref().and_then(final_reply) == Some(text)
+        });
+        self.window.get_by_label_contains(text);
+    }
+}
+
+#[test]
+fn switching_live_threads_preserves_both_runs_and_stop_targets_only_the_current_thread() {
+    let data = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (started, mut replies) = mpsc::unbounded_channel();
+    let alpha = ThreadId::new();
+    let beta = ThreadId::new();
+    let (orchestration, server) = runtime.block_on(async {
+        let store = Store::open(data.path().join("state.sqlite")).await.unwrap();
+        let mut providers = ProviderRegistry::default();
+        providers.register(Arc::new(NavigationProvider {
+            replies: started,
+            active: Mutex::default(),
+        }));
+        let orchestration =
+            Runtime::with_workspace(store, providers, data.path().to_owned(), false)
+                .await
+                .unwrap();
+        let project_id = ProjectId::new();
+        orchestration
+            .create_project(CreateProjectInput {
+                project_id: project_id.clone(),
+                title: "Navigation test".to_owned(),
+                workspace_root: data.path().display().to_string(),
+            })
+            .await
+            .unwrap();
+        for (thread_id, title) in [(&alpha, "Alpha thread"), (&beta, "Beta thread")] {
+            orchestration
+                .create_thread(CreateThreadInput {
+                    thread_id: thread_id.clone(),
+                    project_id: project_id.clone(),
+                    title: title.to_owned(),
+                    model_selection: ModelSelection {
+                        provider_instance_id: "navigation-test".to_owned(),
+                        model: None,
+                        options: Default::default(),
+                    },
+                    runtime_mode: RuntimeMode::Auto,
+                    interaction_mode: InteractionMode::Default,
+                    branch: None,
+                    worktree_path: None,
+                    worktree_isolation: false,
+                    initial_message: None,
+                })
+                .await
+                .unwrap();
+        }
+        let server = serve(
+            orchestration.clone(),
+            TransportConfig {
+                bind_addr: "127.0.0.1:0".parse().unwrap(),
+                auth_token: Some("navigation-test-token".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+        (orchestration, server)
+    });
+    let mut desktop = Desktop {
+        window: egui_kittest::Harness::builder()
+            .with_size(egui::vec2(860.0, 560.0))
+            .build_state(|ctx, shell| shell.ui(ctx), Shell::default()),
+        client: UiClient::connect(
+            format!("http://{}", server.local_addr()),
+            "navigation-test-token".to_owned(),
+            Arc::new(|| {}),
+        ),
+    };
+    let mut next_run = || {
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), replies.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        })
+    };
+    desktop.wait("both sidebar rows", |model| {
+        model.projects.len() == 1 && model.threads.len() == 2
+    });
+    desktop.open("Alpha thread", &alpha);
+    desktop.type_message("Start Alpha");
+    desktop.click("Send");
+    let a = next_run();
+    assert_eq!(a.thread_id, alpha);
+    a.steps.send(ReplyStep::Text("Alpha started")).unwrap();
+    desktop.wait_for_text("Alpha started");
+    desktop.type_message("Draft stays with Alpha");
+    desktop.window.key_press(egui::Key::Enter);
+    desktop.draw();
+    assert_eq!(
+        desktop.window.state().composer_text(),
+        Some("Draft stays with Alpha")
+    );
+    desktop.window.get_by_label("Stop the agent");
+
+    desktop.open("Beta thread", &beta);
+    assert!(
+        desktop
+            .window
+            .query_by_label_contains("Alpha started")
+            .is_none()
+    );
+    assert_eq!(
+        desktop.window.state().model.thread_status(&alpha),
+        ThreadStatus::Working
+    );
+    assert_eq!(desktop.window.state().composer_text(), Some(""));
+    desktop.type_message("Start Beta");
+    desktop.click("Send");
+    let b = next_run();
+    assert_eq!(b.thread_id, beta);
+    b.steps.send(ReplyStep::Text("Beta started")).unwrap();
+    desktop.wait_for_text("Beta started");
+    a.steps
+        .send(ReplyStep::Text(" and continued in the background"))
+        .unwrap();
+    // Deliberately queue three loads before reading any of their responses.
+    desktop.click("Alpha thread");
+    desktop.click("Beta thread");
+    desktop.click("Alpha thread");
+    desktop.wait_for_text("Alpha started and continued in the background");
+    assert_eq!(
+        desktop
+            .window
+            .state()
+            .model
+            .thread
+            .as_ref()
+            .unwrap()
+            .active_run()
+            .unwrap()
+            .id,
+        a.run_id
+    );
+    assert_eq!(
+        desktop.window.state().composer_text(),
+        Some("Draft stays with Alpha")
+    );
+
+    desktop.open("Beta thread", &beta);
+    a.steps.send(ReplyStep::Finish).unwrap();
+    desktop.wait("Alpha finished in the background", |model| {
+        model.thread_status(&alpha) == ThreadStatus::Idle
+    });
+    desktop.wait_for_text("Beta started");
+    desktop.open("Alpha thread", &alpha);
+    desktop.wait_for_text("Alpha started and continued in the background");
+    desktop.click("Send");
+    let stopped = next_run();
+    assert_eq!(stopped.thread_id, alpha);
+    stopped
+        .steps
+        .send(ReplyStep::Text("This reply will be stopped"))
+        .unwrap();
+    desktop.wait_for_text("This reply will be stopped");
+    desktop.type_message("Keep another draft");
+    desktop.click("Stop the agent");
+    desktop.wait("only Alpha was stopped", |model| {
+        model.thread_status(&alpha) == ThreadStatus::Idle
+            && model.thread_status(&beta) == ThreadStatus::Working
+    });
+    assert_eq!(
+        desktop.window.state().composer_text(),
+        Some("Keep another draft")
+    );
+    desktop.open("Beta thread", &beta);
+    b.steps
+        .send(ReplyStep::Text(" and finished normally"))
+        .unwrap();
+    b.steps.send(ReplyStep::Finish).unwrap();
+    desktop.wait_for_text("Beta started and finished normally");
+    desktop.wait("Beta finished", |model| {
+        model.thread_status(&beta) == ThreadStatus::Idle
+    });
+
+    runtime.block_on(async {
+        let alpha = orchestration.load_thread(alpha).await.unwrap();
+        let beta = orchestration.load_thread(beta).await.unwrap();
+        assert_eq!(
+            alpha
+                .runs
+                .iter()
+                .map(|run| (run.id.clone(), run.status))
+                .collect::<Vec<_>>(),
+            [
+                (a.run_id, RunStatus::Completed),
+                (stopped.run_id, RunStatus::Interrupted)
+            ]
+        );
+        assert_eq!(
+            beta.runs
+                .iter()
+                .map(|run| (run.id.clone(), run.status))
+                .collect::<Vec<_>>(),
+            [(b.run_id, RunStatus::Completed)]
+        );
+        assert_eq!(
+            final_reply(&beta),
+            Some("Beta started and finished normally")
+        );
+        server.shutdown().await.unwrap();
+    });
 }

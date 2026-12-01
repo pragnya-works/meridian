@@ -283,10 +283,22 @@ impl Shell {
 
     fn thread_view(&mut self, ui: &mut Ui, thread_id: ThreadId, now: DateTime<Utc>) {
         let summary = self.thread_summary(&thread_id);
+        ui.push_id(&thread_id, |ui| {
+            self.thread_panels(ui, &thread_id, summary.as_ref(), now)
+        });
+    }
+
+    fn thread_panels(
+        &mut self,
+        ui: &mut Ui,
+        thread_id: &ThreadId,
+        summary: Option<&Thread>,
+        now: DateTime<Utc>,
+    ) {
         TopBottomPanel::top("thread-header")
             .exact_height(HEADER_HEIGHT)
             .frame(Frame::new())
-            .show_inside(ui, |ui| self.header(ui, summary.as_ref()));
+            .show_inside(ui, |ui| self.header(ui, summary));
 
         TopBottomPanel::bottom("thread-composer")
             .show_separator_line(false)
@@ -297,7 +309,10 @@ impl Shell {
                 bottom: 14,
             }))
             .show_inside(ui, |ui| {
-                let Some(thread) = &summary else { return };
+                let Some(thread) = summary else { return };
+                let Some(state) = self.model.thread.as_ref() else {
+                    return;
+                };
                 let settings = TurnSettings {
                     provider: thread.model_selection.provider_instance_id.clone(),
                     model: thread.model_selection.model.clone(),
@@ -310,17 +325,8 @@ impl Shell {
                     runtime_mode: thread.runtime_mode.clone(),
                     interaction_mode: thread.interaction_mode.clone(),
                 };
-                let active_run = self
-                    .model
-                    .thread
-                    .as_ref()
-                    .and_then(|state| state.active_run())
-                    .map(|run| run.id.clone());
-                let empty = self
-                    .model
-                    .thread
-                    .as_ref()
-                    .is_none_or(|state| state.turn_items.is_empty());
+                let active_run = state.active_run().map(|run| run.id.clone());
+                let empty = state.turn_items.is_empty();
                 let provider_name = self
                     .model
                     .provider(&settings.provider)
@@ -353,7 +359,7 @@ impl Shell {
                         },
                         &mut self.outbox,
                     );
-                    footer_hint(ui, cwd.as_deref());
+                    footer_hint(ui, cwd.as_deref(), active_run.is_some());
                     output
                 });
                 self.view.composers.insert(key, text);
@@ -461,12 +467,27 @@ impl Shell {
                                 });
                             }
                         });
+                    self.header_badges(ui, thread);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         self.header_title(ui, thread);
                     });
                 });
             },
         );
+    }
+
+    fn header_badges(&self, ui: &mut Ui, thread: &Thread) {
+        if thread.archived_at.is_some() {
+            widgets::pill(ui, "Archived", theme::WARNING, theme::WARNING_WASH);
+        }
+        let provider = self
+            .model
+            .provider(&thread.model_selection.provider_instance_id)
+            .map_or(
+                thread.model_selection.provider_instance_id.clone(),
+                |provider| provider.display_name.clone(),
+            );
+        widgets::pill(ui, &provider, theme::TEXT_MUTED, theme::SURFACE_HOVER);
     }
 
     fn header_title(&mut self, ui: &mut Ui, thread: &Thread) {
@@ -479,7 +500,7 @@ impl Shell {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut rename.title)
                     .font(theme::semibold(15.0))
-                    .desired_width(340.0),
+                    .desired_width(ui.available_width().min(340.0)),
             );
             if rename.focus {
                 response.request_focus();
@@ -523,17 +544,6 @@ impl Shell {
                 });
             }
         }
-        let provider = self
-            .model
-            .provider(&thread.model_selection.provider_instance_id)
-            .map_or(
-                thread.model_selection.provider_instance_id.clone(),
-                |provider| provider.display_name.clone(),
-            );
-        widgets::pill(ui, &provider, theme::TEXT_MUTED, theme::SURFACE_HOVER);
-        if thread.archived_at.is_some() {
-            widgets::pill(ui, "Archived", theme::WARNING, theme::WARNING_WASH);
-        }
     }
 
     fn draft_view(&mut self, ui: &mut Ui) {
@@ -562,19 +572,24 @@ impl Shell {
                     .color(theme::TEXT_STRONG),
             );
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 widgets::icon(ui, Icon::Folder, 13.0, theme::TEXT_MUTED);
-                ui.label(
+                widgets::truncated(
+                    ui,
                     RichText::new(&project.title)
                         .font(theme::medium(13.0))
                         .color(theme::TEXT_MUTED),
-                );
-                ui.label(
-                    RichText::new(shorten_home(&project.workspace_root))
+                )
+                .on_hover_text(&project.title);
+                let path = shorten_home(&project.workspace_root);
+                widgets::truncated(
+                    ui,
+                    RichText::new(&path)
                         .font(theme::mono(12.0))
-                        .color(theme::TEXT_FAINT),
-                );
+                        .color(theme::TEXT_MUTED),
+                )
+                .on_hover_text(path);
             });
             ui.add_space(18.0);
             let provider_name = self
@@ -597,7 +612,7 @@ impl Shell {
                 },
                 &mut self.outbox,
             );
-            footer_hint(ui, None);
+            footer_hint(ui, None, false);
             output
         });
         self.view.composers.insert(key, text);
@@ -607,6 +622,7 @@ impl Shell {
                 SettingChange::Provider(provider) => {
                     next.provider = provider;
                     next.model = None;
+                    next.effort = None;
                 }
                 SettingChange::Model(model) => {
                     next.model = model;
@@ -841,14 +857,21 @@ fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn footer_hint(ui: &mut Ui, cwd: Option<&str>) {
+fn footer_hint(ui: &mut Ui, cwd: Option<&str>, busy: bool) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(6.0);
+        let shortcut = if busy {
+            "You can draft a follow-up while the agent works"
+        } else if ui.available_width() < 420.0 {
+            "Enter to send"
+        } else {
+            "Enter to send · Shift+Enter for a new line"
+        };
         ui.label(
-            RichText::new("Enter to send · Shift+Enter for a new line")
+            RichText::new(shortcut)
                 .font(theme::body(11.5))
-                .color(theme::TEXT_FAINT),
+                .color(theme::TEXT_MUTED),
         );
         if let Some(cwd) = cwd {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -857,8 +880,9 @@ fn footer_hint(ui: &mut Ui, cwd: Option<&str>) {
                     ui,
                     RichText::new(shorten_home(cwd))
                         .font(theme::mono(11.0))
-                        .color(theme::TEXT_FAINT),
-                );
+                        .color(theme::TEXT_MUTED),
+                )
+                .on_hover_text(cwd);
             });
         }
     });

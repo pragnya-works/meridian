@@ -277,106 +277,188 @@ fn shimmer(ui: &Ui, color: egui::Color32) -> egui::Color32 {
 fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
     let id = item.id.to_string();
     let payload = item.payload.as_ref().unwrap_or(&Value::Null);
-    let kind = payload
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("other");
-    let diffs = file_diffs(payload);
-    let (added, removed) = diff_stats(&diffs);
-    let output = item.text.as_deref().filter(|text| !text.trim().is_empty());
-    let has_body = !diffs.is_empty() || output.is_some();
-    let open = has_body && cx.is_open(&id, false);
+    let kind = payload["kind"].as_str().unwrap_or("other");
     let title = tool_title(item, kind);
+    let output = item.text.as_deref().filter(|text| !text.trim().is_empty());
+    let command = (kind == "execute" && !title.is_empty()).then_some(title.as_str());
+    let has_diffs = payload["changes"]
+        .as_array()
+        .is_some_and(|changes| !changes.is_empty())
+        || diff_content(payload).any(|block| block["type"] == "diff");
+    let can_expand = command.is_some() || output.is_some() || has_diffs;
+    let open = can_expand && cx.is_open(&id, false);
 
-    let frame = Frame::new()
+    let (status, color) = match item.status {
+        TurnItemStatus::Pending => ("Queued", theme::TEXT_MUTED),
+        TurnItemStatus::Streaming => ("Running", theme::ACCENT_STRONG),
+        TurnItemStatus::Completed => ("Done", theme::SUCCESS),
+        TurnItemStatus::Failed => ("Failed", theme::DANGER),
+        TurnItemStatus::Cancelled => ("Skipped", theme::TEXT_MUTED),
+    };
+    let category = match (kind, &item.kind) {
+        ("execute", _) => "Command",
+        ("edit" | "delete" | "move", _) => "File changes",
+        ("read", _) => "Read files",
+        ("search", _) => "Search",
+        ("fetch", _) => "Fetch",
+        (_, TurnItemKind::CommandOutput) => "Command output",
+        _ => "Tool call",
+    };
+    let border = match item.status {
+        TurnItemStatus::Failed | TurnItemStatus::Streaming => color.gamma_multiply(0.42),
+        _ if open => theme::BORDER_STRONG,
+        _ => theme::BORDER,
+    };
+    Frame::new()
         .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-            if response.hovered() && has_body {
-                ui.painter().rect_filled(
-                    rect,
-                    CornerRadius::same(theme::RADIUS),
-                    theme::SURFACE_HOVER,
-                );
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let width = ui.available_width();
+            let sense = if can_expand {
+                Sense::click()
+            } else {
+                Sense::hover()
+            };
+            let (rect, response) = ui.allocate_exact_size(vec2(width, 52.0), sense);
+            if can_expand {
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        ui.is_enabled(),
+                        format!("{category}: {title}"),
+                    )
+                });
+                if response.hovered() || response.has_focus() {
+                    ui.painter()
+                        .rect_filled(rect, theme::RADIUS, theme::SURFACE_HOVER);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
             }
+            let tile = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 25.0, rect.center().y),
+                vec2(28.0, 28.0),
+            );
+            ui.painter()
+                .rect_filled(tile, theme::RADIUS_SM, theme::RAISED);
+            widgets::paint_icon(
+                ui,
+                egui::Rect::from_center_size(tile.center(), vec2(14.0, 14.0)),
+                tool_icon(kind),
+                theme::TEXT_MUTED,
+            );
+            let header = egui::Rect::from_min_max(
+                rect.left_top() + vec2(48.0, 7.0),
+                rect.right_top() + vec2(-12.0, 24.0),
+            );
             ui.scope_builder(
                 egui::UiBuilder::new()
-                    .max_rect(rect.shrink2(vec2(12.0, 0.0)))
-                    .layout(Layout::left_to_right(Align::Center)),
+                    .max_rect(header)
+                    .layout(Layout::right_to_left(Align::Center)),
                 |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    widgets::icon(ui, tool_icon(kind), 14.0, theme::TEXT_MUTED);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        status_mark(ui, &item.status);
-                        if let Some(millis) = payload.get("durationMs").and_then(Value::as_i64) {
-                            ui.label(
-                                RichText::new(widgets::duration_label(millis))
-                                    .font(theme::body(11.5))
-                                    .color(theme::TEXT_FAINT),
-                            );
-                        }
-                        if let Some(code) = payload.get("exitCode").and_then(Value::as_i64)
-                            && code != 0
-                        {
-                            ui.label(
-                                RichText::new(format!("exit {code}"))
-                                    .font(theme::mono(11.5))
-                                    .color(theme::DANGER),
-                            );
-                        }
-                        if added + removed > 0 {
-                            ui.label(
-                                RichText::new(format!("−{removed}"))
-                                    .font(theme::mono(11.5))
-                                    .color(theme::DIFF_DEL),
-                            );
-                            ui.label(
-                                RichText::new(format!("+{added}"))
-                                    .font(theme::mono(11.5))
-                                    .color(theme::DIFF_ADD),
-                            );
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            let font = if kind == "execute" {
-                                theme::mono(12.5)
+                    ui.set_clip_rect(ui.clip_rect().intersect(header));
+                    if can_expand {
+                        widgets::icon(
+                            ui,
+                            if open {
+                                Icon::ChevronDown
                             } else {
-                                theme::medium(13.0)
-                            };
-                            widgets::truncated(
-                                ui,
-                                RichText::new(title).font(font).color(theme::TEXT),
-                            );
-                        });
+                                Icon::ChevronRight
+                            },
+                            11.0,
+                            theme::TEXT_MUTED,
+                        );
+                    }
+                    ui.label(RichText::new(status).font(theme::medium(11.5)).color(color));
+                    if item.status == TurnItemStatus::Streaming {
+                        ui.add(egui::Spinner::new().size(10.0).color(color));
+                    }
+                    if let Some(millis) = payload["durationMs"].as_i64() {
+                        ui.label(
+                            RichText::new(widgets::duration_label(millis))
+                                .font(theme::mono(11.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        widgets::truncated(
+                            ui,
+                            RichText::new(category)
+                                .font(theme::medium(12.0))
+                                .color(theme::TEXT_MUTED),
+                        );
                     });
                 },
             );
-            if response.clicked() && has_body {
+            let font = if command.is_some() {
+                theme::mono(12.5)
+            } else {
+                theme::medium(13.0)
+            };
+            let galley = widgets::single_line(ui, &title, font, theme::TEXT_STRONG, header.width());
+            let text_pos = egui::pos2(header.left(), rect.top() + 36.0 - galley.size().y / 2.0);
+            ui.painter()
+                .with_clip_rect(rect)
+                .galley(text_pos, galley, theme::TEXT_STRONG);
+            ui.advance_cursor_after_rect(rect);
+            let response = response.on_hover_text(&title);
+            if can_expand && response.clicked() {
                 cx.toggle(&id);
             }
             if open {
                 ui.painter().hline(
-                    ui.min_rect().x_range(),
-                    ui.cursor().top(),
-                    Stroke::new(1.0_f32, theme::BORDER),
+                    rect.x_range(),
+                    rect.bottom(),
+                    Stroke::new(1.0, theme::BORDER),
                 );
                 Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
-                    for diff in &diffs {
-                        diff_view(ui, diff, MAX_DIFF_LINES);
-                        ui.add_space(6.0);
+                    if let Some(command) = command {
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(code) = payload["exitCode"].as_i64() {
+                                ui.label(
+                                    RichText::new(format!("Exit code {code}"))
+                                        .font(theme::mono(11.5))
+                                        .color(if code == 0 {
+                                            theme::TEXT_MUTED
+                                        } else {
+                                            theme::DANGER
+                                        }),
+                                );
+                            }
+                            if let Some(cwd) = payload["cwd"].as_str() {
+                                widgets::truncated(
+                                    ui,
+                                    RichText::new(cwd)
+                                        .font(theme::mono(11.5))
+                                        .color(theme::TEXT_MUTED),
+                                )
+                                .on_hover_text(cwd);
+                            }
+                        });
+                        code_block(ui, &format!("{id}:command"), command, 100.0, false);
+                    }
+                    if has_diffs {
+                        for diff in file_diffs(payload) {
+                            diff_view(ui, &diff, MAX_DIFF_LINES);
+                        }
                     }
                     if let Some(output) = output {
-                        code_block(ui, &id, output, 280.0);
+                        ui.label(
+                            RichText::new("Output")
+                                .font(theme::medium(12.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                        code_block(
+                            ui,
+                            &id,
+                            output,
+                            220.0,
+                            item.status == TurnItemStatus::Streaming,
+                        );
                     }
                 });
             }
         });
-    let _ = frame;
 }
 
 fn tool_title(item: &TurnItem, kind: &str) -> String {
@@ -399,28 +481,7 @@ fn tool_icon(kind: &str) -> Icon {
     }
 }
 
-fn status_mark(ui: &mut Ui, status: &TurnItemStatus) {
-    match status {
-        TurnItemStatus::Pending | TurnItemStatus::Streaming => {
-            ui.add(egui::Spinner::new().size(12.0).color(theme::TEXT_MUTED));
-        }
-        TurnItemStatus::Completed => {
-            widgets::icon(ui, Icon::Check, 12.0, theme::SUCCESS);
-        }
-        TurnItemStatus::Failed => {
-            widgets::icon(ui, Icon::Cross, 11.0, theme::DANGER);
-        }
-        TurnItemStatus::Cancelled => {
-            ui.label(
-                RichText::new("Skipped")
-                    .font(theme::body(11.5))
-                    .color(theme::TEXT_FAINT),
-            );
-        }
-    }
-}
-
-fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32) {
+fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32, follow_tail: bool) {
     Frame::new()
         .fill(theme::CODE)
         .corner_radius(CornerRadius::same(theme::RADIUS_SM))
@@ -430,7 +491,7 @@ fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32) {
             egui::ScrollArea::vertical()
                 .id_salt(("code", id))
                 .max_height(max_height)
-                .stick_to_bottom(true)
+                .stick_to_bottom(follow_tail)
                 .show(ui, |ui| {
                     ui.add(
                         Label::new(
@@ -446,24 +507,28 @@ fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32) {
 
 fn diff_view(ui: &mut Ui, diff: &FileDiff, max_lines: usize) {
     let (added, removed) = diff_stats(std::slice::from_ref(diff));
-    ui.horizontal(|ui| {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        widgets::icon(ui, Icon::File, 12.0, theme::TEXT_MUTED);
         ui.label(
-            RichText::new(&diff.path)
-                .font(theme::mono(12.0))
-                .color(theme::TEXT),
+            RichText::new(format!("−{removed}"))
+                .font(theme::mono(11.5))
+                .color(theme::DIFF_DEL),
         );
         ui.label(
             RichText::new(format!("+{added}"))
                 .font(theme::mono(11.5))
                 .color(theme::DIFF_ADD),
         );
-        ui.label(
-            RichText::new(format!("−{removed}"))
-                .font(theme::mono(11.5))
-                .color(theme::DIFF_DEL),
-        );
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            widgets::icon(ui, Icon::File, 12.0, theme::TEXT_MUTED);
+            widgets::truncated(
+                ui,
+                RichText::new(&diff.path)
+                    .font(theme::mono(12.0))
+                    .color(theme::TEXT),
+            )
+            .on_hover_text(&diff.path);
+        });
     });
     ui.add_space(4.0);
     Frame::new()
@@ -691,7 +756,7 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
         ui.add_space(6.0);
     }
     if !checkpoint_diff(checkpoint).is_empty() {
-        code_block(ui, &id, checkpoint_diff(checkpoint), 560.0);
+        code_block(ui, &id, checkpoint_diff(checkpoint), 560.0, false);
     }
 }
 
@@ -722,6 +787,7 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
                     &request.id.to_string(),
                     &display_command(&request.prompt),
                     160.0,
+                    false,
                 );
             } else {
                 ui.add(Label::new(RichText::new(&request.prompt).color(theme::TEXT_STRONG)).wrap());
@@ -732,7 +798,7 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
                 diff_view(ui, diff, APPROVAL_DIFF_LINES);
             }
             ui.add_space(12.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let mut decide = |decision| {
                     cx.commands.push(ClientCommand::ResolvePermission {
@@ -895,22 +961,14 @@ fn card(ui: &mut Ui, fill: egui::Color32, border: egui::Color32, add: impl FnOnc
 }
 
 fn notice(ui: &mut Ui, text: &str) {
-    ui.horizontal(|ui| {
-        let width = ui.available_width();
-        let galley =
-            ui.painter()
-                .layout_no_wrap(text.to_owned(), theme::body(12.0), theme::TEXT_FAINT);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y + 4.0), Sense::hover());
-        let text_width = galley.size().x.min(width - 40.0);
-        let center = rect.center();
-        let gap = text_width / 2.0 + 12.0;
-        let stroke = Stroke::new(1.0_f32, theme::BORDER);
-        ui.painter()
-            .hline(rect.left()..=center.x - gap, center.y, stroke);
-        ui.painter()
-            .hline(center.x + gap..=rect.right(), center.y, stroke);
-        ui.painter()
-            .galley(center - galley.size() / 2.0, galley, theme::TEXT_FAINT);
+    ui.vertical_centered(|ui| {
+        widgets::truncated(
+            ui,
+            RichText::new(text)
+                .font(theme::body(12.0))
+                .color(theme::TEXT_MUTED),
+        )
+        .on_hover_text(text);
     });
 }
 
@@ -950,11 +1008,7 @@ pub fn file_diffs(payload: &Value) -> Vec<FileDiff> {
             });
         }
     }
-    let content = payload
-        .get("content")
-        .or_else(|| payload.pointer("/toolCall/content"))
-        .and_then(Value::as_array);
-    for block in content.into_iter().flatten() {
+    for block in diff_content(payload) {
         if block.get("type").and_then(Value::as_str) != Some("diff") {
             continue;
         }
@@ -971,6 +1025,15 @@ pub fn file_diffs(payload: &Value) -> Vec<FileDiff> {
         });
     }
     diffs
+}
+
+fn diff_content(payload: &Value) -> impl Iterator<Item = &Value> {
+    payload
+        .get("content")
+        .or_else(|| payload.pointer("/toolCall/content"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
 }
 
 fn parse_unified(text: &str, added_file: bool) -> Vec<DiffLine> {

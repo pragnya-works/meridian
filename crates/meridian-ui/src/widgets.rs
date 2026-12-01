@@ -224,17 +224,40 @@ pub fn row<R>(
     (response, inner.inner)
 }
 
+pub(crate) fn single_line(
+    ui: &Ui,
+    label: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
+    job.wrap.max_width = width.max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    ui.painter().layout_job(job)
+}
+
 /// Rounded label used for providers, models, and modes.
 pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), theme::medium(11.5), fg);
+    let galley = single_line(
+        ui,
+        text,
+        theme::medium(11.5),
+        fg,
+        ui.available_width().min(152.0) - 14.0,
+    );
+    let elided = galley.elided;
     let size = galley.size() + vec2(14.0, 6.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, fg);
-    response
+    if elided {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
 }
 
 pub fn status_dot(ui: &mut Ui, color: Color32, pulse: bool) {
