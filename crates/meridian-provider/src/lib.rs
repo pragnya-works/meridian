@@ -141,6 +141,9 @@ pub struct ProviderCapabilities {
     pub plan_mode: bool,
     pub model_selection: bool,
     pub reasoning: bool,
+    /// The provider accepts a per-turn reasoning effort option.
+    #[serde(default)]
+    pub reasoning_effort: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

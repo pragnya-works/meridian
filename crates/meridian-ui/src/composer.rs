@@ -18,6 +18,7 @@ pub const COMPOSER_ID: &str = "meridian-composer";
 pub struct TurnSettings {
     pub provider: String,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub runtime_mode: RuntimeMode,
     pub interaction_mode: InteractionMode,
 }
@@ -26,6 +27,7 @@ pub struct TurnSettings {
 pub enum SettingChange {
     Provider(String),
     Model(Option<String>),
+    Effort(Option<String>),
     RuntimeMode(RuntimeMode),
     InteractionMode(InteractionMode),
 }
@@ -142,6 +144,7 @@ pub fn show(
             ui.spacing_mut().item_spacing.x = 2.0;
             provider_picker(ui, model, input.settings, &mut output);
             model_picker(ui, model, input.settings, &mut output);
+            effort_picker(ui, model, input.settings, &mut output);
             mode_picker(ui, input.settings, &mut output);
             let plan_capable = model
                 .provider(&input.settings.provider)
@@ -423,6 +426,52 @@ fn model_picker(
         }
         _ => {}
     }
+}
+
+fn effort_picker(
+    ui: &mut Ui,
+    model: &AppModel,
+    settings: &TurnSettings,
+    output: &mut ComposerOutput,
+) {
+    let capable = model
+        .provider(&settings.provider)
+        .is_some_and(|provider| provider.capabilities.reasoning_effort);
+    if !capable {
+        return;
+    }
+    const EFFORTS: [(&str, &str, &str); 4] = [
+        ("minimal", "Minimal", "Fastest, least deliberation"),
+        ("low", "Low", "Light deliberation"),
+        ("medium", "Medium", "Balanced deliberation"),
+        ("high", "High", "Most deliberation"),
+    ];
+    let label = settings
+        .effort
+        .as_deref()
+        .and_then(|effort| {
+            EFFORTS
+                .iter()
+                .find(|(id, ..)| *id == effort)
+                .map(|(_, label, _)| *label)
+        })
+        .unwrap_or("Reasoning");
+    let response = picker_button(ui, Some(Icon::Sparkle), label, true);
+    Popup::menu(&response)
+        .frame(menu_frame())
+        .width(260.0)
+        .gap(6.0)
+        .show(|ui| {
+            if menu_option(ui, settings.effort.is_none(), "Provider default", None) {
+                output.change = Some(SettingChange::Effort(None));
+            }
+            for (id, title, detail) in EFFORTS {
+                let selected = settings.effort.as_deref() == Some(id);
+                if menu_option(ui, selected, title, Some(detail)) && !selected {
+                    output.change = Some(SettingChange::Effort(Some(id.to_owned())));
+                }
+            }
+        });
 }
 
 fn mode_picker(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {

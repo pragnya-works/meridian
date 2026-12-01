@@ -407,6 +407,7 @@ impl ProviderDriver for AcpProvider {
                 plan_mode: discovered.plan_mode().is_some(),
                 model_selection: !discovered.models.is_empty(),
                 reasoning: true,
+                reasoning_effort: false,
             },
         }
     }

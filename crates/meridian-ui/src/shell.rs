@@ -241,6 +241,7 @@ impl Shell {
         TurnSettings {
             provider,
             model: None,
+            effort: None,
             runtime_mode: RuntimeMode::Auto,
             interaction_mode: InteractionMode::Default,
         }
@@ -299,6 +300,11 @@ impl Shell {
                 let settings = TurnSettings {
                     provider: thread.model_selection.provider_instance_id.clone(),
                     model: thread.model_selection.model.clone(),
+                    effort: thread
+                        .model_selection
+                        .options
+                        .get("effort")
+                        .and_then(|value| value.as_str().map(str::to_owned)),
                     runtime_mode: thread.runtime_mode.clone(),
                     interaction_mode: thread.interaction_mode.clone(),
                 };
@@ -600,6 +606,7 @@ impl Shell {
                     next.model = None;
                 }
                 SettingChange::Model(model) => next.model = model,
+                SettingChange::Effort(effort) => next.effort = effort,
                 SettingChange::RuntimeMode(mode) => next.runtime_mode = mode,
                 SettingChange::InteractionMode(mode) => next.interaction_mode = mode,
             }
@@ -615,7 +622,15 @@ impl Shell {
                     model_selection: ModelSelection {
                         provider_instance_id: settings.provider.clone(),
                         model: settings.model.clone(),
-                        options: Default::default(),
+                        options: settings
+                            .effort
+                            .as_ref()
+                            .map(|effort| {
+                                [("effort".to_owned(), serde_json::Value::from(effort.clone()))]
+                                    .into_iter()
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                     },
                     runtime_mode: settings.runtime_mode.clone(),
                     interaction_mode: settings.interaction_mode.clone(),
@@ -777,6 +792,18 @@ fn update_for(thread: &Thread, change: SettingChange) -> UpdateThreadInput {
                 model,
                 ..thread.model_selection.clone()
             });
+        }
+        SettingChange::Effort(effort) => {
+            let mut selection = thread.model_selection.clone();
+            if let Some(effort) = effort {
+                selection
+                    .options
+                    .insert("effort".to_owned(), serde_json::Value::from(effort));
+            } else {
+                selection.options.remove("effort");
+                selection.options.remove("reasoningEffort");
+            }
+            update.model_selection = Some(selection);
         }
         SettingChange::RuntimeMode(mode) => update.runtime_mode = Some(mode),
         SettingChange::InteractionMode(mode) => update.interaction_mode = Some(mode),

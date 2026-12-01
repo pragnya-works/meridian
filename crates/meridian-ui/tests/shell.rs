@@ -54,6 +54,7 @@ fn provider(instance_id: &str, display_name: &str) -> ProviderDescriptor {
         driver: format!("{instance_id}-driver"),
         capabilities: ProviderCapabilities {
             model_selection: true,
+            reasoning_effort: instance_id == "codex",
             ..ProviderCapabilities::default()
         },
     }
@@ -229,6 +230,37 @@ fn renaming_from_the_thread_menu_updates_the_title() {
             command,
             ClientCommand::UpdateThread(input)
                 if input.thread_id == thread.id && input.title.as_deref() == Some("New name")
+        )),
+        "unexpected commands: {commands:?}"
+    );
+}
+
+#[test]
+fn choosing_reasoning_effort_updates_the_model_options() {
+    let (mut shell, _, thread) = shell_with_thread("Effort thread");
+    shell.model.providers[1].capabilities.reasoning_effort = true;
+    shell.model.threads[0].model_selection.provider_instance_id = "codex".to_owned();
+    if let Some(state) = &mut shell.model.thread
+        && let Some(thread) = &mut state.thread
+    {
+        thread.model_selection.provider_instance_id = "codex".to_owned();
+    }
+    let mut harness = harness(shell);
+
+    harness.get_by_label("Reasoning").click();
+    steps(&mut harness, 5);
+    harness.get_by_label("High").click();
+    steps(&mut harness, 5);
+
+    let commands = harness.state_mut().take_commands();
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            ClientCommand::UpdateThread(input)
+                if input.thread_id == thread.id
+                    && input.model_selection.as_ref().is_some_and(|selection| {
+                        selection.options.get("effort").and_then(|value| value.as_str()) == Some("high")
+                    })
         )),
         "unexpected commands: {commands:?}"
     );

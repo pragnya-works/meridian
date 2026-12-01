@@ -340,6 +340,7 @@ impl ProviderDriver for CodexProvider {
                 plan_mode: false,
                 model_selection: true,
                 reasoning: true,
+                reasoning_effort: true,
             },
         }
     }
