@@ -1,7 +1,7 @@
 use chrono::{TimeZone, Utc};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{
     InteractionMode, ModelSelection, PermissionDecision, Project, ProviderRequestKind, Run,
     RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
@@ -274,5 +274,102 @@ fn choosing_advertised_reasoning_applies_the_opaque_effort_id() {
                     })
         )),
         "unexpected commands: {commands:?}"
+    );
+}
+
+#[test]
+fn model_menu_keeps_long_labels_inside_the_popup_and_searches_the_full_catalog() {
+    let (mut shell, _, thread) = shell_with_thread("Model picker");
+    let long_name = format!(
+        "cloudflare-workers-ai/{}",
+        "Extra long model name ".repeat(10)
+    );
+    let mut models = vec![ModelOption {
+        id: "long-model".to_owned(),
+        name: long_name.clone(),
+        ..Default::default()
+    }];
+    models.extend((0..1000).map(|i| ModelOption {
+        id: format!("provider/model-{i}"),
+        name: format!("Catalog model {i}"),
+        ..Default::default()
+    }));
+    shell.apply(ClientUpdate::Models {
+        model: None,
+        provider_instance_id: thread.model_selection.provider_instance_id.clone(),
+        result: Ok(models),
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(860.0, 560.0))
+        .build_state(|ctx, shell| shell.ui(ctx), shell);
+    harness.get_by_label("Default model").click();
+    harness.run();
+
+    let (clip, text) = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| {
+            let egui::Shape::Text(text) = &shape.shape else {
+                return None;
+            };
+            (text.galley.job.text == long_name).then_some((shape.clip_rect, text))
+        })
+        .expect("the long model name was drawn");
+    assert!(text.galley.elided);
+    assert!(text.visual_bounding_rect().right() <= clip.right());
+    assert!(harness.query_by_label("Catalog model 999").is_none());
+
+    let search = harness.get_by_role(Role::TextInput);
+    search.click();
+    search.type_text("PROVIDER/MODEL-999");
+    harness.run();
+    harness.get_by_label("Catalog model 999").click();
+    harness.run();
+    assert!(harness.query_by_role(Role::TextInput).is_none());
+    assert!(harness.state_mut().take_commands().iter().any(|command| matches!(
+        command,
+        ClientCommand::UpdateThread(input)
+            if input.thread_id == thread.id
+                && input.model_selection.as_ref().and_then(|selection| selection.model.as_deref()) == Some("provider/model-999")
+    )));
+
+    let selection = ModelSelection {
+        model: Some("long-model".to_owned()),
+        ..thread.model_selection.clone()
+    };
+    let shell = harness.state_mut();
+    shell.model.threads[0].model_selection = selection.clone();
+    shell
+        .model
+        .thread
+        .as_mut()
+        .unwrap()
+        .thread
+        .as_mut()
+        .unwrap()
+        .model_selection = selection;
+    harness.run();
+    let button_text = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| {
+            let egui::Shape::Text(text) = &shape.shape else {
+                return None;
+            };
+            (text.galley.job.text == long_name).then_some(text)
+        })
+        .expect("selected model label was drawn");
+    assert!(button_text.galley.elided);
+    assert!(button_text.galley.size().x <= 133.0);
+    assert!(
+        harness
+            .get_by_label("Send")
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+            .x1
+            <= 860.0
     );
 }

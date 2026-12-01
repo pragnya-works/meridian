@@ -261,15 +261,28 @@ fn worktree_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOu
     }
 }
 
+fn single_line(
+    ui: &Ui,
+    label: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
+    job.wrap.max_width = width.max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    ui.painter().layout_job(job)
+}
+
 fn picker_button(ui: &mut Ui, leading: Option<Icon>, label: &str, enabled: bool) -> egui::Response {
     let color = if enabled {
         theme::TEXT_MUTED
     } else {
         theme::TEXT_FAINT
     };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), theme::medium(12.5), color);
+    let galley = single_line(ui, label, theme::medium(12.5), color, 132.0);
+    let elided = galley.elided;
     let leading_width = if leading.is_some() { 18.0 } else { 0.0 };
     let width = galley.size().x + leading_width + 30.0;
     let sense = if enabled {
@@ -316,7 +329,11 @@ fn picker_button(ui: &mut Ui, leading: Option<Icon>, label: &str, enabled: bool)
         Icon::ChevronDown,
         theme::TEXT_FAINT,
     );
-    response
+    if elided {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
 }
 
 /// One option in a picker menu: check mark, title, optional description.
@@ -346,21 +363,35 @@ fn menu_option(ui: &mut Ui, selected: bool, title: &str, detail: Option<&str>) -
     } else {
         theme::TEXT
     };
-    ui.painter().text(
-        egui::pos2(rect.left() + 28.0, rect.top() + 15.0),
-        egui::Align2::LEFT_CENTER,
-        title,
-        theme::medium(13.0),
+    let text_width = rect.width() - 38.0;
+    let painter = ui.painter().with_clip_rect(rect);
+    let title_galley = single_line(ui, title, theme::medium(13.0), title_color, text_width);
+    let mut elided = title_galley.elided;
+    painter.galley(
+        egui::pos2(
+            rect.left() + 28.0,
+            rect.top() + 15.0 - title_galley.size().y / 2.0,
+        ),
+        title_galley,
         title_color,
     );
     if let Some(detail) = detail {
-        ui.painter().text(
-            egui::pos2(rect.left() + 28.0, rect.top() + 32.0),
-            egui::Align2::LEFT_CENTER,
-            detail,
-            theme::body(11.5),
+        let galley = single_line(ui, detail, theme::body(11.5), theme::TEXT_FAINT, text_width);
+        elided |= galley.elided;
+        painter.galley(
+            egui::pos2(
+                rect.left() + 28.0,
+                rect.top() + 32.0 - galley.size().y / 2.0,
+            ),
+            galley,
             theme::TEXT_FAINT,
         );
+    }
+    if elided {
+        response.clone().on_hover_text(match detail {
+            Some(detail) => format!("{title}\n{detail}"),
+            None => title.to_owned(),
+        });
     }
     response.clicked()
 }
@@ -426,26 +457,7 @@ fn model_picker(
                 })
                 .unwrap_or("Default model");
             let response = picker_button(ui, None, label, true);
-            Popup::menu(&response)
-                .frame(menu_frame())
-                .width(240.0)
-                .gap(6.0)
-                .show(|ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(320.0)
-                        .show(ui, |ui| {
-                            if menu_option(ui, settings.model.is_none(), "Default model", None) {
-                                output.change = Some(SettingChange::Model(None));
-                            }
-                            for option in models.iter().filter(|option| !option.id.is_empty()) {
-                                let selected = settings.model.as_ref() == Some(&option.id);
-                                if menu_option(ui, selected, &option.name, None) {
-                                    output.change =
-                                        Some(SettingChange::Model(Some(option.id.clone())));
-                                }
-                            }
-                        });
-                });
+            model_menu(ui, &response, models, settings.model.as_deref(), output);
         }
         Some(ModelCatalog::Loading) => {
             picker_button(ui, None, "Loading models…", false);
@@ -455,6 +467,75 @@ fn model_picker(
         }
         _ => {}
     }
+}
+
+fn model_menu(
+    ui: &Ui,
+    button: &egui::Response,
+    models: &[meridian_provider::ModelOption],
+    selected: Option<&str>,
+    output: &mut ComposerOutput,
+) {
+    let query_id = button.id.with("model-search");
+    let mut query = if button.clicked() {
+        String::new()
+    } else {
+        ui.data_mut(|data| data.get_temp::<String>(query_id))
+            .unwrap_or_default()
+    };
+    const WIDTH: f32 = 320.0;
+    let screen = ui.ctx().screen_rect();
+    let room = (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom());
+    Popup::menu(button)
+        .frame(menu_frame())
+        .width(WIDTH)
+        .gap(6.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(WIDTH);
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut query)
+                    .hint_text("Search models")
+                    .desired_width(WIDTH),
+            );
+            if button.clicked() {
+                search.request_focus();
+            }
+            if query.trim().is_empty() && menu_option(ui, selected.is_none(), "Default model", None)
+            {
+                output.change = Some(SettingChange::Model(None));
+                ui.close();
+            }
+            let needle = query.trim().to_lowercase();
+            let matches = models
+                .iter()
+                .filter(|model| {
+                    !model.id.is_empty()
+                        && (needle.is_empty()
+                            || model.name.to_lowercase().contains(&needle)
+                            || model.id.to_lowercase().contains(&needle))
+                })
+                .collect::<Vec<_>>();
+            if matches.is_empty() {
+                ui.label(RichText::new("No matching models").color(theme::TEXT_MUTED));
+            } else {
+                let mut list = egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .max_height((room - 88.0).clamp(60.0, 320.0));
+                if button.clicked() || search.changed() {
+                    list = list.vertical_scroll_offset(0.0);
+                }
+                list.show_rows(ui, 30.0, matches.len(), |ui, rows| {
+                    for model in &matches[rows] {
+                        if menu_option(ui, selected == Some(model.id.as_str()), &model.name, None) {
+                            output.change = Some(SettingChange::Model(Some(model.id.clone())));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.data_mut(|data| data.insert_temp(query_id, query));
+        });
 }
 
 fn effort_picker(
