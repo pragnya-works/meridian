@@ -19,13 +19,14 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::{
-    ModelOption, PermissionRequest, ProviderCapabilities, ProviderDescriptor, ProviderDriver,
-    ProviderError, ProviderEvent, ProviderTurnRequest, ReasoningEffortOption, auto_approves,
-    turn_cwd,
+    AssistantStream, ModelOption, PermissionRequest, ProviderCapabilities, ProviderDescriptor,
+    ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest, ReasoningEffortOption,
+    auto_approves, turn_cwd,
 };
 
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
@@ -891,7 +892,7 @@ struct TurnState {
     cancel: watch::Receiver<bool>,
     /// Assistant text after a tool call or thought starts a new message so
     /// the timeline keeps text and activity interleaved as the agent sent it.
-    message: Option<MessageId>,
+    message: Option<(MessageId, AssistantStream)>,
     reasoning: Option<TurnItemId>,
     plan: Option<TurnItemId>,
     tools: HashMap<String, ToolCall>,
@@ -907,14 +908,21 @@ impl TurnState {
 
     async fn handle(&mut self, event: AcpClientEvent) -> Result<(), ProviderError> {
         match event {
-            AcpClientEvent::Notification { method, params } if method == "session/update" => {
+            AcpClientEvent::Notification {
+                method,
+                params,
+                received_at,
+            } if method == "session/update" => {
                 if params.get("sessionId").and_then(Value::as_str)
                     != Some(self.session.session_id.as_str())
                 {
                     return Ok(());
                 }
-                self.on_update(params.get("update").cloned().unwrap_or(Value::Null))
-                    .await
+                self.on_update(
+                    params.get("update").cloned().unwrap_or(Value::Null),
+                    received_at,
+                )
+                .await
             }
             AcpClientEvent::Request { id, method, params } => {
                 self.on_request(id, &method, params).await
@@ -930,7 +938,11 @@ impl TurnState {
         }
     }
 
-    async fn on_update(&mut self, update: Value) -> Result<(), ProviderError> {
+    async fn on_update(
+        &mut self,
+        update: Value,
+        received_at: Instant,
+    ) -> Result<(), ProviderError> {
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("config_option_update") => {
                 self.session.settings.lock().await.discovery.reasoning =
@@ -938,16 +950,21 @@ impl TurnState {
                 Ok(())
             }
             Some("agent_message_chunk") => {
-                let Some(text) = content_text(update.get("content")) else {
+                let Some(text) =
+                    content_text(update.get("content")).filter(|text| !text.is_empty())
+                else {
                     return Ok(());
                 };
                 self.reasoning = None;
-                let message_id = self.message.get_or_insert_with(MessageId::new).clone();
+                let (message_id, stream) = self.message.get_or_insert_with(Default::default);
+                let message_id = message_id.clone();
+                let stream_timing = Some(stream.record(received_at, text.len()));
                 self.emit(ProviderEvent::AssistantDelta {
                     thread_id: self.thread_id.clone(),
                     run_id: self.run_id.clone(),
                     message_id,
                     text,
+                    stream_timing,
                 })
                 .await
             }

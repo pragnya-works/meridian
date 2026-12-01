@@ -167,6 +167,20 @@ async fn acp_turn_streams_text_and_completes_on_stop_reason() {
     let events = run_turn(&provider(), TurnSpec::new("hello from acp")).await;
     assert!(matches!(events[0], ProviderEvent::TurnStarted { .. }));
     assert_eq!(assistant_text(&events), "acp mock: hello from acp");
+    let chunks = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::AssistantDelta { stream_timing, .. } => Some(stream_timing.unwrap()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(chunks.len() > 1);
+    assert_eq!(chunks[0].elapsed_ms, 0);
+    assert_eq!(chunks[0].first_chunk_bytes, chunks[0].streamed_bytes);
+    assert_eq!(
+        chunks.last().unwrap().streamed_bytes,
+        "acp mock: hello from acp".len()
+    );
     assert_eq!(finished(&events), Some(TerminalRunStatus::Completed));
     assert!(matches!(
         events.last(),

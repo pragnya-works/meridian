@@ -39,6 +39,8 @@ fn native_options() -> eframe::NativeOptions {
 }
 
 pub fn run(server: ServerConnection) -> eframe::Result<()> {
+    // Load the reference vocabulary while the window starts.
+    std::thread::spawn(tiktoken_rs::o200k_base_singleton);
     eframe::run_native(
         "Meridian",
         native_options(),

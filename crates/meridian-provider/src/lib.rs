@@ -6,8 +6,8 @@ pub mod codex;
 
 use async_trait::async_trait;
 use meridian_core::domain::{
-    Message, PermissionDecision, ProviderRequestKind, Run, RuntimeMode, Thread, TurnItemKind,
-    TurnItemStatus,
+    AssistantStreamTiming, Message, PermissionDecision, ProviderRequestKind, Run, RuntimeMode,
+    Thread, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::mpsc;
 
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +103,8 @@ pub enum ProviderEvent {
         run_id: RunId,
         message_id: MessageId,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream_timing: Option<AssistantStreamTiming>,
     },
     TurnItemUpdate {
         thread_id: ThreadId,
@@ -130,6 +133,24 @@ pub enum ProviderEvent {
         status: TerminalRunStatus,
         error: Option<String>,
     },
+}
+
+#[derive(Default)]
+struct AssistantStream {
+    first: Option<(Instant, usize)>,
+    bytes: usize,
+}
+
+impl AssistantStream {
+    fn record(&mut self, received_at: Instant, chunk_bytes: usize) -> AssistantStreamTiming {
+        let (first_at, first_chunk_bytes) = *self.first.get_or_insert((received_at, chunk_bytes));
+        self.bytes += chunk_bytes;
+        AssistantStreamTiming {
+            first_chunk_bytes,
+            streamed_bytes: self.bytes,
+            elapsed_ms: received_at.duration_since(first_at).as_millis() as u64,
+        }
+    }
 }
 
 /// What a provider can do. Orchestration and clients branch on these, never
@@ -340,7 +361,8 @@ impl ProviderDriver for ReplayProvider {
 
         let message_id = MessageId::new();
         let response = Self::response_text(&request.prompt.text);
-        let split = response.len().div_ceil(2);
+        let split = response.ceil_char_boundary(response.len().div_ceil(2));
+        let mut stream = AssistantStream::default();
         for chunk in [&response[..split], &response[split..]] {
             if chunk.is_empty() {
                 continue;
@@ -351,6 +373,7 @@ impl ProviderDriver for ReplayProvider {
                     run_id: run_id.clone(),
                     message_id: message_id.clone(),
                     text: chunk.to_owned(),
+                    stream_timing: Some(stream.record(Instant::now(), chunk.len())),
                 })
                 .await
                 .map_err(|_| ProviderError::EventConsumerStopped)?;

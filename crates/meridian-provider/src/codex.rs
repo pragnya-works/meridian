@@ -16,13 +16,14 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::{
-    ModelOption, PermissionHandler, PermissionRequest, ProviderCapabilities, ProviderDescriptor,
-    ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest, auto_approves, turn_cwd,
+    AssistantStream, ModelOption, PermissionHandler, PermissionRequest, ProviderCapabilities,
+    ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest,
+    auto_approves, turn_cwd,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -612,6 +613,7 @@ enum Tracked {
     Message {
         id: MessageId,
         streamed: usize,
+        timing: AssistantStream,
     },
     Item {
         id: TurnItemId,
@@ -701,9 +703,11 @@ impl CodexTurn {
 
     async fn handle(&mut self, event: AcpClientEvent) -> Result<Option<Outcome>, ProviderError> {
         match event {
-            AcpClientEvent::Notification { method, params } => {
-                self.on_notification(&method, params).await
-            }
+            AcpClientEvent::Notification {
+                method,
+                params,
+                received_at,
+            } => self.on_notification(&method, params, received_at).await,
             AcpClientEvent::Request { id, method, params } => {
                 self.on_request(id, &method, params).await?;
                 Ok(None)
@@ -720,6 +724,7 @@ impl CodexTurn {
         &mut self,
         method: &str,
         params: Value,
+        received_at: Instant,
     ) -> Result<Option<Outcome>, ProviderError> {
         if let (Some(theirs), Some(ours)) = (
             params.get("turnId").and_then(Value::as_str),
@@ -738,7 +743,10 @@ impl CodexTurn {
             }
             "item/started" => self.on_item(&params["item"], false).await?,
             "item/completed" => self.on_item(&params["item"], true).await?,
-            "item/agentMessage/delta" => self.message_text(item_id, delta).await?,
+            "item/agentMessage/delta" => {
+                self.message_suffix(item_id, delta, Some(received_at))
+                    .await?
+            }
             "item/reasoning/summaryTextDelta" => {
                 self.reasoning_text(item_id, delta, ReasoningSource::Summary)
                     .await?
@@ -839,15 +847,11 @@ impl CodexTurn {
 
     /// Emits the part of an agent message not yet streamed. Completed items
     /// carry the full text, which covers servers that skip deltas.
-    async fn message_text(&mut self, codex_id: &str, text: &str) -> Result<(), ProviderError> {
-        self.message_suffix(codex_id, text, true).await
-    }
-
     async fn message_suffix(
         &mut self,
         codex_id: &str,
         text: &str,
-        is_delta: bool,
+        received_at: Option<Instant>,
     ) -> Result<(), ProviderError> {
         let tracked = self
             .items
@@ -855,11 +859,17 @@ impl CodexTurn {
             .or_insert_with(|| Tracked::Message {
                 id: MessageId::new(),
                 streamed: 0,
+                timing: AssistantStream::default(),
             });
-        let Tracked::Message { id, streamed } = tracked else {
+        let Tracked::Message {
+            id,
+            streamed,
+            timing,
+        } = tracked
+        else {
             return Ok(());
         };
-        let chunk = if is_delta {
+        let chunk = if received_at.is_some() {
             text
         } else {
             text.get(*streamed..).unwrap_or("")
@@ -873,6 +883,7 @@ impl CodexTurn {
             run_id: self.run_id.clone(),
             message_id: id.clone(),
             text: chunk.to_owned(),
+            stream_timing: received_at.map(|at| timing.record(at, chunk.len())),
         };
         self.emit(event).await
     }
@@ -920,7 +931,7 @@ impl CodexTurn {
             "userMessage" | "hookPrompt" => Ok(()),
             "agentMessage" => {
                 let text = item.get("text").and_then(Value::as_str).unwrap_or("");
-                self.message_suffix(codex_id, text, false).await
+                self.message_suffix(codex_id, text, None).await
             }
             "reasoning" => {
                 let id = self.track(codex_id, TurnItemKind::Reasoning);

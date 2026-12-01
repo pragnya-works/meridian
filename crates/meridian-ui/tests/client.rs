@@ -1,6 +1,7 @@
 use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{
-    InteractionMode, MessageRole, ModelSelection, RunStatus, RuntimeMode, ThreadState,
+    AssistantStreamTiming, InteractionMode, MessageRole, ModelSelection, RunStatus, RuntimeMode,
+    ThreadState, TurnItemKind,
 };
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -108,6 +109,11 @@ impl ProviderDriver for GatedProvider {
             run_id: run_id.clone(),
             message_id: message_id.clone(),
             text: "First chunk".to_owned(),
+            stream_timing: Some(AssistantStreamTiming {
+                first_chunk_bytes: "First chunk".len(),
+                streamed_bytes: "First chunk".len(),
+                elapsed_ms: 0,
+            }),
         })
         .await?;
         let gate = self.finish_reply.lock().unwrap().take().unwrap();
@@ -118,6 +124,11 @@ impl ProviderDriver for GatedProvider {
             run_id: run_id.clone(),
             message_id,
             text: ", final chunk".to_owned(),
+            stream_timing: Some(AssistantStreamTiming {
+                first_chunk_bytes: "First chunk".len(),
+                streamed_bytes: "First chunk, final chunk".len(),
+                elapsed_ms: 500,
+            }),
         })
         .await?;
         send(ProviderEvent::TurnFinished {
@@ -294,6 +305,19 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
     );
 
     assert!(server_state.checkpoints.is_empty());
+    let reply = server_state
+        .turn_items
+        .iter()
+        .find(|item| item.kind == TurnItemKind::AssistantMessage)
+        .unwrap();
+    assert_eq!(
+        reply.assistant_stream_timing(),
+        Some(AssistantStreamTiming {
+            first_chunk_bytes: "First chunk".len(),
+            streamed_bytes: "First chunk, final chunk".len(),
+            elapsed_ms: 500,
+        }),
+    );
     drop(harness);
     runtime.block_on(server.shutdown()).unwrap();
 }
@@ -361,6 +385,7 @@ impl ProviderDriver for NavigationProvider {
                         run_id: run_id.clone(),
                         message_id: message_id.clone(),
                         text: text.to_owned(),
+                        stream_timing: None,
                     })
                     .await?
                 }

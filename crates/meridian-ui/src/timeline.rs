@@ -8,11 +8,12 @@ use chrono::{DateTime, Utc};
 use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use meridian_core::domain::{
-    Checkpoint, CheckpointStatus, PermissionDecision, ProviderRequestKind, Run, RunStatus,
-    RuntimeRequest, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
+    AssistantStreamTiming, Checkpoint, CheckpointStatus, PermissionDecision, ProviderRequestKind,
+    Run, RunStatus, RuntimeRequest, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use serde_json::Value;
 use std::collections::HashSet;
+use std::time::Duration;
 
 const MAX_DIFF_LINES: usize = 400;
 const APPROVAL_DIFF_LINES: usize = 40;
@@ -140,12 +141,25 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
 fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
     let text = item.text.as_deref().unwrap_or("");
     match item.kind {
-        TurnItemKind::UserMessage => user_message(ui, text),
+        TurnItemKind::UserMessage => {
+            user_message(ui, text);
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                copy_message(ui, item, text, "Copy message");
+            });
+        }
         TurnItemKind::AssistantMessage => {
             if text.is_empty() && item.status == TurnItemStatus::Streaming {
                 ui.label(RichText::new("…").color(theme::TEXT_MUTED));
             } else {
                 show_markdown(ui, cx.markdown, text);
+            }
+            if !text.is_empty() {
+                ui.horizontal(|ui| {
+                    let copy = copy_message(ui, item, text, "Copy response");
+                    if ui.is_rect_visible(copy.rect) {
+                        show_response_rate(ui, item, text);
+                    }
+                });
             }
         }
         TurnItemKind::Reasoning => reasoning(ui, item, cx),
@@ -155,6 +169,9 @@ fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
             header(ui, Icon::List, theme::ACCENT, "Proposed plan");
             ui.add_space(6.0);
             show_markdown(ui, cx.markdown, text);
+            if !text.is_empty() {
+                copy_message(ui, item, text, "Copy plan");
+            }
         }),
         TurnItemKind::Error => card(
             ui,
@@ -173,6 +190,74 @@ fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
             notice(ui, item.title.as_deref().unwrap_or(text));
         }
     }
+}
+
+fn copy_message(ui: &mut Ui, item: &TurnItem, text: &str, label: &str) -> egui::Response {
+    const FEEDBACK_SECONDS: f64 = 1.25;
+    let id = egui::Id::unique((&item.id, "copied"));
+    let now = ui.input(|input| input.time);
+    let copied = ui.data(|data| data.get_temp::<f64>(id));
+    let (icon, tooltip) = match copied.filter(|&until| until > now) {
+        Some(until) => {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(until - now));
+            (Icon::Check, "Copied")
+        }
+        None => (Icon::Copy, label),
+    };
+    let response = widgets::icon_button(ui, icon, 24.0, tooltip);
+    if response.clicked() {
+        ui.ctx().copy_text(text.to_owned());
+        ui.data_mut(|data| data.insert_temp(id, now + FEEDBACK_SECONDS));
+        ui.ctx().request_repaint();
+    }
+    response
+}
+
+fn show_response_rate(ui: &mut Ui, item: &TurnItem, text: &str) {
+    let (label, tooltip) = match response_rate(ui, item, text) {
+        Some(rate) => (
+            format!("≈{rate:.1} tok/s"),
+            "Estimated visible tokens per second using o200k_base, from the first text chunk to the latest.",
+        ),
+        None => (
+            "— tok/s".to_owned(),
+            "Response speed is available once enough timed text has streamed.",
+        ),
+    };
+    ui.label(
+        RichText::new(label)
+            .font(theme::mono(11.5))
+            .color(theme::TEXT_MUTED),
+    )
+    .on_hover_text(tooltip);
+}
+
+fn response_rate(ui: &Ui, item: &TurnItem, text: &str) -> Option<f64> {
+    let timing = item.assistant_stream_timing()?;
+    if timing.elapsed_ms < 100 || timing.streamed_bytes <= timing.first_chunk_bytes {
+        return None;
+    }
+    let id = egui::Id::unique((&item.id, "response_rate"));
+    let cached = ui.data(|data| data.get_temp::<(AssistantStreamTiming, f64)>(id));
+    if let Some((sample, rate)) = cached
+        && (sample == timing
+            || (item.status == TurnItemStatus::Streaming
+                && (sample.elapsed_ms..sample.elapsed_ms.saturating_add(250))
+                    .contains(&timing.elapsed_ms)))
+    {
+        return Some(rate);
+    }
+    // Tokenize the whole prefix so merges across chunk boundaries count once.
+    let prefix = text.get(..timing.streamed_bytes)?;
+    let first = prefix.get(..timing.first_chunk_bytes)?;
+    let tokenizer = tiktoken_rs::o200k_base_singleton();
+    let tokens = tokenizer
+        .count_ordinary(prefix)
+        .checked_sub(tokenizer.count_ordinary(first))?;
+    let rate = tokens as f64 * 1_000.0 / timing.elapsed_ms as f64;
+    ui.data_mut(|data| data.insert_temp(id, (timing, rate)));
+    Some(rate)
 }
 
 fn show_markdown(ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) {

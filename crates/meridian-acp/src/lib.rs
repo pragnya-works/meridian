@@ -12,6 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
@@ -83,6 +84,8 @@ pub enum AcpClientEvent {
     Notification {
         method: String,
         params: Value,
+        #[serde(skip, default = "Instant::now")]
+        received_at: Instant,
     },
     Malformed {
         error: String,
@@ -492,6 +495,7 @@ fn process_line(line: &[u8], shared: &Arc<SharedState>, events: &EventSender) {
             let _ = events.send(AcpClientEvent::Notification {
                 method: method.to_owned(),
                 params,
+                received_at: Instant::now(),
             });
         }
         return;

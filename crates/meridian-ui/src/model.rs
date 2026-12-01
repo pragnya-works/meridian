@@ -458,6 +458,7 @@ mod tests {
                 message_id: self.reply_id.clone(),
                 text: text.to_owned(),
                 delta: true,
+                stream_timing: None,
             })
         }
 

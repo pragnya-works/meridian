@@ -138,6 +138,7 @@ fn assistant_deltas_append_and_completion_settles_open_items() {
                 message_id: assistant_id.clone(),
                 text: text.to_owned(),
                 delta: true,
+                stream_timing: None,
             },
             now(),
         )
@@ -295,6 +296,7 @@ fn assistant_text(
             message_id: message_id.clone(),
             text: text.to_owned(),
             delta: true,
+            stream_timing: None,
         },
         now(),
     )

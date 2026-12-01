@@ -7,6 +7,131 @@ use meridian_core::ids::{CheckpointId, RunId, ThreadId};
 use meridian_ui::timeline::{self, TimelineContext};
 
 #[test]
+fn message_actions_copy_source_text_and_keep_the_final_stream_rate() {
+    use chrono::TimeDelta;
+    use egui::OutputCommand;
+    use meridian_core::domain::{AssistantStreamTiming, TurnItem, TurnItemKind, TurnItemStatus};
+    use meridian_core::ids::TurnItemId;
+
+    let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+    let thread_id = ThreadId::new();
+    let message = |ordinal, kind, status, text: &str| TurnItem {
+        id: TurnItemId::new(),
+        thread_id: thread_id.clone(),
+        run_id: None,
+        ordinal,
+        kind,
+        status,
+        title: None,
+        text: Some(text.to_owned()),
+        payload: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let user = "Preserve my line breaks.\nবাংলা";
+    let first = "Hello";
+    let streaming = "Hello **world**";
+    let completed = "Hello **world**\n\n```rust\nfn main() {}\n```";
+    let payload = |text: &str, elapsed_ms| {
+        Some(serde_json::json!({ "stream_timing": AssistantStreamTiming {
+            first_chunk_bytes: first.len(),
+            streamed_bytes: text.len(),
+            elapsed_ms,
+        }}))
+    };
+    let state = ThreadState {
+        turn_items: vec![
+            message(
+                1,
+                TurnItemKind::UserMessage,
+                TurnItemStatus::Completed,
+                user,
+            ),
+            message(
+                2,
+                TurnItemKind::AssistantMessage,
+                TurnItemStatus::Streaming,
+                first,
+            ),
+        ],
+        ..ThreadState::default()
+    };
+    let mut toggled = Default::default();
+    let mut markdown = Default::default();
+    let mut commands = Vec::new();
+    let mut styled = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(540.0, 480.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            move |ui, state| {
+                if !styled {
+                    meridian_ui::theme::install(ui.ctx());
+                    styled = true;
+                    ui.ctx().request_discard("installing fonts");
+                    return;
+                }
+                timeline::show(
+                    ui,
+                    state,
+                    &mut TimelineContext {
+                        toggled: &mut toggled,
+                        markdown: &mut markdown,
+                        commands: &mut commands,
+                        now,
+                    },
+                );
+            },
+            state,
+        );
+    harness.get_by_label("— tok/s");
+    harness
+        .get_by_role_and_label(Role::Button, "Copy message")
+        .click();
+    harness.step();
+    assert!(
+        harness
+            .output()
+            .platform_output
+            .commands
+            .contains(&OutputCommand::CopyText(user.into()))
+    );
+
+    let reply = &mut harness.state_mut().turn_items[1];
+    reply.text = Some(streaming.to_owned());
+    reply.payload = payload(streaming, 500);
+    harness.step();
+    harness.get_by_label("≈6.0 tok/s");
+    harness.get_by_role_and_label(Role::Button, "Copied");
+
+    let reply = &mut harness.state_mut().turn_items[1];
+    reply.text = Some(completed.to_owned());
+    reply.status = TurnItemStatus::Completed;
+    reply.payload = payload(streaming, 500);
+    reply.updated_at = now + TimeDelta::minutes(2);
+    harness.step();
+    harness.get_by_label("≈6.0 tok/s");
+    harness
+        .get_by_role_and_label(Role::Button, "Copy response")
+        .click();
+    harness.step();
+    assert!(
+        harness
+            .output()
+            .platform_output
+            .commands
+            .contains(&OutputCommand::CopyText(completed.into()))
+    );
+    harness.step();
+    assert_eq!(
+        harness
+            .query_all_by_role_and_label(Role::Button, "Copied")
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
     let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
     let thread_id = ThreadId::new();

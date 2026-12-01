@@ -1005,14 +1005,23 @@ fn coalesce(
         match (&mut event, next) {
             (
                 ProviderEvent::AssistantDelta {
-                    message_id, text, ..
+                    message_id,
+                    text,
+                    stream_timing,
+                    ..
                 },
                 ProviderEvent::AssistantDelta {
                     message_id: next_id,
                     text: next_text,
+                    stream_timing: next_timing,
                     ..
                 },
-            ) if *message_id == next_id => text.push_str(&next_text),
+            ) if *message_id == next_id => {
+                text.push_str(&next_text);
+                if next_timing.is_some() {
+                    *stream_timing = next_timing;
+                }
+            }
             (
                 ProviderEvent::TurnItemUpdate {
                     item_id,
@@ -1068,6 +1077,7 @@ fn provider_event_command(event: ProviderEvent) -> Option<OrchestrationCommand> 
             run_id,
             message_id,
             text,
+            stream_timing,
         } => Some(OrchestrationCommand::ProviderAssistantMessage {
             command_id: CommandId::new(),
             thread_id,
@@ -1075,6 +1085,7 @@ fn provider_event_command(event: ProviderEvent) -> Option<OrchestrationCommand> 
             message_id,
             text,
             delta: true,
+            stream_timing,
         }),
         ProviderEvent::TurnItemUpdate {
             thread_id,
@@ -1146,6 +1157,7 @@ mod tests {
             run_id: RunId::parse("run_test").unwrap(),
             message_id: message_id.clone(),
             text: text.to_owned(),
+            stream_timing: None,
         }
     }
 
@@ -1165,15 +1177,28 @@ mod tests {
 
     #[test]
     fn queued_deltas_for_one_message_merge_and_stop_at_other_events() {
+        use meridian_core::domain::AssistantStreamTiming;
+
         let (tx, mut rx) = mpsc::channel(16);
         let first = MessageId::new();
         let second = MessageId::new();
-        for text in ["b", "c"] {
-            tx.try_send(delta(&first, text)).unwrap();
+        let timing = AssistantStreamTiming {
+            first_chunk_bytes: 1,
+            streamed_bytes: 2,
+            elapsed_ms: 500,
+        };
+        let mut second_chunk = delta(&first, "b");
+        if let ProviderEvent::AssistantDelta { stream_timing, .. } = &mut second_chunk {
+            *stream_timing = Some(timing);
         }
+        tx.try_send(second_chunk).unwrap();
+        tx.try_send(delta(&first, "c")).unwrap();
         tx.try_send(delta(&second, "x")).unwrap();
         let (merged, next) = coalesce(delta(&first, "a"), &mut rx);
-        assert!(matches!(merged, ProviderEvent::AssistantDelta { ref text, .. } if text == "abc"));
+        assert!(
+            matches!(merged, ProviderEvent::AssistantDelta { ref text, stream_timing, .. }
+            if text == "abc" && stream_timing == Some(timing))
+        );
         assert!(
             matches!(next, Some(ProviderEvent::AssistantDelta { ref message_id, .. }) if *message_id == second)
         );

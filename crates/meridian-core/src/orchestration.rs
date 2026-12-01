@@ -1,7 +1,8 @@
 use crate::domain::{
-    Checkpoint, CheckpointFile, CheckpointStatus, InteractionMode, Message, MessageRole,
-    MessageStatus, ModelSelection, PermissionDecision, ProviderRequestKind, Run, RunStatus,
-    RuntimeMode, RuntimeRequest, Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
+    AssistantStreamTiming, Checkpoint, CheckpointFile, CheckpointStatus, InteractionMode, Message,
+    MessageRole, MessageStatus, ModelSelection, PermissionDecision, ProviderRequestKind, Run,
+    RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState, TurnItem, TurnItemKind,
+    TurnItemStatus,
 };
 use crate::ids::{
     CheckpointId, CommandId, EventId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
@@ -110,6 +111,8 @@ pub enum OrchestrationCommand {
         text: String,
         #[serde(default)]
         delta: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream_timing: Option<AssistantStreamTiming>,
     },
     ProviderPermissionRequest {
         command_id: CommandId,
@@ -639,6 +642,7 @@ impl Orchestrator {
                 message_id,
                 text,
                 delta,
+                stream_timing,
                 ..
             } => {
                 find_run(state, thread_id, run_id)?;
@@ -675,6 +679,12 @@ impl Orchestrator {
                             .and_then(Value::as_str)
                             == Some(message_id.as_str())
                 });
+                let mut payload = serde_json::json!({ "message_id": message_id });
+                let timing = (*stream_timing)
+                    .or_else(|| existing_item.filter(|_| *delta)?.assistant_stream_timing());
+                if let Some(timing) = timing {
+                    payload["stream_timing"] = serde_json::json!(timing);
+                }
                 let item = TurnItem {
                     id: existing_item
                         .map(|item| item.id.clone())
@@ -688,7 +698,7 @@ impl Orchestrator {
                     status: TurnItemStatus::Streaming,
                     title: None,
                     text: Some(message.text.clone()),
-                    payload: Some(serde_json::json!({ "message_id": message_id })),
+                    payload: Some(payload),
                     created_at: existing_item.map(|item| item.created_at).unwrap_or(now),
                     updated_at: now,
                 };

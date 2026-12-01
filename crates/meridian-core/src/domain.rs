@@ -198,6 +198,16 @@ pub enum TurnItemStatus {
     Cancelled,
 }
 
+/// A snapshot of the visible text received from the provider. Byte offsets
+/// identify the first chunk and the end of the measured prefix of the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantStreamTiming {
+    pub first_chunk_bytes: usize,
+    pub streamed_bytes: usize,
+    /// Time between receipt of the first and latest nonempty text deltas.
+    pub elapsed_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TurnItem {
     pub id: TurnItemId,
@@ -215,6 +225,12 @@ pub struct TurnItem {
     pub payload: Option<Value>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl TurnItem {
+    pub fn assistant_stream_timing(&self) -> Option<AssistantStreamTiming> {
+        AssistantStreamTiming::deserialize(self.payload.as_ref()?.get("stream_timing")?).ok()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

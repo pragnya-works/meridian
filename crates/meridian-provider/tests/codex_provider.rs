@@ -209,6 +209,18 @@ async fn turn_streams_message_reasoning_plan_and_command() {
         assistant_text(events),
         "codex mock: hello [approval=never sandbox=dangerFullAccess thread=thr-1]"
     );
+    let timings = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::AssistantDelta { stream_timing, .. } => Some(*stream_timing),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [Some(first), None] = timings.as_slice() else {
+        panic!("expected one timed delta and an untimed suffix from item/completed");
+    };
+    assert_eq!(first.elapsed_ms, 0);
+    assert_eq!(first.first_chunk_bytes, first.streamed_bytes);
     assert_eq!(finished(events), (TerminalRunStatus::Completed, None));
     assert!(matches!(
         events.last(),

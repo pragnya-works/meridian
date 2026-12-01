@@ -30,6 +30,7 @@ pub enum Icon {
     ChevronRight,
     ChevronDown,
     Check,
+    Copy,
     Cross,
     Plus,
     ArrowUp,
@@ -70,6 +71,15 @@ pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Check => {
             line(vec![p(-0.6, 0.0), p(-0.15, 0.45), p(0.6, -0.45)]);
+        }
+        Icon::Copy => {
+            line(vec![p(-0.62, 0.28), p(-0.62, -0.62), p(0.28, -0.62)]);
+            painter.rect_stroke(
+                Rect::from_min_max(p(-0.28, -0.28), p(0.62, 0.62)),
+                CornerRadius::same(1),
+                stroke,
+                StrokeKind::Middle,
+            );
         }
         Icon::Cross => {
             line(vec![p(-0.45, -0.45), p(0.45, 0.45)]);
