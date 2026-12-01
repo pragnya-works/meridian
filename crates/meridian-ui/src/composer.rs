@@ -721,6 +721,7 @@ fn effort_picker(
             let default_detail = active_model
                 .default_reasoning_effort
                 .as_deref()
+                .filter(|effort| !effort_label(effort).eq_ignore_ascii_case("default"))
                 .map(|effort| format!("Model default: {}", effort_label(effort)));
             if menu_option(
                 ui,
@@ -732,6 +733,12 @@ fn effort_picker(
             }
             for effort in &active_model.reasoning_efforts {
                 let selected = settings.effort.as_ref() == Some(&effort.id);
+                if !selected
+                    && active_model.default_reasoning_effort.as_ref() == Some(&effort.id)
+                    && effort.label().eq_ignore_ascii_case("default")
+                {
+                    continue;
+                }
                 let detail =
                     (!effort.description.is_empty()).then_some(effort.description.as_str());
                 if menu_option(ui, selected, effort.label(), detail) && !selected {

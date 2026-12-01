@@ -44,7 +44,13 @@ pub struct AcpProvider {
     config: AcpProviderConfig,
     sessions: Mutex<HashMap<ThreadId, Arc<AcpSession>>>,
     discovered: std::sync::Mutex<Option<Discovery>>,
-    fixed_model: Option<(ModelOption, Box<dyn Send + Sync>)>,
+    fixed_model: Option<FixedModel>,
+}
+
+struct FixedModel {
+    model: ModelOption,
+    discover_reasoning: bool,
+    _resource: Box<dyn Send + Sync>,
 }
 
 type TurnSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<AcpClientEvent>>>>;
@@ -273,17 +279,19 @@ impl AcpProvider {
         mut self,
         id: &str,
         name: &str,
+        discover_reasoning: bool,
         resource: impl Send + Sync + 'static,
     ) -> Self {
-        self.fixed_model = Some((
-            ModelOption {
+        self.fixed_model = Some(FixedModel {
+            model: ModelOption {
                 id: id.into(),
                 name: name.into(),
                 is_default: true,
                 ..ModelOption::default()
             },
-            Box::new(resource),
-        ));
+            discover_reasoning,
+            _resource: Box::new(resource),
+        });
         self
     }
 
@@ -455,7 +463,7 @@ impl AcpProvider {
     ) -> Result<(), ProviderError> {
         let mut settings = session.settings.lock().await;
         let selection = &request.thread.model_selection;
-        if let Some((model, _)) = &self.fixed_model
+        if let Some(FixedModel { model, .. }) = &self.fixed_model
             && (settings.discovery.current_model.as_deref() != Some(model.id.as_str())
                 || selection.model.as_deref().is_some_and(|id| id != model.id))
         {
@@ -625,14 +633,28 @@ impl ProviderDriver for AcpProvider {
     }
 
     async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
-        if let Some((model, _)) = &self.fixed_model {
-            return Ok(vec![model.clone()]);
-        }
         let cached = self
             .discovered
             .lock()
             .expect("ACP discovery mutex poisoned")
             .clone();
+        if let Some(fixed) = &self.fixed_model {
+            let mut model = fixed.model.clone();
+            if fixed.discover_reasoning {
+                let discovery = match cached {
+                    Some(discovery) => discovery,
+                    None => self.probe(cwd, None).await?,
+                };
+                let control = discovery.reasoning.filter(|_| {
+                    discovery.current_model.as_deref() == Some(model.id.as_str())
+                }).ok_or_else(|| ProviderError::Runtime(
+                    "The coding agent did not advertise reasoning choices for the configured model.".into()
+                ))?;
+                model.reasoning_efforts = control.choices;
+                model.default_reasoning_effort = control.current;
+            }
+            return Ok(vec![model]);
+        }
         match cached {
             Some(discovery) => Ok(discovery.catalog()),
             None => Ok(self.probe(cwd, None).await?.catalog()),
@@ -644,9 +666,9 @@ impl ProviderDriver for AcpProvider {
         cwd: &str,
         model: &str,
     ) -> Result<Vec<ModelOption>, ProviderError> {
-        if let Some((fixed, _)) = &self.fixed_model {
-            return if fixed.id == model {
-                Ok(vec![fixed.clone()])
+        if let Some(fixed) = &self.fixed_model {
+            return if fixed.model.id == model {
+                self.list_models(cwd).await
             } else {
                 Err(ProviderError::Runtime(
                     "This agent has one configured model.".into(),

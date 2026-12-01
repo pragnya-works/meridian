@@ -10,8 +10,10 @@ use meridian_core::domain::{
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
 use meridian_provider::ProviderRegistry;
-use meridian_server::custom_models::{CustomModelInput, ModelProtocol};
-use meridian_server::{CreateProjectInput, CreateThreadInput, Runtime};
+use meridian_server::custom_models::{CustomModelInput, CustomReasoning, ModelProtocol};
+use meridian_server::{
+    CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, UpdateThreadInput,
+};
 use meridian_store::Store;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -71,6 +73,34 @@ async fn endpoint(
         })
     };
     let step = state.calls.fetch_add(1, Ordering::SeqCst);
+    match (state.protocol, step) {
+        (ModelProtocol::OpenAi, 0..=2) => assert_eq!(body["reasoning_effort"], "vendor_deep"),
+        (ModelProtocol::Anthropic, 0..=2) => {
+            assert_eq!(body["thinking"], json!({"type": "adaptive"}));
+            assert_eq!(body["output_config"]["effort"], "high");
+        }
+        (ModelProtocol::Anthropic, 4) => {
+            assert_eq!(
+                body["thinking"],
+                json!({"type": "enabled", "budget_tokens": 2048})
+            );
+            assert!(
+                !body["output_config"]
+                    .as_object()
+                    .is_some_and(|config| config.contains_key("effort"))
+            );
+        }
+        (_, 3) => {
+            assert!(body.get("reasoning_effort").is_none());
+            assert!(body.get("thinking").is_none());
+            assert!(
+                !body["output_config"]
+                    .as_object()
+                    .is_some_and(|config| config.contains_key("effort"))
+            );
+        }
+        _ => {}
+    }
     match step {
         0 => {
             assert!(
@@ -104,6 +134,7 @@ async fn endpoint(
             assert_eq!(std::fs::read_to_string(&state.output).unwrap(), WRITTEN);
             text_response(state.protocol, REPLY)
         }
+        3 | 4 => text_response(state.protocol, "Acknowledged."),
         _ => (StatusCode::BAD_REQUEST, "Unexpected number of model calls").into_response(),
     }
 }
@@ -219,6 +250,10 @@ async fn exercise(protocol: ModelProtocol) {
             .into_future(),
         );
         let store = Store::open_in_memory().await.unwrap();
+        let (effort, budgets) = match protocol {
+            ModelProtocol::OpenAi => ("vendor_deep", vec![]),
+            ModelProtocol::Anthropic => ("high", vec![2048]),
+        };
         let custom = CustomModelInput {
             id: "private-coder".into(),
             name: "Private Coder".into(),
@@ -229,6 +264,10 @@ async fn exercise(protocol: ModelProtocol) {
             context_tokens: 32768,
             output_tokens: 4096,
             endpoint: format!("http://{address}/gateway/v1"),
+            reasoning: CustomReasoning {
+                effort: vec![effort.into()],
+                budgets,
+            },
         };
         let runtime = Runtime::with_workspace(
             store.clone(),
@@ -265,6 +304,23 @@ async fn exercise(protocol: ModelProtocol) {
             .unwrap();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].name, custom.name);
+        let mut expected_choices = vec![effort, "default"];
+        if protocol == ModelProtocol::Anthropic {
+            expected_choices.push("budget-2048");
+        }
+        let mut choices: Vec<_> = models[0]
+            .reasoning_efforts
+            .iter()
+            .map(|effort| effort.id.as_str())
+            .collect();
+        choices.sort_unstable();
+        expected_choices.sort_unstable();
+        assert_eq!(choices, expected_choices);
+        assert_eq!(
+            models[0].default_reasoning_effort.as_deref(),
+            Some("default")
+        );
+        assert_eq!(endpoint_state.calls.load(Ordering::SeqCst), 0);
         let project_id = ProjectId::new();
         runtime
             .create_project(CreateProjectInput {
@@ -276,16 +332,17 @@ async fn exercise(protocol: ModelProtocol) {
             .unwrap();
         let thread_id = ThreadId::new();
         let mut events = runtime.subscribe_events();
+        let mut selection = ModelSelection {
+            provider_instance_id: custom.id,
+            model: Some(models[0].id.clone()),
+            options: [("effort".into(), json!(effort))].into(),
+        };
         runtime
             .create_thread(CreateThreadInput {
                 thread_id: thread_id.clone(),
                 project_id,
                 title: "Custom endpoint turn".into(),
-                model_selection: ModelSelection {
-                    provider_instance_id: custom.id,
-                    model: Some(models[0].id.clone()),
-                    options: Default::default(),
-                },
+                model_selection: selection.clone(),
                 runtime_mode: RuntimeMode::ApprovalRequired,
                 interaction_mode: InteractionMode::Default,
                 branch: None,
@@ -334,7 +391,7 @@ async fn exercise(protocol: ModelProtocol) {
                 }
             }
         }
-        let state = runtime.load_thread(thread_id).await.unwrap();
+        let state = runtime.load_thread(thread_id.clone()).await.unwrap();
         assert!(
             state
                 .messages
@@ -344,6 +401,53 @@ async fn exercise(protocol: ModelProtocol) {
         );
         assert!(approved, "the edit never requested approval");
         assert_eq!(endpoint_state.calls.load(Ordering::SeqCst), 3);
+        for next in std::iter::once(None)
+            .chain((protocol == ModelProtocol::Anthropic).then_some(Some("budget-2048")))
+        {
+            selection.options.clear();
+            if let Some(next) = next {
+                selection.options.insert("effort".into(), json!(next));
+            }
+            runtime
+                .update_thread(UpdateThreadInput {
+                    thread_id: thread_id.clone(),
+                    model_selection: Some(selection.clone()),
+                    title: None,
+                    interaction_mode: None,
+                    runtime_mode: None,
+                    worktree_isolation: None,
+                })
+                .await
+                .unwrap();
+            let mut events = runtime.subscribe_events();
+            runtime
+                .dispatch_message(DispatchMessageInput {
+                    thread_id: thread_id.clone(),
+                    message_id: MessageId::new(),
+                    text: "Please acknowledge.".into(),
+                })
+                .await
+                .unwrap();
+            'followup: loop {
+                for event in events.recv().await.unwrap() {
+                    if let DomainEventKind::RunUpdated { run } = event.event.kind
+                        && run.thread_id == thread_id
+                        && !run.status.is_active()
+                    {
+                        assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+                        break 'followup;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            endpoint_state.calls.load(Ordering::SeqCst),
+            if protocol == ModelProtocol::Anthropic {
+                5
+            } else {
+                4
+            }
+        );
         upstream.abort();
     })
     .await

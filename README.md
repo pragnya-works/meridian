@@ -105,12 +105,15 @@ Install [OpenCode 2.x](https://opencode.ai/docs/) on the machine running Meridia
 - **Endpoint URL:** the API base, such as `https://gateway.example.com/v1`, or the full Chat Completions or Messages URL. A bare host defaults to `/v1`. HTTP is allowed only on loopback, for example `http://127.0.0.1:11434/v1`. For a connected desktop, loopback refers to the machine running Meridian.
 - **API key:** optional for a keyless endpoint. OpenAI uses bearer authentication. Anthropic uses `x-api-key` by default and can use bearer authentication if your gateway requires it.
 - **Token limits:** set the model's context window and maximum output based on the endpoint's documentation.
+- **Reasoning (optional):** enter only the values listed in your endpoint's documentation, separated by commas. OpenAI-compatible endpoints use `reasoning_effort`. Anthropic-compatible endpoints can use adaptive effort (`output_config.effort`) or manual thinking budgets (`thinking.budget_tokens`), depending on the model. The choices appear in the composer's **Reasoning** picker. **Model default** does not send a reasoning override.
 
-Use **Test connection** to send a short prompt from the Meridian host with the selected API, model ID, and key. It does not save the model or send workspace data. It checks that the model answers, not that it supports streaming or tool calls.
+Use **Test connection** to send a short prompt from the Meridian host with the selected API, model ID, and key. It does not save the model or send workspace data. It tests the default request, not reasoning overrides, streaming, or tool calls.
 
 Save the model, then select its display name in the composer's agent picker. OpenCode runs the tools in the selected project, and Meridian handles the thread, approvals, and run history. The configured endpoint receives conversation and tool data, including workspace content read by the agent; use only endpoints you trust.
 
 Model settings persist on the host in `<data-dir>/custom-models.json`. On macOS and Linux, pasted keys are stored in this owner-only file, not in the event log or the agent's configuration. The file is not encrypted at rest. Do not share or commit it. Keyed setups require a local desktop connection or WebSocket TLS. Other host platforms support keyless endpoints only. To edit or remove an entry, shut down the Meridian host before editing the file, preserve its permissions, and restart. Changing an existing custom ID leaves threads pointing at the old ID.
+
+For a previously saved model, add a `reasoning` object to its existing entry, for example `"reasoning": {"effort": ["low", "high"]}` or `"reasoning": {"budgets": [1024, 2048]}`. These are format examples, not universal defaults. Keep the custom ID so existing threads can use the new choices.
 
 ## `providers.json`
 

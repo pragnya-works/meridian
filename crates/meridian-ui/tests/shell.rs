@@ -232,6 +232,24 @@ fn custom_model_inputs_use_the_model_search_bar_style_and_submit() {
     harness.run();
     assert!(harness.query_by_label(success).is_none());
 
+    harness
+        .get_by_label("Reasoning (optional)")
+        .click_accesskit();
+    harness.run();
+    for (label, text) in [
+        ("Adaptive effort IDs", "high, max"),
+        ("Thinking budgets (tokens)", "2048, 3072"),
+    ] {
+        harness
+            .get_by_role_and_label(Role::TextInput, label)
+            .focus();
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::TextInput, label)
+            .type_text(text);
+        harness.run();
+    }
+
     harness.get_by_label("Save model").click_accesskit();
     harness.run();
     let commands: Vec<_> = harness
@@ -247,6 +265,8 @@ fn custom_model_inputs_use_the_model_search_bar_style_and_submit() {
                 && input.endpoint == "https://models.example/v1" && input.model == "vendor/model"
                 && input.context_tokens == 32768 && input.output_tokens == 4096
                 && input.api_key.is_empty()
+                && input.reasoning.effort == ["high", "max"]
+                && input.reasoning.budgets == [2048, 3072]
     ));
     harness
         .state_mut()

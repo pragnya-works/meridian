@@ -46,6 +46,83 @@ pub struct CustomModelInput {
     pub anthropic_bearer: bool,
     pub context_tokens: u32,
     pub output_tokens: u32,
+    #[serde(default, skip_serializing_if = "CustomReasoning::is_empty")]
+    pub reasoning: CustomReasoning,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct CustomReasoning {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effort: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub budgets: Vec<u32>,
+}
+
+impl CustomReasoning {
+    fn is_empty(&self) -> bool {
+        self.effort.is_empty() && self.budgets.is_empty()
+    }
+
+    fn validate(&mut self, protocol: ModelProtocol, output_tokens: u32) -> Result<(), String> {
+        if self.effort.len().saturating_add(self.budgets.len()) > 16 {
+            return Err("Configure up to 16 reasoning choices.".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for effort in &mut self.effort {
+            *effort = effort.trim().to_owned();
+            if effort.is_empty()
+                || effort.len() > 32
+                || !effort.as_bytes()[0].is_ascii_lowercase()
+                || !effort.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                })
+                || effort == "default"
+            {
+                return Err("Enter reasoning levels as lowercase IDs using letters, digits, hyphens, or underscores. “default” is reserved.".into());
+            }
+            if !ids.insert(effort.clone()) {
+                return Err("Reasoning choices must be unique.".into());
+            }
+        }
+        if protocol == ModelProtocol::OpenAi && !self.budgets.is_empty() {
+            return Err("Thinking budgets require the Anthropic Messages API.".into());
+        }
+        for budget in &self.budgets {
+            if *budget < 1024 || *budget >= output_tokens {
+                return Err(
+                    "Each thinking budget must be at least 1,024 and less than max output tokens."
+                        .into(),
+                );
+            }
+            if !ids.insert(format!("budget-{budget}")) {
+                return Err("Reasoning choices must be unique.".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn variants(&self, protocol: ModelProtocol) -> Vec<Value> {
+        self.effort
+            .iter()
+            .map(|effort| {
+                let body = match protocol {
+                    ModelProtocol::OpenAi => json!({"reasoning_effort": effort}),
+                    ModelProtocol::Anthropic => json!({
+                        "thinking": {"type": "adaptive"},
+                        "output_config": {"effort": effort}
+                    }),
+                };
+                json!({"id": effort, "body": body})
+            })
+            .chain(self.budgets.iter().map(|budget| {
+                json!({
+                    "id": format!("budget-{budget}"),
+                    "name": format!("{budget} thinking tokens"),
+                    "body": {"thinking": {"type": "enabled", "budget_tokens": budget}},
+                })
+            }))
+            .collect()
+    }
 }
 
 impl std::fmt::Debug for CustomModelInput {
@@ -83,6 +160,7 @@ impl CustomModelInput {
                 "Context must exceed maximum output tokens and be at most 10,000,000.".into(),
             );
         }
+        self.reasoning.validate(self.protocol, self.output_tokens)?;
         self.validate_endpoint()
     }
 
@@ -361,7 +439,7 @@ impl OpenCode {
             ModelProtocol::OpenAi => "@opencode/ai/providers/openai-compatible",
             ModelProtocol::Anthropic => "@opencode/ai/providers/anthropic",
         };
-        let profile = json!({
+        let mut profile = json!({
             "model": "meridian-gateway/model",
             "enabled_providers": ["meridian-gateway"],
             "permissions": [
@@ -384,6 +462,10 @@ impl OpenCode {
                 }
             }
         });
+        if !input.reasoning.is_empty() {
+            profile["providers"]["meridian-gateway"]["models"]["model"]["variants"] =
+                json!(input.reasoning.variants(input.protocol));
+        }
         std::fs::write(config_path.join("opencode.json"), profile.to_string())
             .map_err(|_| "Could not write the custom agent configuration.")?;
         let mut env = vec![
@@ -425,7 +507,12 @@ impl OpenCode {
             env,
             mcp_servers: json!([]),
         })
-        .with_fixed_model("meridian-gateway/model", &input.name, config);
+        .with_fixed_model(
+            "meridian-gateway/model",
+            &input.name,
+            !input.reasoning.is_empty(),
+            config,
+        );
         Ok(PreparedModel {
             route_id,
             route: Arc::new(Route::new(input, base)?),
@@ -773,6 +860,41 @@ mod tests {
         input.api_key.clear();
         save_configs(&path, vec![input]).unwrap();
         assert!(read_configs(&path).await.unwrap()[0].api_key.is_empty());
+    }
+
+    #[test]
+    fn legacy_settings_have_no_reasoning_and_choice_ids_are_validated() {
+        let mut input: CustomModelInput = serde_json::from_value(json!({
+            "id": "old-model", "name": "Old Model", "model": "vendor/model",
+            "endpoint": "https://models.example", "protocol": "open_ai",
+            "context_tokens": 32768, "output_tokens": 4096,
+        }))
+        .unwrap();
+        assert!(input.validate().is_ok());
+        assert!(input.reasoning.variants(input.protocol).is_empty());
+        for effort in [
+            vec!["default"],
+            vec!["low", " low "],
+            vec!["#bad"],
+            vec![""],
+        ] {
+            input.reasoning.effort = effort.into_iter().map(str::to_owned).collect();
+            assert!(input.validate().is_err());
+        }
+        input.reasoning.effort = vec!["vendor_deep".into()];
+        input.reasoning.budgets = vec![2048];
+        assert!(input.validate().is_err());
+        input.protocol = ModelProtocol::Anthropic;
+        for budgets in [vec![1023], vec![4096], vec![2048, 2048]] {
+            input.reasoning.budgets = budgets;
+            assert!(input.validate().is_err());
+        }
+        input.reasoning.effort = vec!["budget-2048".into()];
+        input.reasoning.budgets = vec![2048];
+        assert!(input.validate().is_err());
+        input.reasoning.effort = vec!["high".into()];
+        input.reasoning.budgets = vec![1024, 4095];
+        assert!(input.validate().is_ok());
     }
 
     #[tokio::test]

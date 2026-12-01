@@ -1,12 +1,15 @@
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{Align, Context, Frame, Id, Layout, Modal, RichText, Stroke, Ui};
-use meridian_server::custom_models::{CustomModelInput, ModelProtocol};
+use meridian_server::custom_models::{CustomModelInput, CustomReasoning, ModelProtocol};
 
 pub(crate) struct CustomModelForm {
     input: CustomModelInput,
     context_tokens: String,
     output_tokens: String,
+    openai_effort: String,
+    anthropic_effort: String,
+    thinking_budgets: String,
     pending: Option<FormAction>,
     focus: bool,
     error: Option<String>,
@@ -31,6 +34,9 @@ impl Default for CustomModelForm {
             input: CustomModelInput::default(),
             context_tokens: "32768".into(),
             output_tokens: "4096".into(),
+            openai_effort: String::new(),
+            anthropic_effort: String::new(),
+            thinking_budgets: String::new(),
             pending: None,
             focus: true,
             error: None,
@@ -41,6 +47,41 @@ impl Default for CustomModelForm {
 }
 
 impl CustomModelForm {
+    fn save_input(&self) -> Result<CustomModelInput, &'static str> {
+        fn entries(value: &str) -> impl Iterator<Item = &str> {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+        }
+        let mut input = self.input.clone();
+        input.context_tokens = self
+            .context_tokens
+            .trim()
+            .parse()
+            .map_err(|_| "Enter whole numbers for both token limits.")?;
+        input.output_tokens = self
+            .output_tokens
+            .trim()
+            .parse()
+            .map_err(|_| "Enter whole numbers for both token limits.")?;
+        let (efforts, budgets) = match input.protocol {
+            ModelProtocol::OpenAi => (self.openai_effort.as_str(), ""),
+            ModelProtocol::Anthropic => (
+                self.anthropic_effort.as_str(),
+                self.thinking_budgets.as_str(),
+            ),
+        };
+        input.reasoning = CustomReasoning {
+            effort: entries(efforts).map(str::to_owned).collect(),
+            budgets: entries(budgets)
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .map_err(|_| "Enter thinking budgets as whole numbers separated by commas.")?,
+        };
+        Ok(input)
+    }
+
     pub fn saved(&mut self, id: String) {
         self.pending = None;
         self.input.api_key.clear();
@@ -206,6 +247,18 @@ impl CustomModelForm {
                                     false,
                                 );
                             });
+                            egui::CollapsingHeader::new("Reasoning (optional)").show(ui, |ui| {
+                                ui.label(RichText::new("Enter the values your endpoint supports, separated by commas. Leave blank to use its default.").color(theme::TEXT_MUTED));
+                                match self.input.protocol {
+                                    ModelProtocol::OpenAi => {
+                                        field(ui, "Reasoning effort IDs", &mut self.openai_effort, "", false);
+                                    }
+                                    ModelProtocol::Anthropic => {
+                                        field(ui, "Adaptive effort IDs", &mut self.anthropic_effort, "", false);
+                                        field(ui, "Thinking budgets (tokens)", &mut self.thinking_budgets, "", false);
+                                    }
+                                }
+                            });
                         });
                     });
                 if let Some(error) = &self.error {
@@ -270,18 +323,16 @@ impl CustomModelForm {
                     })
                     .inner;
                 let submit = if save {
-                    if let (Ok(context), Ok(output)) = (
-                        self.context_tokens.trim().parse(),
-                        self.output_tokens.trim().parse(),
-                    ) {
-                        self.input.context_tokens = context;
-                        self.input.output_tokens = output;
-                        self.error = None;
-                        self.pending = Some(FormAction::Save);
-                        Some((FormAction::Save, self.input.clone()))
-                    } else {
-                        self.error = Some("Enter whole numbers for both token limits.".into());
-                        None
+                    match self.save_input() {
+                        Ok(input) => {
+                            self.error = None;
+                            self.pending = Some(FormAction::Save);
+                            Some((FormAction::Save, input))
+                        }
+                        Err(error) => {
+                            self.error = Some(error.into());
+                            None
+                        }
                     }
                 } else if test {
                     self.error = None;
