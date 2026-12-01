@@ -580,6 +580,7 @@ fn clicking_allow_resolves_the_pending_approval() {
         created_at: now(),
         resolved_at: None,
         decision: None,
+        input_status: None,
     });
     shell.model.thread = Some(state);
     let mut harness = harness(shell);

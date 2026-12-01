@@ -3,7 +3,7 @@
 //! one place that tests can drive without a window.
 
 use crate::client::{ClientCommand, ClientUpdate};
-use meridian_core::domain::{Project, Thread, ThreadState};
+use meridian_core::domain::{Project, ProviderRequestKind, Thread, ThreadState};
 use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::{DomainEvent, DomainEventKind};
 use meridian_provider::{ModelOption, ProviderDescriptor};
@@ -29,13 +29,14 @@ pub enum ModelCatalog {
 pub enum ThreadStatus {
     Idle,
     Working,
+    NeedsInput,
     NeedsApproval,
 }
 
 #[derive(Default)]
 struct Activity {
     active_runs: HashSet<RunId>,
-    open_requests: HashSet<RuntimeRequestId>,
+    open_requests: HashMap<RuntimeRequestId, ProviderRequestKind>,
 }
 
 impl Activity {
@@ -51,7 +52,7 @@ impl Activity {
                 .runtime_requests
                 .iter()
                 .filter(|request| request.resolved_at.is_none())
-                .map(|request| request.id.clone())
+                .map(|request| (request.id.clone(), request.kind.clone()))
                 .collect(),
         }
     }
@@ -67,7 +68,8 @@ impl Activity {
             }
             DomainEventKind::RuntimeRequestUpdated { request } => {
                 if request.resolved_at.is_none() {
-                    self.open_requests.insert(request.id.clone());
+                    self.open_requests
+                        .insert(request.id.clone(), request.kind.clone());
                 } else {
                     self.open_requests.remove(&request.id);
                 }
@@ -77,7 +79,13 @@ impl Activity {
     }
 
     fn status(&self) -> ThreadStatus {
-        if !self.open_requests.is_empty() {
+        if self
+            .open_requests
+            .values()
+            .any(|kind| *kind == ProviderRequestKind::UserInput)
+        {
+            ThreadStatus::NeedsInput
+        } else if !self.open_requests.is_empty() {
             ThreadStatus::NeedsApproval
         } else if !self.active_runs.is_empty() {
             ThreadStatus::Working
@@ -142,6 +150,7 @@ impl AppModel {
                 result: Err(error), ..
             } => self.push_error(error),
             ClientUpdate::MessageSent { result: Ok(()), .. } => {}
+            ClientUpdate::UserInputResolved { .. } => {}
             ClientUpdate::Projects(projects) => {
                 self.projects = projects;
                 let selection_valid = self

@@ -8,6 +8,7 @@ use crate::ids::{
     CheckpointId, CommandId, EventId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
     TurnItemId,
 };
+use crate::user_input::{Answers, InputStatus};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -170,6 +171,20 @@ pub enum OrchestrationCommand {
         request_id: RuntimeRequestId,
         decision: PermissionDecision,
     },
+    UserInputResolve {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        request_id: RuntimeRequestId,
+        // Answer text only lives in the live delivery broker, never in storage.
+        #[serde(skip)]
+        answers: Option<Answers>,
+    },
+    ProviderUserInputClosed {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        request_id: RuntimeRequestId,
+        status: InputStatus,
+    },
     ProviderTurnItemUpdate {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -222,6 +237,8 @@ impl OrchestrationCommand {
             | Self::ProviderAssistantMessage { command_id, .. }
             | Self::ProviderPermissionRequest { command_id, .. }
             | Self::PermissionResolve { command_id, .. }
+            | Self::UserInputResolve { command_id, .. }
+            | Self::ProviderUserInputClosed { command_id, .. }
             | Self::ProviderTurnItemUpdate { command_id, .. }
             | Self::ProviderTurnFinished { command_id, .. }
             | Self::CheckpointCaptured { command_id, .. } => command_id,
@@ -246,6 +263,8 @@ impl OrchestrationCommand {
             | Self::ProviderAssistantMessage { thread_id, .. }
             | Self::ProviderPermissionRequest { thread_id, .. }
             | Self::PermissionResolve { thread_id, .. }
+            | Self::UserInputResolve { thread_id, .. }
+            | Self::ProviderUserInputClosed { thread_id, .. }
             | Self::ProviderTurnItemUpdate { thread_id, .. }
             | Self::ProviderTurnFinished { thread_id, .. }
             | Self::CheckpointCaptured { thread_id, .. } => thread_id,
@@ -273,6 +292,8 @@ impl OrchestrationCommand {
             Self::ProviderAssistantMessage { .. } => "provider.assistant-message",
             Self::ProviderPermissionRequest { .. } => "provider.permission-request",
             Self::PermissionResolve { .. } => "permission.resolve",
+            Self::UserInputResolve { .. } => "user-input.resolve",
+            Self::ProviderUserInputClosed { .. } => "provider.user-input-closed",
             Self::ProviderTurnItemUpdate { .. } => "provider.turn-item-update",
             Self::ProviderTurnFinished { .. } => "provider.turn-finished",
             Self::CheckpointCaptured { .. } => "checkpoint.captured",
@@ -369,6 +390,11 @@ pub enum EffectIntent {
         thread_id: ThreadId,
         run_id: RunId,
     },
+    DeliverUserInput {
+        thread_id: ThreadId,
+        run_id: RunId,
+        request_id: RuntimeRequestId,
+    },
     CaptureCheckpoint {
         thread_id: ThreadId,
         run_id: RunId,
@@ -413,6 +439,8 @@ pub enum CommandRejection {
     EmptyMessage,
     #[error("runtime request does not exist or is already resolved")]
     RuntimeRequestMissing,
+    #[error("the answers do not match the questions")]
+    InvalidUserInput,
     #[error("thread title is empty")]
     EmptyTitle,
     #[error("thread has an active run; interrupt it first")]
@@ -983,6 +1011,7 @@ impl Orchestrator {
                     return Err(CommandRejection::RuntimeRequestMissing);
                 }
                 let cancelled = run.status.is_terminal() || run.status == RunStatus::Interrupting;
+                let is_question = *kind == ProviderRequestKind::UserInput;
                 let request = RuntimeRequest {
                     id: request_id.clone(),
                     thread_id: thread_id.clone(),
@@ -992,8 +1021,12 @@ impl Orchestrator {
                     payload: payload.clone(),
                     created_at: now,
                     resolved_at: cancelled.then_some(now),
-                    decision: cancelled.then_some(PermissionDecision::Cancel),
+                    decision: (cancelled && !is_question).then_some(PermissionDecision::Cancel),
+                    input_status: (cancelled && is_question).then_some(InputStatus::Closed),
                 };
+                if is_question && !request.question_form().is_some_and(|form| form.is_valid()) {
+                    return Err(CommandRejection::InvalidUserInput);
+                }
                 Ok(CommandDecision {
                     events: vec![DomainEvent::new(
                         thread_id.clone(),
@@ -1017,6 +1050,7 @@ impl Orchestrator {
                         request.id == *request_id
                             && request.thread_id == *thread_id
                             && request.resolved_at.is_none()
+                            && request.kind != ProviderRequestKind::UserInput
                     })
                     .ok_or(CommandRejection::RuntimeRequestMissing)?;
                 let mut request = request.clone();
@@ -1030,6 +1064,59 @@ impl Orchestrator {
                         now,
                         DomainEventKind::RuntimeRequestUpdated { request },
                     )],
+                    effects: vec![],
+                })
+            }
+            OrchestrationCommand::UserInputResolve {
+                thread_id,
+                request_id,
+                answers,
+                ..
+            } => {
+                let mut request = input_request(state, thread_id, request_id)?.clone();
+                if request.resolved_at.is_some() {
+                    return Err(CommandRejection::RuntimeRequestMissing);
+                }
+                let form = request
+                    .question_form()
+                    .ok_or(CommandRejection::InvalidUserInput)?;
+                if answers
+                    .as_ref()
+                    .is_some_and(|answers| !form.accepts(answers))
+                {
+                    return Err(CommandRejection::InvalidUserInput);
+                }
+                let run_id = request.run_id.clone().ok_or(CommandRejection::RunMissing)?;
+                request.resolved_at = Some(now);
+                request.input_status = Some(InputStatus::Sending);
+                Ok(CommandDecision {
+                    events: vec![input_event(request, now)],
+                    effects: vec![EffectIntent::DeliverUserInput {
+                        thread_id: thread_id.clone(),
+                        run_id,
+                        request_id: request_id.clone(),
+                    }],
+                })
+            }
+            OrchestrationCommand::ProviderUserInputClosed {
+                thread_id,
+                request_id,
+                status,
+                ..
+            } => {
+                let mut request = input_request(state, thread_id, request_id)?.clone();
+                let status = match (request.input_status, status) {
+                    (None, InputStatus::Closed) => InputStatus::Closed,
+                    (Some(InputStatus::Sending), InputStatus::Closed) => InputStatus::Unconfirmed,
+                    (Some(InputStatus::Sending), status) if *status != InputStatus::Sending => {
+                        *status
+                    }
+                    _ => return Ok(CommandDecision::default()),
+                };
+                request.resolved_at.get_or_insert(now);
+                request.input_status = Some(status);
+                Ok(CommandDecision {
+                    events: vec![input_event(request, now)],
                     effects: vec![],
                 })
             }
@@ -1203,27 +1290,54 @@ impl Orchestrator {
     }
 }
 
-/// Approvals cannot outlive their run; settle any still open as cancelled.
+fn input_request<'a>(
+    state: &'a ThreadState,
+    thread_id: &ThreadId,
+    request_id: &RuntimeRequestId,
+) -> Result<&'a RuntimeRequest, CommandRejection> {
+    state
+        .runtime_requests
+        .iter()
+        .find(|request| {
+            request.id == *request_id
+                && request.thread_id == *thread_id
+                && request.kind == ProviderRequestKind::UserInput
+        })
+        .ok_or(CommandRejection::RuntimeRequestMissing)
+}
+
+fn input_event(request: RuntimeRequest, now: DateTime<Utc>) -> DomainEvent {
+    DomainEvent::new(
+        request.thread_id.clone(),
+        request.run_id.clone(),
+        now,
+        DomainEventKind::RuntimeRequestUpdated { request },
+    )
+}
+
+/// Requests cannot outlive their turn.
 fn cancel_open_requests(
     state: &ThreadState,
     run_id: &RunId,
     now: DateTime<Utc>,
     decision: &mut CommandDecision,
 ) {
-    for request in state
-        .runtime_requests
-        .iter()
-        .filter(|request| request.run_id.as_ref() == Some(run_id) && request.resolved_at.is_none())
-    {
+    for request in state.runtime_requests.iter().filter(|request| {
+        request.run_id.as_ref() == Some(run_id)
+            && (request.resolved_at.is_none() || request.input_status == Some(InputStatus::Sending))
+    }) {
         let mut request = request.clone();
-        request.resolved_at = Some(now);
-        request.decision = Some(PermissionDecision::Cancel);
-        decision.events.push(DomainEvent::new(
-            request.thread_id.clone(),
-            Some(run_id.clone()),
-            now,
-            DomainEventKind::RuntimeRequestUpdated { request },
-        ));
+        request.resolved_at.get_or_insert(now);
+        if request.kind == ProviderRequestKind::UserInput {
+            request.input_status = Some(if request.input_status == Some(InputStatus::Sending) {
+                InputStatus::Unconfirmed
+            } else {
+                InputStatus::Closed
+            });
+        } else {
+            request.decision = Some(PermissionDecision::Cancel);
+        }
+        decision.events.push(input_event(request, now));
     }
 }
 

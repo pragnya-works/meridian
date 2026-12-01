@@ -23,6 +23,7 @@ use std::time::Instant;
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, watch};
 
+use crate::user_input::{InputRequests, Reply as InputReply, acp_form};
 use crate::{
     AssistantStream, ModelOption, PermissionRequest, ProviderCapabilities, ProviderDescriptor,
     ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest, ReasoningEffortOption,
@@ -655,6 +656,7 @@ fn client_capabilities() -> ClientCapabilities {
             write_text_file: true,
         },
         terminal: false,
+        elicitation: Some(Default::default()),
     }
 }
 
@@ -753,6 +755,7 @@ impl ProviderDriver for AcpProvider {
 
         let mut turn = TurnState {
             session: session.clone(),
+            input: InputRequests::new(&request, events.clone(), cancel_rx.clone()),
             events: events.clone(),
             thread_id: request.thread.id.clone(),
             run_id: request.run.id.clone(),
@@ -764,6 +767,7 @@ impl ProviderDriver for AcpProvider {
             reasoning: None,
             plan: None,
             tools: HashMap::new(),
+            question_tools: Default::default(),
         };
         let prompt = json!([{ "type": "text", "text": request.prompt.text }]);
         let prompt = session
@@ -784,6 +788,7 @@ impl ProviderDriver for AcpProvider {
                 biased;
                 Some(event) = turn_rx.recv() => turn.handle(event).await?,
                 result = &mut prompt_future => break result,
+                answer = turn.input.next() => turn.input.finish(&session.client, answer).await?,
             }
         };
         // The reader queues every update before resolving the prompt
@@ -893,6 +898,7 @@ struct ToolCall {
 
 struct TurnState {
     session: Arc<AcpSession>,
+    input: InputRequests,
     events: mpsc::Sender<ProviderEvent>,
     thread_id: ThreadId,
     run_id: RunId,
@@ -906,6 +912,7 @@ struct TurnState {
     reasoning: Option<TurnItemId>,
     plan: Option<TurnItemId>,
     tools: HashMap<String, ToolCall>,
+    question_tools: std::collections::HashSet<String>,
 }
 
 impl TurnState {
@@ -936,6 +943,9 @@ impl TurnState {
             }
             AcpClientEvent::Request { id, method, params } => {
                 self.on_request(id, &method, params).await
+            }
+            AcpClientEvent::Notification { method, params, .. } if method == "$/cancel_request" => {
+                self.input.withdraw(&params["requestId"]).await
             }
             AcpClientEvent::Closed { reason } => {
                 Err(self.session.failure("agent transport closed", reason))
@@ -1018,6 +1028,17 @@ impl TurnState {
                 let Some(external_id) = update.get("toolCallId").and_then(Value::as_str) else {
                     return Ok(());
                 };
+                if update.get("name").and_then(Value::as_str) == Some("AskUserQuestion")
+                    || update
+                        .pointer("/_meta/claudeCode/toolName")
+                        .and_then(Value::as_str)
+                        == Some("AskUserQuestion")
+                {
+                    self.question_tools.insert(external_id.to_owned());
+                }
+                if self.question_tools.contains(external_id) {
+                    return Ok(());
+                }
                 let tool = self
                     .tools
                     .entry(external_id.to_owned())
@@ -1087,6 +1108,26 @@ impl TurnState {
     ) -> Result<(), ProviderError> {
         let response = match method {
             "session/request_permission" => return self.on_permission(id, params).await,
+            "session/create_elicitation" => {
+                let form = (params["sessionId"].as_str() == Some(&self.session.session_id))
+                    .then(|| acp_form(&params))
+                    .flatten();
+                if form.is_some()
+                    && let Some(tool_id) = params["toolCallId"].as_str()
+                {
+                    self.question_tools.insert(tool_id.to_owned());
+                }
+                return self
+                    .input
+                    .open(
+                        &self.session.client,
+                        id,
+                        form,
+                        InputReply::Acp(Default::default()),
+                        None,
+                    )
+                    .await;
+            }
             "fs/read_text_file" => self.read_text_file(&params).await,
             "fs/write_text_file" => self.write_text_file(&params).await,
             _ => Err(JsonRpcError {

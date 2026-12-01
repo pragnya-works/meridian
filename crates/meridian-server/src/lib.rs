@@ -17,6 +17,7 @@ use meridian_core::orchestration::{
     CheckpointCapture, CommandRejection, EffectIntent, MessageInput, OrchestrationCommand,
     Orchestrator, SteerOutcome, TerminalRunStatus,
 };
+use meridian_core::user_input::{Answers, InputStatus};
 use meridian_provider::{
     ModelOption, PermissionHandler, PermissionRequest, ProviderDescriptor, ProviderEvent,
     ProviderRegistry, ProviderTurnRequest, SteerDelivery,
@@ -40,9 +41,52 @@ enum PermissionSlot {
 #[derive(Clone, Debug, Default)]
 pub struct PermissionBroker {
     slots: Arc<Mutex<HashMap<String, PermissionSlot>>>,
+    inputs: Arc<Mutex<HashMap<RuntimeRequestId, InputSlot>>>,
+}
+
+#[derive(Debug)]
+struct InputSlot {
+    tx: oneshot::Sender<Option<Answers>>,
+    response: Option<Option<Answers>>,
 }
 
 impl PermissionBroker {
+    fn stage_input(&self, id: &RuntimeRequestId, answers: Option<Answers>) -> bool {
+        let mut slots = self.inputs.lock().expect("input broker poisoned");
+        let Some(slot) = slots.get_mut(id).filter(|slot| !slot.tx.is_closed()) else {
+            return false;
+        };
+        slot.response = Some(answers);
+        true
+    }
+
+    fn deliver_input(&self, id: &RuntimeRequestId) -> bool {
+        self.inputs
+            .lock()
+            .expect("input broker poisoned")
+            .remove(id)
+            .and_then(|slot| slot.response.map(|response| slot.tx.send(response).is_ok()))
+            .unwrap_or(false)
+    }
+
+    fn clear_input(&self, id: &RuntimeRequestId) {
+        self.inputs
+            .lock()
+            .expect("input broker poisoned")
+            .remove(id);
+    }
+
+    fn unstage_input(&self, id: &RuntimeRequestId) {
+        if let Some(slot) = self
+            .inputs
+            .lock()
+            .expect("input broker poisoned")
+            .get_mut(id)
+        {
+            slot.response = None;
+        }
+    }
+
     fn register(&self, key: &str) -> oneshot::Receiver<PermissionDecision> {
         let (tx, rx) = oneshot::channel();
         let mut slots = self.slots.lock().expect("permission broker poisoned");
@@ -108,6 +152,19 @@ impl PermissionHandler for PermissionBroker {
                 "permission waiter closed before resolution".to_owned(),
             )
         })
+    }
+
+    fn register_user_input(&self, id: &RuntimeRequestId) -> oneshot::Receiver<Option<Answers>> {
+        let (tx, rx) = oneshot::channel();
+        self.inputs
+            .lock()
+            .expect("input broker poisoned")
+            .insert(id.clone(), InputSlot { tx, response: None });
+        rx
+    }
+
+    fn abandon_user_input(&self, id: &RuntimeRequestId) {
+        self.clear_input(id);
     }
 }
 
@@ -320,7 +377,28 @@ impl RuntimeActor {
                     | OrchestrationCommand::RunCancelQueued { .. }
                     | OrchestrationCommand::RunInterrupt { .. }
             );
-        let outcome = self.store.append_command(command, decision.clone()).await?;
+        let staged = if let OrchestrationCommand::UserInputResolve {
+            request_id,
+            answers,
+            ..
+        } = &command
+        {
+            if !self.permissions.stage_input(request_id, answers.clone()) {
+                return Err(CommandRejection::RuntimeRequestMissing.into());
+            }
+            Some(request_id.clone())
+        } else {
+            None
+        };
+        let outcome = match self.store.append_command(command, decision.clone()).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if let Some(id) = staged {
+                    self.permissions.unstage_input(&id);
+                }
+                return Err(error.into());
+            }
+        };
         let accepted = AcceptedCommand {
             duplicate: outcome.duplicate,
             first_sequence: outcome.first_sequence,
@@ -690,6 +768,21 @@ impl Runtime {
         .await
     }
 
+    pub async fn resolve_user_input(
+        &self,
+        thread_id: ThreadId,
+        request_id: RuntimeRequestId,
+        answers: Option<Answers>,
+    ) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::UserInputResolve {
+            command_id: CommandId::new(),
+            thread_id,
+            request_id,
+            answers,
+        })
+        .await
+    }
+
     pub async fn interrupt_run(
         &self,
         thread_id: ThreadId,
@@ -874,6 +967,34 @@ async fn execute_effect(
 ) -> RuntimeResult<()> {
     match effect {
         EffectIntent::OpenProviderSession { .. } => Ok(()),
+        EffectIntent::DeliverUserInput {
+            thread_id,
+            run_id,
+            request_id,
+        } => {
+            let state = store.load_thread(thread_id.clone()).await?;
+            if !state.runtime_requests.iter().any(|request| {
+                request.id == request_id
+                    && request.run_id.as_ref() == Some(&run_id)
+                    && request.input_status == Some(InputStatus::Sending)
+            }) {
+                return Ok(());
+            }
+            if permissions.deliver_input(&request_id) {
+                return Ok(());
+            }
+            // A restarted host has the intent and status, but not the private answer.
+            submit_command(
+                tx,
+                OrchestrationCommand::ProviderUserInputClosed {
+                    command_id: CommandId::new(),
+                    thread_id,
+                    request_id,
+                    status: InputStatus::Unconfirmed,
+                },
+            )
+            .await
+        }
         EffectIntent::CaptureCheckpoint { thread_id, run_id } => {
             let Some(checkpoints) = workspace_effects.checkpoints else {
                 return Ok(());
@@ -1329,6 +1450,16 @@ fn provider_event_command(event: ProviderEvent) -> Option<OrchestrationCommand> 
             kind,
             prompt,
             payload,
+        }),
+        ProviderEvent::UserInputClosed {
+            thread_id,
+            request_id,
+            status,
+        } => Some(OrchestrationCommand::ProviderUserInputClosed {
+            command_id: CommandId::new(),
+            thread_id,
+            request_id,
+            status,
         }),
         ProviderEvent::TurnFinished {
             thread_id,

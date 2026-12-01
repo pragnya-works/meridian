@@ -9,6 +9,7 @@ use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::sidebar::{self, ProjectForm, SidebarAction};
 use crate::theme;
 use crate::timeline::{self, TimelineContext};
+use crate::user_input;
 use crate::widgets::{self, ButtonKind, Icon};
 use chrono::{DateTime, Utc};
 use egui::{
@@ -50,6 +51,7 @@ enum CustomModelDialog {
 pub struct ViewState {
     composers: HashMap<ComposerKey, String>,
     pending_messages: Vec<DispatchMessageInput>,
+    question_drafts: user_input::Drafts,
     draft: Option<TurnSettings>,
     toggled: HashSet<String>,
     markdown: CommonMarkCache,
@@ -106,6 +108,7 @@ impl Shell {
     }
 
     pub fn apply(&mut self, update: ClientUpdate) {
+        self.view.question_drafts.observe(&update);
         if let ClientUpdate::MessageSent { message_id, result } = &update
             && let Some(position) = self
                 .view
@@ -538,6 +541,10 @@ impl Shell {
                             active_run.as_ref().filter(|_| can_steer),
                             &mut self.outbox,
                         );
+                        if let Some(command) = self.view.question_drafts.show(ui, state, can_submit)
+                        {
+                            self.outbox.push(command);
+                        }
                     }
                     let output = composer::show(
                         ui,

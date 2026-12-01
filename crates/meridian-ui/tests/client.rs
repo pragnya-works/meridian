@@ -3,8 +3,11 @@ use meridian_core::domain::{
     AssistantStreamTiming, InteractionMode, Message, MessageRole, ModelSelection, RunStatus,
     RuntimeMode, ThreadState, TurnItemKind,
 };
-use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
+use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::TerminalRunStatus;
+use meridian_core::user_input::{
+    Answer, AnswerText, Answers, InputStatus, Question, QuestionForm, QuestionOption, TextAnswer,
+};
 use meridian_provider::{
     ModelOption, ProviderCapabilities, ProviderDescriptor, ProviderDriver, ProviderError,
     ProviderEvent, ProviderRegistry, ProviderTurnRequest, ReplayProvider, SteerDelivery,
@@ -470,6 +473,267 @@ impl ProviderDriver for NavigationProvider {
 struct Desktop {
     window: egui_kittest::Harness<'static, Shell>,
     client: UiClient,
+}
+
+struct QuestionProvider(mpsc::UnboundedSender<Answers>);
+
+#[async_trait::async_trait]
+impl ProviderDriver for QuestionProvider {
+    fn instance_id(&self) -> &str {
+        "question-test"
+    }
+
+    async fn start_turn(
+        &self,
+        request: ProviderTurnRequest,
+        events: mpsc::Sender<ProviderEvent>,
+    ) -> Result<(), ProviderError> {
+        let thread_id = request.thread.id;
+        let run_id = request.run.id;
+        let send = |event| async {
+            events
+                .send(event)
+                .await
+                .map_err(|_| ProviderError::EventConsumerStopped)
+        };
+        send(ProviderEvent::TurnStarted {
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+        })
+        .await?;
+        let request_id = RuntimeRequestId::new();
+        let response = request.permission_handler.register_user_input(&request_id);
+        let form = QuestionForm {
+            intro: None,
+            questions: vec![
+                Question {
+                    id: "store".into(),
+                    header: Some("Storage".into()),
+                    prompt: "Which database?".into(),
+                    options: vec![QuestionOption {
+                        label: "Postgres".into(),
+                        description: Some("Shared and relational".into()),
+                    }],
+                    multiple: false,
+                    required: true,
+                    secret: false,
+                    text: TextAnswer::None,
+                },
+                Question {
+                    id: "custom".into(),
+                    header: None,
+                    prompt: "How should we deploy?".into(),
+                    options: vec![],
+                    multiple: false,
+                    required: true,
+                    secret: true,
+                    text: TextAnswer::Instead,
+                },
+            ],
+        };
+        send(ProviderEvent::PermissionRequested {
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+            request_id: request_id.clone(),
+            kind: meridian_core::domain::ProviderRequestKind::UserInput,
+            prompt: "Agent needs your input".into(),
+            payload: Some(serde_json::to_value(form).unwrap()),
+        })
+        .await?;
+        let answer = response
+            .await
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
+        let status = if let Some(answers) = answer {
+            self.0.send(answers).unwrap();
+            InputStatus::Sent
+        } else {
+            InputStatus::Skipped
+        };
+        send(ProviderEvent::UserInputClosed {
+            thread_id: thread_id.clone(),
+            request_id,
+            status,
+        })
+        .await?;
+        send(ProviderEvent::TurnFinished {
+            thread_id,
+            run_id,
+            status: TerminalRunStatus::Completed,
+            error: None,
+        })
+        .await
+    }
+}
+
+#[test]
+fn desktop_answers_a_pending_form_across_websocket_and_keeps_the_reply_out_of_events() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (answers, mut observed) = mpsc::unbounded_channel();
+    let (runtime, server, thread_id) = rt.block_on(async {
+        let mut registry = ProviderRegistry::default();
+        registry.register(Arc::new(QuestionProvider(answers)));
+        let runtime = Runtime::new(Store::open_in_memory().await.unwrap(), registry)
+            .await
+            .unwrap();
+        let project_id = ProjectId::new();
+        runtime
+            .create_project(CreateProjectInput {
+                project_id: project_id.clone(),
+                title: "Questions project".into(),
+                workspace_root: std::env::temp_dir().display().to_string(),
+            })
+            .await
+            .unwrap();
+        let thread_id = ThreadId::new();
+        runtime
+            .create_thread(CreateThreadInput {
+                thread_id: thread_id.clone(),
+                project_id,
+                title: "Question round trip".into(),
+                model_selection: ModelSelection {
+                    provider_instance_id: "question-test".into(),
+                    model: None,
+                    options: Default::default(),
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                interaction_mode: InteractionMode::Default,
+                branch: None,
+                worktree_path: None,
+                worktree_isolation: false,
+                initial_message: None,
+            })
+            .await
+            .unwrap();
+        let server = serve(
+            runtime.clone(),
+            TransportConfig {
+                bind_addr: "127.0.0.1:0".parse().unwrap(),
+                auth_token: Some("question-ui-test".into()),
+            },
+        )
+        .await
+        .unwrap();
+        (runtime, server, thread_id)
+    });
+    let launch = || Desktop {
+        window: egui_kittest::Harness::builder()
+            .with_size(egui::vec2(860.0, 560.0))
+            .build_ui_state(|ui, shell: &mut Shell| shell.ui(ui), Shell::default()),
+        client: UiClient::connect(
+            format!("http://{}", server.local_addr()),
+            "question-ui-test".into(),
+            Arc::new(|| {}),
+        ),
+    };
+    let mut desktop = launch();
+    desktop.wait("thread list", |model| {
+        model.threads.iter().any(|thread| thread.id == thread_id) && !model.projects.is_empty()
+    });
+    desktop.open("Question round trip", &thread_id);
+    desktop.type_message("Ask me before choosing.");
+    desktop.click("Send");
+    desktop.wait("question", |model| {
+        model.thread_status(&thread_id) == ThreadStatus::NeedsInput
+    });
+    let id = desktop
+        .window
+        .state()
+        .model
+        .thread
+        .as_ref()
+        .unwrap()
+        .runtime_requests[0]
+        .id
+        .clone();
+    assert!(observed.try_recv().is_err());
+    let invalid = [(
+        "unknown".to_owned(),
+        Answer {
+            choices: vec![99],
+            text: None,
+        },
+    )]
+    .into_iter()
+    .collect();
+    assert!(
+        rt.block_on(runtime.resolve_user_input(thread_id.clone(), id.clone(), Some(invalid)))
+            .is_err()
+    );
+    assert!(
+        rt.block_on(runtime.resolve_user_input(ThreadId::new(), id.clone(), None))
+            .is_err()
+    );
+    assert!(
+        rt.block_on(runtime.resolve_permission(
+            thread_id.clone(),
+            id.clone(),
+            meridian_core::domain::PermissionDecision::Accept
+        ))
+        .is_err()
+    );
+    drop(desktop);
+
+    let mut desktop = launch();
+    desktop.wait("reconnected thread list", |model| {
+        model.threads.iter().any(|thread| thread.id == thread_id) && !model.projects.is_empty()
+    });
+    desktop.open("Question round trip", &thread_id);
+    desktop.window.get_by_label("Agent question");
+    let next = desktop.window.get_by_label("Next");
+    assert!(next.accesskit_node().is_disabled());
+    desktop.window.get_by_label("Postgres").click();
+    desktop.draw();
+    desktop.click("Next");
+    desktop.window.get_by_label("How should we deploy?");
+    desktop.click("Back");
+    desktop.click("Next");
+    let input = desktop.window.get_by_role_and_label(
+        egui::accesskit::Role::PasswordInput,
+        "Enter a private answer",
+    );
+    input.click();
+    input.type_text("Canary in staging");
+    desktop.draw();
+    let submit = desktop.window.get_by_label("Send answers");
+    assert!(!submit.accesskit_node().is_disabled());
+    let rect = submit.accesskit_node().bounding_box().unwrap();
+    assert!(
+        rect.x0 > 268.0 && rect.x1 < 860.0 && rect.y1 < 560.0,
+        "{rect:?}"
+    );
+    submit.click();
+    desktop.draw();
+    let received = rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), observed.recv()).await })
+        .unwrap()
+        .unwrap();
+    assert_eq!(received["store"].choices, vec![0]);
+    assert_eq!(
+        received["custom"].text,
+        Some(AnswerText("Canary in staging".into()))
+    );
+    desktop.wait("question sent", |model| {
+        model.thread.as_ref().is_some_and(|state| {
+            state.runtime_requests[0].input_status == Some(InputStatus::Sent)
+                && state.active_run().is_none()
+        })
+    });
+    desktop.window.get_by_label("Answers sent");
+    assert!(
+        rt.block_on(runtime.resolve_user_input(thread_id, id, None))
+            .is_err()
+    );
+    let events = rt.block_on(runtime.events_after(0, 200)).unwrap();
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("Canary in staging")
+    );
+    drop(desktop);
+    rt.block_on(server.shutdown()).unwrap();
 }
 
 impl Desktop {

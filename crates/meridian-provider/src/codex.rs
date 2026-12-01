@@ -10,7 +10,8 @@ use meridian_acp::{
     AcpClient, AcpClientEvent, AcpError, AcpEvents, JsonRpcError, StderrTail, spawn_process,
 };
 use meridian_core::domain::{
-    Message, PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind, TurnItemStatus,
+    InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind,
+    TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, watch};
 
+use crate::user_input::{InputRequests, Reply as InputReply, codex_form};
 use crate::{
     AssistantStream, ModelOption, PermissionHandler, PermissionRequest, ProviderCapabilities,
     ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest,
@@ -84,6 +86,8 @@ impl AppServer {
 
 struct CodexThread {
     codex_id: String,
+    default_model: Option<String>,
+    used_plan: std::sync::atomic::AtomicBool,
     server: Arc<AppServer>,
     turn_lock: Mutex<()>,
     active: std::sync::Mutex<Option<ActiveTurn>>,
@@ -189,7 +193,8 @@ impl CodexProvider {
                     "name": "meridian",
                     "title": "Meridian",
                     "version": env!("CARGO_PKG_VERSION"),
-                }
+                },
+                "capabilities": { "experimentalApi": true },
             }),
         );
         match tokio::time::timeout(HANDSHAKE_TIMEOUT, initialize).await {
@@ -235,7 +240,7 @@ impl CodexProvider {
                 let mut params = settings.clone();
                 params["threadId"] = json!(thread.codex_id);
                 match server.client.request("thread/resume", params).await {
-                    Ok(_) => Some(thread.codex_id.clone()),
+                    Ok(result) => Some((thread.codex_id.clone(), result)),
                     Err(error) => {
                         tracing::warn!(%error, "codex thread/resume failed; starting a new thread");
                         None
@@ -244,25 +249,34 @@ impl CodexProvider {
             }
             None => None,
         };
-        let codex_id = match resumed {
-            Some(codex_id) => codex_id,
+        let (codex_id, response) = match resumed {
+            Some(resumed) => resumed,
             None => {
                 let result = server
                     .client
                     .request("thread/start", settings)
                     .await
                     .map_err(|error| server.failure("thread/start failed", error))?;
-                result
+                let id = result
                     .pointer("/thread/id")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
                     .ok_or_else(|| {
                         server.failure("thread/start failed", "response missing thread.id")
-                    })?
+                    })?;
+                (id, result)
             }
         };
         let thread = Arc::new(CodexThread {
             codex_id,
+            default_model: request
+                .thread
+                .model_selection
+                .model
+                .is_none()
+                .then(|| response["model"].as_str().map(str::to_owned))
+                .flatten(),
+            used_plan: Default::default(),
             server,
             turn_lock: Mutex::new(()),
             active: std::sync::Mutex::new(None),
@@ -342,7 +356,7 @@ impl ProviderDriver for CodexProvider {
                 interrupt: true,
                 steer: true,
                 approvals: true,
-                plan_mode: false,
+                plan_mode: true,
                 model_selection: true,
                 reasoning: true,
                 reasoning_effort: true,
@@ -454,6 +468,7 @@ impl ProviderDriver for CodexProvider {
 
         let mut turn = CodexTurn {
             thread: thread.clone(),
+            input: InputRequests::new(&request, events.clone(), cancel_rx.clone()),
             events,
             thread_id: request.thread.id.clone(),
             run_id: request.run.id.clone(),
@@ -509,6 +524,35 @@ impl ProviderDriver for CodexProvider {
                 params["effort"] = json!(effort);
             }
         }
+        let is_plan = request.thread.interaction_mode == InteractionMode::Plan;
+        use std::sync::atomic::Ordering::Relaxed;
+        if is_plan || thread.used_plan.load(Relaxed) {
+            let model = match selection.model.as_ref().or(thread.default_model.as_ref()) {
+                Some(model) => Some(model.clone()),
+                None => {
+                    tokio::time::timeout(HANDSHAKE_TIMEOUT, self.list_models(&turn_cwd(&request)))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .and_then(|models| {
+                            models
+                                .into_iter()
+                                .find(|model| model.is_default)
+                                .map(|model| model.id)
+                        })
+                }
+            }
+            .ok_or_else(|| {
+                ProviderError::Runtime("Select a Codex model before using Plan mode.".into())
+            })?;
+            params["collaborationMode"] = json!({
+                "mode": if is_plan { "plan" } else { "default" },
+                "settings": { "model": model, "reasoning_effort": params.get("effort"), "developer_instructions": null },
+            });
+            if is_plan {
+                thread.used_plan.store(true, Relaxed);
+            }
+        }
 
         let start = thread.server.client.request("turn/start", params);
         tokio::pin!(start);
@@ -541,6 +585,7 @@ impl ProviderDriver for CodexProvider {
                         ),
                     }
                 }
+                answer = turn.input.next() => turn.input.finish(&thread.server.client, answer).await?,
             }
         };
         turn.settle_open_items(status).await?;
@@ -692,6 +737,7 @@ type Outcome = (TerminalRunStatus, Option<String>);
 
 struct CodexTurn {
     thread: Arc<CodexThread>,
+    input: InputRequests,
     events: mpsc::Sender<ProviderEvent>,
     thread_id: ThreadId,
     run_id: RunId,
@@ -800,6 +846,7 @@ impl CodexTurn {
         let item_id = params.get("itemId").and_then(Value::as_str).unwrap_or("");
         let delta = params.get("delta").and_then(Value::as_str).unwrap_or("");
         match method {
+            "serverRequest/resolved" => self.input.withdraw(&params["requestId"]).await?,
             "turn/started" => {
                 if let Some(turn_id) = params.pointer("/turn/id").and_then(Value::as_str) {
                     self.adopt_turn_id(turn_id);
@@ -1200,7 +1247,21 @@ impl CodexTurn {
                 ),
             ),
             "item/tool/requestUserInput" => {
-                return self.respond(id, json!({ "answers": {} })).await;
+                let matches_turn = self
+                    .turn_id
+                    .as_ref()
+                    .is_none_or(|turn| params["turnId"].as_str() == Some(turn));
+                let form = matches_turn.then(|| codex_form(&params)).flatten();
+                return self
+                    .input
+                    .open(
+                        &self.thread.server.client,
+                        id,
+                        form,
+                        InputReply::Codex,
+                        params["autoResolutionMs"].as_u64(),
+                    )
+                    .await;
             }
             "item/tool/call" => {
                 let result = json!({

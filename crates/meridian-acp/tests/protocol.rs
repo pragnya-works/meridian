@@ -29,6 +29,7 @@ fn capabilities() -> ClientCapabilities {
             write_text_file: true,
         },
         terminal: false,
+        elicitation: None,
     }
 }
 

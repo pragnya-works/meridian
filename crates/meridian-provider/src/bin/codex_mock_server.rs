@@ -134,11 +134,13 @@ impl Turn {
 enum Pending {
     Approval(Turn, &'static str),
     Unknown(Turn),
+    Question(Turn),
 }
 
 #[derive(Default)]
 struct Server {
     initialized: bool,
+    experimental: bool,
     next_thread: u32,
     next_turn: u32,
     resumed: HashSet<String>,
@@ -186,6 +188,32 @@ impl Server {
         turn.started();
         if prompt.contains("crash") {
             std::process::exit(3);
+        } else if prompt.starts_with("question") {
+            assert!(self.experimental, "question requires experimental API");
+            assert_eq!(params["collaborationMode"]["mode"], "plan");
+            assert_eq!(
+                params["collaborationMode"]["settings"]["model"],
+                "gpt-smart"
+            );
+            let request_id = json!("ask-1");
+            write(
+                json!({ "id": request_id, "method": "item/tool/requestUserInput", "params":
+                turn.params(json!({ "itemId": "question-1", "isBlocking": true, "questions": [
+                    {"id":"storage","header":"Storage","question":"Which database?",
+                     "options":[{"label":"Postgres","description":"Shared and relational"},{"label":"SQLite","description":"Embedded"}]},
+                    {"id":"rollout","header":"Rollout","question":"How should we ship it?","isOther":true,
+                     "options":[{"label":"Gradual","description":"Stage a rollout"}]}
+                ], "autoResolutionMs": if prompt == "question timeout" { json!(0) } else { Value::Null } })) }),
+            );
+            if prompt == "question withdraw" {
+                notify(
+                    "serverRequest/resolved",
+                    turn.params(json!({"requestId":request_id})),
+                );
+                self.waiting = Some(turn);
+            } else {
+                self.pending = Some(Pending::Question(turn));
+            }
         } else if prompt.contains("approve") {
             turn.command("cmd-rm", "rm -rf build", "inProgress", None);
             write(
@@ -270,6 +298,24 @@ impl Server {
                 );
                 turn.completed("completed", Value::Null);
             }
+            Some(Pending::Question(turn)) => {
+                let answers = &value["result"]["answers"];
+                let result = if *answers
+                    == json!({"storage":{"answers":["SQLite"]},"rollout":{"answers":["Canary\nthen expand"]}})
+                {
+                    "Question answered correctly"
+                } else if *answers == json!({}) {
+                    "Question skipped"
+                } else {
+                    "Incorrect answer envelope"
+                };
+                notify(
+                    "serverRequest/resolved",
+                    turn.params(json!({"requestId":value["id"]})),
+                );
+                turn.message("question-result", result);
+                turn.completed("completed", Value::Null);
+            }
             None => {}
         }
     }
@@ -280,7 +326,10 @@ impl Server {
             return;
         }
         match method {
-            "initialize" => write(json!({ "id": id, "result": { "userAgent": "codex-mock/0.1" } })),
+            "initialize" => {
+                self.experimental = params["capabilities"]["experimentalApi"] == true;
+                write(json!({ "id": id, "result": { "userAgent": "codex-mock/0.1" } }));
+            }
             "model/list" => {
                 let page = if params["cursor"].as_str() == Some("page-2") {
                     json!({ "data": [{ "id": "gpt-smart", "model": "gpt-smart", "displayName": "GPT Smart", "hidden": false, "isDefault": true, "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
@@ -300,7 +349,7 @@ impl Server {
                 self.next_thread += 1;
                 let thread = format!("thr-{}", self.next_thread);
                 write(json!({ "id": id, "result": {
-                    "thread": { "id": thread }, "model": params["model"].as_str().unwrap_or("gpt-fast"),
+                    "thread": { "id": thread }, "model": params["model"].as_str().unwrap_or("gpt-smart"),
                     "approvalPolicy": params["approvalPolicy"], "cwd": params["cwd"]
                 }}));
             }

@@ -47,14 +47,14 @@ pub const PRESETS: &[AgentPreset] = &[
     AgentPreset {
         id: "claude",
         name: "Claude Code",
-        program: "claude-code-acp",
+        program: "claude-agent-acp",
         args: &[],
         npx: Some(NpxFallback {
-            package: "@zed-industries/claude-code-acp",
+            package: "@agentclientprotocol/claude-agent-acp",
             requires: "claude",
         }),
         protocol: Protocol::Acp,
-        install_hint: "npm i -g @anthropic-ai/claude-code @zed-industries/claude-code-acp",
+        install_hint: "npm i -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp",
     },
     AgentPreset {
         id: "codex",
@@ -272,7 +272,11 @@ impl Catalog {
             protocol: preset.protocol,
             status,
         };
-        if let Some(path) = self.which(preset.program) {
+        if let Some(path) = self.which(preset.program).or_else(|| {
+            (preset.program == "claude-agent-acp")
+                .then(|| self.which("claude-code-acp"))
+                .flatten()
+        }) {
             let mut command = vec![path.display().to_string()];
             command.extend(preset.args.iter().map(|arg| (*arg).to_owned()));
             return resolved(command, format!("found {}", path.display()));
@@ -438,7 +442,10 @@ mod tests {
         let resolved = catalog.resolve_preset(claude);
         let command = resolved.command.unwrap();
         assert!(command[0].ends_with("npx"));
-        assert_eq!(command[1..], ["-y", "@zed-industries/claude-code-acp"]);
+        assert_eq!(
+            command[1..],
+            ["-y", "@agentclientprotocol/claude-agent-acp"]
+        );
 
         executable(dir.path(), "claude-code-acp");
         let resolved = catalog.resolve_preset(claude);

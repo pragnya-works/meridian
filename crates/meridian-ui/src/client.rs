@@ -10,7 +10,7 @@ use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
 use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_provider::{ModelOption, ProviderDescriptor};
 use meridian_server::custom_models::{CustomModelInput, SavedCustomModel, UpdateCustomReasoning};
-use meridian_server::transport::ServerEnvelope;
+use meridian_server::transport::{ServerEnvelope, UserInputResolveInput};
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, UpdateThreadInput,
 };
@@ -33,6 +33,10 @@ pub enum ClientUpdate {
     Error(String),
     MessageSent {
         message_id: MessageId,
+        result: Result<(), String>,
+    },
+    UserInputResolved {
+        request_id: RuntimeRequestId,
         result: Result<(), String>,
     },
     Projects(Vec<Project>),
@@ -103,6 +107,10 @@ pub enum ClientCommand {
         thread_id: ThreadId,
         request_id: RuntimeRequestId,
         decision: PermissionDecision,
+    },
+    ResolveUserInput {
+        input: UserInputResolveInput,
+        secret: bool,
     },
     InterruptRun {
         thread_id: ThreadId,
@@ -203,6 +211,7 @@ enum Pending {
     Thread(ThreadId, u64),
     ProjectCreated(ProjectId),
     Submit(MessageId),
+    UserInput(RuntimeRequestId),
     Ack(&'static str),
 }
 
@@ -383,6 +392,16 @@ where
                 )
                 .await?;
             }
+            ClientCommand::ResolveUserInput { input, .. } => {
+                let params = serde_json::to_value(&input)
+                    .map_err(|_| "Could not encode the answer.".to_owned())?;
+                self.call(
+                    "user-input.resolve",
+                    params,
+                    Pending::UserInput(input.request_id),
+                )
+                .await?;
+            }
             ClientCommand::InterruptRun { thread_id, run_id } => {
                 self.call(
                     "run.interrupt",
@@ -479,6 +498,12 @@ where
                     result: result.map(|_| ()),
                 });
             }
+            (Pending::UserInput(request_id), result) => {
+                notifier.send(ClientUpdate::UserInputResolved {
+                    request_id,
+                    result: result.map(|_| ()),
+                });
+            }
             (Pending::Models(provider_instance_id, model), result) => {
                 let result = result.and_then(decode);
                 notifier.send(ClientUpdate::Models {
@@ -546,6 +571,7 @@ impl Pending {
             Self::Thread(..) => "thread.get",
             Self::ProjectCreated(_) => "project.create",
             Self::Submit(_) => "send message",
+            Self::UserInput(_) => "answer question",
             Self::Ack(method) => method,
         }
     }
@@ -595,6 +621,15 @@ async fn run_connection(
         tokio::select! {
             command = commands.recv() => {
                 let Some(command) = command else { break };
+                if let ClientCommand::ResolveUserInput { input, secret: true } = &command
+                    && !private_connection
+                {
+                    notifier.send(ClientUpdate::UserInputResolved {
+                        request_id: input.request_id.clone(),
+                        result: Err("Connect over TLS or run Meridian locally to send a private answer.".into()),
+                    });
+                    continue;
+                }
                 if matches!(&command, ClientCommand::AddCustomModel(input) | ClientCommand::TestCustomModel(input) if !input.api_key.is_empty())
                     && !private_connection
                 {

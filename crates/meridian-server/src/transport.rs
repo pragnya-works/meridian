@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::PermissionDecision;
 use meridian_core::ids::{RunId, RuntimeRequestId, ThreadId};
+use meridian_core::user_input::Answers;
 use meridian_store::StoredEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -144,6 +145,21 @@ pub struct PermissionResolveInput {
     pub thread_id: ThreadId,
     pub request_id: RuntimeRequestId,
     pub decision: PermissionDecision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum UserInputResponse {
+    Answer { answers: Answers },
+    Skip,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserInputResolveInput {
+    pub thread_id: ThreadId,
+    pub request_id: RuntimeRequestId,
+    #[serde(flatten)]
+    pub response: UserInputResponse,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -509,6 +525,25 @@ async fn dispatch_request(
                 serde_json::from_value(params).map_err(WireError::invalid_params)?;
             let accepted = runtime
                 .resolve_permission(input.thread_id, input.request_id, input.decision)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(accepted).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "user-input.resolve" => {
+            let input: UserInputResolveInput =
+                serde_json::from_value(params).map_err(|_| WireError {
+                    code: -32602,
+                    message: "Invalid question response.".into(),
+                })?;
+            let answers = match input.response {
+                UserInputResponse::Answer { answers } => Some(answers),
+                UserInputResponse::Skip => None,
+            };
+            let accepted = runtime
+                .resolve_user_input(input.thread_id, input.request_id, answers)
                 .await
                 .map_err(WireError::internal)?;
             serde_json::to_value(accepted).map_err(|error| WireError {

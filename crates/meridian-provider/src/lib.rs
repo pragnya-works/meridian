@@ -3,6 +3,7 @@
 pub mod acp;
 pub mod catalog;
 pub mod codex;
+mod user_input;
 
 use async_trait::async_trait;
 use meridian_core::domain::{
@@ -11,12 +12,13 @@ use meridian_core::domain::{
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
+use meridian_core::user_input::{Answers, InputStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
@@ -75,6 +77,14 @@ pub trait PermissionHandler: Send + Sync + Debug {
         &self,
         request: PermissionRequest,
     ) -> Result<PermissionDecision, ProviderError>;
+
+    fn register_user_input(&self, _id: &RuntimeRequestId) -> oneshot::Receiver<Option<Answers>> {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(None);
+        rx
+    }
+
+    fn abandon_user_input(&self, _id: &RuntimeRequestId) {}
 }
 
 /// Non-interactive fallback used in tests and unattended execution.
@@ -126,6 +136,11 @@ pub enum ProviderEvent {
         kind: ProviderRequestKind,
         prompt: String,
         payload: Option<serde_json::Value>,
+    },
+    UserInputClosed {
+        thread_id: ThreadId,
+        request_id: RuntimeRequestId,
+        status: InputStatus,
     },
     TurnFinished {
         thread_id: ThreadId,

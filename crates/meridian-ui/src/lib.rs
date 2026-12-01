@@ -8,6 +8,7 @@ pub mod shell;
 pub mod sidebar;
 pub mod theme;
 pub mod timeline;
+mod user_input;
 pub mod widgets;
 
 use client::UiClient;

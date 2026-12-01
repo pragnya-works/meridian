@@ -68,6 +68,15 @@ For Codex, click **Steer active turn** or press Cmd+Enter on macOS or Ctrl+Enter
 
 Stopping a turn, a turn failure, or recovering an interrupted turn after restart pauses any pending prompts. Click **Resume queue** to continue. Use one Meridian runtime per database. Multiple clients can connect to the same `serve` process.
 
+### Agent questions
+
+When a provider asks a structured question, Meridian shows an **Agent question** card above the composer. Choose an option, select multiple options when offered, or type a custom answer when the question allows it. For several questions, use **Back** and **Next**, then **Send answers**. **Skip request** answers without supplying any choices. A card answers the current turn directly; it does not send a chat message or approve a tool.
+
+- **Codex:** Select **Plan** before sending a prompt such as “Use your structured question tool to ask which database I want.” Codex controls whether the tool is also available in Default mode. Meridian handles native [`requestUserInput`](https://developers.openai.com/codex/app-server#toolrequestuserinput) requests in either mode.
+- **Claude Code:** Use a current [Claude Agent ACP bridge](https://github.com/agentclientprotocol/claude-agent-acp) that exposes [`AskUserQuestion`](https://code.claude.com/docs/en/agent-sdk/user-input#handle-clarifying-questions) through ACP form elicitation. Other ACP agents can use the same card for text, choices, and yes/no fields. The card does not handle URL elicitations or arbitrary JSON Schema forms. A question asked in ordinary chat text stays a chat message.
+
+You can switch threads or reopen the desktop and answer while the same host and turn are still waiting. Stopping the turn, restarting the host, or the provider withdrawing the request closes the card. Meridian stores the questions and delivery status, not the submitted values. Private fields are masked, and the desktop only sends them over loopback or TLS. The provider still receives the answers and may retain them in its own history.
+
 ### MCP server
 
 ```sh
@@ -95,7 +104,7 @@ Codex is special: Meridian speaks directly to `codex app-server` using its JSON-
 | Kiro | ACP | `kiro-cli acp` | Tested with real prompts |
 | Devin | ACP | `devin acp` | Tested with real prompts |
 | Factory Droid | ACP | `droid exec --output-format acp` | Detected when the Droid CLI is installed |
-| Claude Code | ACP bridge | `claude-code-acp` or the Zed npm bridge | Configured, untested here because the binary is absent |
+| Claude Code | ACP bridge | `claude-agent-acp` or `@agentclientprotocol/claude-agent-acp` | ACP question flow tested with a protocol fixture; not tested against a live Claude account |
 | Gemini CLI | ACP | `gemini --experimental-acp` | Configured, untested here because the binary is absent |
 | Qwen Code | ACP | `qwen --experimental-acp` | Configured, untested here because the binary is absent |
 | Kilo Code | ACP | `kilo acp` | Configured, untested here because the binary is absent |

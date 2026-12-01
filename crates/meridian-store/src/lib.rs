@@ -607,6 +607,9 @@ fn append_command(
                 (Some(run_id.to_string()), "capture_checkpoint")
             }
             EffectIntent::CloseProviderSession { .. } => (None, "close_provider_session"),
+            EffectIntent::DeliverUserInput { run_id, .. } => {
+                (Some(run_id.to_string()), "deliver_user_input")
+            }
         };
         let thread_id = match effect {
             EffectIntent::OpenProviderSession { thread_id }
@@ -614,7 +617,8 @@ fn append_command(
             | EffectIntent::SteerProviderTurn { thread_id, .. }
             | EffectIntent::InterruptProviderTurn { thread_id, .. }
             | EffectIntent::CaptureCheckpoint { thread_id, .. }
-            | EffectIntent::CloseProviderSession { thread_id, .. } => thread_id.to_string(),
+            | EffectIntent::CloseProviderSession { thread_id, .. }
+            | EffectIntent::DeliverUserInput { thread_id, .. } => thread_id.to_string(),
         };
         tx.execute(
             "INSERT INTO outbox_effects(effect_id,command_id,thread_id,run_id,effect_type,status,input_json,created_at)

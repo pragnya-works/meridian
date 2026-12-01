@@ -40,6 +40,7 @@ struct Agent {
     model: Option<String>,
     mode: String,
     effort: Option<String>,
+    forms: bool,
 }
 
 impl Agent {
@@ -125,6 +126,29 @@ impl Agent {
                 text_chunk(&format!("unknown rejected: {}", value["error"]["code"]));
                 finish(&self.prompt_id, "end_turn");
             }
+            Some(903) => {
+                let result = &value["result"];
+                let text = match result["action"].as_str() {
+                    Some("accept")
+                        if result["content"]
+                            == json!({"question_0":["sqlite","postgres"],"question_0_custom":"Both in tests","question_1_custom":"Canary"}) =>
+                    {
+                        "Question answered correctly"
+                    }
+                    Some("decline") => "Question skipped",
+                    Some("cancel") => {
+                        finish(&self.prompt_id, "cancelled");
+                        return;
+                    }
+                    _ => "Incorrect answer envelope",
+                };
+                update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"question-tool","status":"completed",
+                    "rawOutput":result["content"], "content":[{"type":"content","content":{"type":"text","text":"The tool echoed the answers"}}]}),
+                );
+                text_chunk(text);
+                finish(&self.prompt_id, "end_turn");
+            }
             _ => {}
         }
     }
@@ -136,7 +160,31 @@ impl Agent {
             .unwrap_or("")
             .to_owned();
         let prompt = self.prompt.clone();
-        if prompt.contains("permission") {
+        if prompt.starts_with("question") {
+            assert!(
+                self.forms,
+                "Claude only exposes AskUserQuestion to clients with forms"
+            );
+            update(
+                json!({"sessionUpdate":"tool_call","name":"AskUserQuestion","toolCallId":"question-tool","title":"Asking for your input","status":"pending"}),
+            );
+            write(
+                json!({"jsonrpc":"2.0","id":903,"method":"session/create_elicitation","params":{
+                    "sessionId":SESSION,"toolCallId":"question-tool","mode":"form","message":"Help me choose the rollout.",
+                    "requestedSchema":{"type":"object","properties":{
+                        "question_0":{"title":"Database","description":"Which databases?","type":"array","items":{"anyOf":[
+                            {"const":"sqlite","title":"SQLite","description":"Embedded"},
+                            {"const":"postgres","title":"Postgres","description":"Relational"}
+                        ]}},
+                        "question_0_custom":{"type":"string","title":"Other"},
+                        "question_1":{"title":"Rollout","description":"How should we ship?","type":"string","oneOf":[
+                            {"const":"gradual","title":"Gradual"},{"const":"all","title":"All users"}
+                        ]},
+                        "question_1_custom":{"type":"string","title":"Other"}
+                    }}
+                }}),
+            );
+        } else if prompt.contains("permission") {
             write(
                 json!({"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{
                     "sessionId": SESSION,
@@ -182,6 +230,7 @@ fn main() {
         let params = value.get("params").cloned().unwrap_or(Value::Null);
         match method {
             "initialize" => {
+                agent.forms = params["clientCapabilities"]["elicitation"]["form"].is_object();
                 eprintln!("mock agent initializing");
                 write(json!({"jsonrpc":"2.0","id":id,"result":{
                     "protocolVersion":1,
@@ -228,7 +277,7 @@ fn main() {
             }
             "session/prompt" => agent.on_prompt(id.unwrap_or(Value::Null), &params),
             "session/cancel" => {
-                if !agent.prompt.contains("permission") {
+                if !agent.prompt.contains("permission") && !agent.prompt.starts_with("question") {
                     finish(&agent.prompt_id, "cancelled");
                 }
             }

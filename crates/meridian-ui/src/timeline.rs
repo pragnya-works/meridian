@@ -12,6 +12,7 @@ use meridian_core::domain::{
     Run, RunStatus, RuntimeRequest, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::TurnItemId;
+use meridian_core::user_input::InputStatus;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -157,7 +158,11 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
         let waiting = state
             .runtime_requests
             .iter()
-            .any(|request| request.resolved_at.is_none());
+            .filter(|request| {
+                request.resolved_at.is_none() && request.run_id.as_ref() == Some(&run.id)
+            })
+            .map(|request| &request.kind)
+            .max_by_key(|kind| **kind == ProviderRequestKind::UserInput);
         let has_activity = state.turn_items.iter().any(|item| {
             item.run_id.as_ref() == Some(&run.id) && item.kind != TurnItemKind::UserMessage
         });
@@ -884,6 +889,37 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
 }
 
 fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<'_>) {
+    if request.kind == ProviderRequestKind::UserInput {
+        let (label, color, icon) = match request.input_status {
+            None => ("Agent asked for input", theme::ACCENT_STRONG, Icon::List),
+            Some(InputStatus::Sending) => ("Sending response…", theme::ACCENT_STRONG, Icon::List),
+            Some(InputStatus::Sent) => ("Answers sent", theme::SUCCESS, Icon::Check),
+            Some(InputStatus::Skipped) => ("Question skipped", theme::TEXT_MUTED, Icon::Cross),
+            Some(InputStatus::Closed) => ("Question closed", theme::TEXT_MUTED, Icon::Cross),
+            Some(InputStatus::Unconfirmed) => {
+                ("Answer delivery unconfirmed", theme::WARNING, Icon::Alert)
+            }
+        };
+        let summary = request
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.pointer("/questions/0/prompt"))
+            .and_then(Value::as_str);
+        ui.horizontal_wrapped(|ui| {
+            widgets::icon(ui, icon, 13.0, color);
+            ui.label(RichText::new(label).font(theme::medium(12.5)).color(color));
+            if let Some(prompt) = summary {
+                widgets::truncated(
+                    ui,
+                    RichText::new(prompt)
+                        .font(theme::body(12.5))
+                        .color(theme::TEXT_MUTED),
+                )
+                .on_hover_text(prompt);
+            }
+        });
+        return;
+    }
     if request.resolved_at.is_some() {
         resolved_request(ui, request);
         return;
@@ -1022,17 +1058,24 @@ fn show_outcome(ui: &mut Ui, run: &Run) {
     });
 }
 
-fn show_working(ui: &mut Ui, run: &Run, waiting: bool, has_activity: bool, now: DateTime<Utc>) {
+fn show_working(
+    ui: &mut Ui,
+    run: &Run,
+    waiting: Option<&ProviderRequestKind>,
+    has_activity: bool,
+    now: DateTime<Utc>,
+) {
     let elapsed = (now - run.created_at).num_milliseconds();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        if waiting {
-            widgets::status_dot(ui, theme::WARNING, true);
-            ui.label(
-                RichText::new("Waiting for your approval")
-                    .font(theme::medium(13.0))
-                    .color(theme::WARNING),
-            );
+        if let Some(kind) = waiting {
+            let (text, color) = if *kind == ProviderRequestKind::UserInput {
+                ("Waiting for your answer", theme::ACCENT_STRONG)
+            } else {
+                ("Waiting for your approval", theme::WARNING)
+            };
+            widgets::status_dot(ui, color, true);
+            ui.label(RichText::new(text).font(theme::medium(13.0)).color(color));
         } else {
             ui.add(egui::Spinner::new().size(13.0).color(theme::ACCENT));
             let label = match run.status {

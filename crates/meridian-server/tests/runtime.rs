@@ -60,6 +60,7 @@ async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
     use meridian_core::domain::Project;
     use meridian_core::ids::CommandId;
     use meridian_core::orchestration::{OrchestrationCommand, Orchestrator};
+    use meridian_core::user_input::{Answer, AnswerText, InputStatus};
 
     let data = tempfile::tempdir().unwrap();
     let path = data.path().join("state.sqlite");
@@ -155,11 +156,40 @@ async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
         target_run_id: first.clone(),
     })
     .await;
-    seed(OrchestrationCommand::RunInterrupt {
+    // The crashed host had one unanswered card and another answer committed
+    // to the outbox but not yet sent. Neither can be replayed on startup.
+    let open_question = meridian_core::ids::RuntimeRequestId::new();
+    let sending_question = meridian_core::ids::RuntimeRequestId::new();
+    for request_id in [&open_question, &sending_question] {
+        seed(OrchestrationCommand::ProviderPermissionRequest {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            run_id: first.clone(),
+            request_id: request_id.clone(),
+            kind: meridian_core::domain::ProviderRequestKind::UserInput,
+            prompt: "Agent needs your input".into(),
+            payload: Some(serde_json::json!({"intro":null,"questions":[{
+                "id":"q","header":null,"prompt":"Which environment?","options":[],
+                "multiple":false,"required":true,"secret":true,"text":"instead"
+            }]})),
+        })
+        .await;
+    }
+    seed(OrchestrationCommand::UserInputResolve {
         command_id: CommandId::new(),
         thread_id: thread_id.clone(),
-        run_id: first.clone(),
-        reason: None,
+        request_id: sending_question.clone(),
+        answers: Some(
+            [(
+                "q".into(),
+                Answer {
+                    text: Some(AnswerText("Staging only".into())),
+                    choices: vec![],
+                },
+            )]
+            .into_iter()
+            .collect(),
+        ),
     })
     .await;
     drop(store);
@@ -187,6 +217,29 @@ async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
         wait_for_run_status(&mut events, &first, RunStatus::Interrupted).await;
     }
     let state = recovered.load_thread(thread_id.clone()).await.unwrap();
+    for (id, expected) in [
+        (open_question, InputStatus::Closed),
+        (sending_question, InputStatus::Unconfirmed),
+    ] {
+        let request = state
+            .runtime_requests
+            .iter()
+            .find(|request| request.id == id)
+            .unwrap();
+        assert_eq!(request.input_status, Some(expected));
+        assert!(request.resolved_at.is_some());
+        assert!(
+            recovered
+                .resolve_user_input(thread_id.clone(), id, None)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        !serde_json::to_string(&recovered.events_after(0, 200).await.unwrap())
+            .unwrap()
+            .contains("Staging only")
+    );
     assert!(state.thread.unwrap().queue_paused);
     assert_eq!(state.runs[1].status, RunStatus::Queued);
     assert_eq!(

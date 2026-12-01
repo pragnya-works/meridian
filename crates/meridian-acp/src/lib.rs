@@ -39,7 +39,17 @@ pub struct FsCapabilities {
 pub struct ClientCapabilities {
     pub fs: FsCapabilities,
     pub terminal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elicitation: Option<ElicitationCapabilities>,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ElicitationCapabilities {
+    pub form: FormCapability,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormCapability {}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewSession {
@@ -95,7 +105,6 @@ pub enum AcpClientEvent {
     },
 }
 
-#[derive(Debug)]
 enum OutgoingMessage {
     Request {
         id: u64,
@@ -109,6 +118,7 @@ enum OutgoingMessage {
     Response {
         id: Value,
         result: Result<Value, JsonRpcError>,
+        flushed: Option<oneshot::Sender<()>>,
     },
 }
 
@@ -262,9 +272,25 @@ impl AcpClient {
             .send(OutgoingMessage::Response {
                 id,
                 result: Ok(result),
+                flushed: None,
             })
             .await
             .map_err(|_| AcpError::TransportClosed("writer stopped".to_owned()))
+    }
+
+    /// Unlike `respond`, wait until the response has been written to stdio.
+    pub async fn respond_flushed(&self, id: Value, result: Value) -> AcpResult<()> {
+        let (flushed, wait) = oneshot::channel();
+        self.outgoing
+            .send(OutgoingMessage::Response {
+                id,
+                result: Ok(result),
+                flushed: Some(flushed),
+            })
+            .await
+            .map_err(|_| AcpError::TransportClosed("writer stopped".to_owned()))?;
+        wait.await
+            .map_err(|_| AcpError::TransportClosed("response was not flushed".to_owned()))
     }
 
     pub async fn respond_error(&self, id: Value, error: JsonRpcError) -> AcpResult<()> {
@@ -272,6 +298,7 @@ impl AcpClient {
             .send(OutgoingMessage::Response {
                 id,
                 result: Err(error),
+                flushed: None,
             })
             .await
             .map_err(|_| AcpError::TransportClosed("writer stopped".to_owned()))
@@ -424,6 +451,7 @@ async fn write_loop<W>(
     W: AsyncWrite + Send + Unpin,
 {
     while let Some(message) = outgoing.recv().await {
+        let mut complete = None;
         let value = match message {
             OutgoingMessage::Request { id, method, params } => {
                 serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
@@ -434,12 +462,18 @@ async fn write_loop<W>(
             OutgoingMessage::Response {
                 id,
                 result: Ok(result),
+                flushed,
             } => {
+                if flushed.as_ref().is_some_and(oneshot::Sender::is_closed) {
+                    continue;
+                }
+                complete = flushed;
                 serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result })
             }
             OutgoingMessage::Response {
                 id,
                 result: Err(error),
+                ..
             } => {
                 serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": error })
             }
@@ -460,6 +494,9 @@ async fn write_loop<W>(
                 let _ = events.send(AcpClientEvent::Closed { reason });
             }
             break;
+        }
+        if let Some(complete) = complete {
+            let _ = complete.send(());
         }
     }
 }

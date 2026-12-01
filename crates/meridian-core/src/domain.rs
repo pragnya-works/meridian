@@ -2,6 +2,7 @@ use crate::ids::{
     CheckpointId, CommandId, MessageId, NodeId, ProjectId, ProviderSessionId, ProviderThreadId,
     ProviderTurnId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
 };
+use crate::user_input::{InputStatus, QuestionForm};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -361,6 +362,17 @@ pub struct RuntimeRequest {
     pub resolved_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<PermissionDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_status: Option<InputStatus>,
+}
+
+impl RuntimeRequest {
+    pub fn question_form(&self) -> Option<QuestionForm> {
+        if self.kind != ProviderRequestKind::UserInput {
+            return None;
+        }
+        QuestionForm::deserialize(self.payload.as_ref()?).ok()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

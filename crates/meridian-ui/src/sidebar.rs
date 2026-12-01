@@ -230,6 +230,9 @@ pub fn show(
                             ThreadStatus::NeedsApproval => {
                                 widgets::status_dot(ui, theme::WARNING, true)
                             }
+                            ThreadStatus::NeedsInput => {
+                                widgets::status_dot(ui, theme::ACCENT_STRONG, false)
+                            }
                             ThreadStatus::Idle => {
                                 ui.add_space(8.0);
                             }
