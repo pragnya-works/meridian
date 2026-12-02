@@ -1,0 +1,42 @@
+# Host configuration
+
+The desktop starts a private server by default. The data directory is `~/.meridian` unless you set `MERIDIAN_HOME` or pass `--data-dir`. Run only one runtime per database.
+
+## Standalone server and MCP
+
+Run `meridian serve` to share a runtime or leave it running after closing the desktop. The server binds to `127.0.0.1:7373` by default and prints its master auth token. Set `MERIDIAN_AUTH_TOKEN` for the client, then run `meridian ui --connect ws://127.0.0.1:7373`. Use TLS if you connect from another machine.
+
+Run `meridian mcp` to expose project, thread, and message tools over stdio. When running from source, use `cargo run -p meridian-cli --` in place of `meridian`.
+
+## Agents and models
+
+Meridian talks directly to `codex app-server`. The other presets use ACP over stdio. Run `meridian doctor` for the installed commands and install hints.
+
+For a single launch, pass `--acp my-agent=my-agent-cli,acp`. To save a configuration, edit `providers.json` in the data directory and restart the runtime:
+
+```json
+{
+  "disabled": ["goose"],
+  "providers": [
+    {
+      "id": "my-agent",
+      "name": "My Agent",
+      "command": "my-agent-cli",
+      "args": ["acp"],
+      "protocol": "acp"
+    }
+  ]
+}
+```
+
+Use agent-native sign-in rather than putting credentials in `providers.json`.
+
+To use a custom model, install OpenCode 2.x on the host and open **Custom models** in the sidebar. The endpoint must support streaming and tools over OpenAI Chat Completions or Anthropic Messages. Set the upstream model ID and token limits from the provider's documentation. A successful **Test connection** checks the default request, not tools or reasoning settings.
+
+Meridian stores custom model settings in `custom-models.json`. Saved keys are not encrypted at rest. The configured provider receives conversation data and any workspace content the agent sends.
+
+## Git
+
+Set `MERIDIAN_CHECKPOINTS=1` on the host to capture per-turn file diffs. This uses a separate Git repository under the data directory and leaves the workspace index alone.
+
+Use **Worktree** in the composer to give a thread a separate checkout. It starts from committed `HEAD`; uncommitted changes in the original checkout are not copied.
