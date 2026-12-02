@@ -6,10 +6,12 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{
-    InteractionMode, MessageRole, ModelSelection, PermissionDecision, RunStatus, RuntimeMode,
+    InteractionMode, MessageRole, ModelSelection, PermissionDecision, ProviderRequestKind,
+    RunStatus, RuntimeMode,
 };
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
+use meridian_core::user_input::{Answer, AnswerText, InputStatus, TextAnswer};
 use meridian_provider::ProviderRegistry;
 use meridian_server::custom_models::{CustomModelInput, CustomReasoning, ModelProtocol};
 use meridian_server::transport::{ServerEnvelope, TransportConfig, serve};
@@ -231,6 +233,192 @@ async fn openai_compatible_runs_workspace_tool_through_opencode() {
 #[ignore = "requires OpenCode 2.x; use cargo test -p meridian-server --test custom_models -- --ignored"]
 async fn anthropic_compatible_runs_workspace_tool_through_opencode() {
     exercise(ModelProtocol::Anthropic).await;
+}
+
+#[tokio::test]
+#[ignore = "requires OpenCode 2.x; use cargo test -p meridian-server --test custom_models -- --ignored"]
+async fn custom_model_answers_opencode_questions() {
+    const DATABASE: &str = "Which database?";
+    const FEATURES: &str = "Which features?";
+    const CUSTOM_DATABASE: &str = "DuckDB";
+    const CUSTOM_FEATURE: &str = "Point-in-time recovery";
+    const DONE: &str = "The model received both answers.";
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream = tokio::spawn(
+        axum::serve(
+            listener,
+            Router::new().route(
+                "/v1/chat/completions",
+                post(|Json(body): Json<Value>| async move {
+                    let Some(tools) = body["tools"].as_array() else {
+                        return text_response(ModelProtocol::OpenAi, "Database choices");
+                    };
+                    assert!(tools.iter().any(|tool| tool["function"]["name"] == "question"));
+                    if let Some(result) = body["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|message| message["role"] == "tool")
+                    {
+                        let result = result.to_string();
+                        assert!(result.contains(CUSTOM_DATABASE));
+                        assert!(result.contains("Backups"));
+                        assert!(result.contains(CUSTOM_FEATURE));
+                        assert!(!result.contains("SQLite"));
+                        return text_response(ModelProtocol::OpenAi, DONE);
+                    }
+                    tool_response(
+                        ModelProtocol::OpenAi,
+                        "call_question",
+                        "question",
+                        json!({"questions": [
+                            {"header": "Database", "question": DATABASE, "options": [
+                                {"label": "SQLite", "description": "Embedded"},
+                                {"label": "Postgres", "description": "Server"}
+                            ]},
+                            {"header": "Features", "question": FEATURES, "multiple": true, "options": [
+                                {"label": "Backups", "description": "Daily snapshots"},
+                                {"label": "Metrics", "description": "Monitoring"}
+                            ]}
+                        ]}),
+                    )
+                }),
+            ),
+        )
+        .into_future(),
+    );
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = data.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let runtime = Runtime::with_workspace(
+            Store::open_in_memory().await.unwrap(),
+            ProviderRegistry::default(),
+            data.path().into(),
+            false,
+        )
+        .await
+        .unwrap();
+        let provider = runtime
+            .add_custom_model(CustomModelInput {
+                id: "question-model".into(),
+                name: "Question model".into(),
+                model: MODEL.into(),
+                api_key: Uuid::new_v4().to_string(),
+                anthropic_bearer: false,
+                protocol: ModelProtocol::OpenAi,
+                context_tokens: 32768,
+                output_tokens: 4096,
+                endpoint: format!("http://{address}/v1"),
+                reasoning: CustomReasoning::default(),
+            })
+            .await
+            .unwrap();
+        let project_id = ProjectId::new();
+        runtime
+            .create_project(CreateProjectInput {
+                project_id: project_id.clone(),
+                title: "Local question test".into(),
+                workspace_root: workspace.to_string_lossy().into_owned(),
+            })
+            .await
+            .unwrap();
+        let thread_id = ThreadId::new();
+        let mut events = runtime.subscribe_events();
+        runtime
+            .create_thread(CreateThreadInput {
+                thread_id: thread_id.clone(),
+                project_id,
+                title: "Custom model questions".into(),
+                model_selection: ModelSelection {
+                    provider_instance_id: provider,
+                    model: None,
+                    options: Default::default(),
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                interaction_mode: InteractionMode::Default,
+                branch: None,
+                worktree_path: None,
+                worktree_isolation: false,
+                initial_message: Some(MessageInput {
+                    message_id: MessageId::new(),
+                    text: "Before doing any work, ask which database to use and wait for my reply.".into(),
+                    attachments: vec![],
+                    output_schema: None,
+                }),
+            })
+            .await
+            .unwrap();
+        let mut answered = false;
+        let mut tool_output = None;
+        'turn: loop {
+            for event in events.recv().await.unwrap() {
+                match event.event.kind {
+                    DomainEventKind::TurnItemUpdated { item } if item.title.as_deref() == Some("question") => {
+                        tool_output = item.text.or(tool_output);
+                    }
+                    DomainEventKind::RuntimeRequestUpdated { request }
+                        if request.resolved_at.is_none() =>
+                    {
+                        assert!(!answered);
+                        assert_eq!(request.kind, ProviderRequestKind::UserInput);
+                        let form = request.question_form().unwrap();
+                        let [database, features] = form.questions.as_slice() else {
+                            panic!("expected two questions, got {:?}", form.questions);
+                        };
+                        assert_eq!(database.prompt, DATABASE);
+                        assert_eq!(features.prompt, FEATURES);
+                        assert_eq!(database.text, TextAnswer::Instead);
+                        assert_eq!(features.text, TextAnswer::Alongside);
+                        assert!(features.multiple);
+                        runtime
+                            .resolve_user_input(
+                                thread_id.clone(),
+                                request.id,
+                                Some([
+                                    (database.id.clone(), Answer {
+                                        choices: vec![],
+                                        text: Some(AnswerText(CUSTOM_DATABASE.into())),
+                                    }),
+                                    (features.id.clone(), Answer {
+                                        choices: vec![0],
+                                        text: Some(AnswerText(CUSTOM_FEATURE.into())),
+                                    }),
+                                ].into()),
+                            )
+                            .await
+                            .unwrap();
+                        answered = true;
+                    }
+                    DomainEventKind::RunUpdated { run } if !run.status.is_active() => {
+                        assert!(
+                            answered,
+                            "OpenCode ended with {:?} before showing a question: {:?}; tool output: {tool_output:?}",
+                            run.status, run.error
+                        );
+                        assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+                        break 'turn;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let state = runtime.load_thread(thread_id).await.unwrap();
+        assert_eq!(state.runtime_requests.len(), 1);
+        assert_eq!(state.runtime_requests[0].input_status, Some(InputStatus::Sent));
+        assert!(state.messages.iter().any(|message| message.text.contains(DONE)));
+        let events = serde_json::to_string(&runtime.events_after(0, 500).await.unwrap()).unwrap();
+        assert!(!events.contains(CUSTOM_DATABASE));
+        assert!(!events.contains(CUSTOM_FEATURE));
+        assert!(
+            !state.turn_items.iter().any(|item| item.title.as_deref() == Some("question")),
+            "the question card should replace the linked tool card"
+        );
+    })
+    .await
+    .expect("real custom-model question did not settle");
+    upstream.abort();
 }
 
 async fn exercise(protocol: ModelProtocol) {

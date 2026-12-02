@@ -40,7 +40,7 @@ impl PermissionHandler for Questions {
     }
 }
 
-fn provider(codex: bool) -> Arc<dyn ProviderDriver> {
+fn provider(codex: bool, opencode: bool) -> Arc<dyn ProviderDriver> {
     if codex {
         Arc::new(CodexProvider::new(CodexConfig {
             instance_id: "fixture".into(),
@@ -55,7 +55,10 @@ fn provider(codex: bool) -> Arc<dyn ProviderDriver> {
             display_name: "ACP fixture".into(),
             program: env!("CARGO_BIN_EXE_acp_mock_agent").into(),
             args: vec![],
-            env: vec![],
+            env: opencode
+                .then(|| ("MOCK_OPENCODE_QUESTIONS".into(), "1".into()))
+                .into_iter()
+                .collect(),
             mcp_servers: serde_json::json!([]),
         }))
     }
@@ -135,8 +138,8 @@ async fn opened(events: &mut mpsc::Receiver<ProviderEvent>) -> (RuntimeRequestId
 #[tokio::test]
 async fn native_adapters_wait_for_and_encode_real_protocol_answers() {
     timeout(Duration::from_secs(10), async {
-        for codex in [false, true] {
-            let driver = provider(codex);
+        for (codex, opencode) in [(true, false), (false, false), (false, true)] {
+            let driver = provider(codex, opencode);
             let questions = Arc::new(Questions::default());
             let req = request(questions.clone(), "question");
             let thread_id = req.thread.id.clone();
@@ -148,7 +151,7 @@ async fn native_adapters_wait_for_and_encode_real_protocol_answers() {
             assert_eq!(form.questions[0].multiple, !codex);
             assert_eq!(
                 form.questions[1].text,
-                if codex {
+                if codex || opencode {
                     TextAnswer::Instead
                 } else {
                     TextAnswer::Alongside
@@ -224,7 +227,7 @@ async fn native_adapters_wait_for_and_encode_real_protocol_answers() {
 async fn unanswered_questions_settle_on_timeout_withdrawal_or_interrupt() {
     timeout(Duration::from_secs(10), async {
         for (codex, prompt) in [(true, "question timeout"), (true, "question withdraw"), (false, "question")] {
-            let driver = provider(codex);
+            let driver = provider(codex, false);
             let questions = Arc::new(Questions::default());
             let req = request(questions.clone(), prompt);
             let thread_id = req.thread.id.clone();
@@ -250,4 +253,84 @@ async fn unanswered_questions_settle_on_timeout_withdrawal_or_interrupt() {
             driver.close_thread(thread_id).await.unwrap();
         }
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn opencode_skip_and_unsupported_form_are_distinct() {
+    timeout(Duration::from_secs(10), async {
+        for unsupported in [false, true] {
+            let driver = provider(false, true);
+            let questions = Arc::new(Questions::default());
+            let req = request(
+                questions.clone(),
+                if unsupported {
+                    "question unsupported"
+                } else {
+                    "question"
+                },
+            );
+            let thread_id = req.thread.id.clone();
+            let (tx, mut events) = mpsc::channel(32);
+            let provider = driver.clone();
+            let turn = tokio::spawn(async move { provider.start_turn(req, tx).await });
+            let id = if unsupported {
+                None
+            } else {
+                let (id, _) = opened(&mut events).await;
+                questions
+                    .0
+                    .lock()
+                    .unwrap()
+                    .remove(&id)
+                    .unwrap()
+                    .send(None)
+                    .unwrap();
+                Some(id)
+            };
+            let mut status = None;
+            let mut diagnostic = false;
+            let mut reply = String::new();
+            while let Some(event) = events.recv().await {
+                match event {
+                    ProviderEvent::TurnItemUpdate {
+                        kind: TurnItemKind::Error,
+                        title,
+                        ..
+                    } => {
+                        assert_eq!(title.as_deref(), Some("Agent question not shown"));
+                        diagnostic = true;
+                    }
+                    ProviderEvent::UserInputClosed {
+                        request_id,
+                        status: outcome,
+                        ..
+                    } => {
+                        assert_eq!(Some(request_id), id);
+                        assert!(status.replace(outcome).is_none());
+                    }
+                    ProviderEvent::PermissionRequested { .. }
+                    | ProviderEvent::TurnItemUpdate { .. } => {
+                        panic!("unexpected question or tool card");
+                    }
+                    ProviderEvent::AssistantDelta { text, .. } => reply.push_str(&text),
+                    _ => {}
+                }
+            }
+            assert_eq!(reply, "Question skipped");
+            assert_eq!(
+                status,
+                if unsupported {
+                    None
+                } else {
+                    Some(InputStatus::Skipped)
+                }
+            );
+            assert_eq!(diagnostic, unsupported);
+            assert!(questions.0.lock().unwrap().is_empty());
+            turn.await.unwrap().unwrap();
+            driver.close_thread(thread_id).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
 }

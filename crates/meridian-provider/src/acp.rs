@@ -23,7 +23,7 @@ use std::time::Instant;
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, watch};
 
-use crate::user_input::{InputRequests, Reply as InputReply, acp_form};
+use crate::user_input::{InputAdmission, InputRequests, Reply as InputReply, acp_form};
 use crate::{
     AssistantStream, ModelOption, PermissionRequest, ProviderCapabilities, ProviderDescriptor,
     ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest, ReasoningEffortOption,
@@ -67,6 +67,7 @@ struct AcpSession {
     client: AcpClient,
     session_id: String,
     agent_name: String,
+    opencode: bool,
     turn_lock: Mutex<()>,
     sink: TurnSink,
     cancel: std::sync::Mutex<Option<(RunId, watch::Sender<bool>)>>,
@@ -460,6 +461,7 @@ impl LaunchProfile {
             client: process.client,
             session_id: String::new(),
             agent_name: self.config.instance_id.clone(),
+            opencode: false,
             turn_lock: Mutex::new(()),
             sink,
             cancel: std::sync::Mutex::new(None),
@@ -482,6 +484,9 @@ impl LaunchProfile {
             )
             .await
             .map_err(|error| session.failure("initialize failed", error))?;
+        session.opencode = init["agentInfo"]["name"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("opencode"));
         if let Some(name) = init
             .pointer("/agentInfo/title")
             .or_else(|| init.pointer("/agentInfo/name"))
@@ -1056,6 +1061,14 @@ impl TurnState {
                 let payload = Value::Object(tool.payload.clone());
                 let item_id = tool.item_id.clone();
                 let status = tool_status(payload.get("status").and_then(Value::as_str));
+                if self.session.opencode
+                    && payload["name"] == "question"
+                    && matches!(status, TurnItemStatus::Pending | TurnItemStatus::Streaming)
+                {
+                    // OpenCode starts the tool before asking. Only show the tool
+                    // if it finishes without an elicitation to replace it.
+                    return Ok(());
+                }
                 let title = payload
                     .get("title")
                     .and_then(Value::as_str)
@@ -1108,25 +1121,8 @@ impl TurnState {
     ) -> Result<(), ProviderError> {
         let response = match method {
             "session/request_permission" => return self.on_permission(id, params).await,
-            "session/create_elicitation" => {
-                let form = (params["sessionId"].as_str() == Some(&self.session.session_id))
-                    .then(|| acp_form(&params))
-                    .flatten();
-                if form.is_some()
-                    && let Some(tool_id) = params["toolCallId"].as_str()
-                {
-                    self.question_tools.insert(tool_id.to_owned());
-                }
-                return self
-                    .input
-                    .open(
-                        &self.session.client,
-                        id,
-                        form,
-                        InputReply::Acp(Default::default()),
-                        None,
-                    )
-                    .await;
+            "elicitation/create" | "session/create_elicitation" => {
+                return self.on_elicitation(id, params).await;
             }
             "fs/read_text_file" => self.read_text_file(&params).await,
             "fs/write_text_file" => self.write_text_file(&params).await,
@@ -1144,6 +1140,43 @@ impl TurnState {
             self.session
                 .failure("failed to answer agent request", error)
         })
+    }
+
+    async fn on_elicitation(&mut self, id: Value, params: Value) -> Result<(), ProviderError> {
+        let matches_session = params["sessionId"].as_str() == Some(&self.session.session_id);
+        let form = matches_session
+            .then(|| acp_form(&params, self.session.opencode))
+            .flatten();
+        let admission = self
+            .input
+            .open(
+                &self.session.client,
+                id,
+                form,
+                InputReply::Acp(Default::default()),
+                None,
+            )
+            .await?;
+        if matches_session && !matches!(admission, InputAdmission::Ignored) {
+            if let Some(tool_id) = params["toolCallId"].as_str() {
+                self.question_tools.insert(tool_id.to_owned());
+                self.tools.remove(tool_id);
+            }
+            if matches!(admission, InputAdmission::Unavailable) {
+                return self
+                    .emit(self.item(
+                        TurnItemId::new(),
+                        TurnItemKind::Error,
+                        TurnItemStatus::Failed,
+                        Some("Agent question not shown".into()),
+                        Some("Meridian couldn't display this request. Ask the agent to ask in chat instead.".into()),
+                        None,
+                        false,
+                    ))
+                    .await;
+            }
+        }
+        Ok(())
     }
 
     async fn on_permission(&mut self, id: Value, params: Value) -> Result<(), ProviderError> {

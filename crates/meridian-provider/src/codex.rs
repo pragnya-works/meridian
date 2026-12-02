@@ -1261,7 +1261,8 @@ impl CodexTurn {
                         InputReply::Codex,
                         params["autoResolutionMs"].as_u64(),
                     )
-                    .await;
+                    .await
+                    .map(|_| ());
             }
             "item/tool/call" => {
                 let result = json!({

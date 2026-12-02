@@ -41,6 +41,7 @@ struct Agent {
     mode: String,
     effort: Option<String>,
     forms: bool,
+    opencode: bool,
 }
 
 impl Agent {
@@ -128,11 +129,13 @@ impl Agent {
             }
             Some(903) => {
                 let result = &value["result"];
+                let expected = if self.opencode {
+                    json!({"q0":["sqlite","postgres"],"q0_custom":"Both in tests","q1_custom":"Canary"})
+                } else {
+                    json!({"question_0":["sqlite","postgres"],"question_0_custom":"Both in tests","question_1_custom":"Canary"})
+                };
                 let text = match result["action"].as_str() {
-                    Some("accept")
-                        if result["content"]
-                            == json!({"question_0":["sqlite","postgres"],"question_0_custom":"Both in tests","question_1_custom":"Canary"}) =>
-                    {
+                    Some("accept") if result["content"] == expected => {
                         "Question answered correctly"
                     }
                     Some("decline") => "Question skipped",
@@ -163,27 +166,39 @@ impl Agent {
         if prompt.starts_with("question") {
             assert!(
                 self.forms,
-                "Claude only exposes AskUserQuestion to clients with forms"
+                "Agent only exposes questions to clients with forms"
             );
+            let (tool, method, first, second) = if self.opencode {
+                ("question", "elicitation/create", "q0", "q1")
+            } else {
+                (
+                    "AskUserQuestion",
+                    "session/create_elicitation",
+                    "question_0",
+                    "question_1",
+                )
+            };
+            let mut schema = json!({"type":"object","properties":{
+                (first):{"title":"Database","description":"Which databases?","type":"array","items":{"anyOf":[
+                    {"const":"sqlite","title":"SQLite","description":"Embedded"},
+                    {"const":"postgres","title":"Postgres","description":"Relational"}
+                ]}},
+                (format!("{first}_custom")):{"type":"string","title":"Other"},
+                (second):{"title":"Rollout","description":"How should we ship?","type":"string","oneOf":[
+                    {"const":"gradual","title":"Gradual"},{"const":"all","title":"All users"}
+                ]},
+                (format!("{second}_custom")):{"type":"string","title":"Other"}
+            }});
+            if prompt == "question unsupported" {
+                schema["properties"]["number"] = json!({"type":"integer"});
+            }
             update(
-                json!({"sessionUpdate":"tool_call","name":"AskUserQuestion","toolCallId":"question-tool","title":"Asking for your input","status":"pending"}),
+                json!({"sessionUpdate":"tool_call","name":tool,"toolCallId":"question-tool","title":"Asking for your input","status":"pending"}),
             );
-            write(
-                json!({"jsonrpc":"2.0","id":903,"method":"session/create_elicitation","params":{
-                    "sessionId":SESSION,"toolCallId":"question-tool","mode":"form","message":"Help me choose the rollout.",
-                    "requestedSchema":{"type":"object","properties":{
-                        "question_0":{"title":"Database","description":"Which databases?","type":"array","items":{"anyOf":[
-                            {"const":"sqlite","title":"SQLite","description":"Embedded"},
-                            {"const":"postgres","title":"Postgres","description":"Relational"}
-                        ]}},
-                        "question_0_custom":{"type":"string","title":"Other"},
-                        "question_1":{"title":"Rollout","description":"How should we ship?","type":"string","oneOf":[
-                            {"const":"gradual","title":"Gradual"},{"const":"all","title":"All users"}
-                        ]},
-                        "question_1_custom":{"type":"string","title":"Other"}
-                    }}
-                }}),
-            );
+            write(json!({"jsonrpc":"2.0","id":903,"method":method,"params":{
+                "sessionId":SESSION,"toolCallId":"question-tool","mode":"form","message":"Help me choose the rollout.",
+                "requestedSchema":schema
+            }}));
         } else if prompt.contains("permission") {
             write(
                 json!({"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{
@@ -215,6 +230,7 @@ fn main() {
     let config_options = std::env::var("MOCK_CONFIG_OPTIONS").is_ok();
     let mut agent = Agent {
         mode: if config_options { "build" } else { "default" }.to_owned(),
+        opencode: std::env::var_os("MOCK_OPENCODE_QUESTIONS").is_some(),
         ..Agent::default()
     };
     for line in io::stdin().lock().lines() {
@@ -231,12 +247,17 @@ fn main() {
         match method {
             "initialize" => {
                 agent.forms = params["clientCapabilities"]["elicitation"]["form"].is_object();
+                let name = if agent.opencode {
+                    "OpenCode"
+                } else {
+                    "meridian-acp-mock"
+                };
                 eprintln!("mock agent initializing");
                 write(json!({"jsonrpc":"2.0","id":id,"result":{
                     "protocolVersion":1,
                     "agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":false}},
                     "authMethods":[],
-                    "agentInfo":{"name":"meridian-acp-mock","version":"0.2.0"}
+                    "agentInfo":{"name":name,"version":"0.2.0"}
                 }}));
             }
             "session/new" if config_options => write(json!({"jsonrpc":"2.0","id":id,"result":{

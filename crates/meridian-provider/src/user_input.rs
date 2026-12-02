@@ -38,6 +38,12 @@ enum Completion {
 
 pub(crate) struct ReadyAnswer(Value, RuntimeRequestId, Completion);
 
+pub(crate) enum InputAdmission {
+    Opened,
+    Ignored,
+    Unavailable,
+}
+
 impl InputRequests {
     pub fn new(
         request: &ProviderTurnRequest,
@@ -62,19 +68,21 @@ impl InputRequests {
         form: Option<(QuestionForm, Reply)>,
         fallback: Reply,
         timeout_ms: Option<u64>,
-    ) -> Result<(), ProviderError> {
+    ) -> Result<InputAdmission, ProviderError> {
         let key = id.to_string();
         if self.pending.contains_key(&key) {
-            return Ok(());
+            return Ok(InputAdmission::Ignored);
+        }
+        if *self.cancel.borrow() {
+            send(client, id, fallback.cancel()).await?;
+            return Ok(InputAdmission::Ignored);
         }
         let Some((form, reply)) =
             form.filter(|(form, _)| form.is_valid() && self.pending.len() < 16)
         else {
-            return send(client, id, fallback.skip()).await;
+            send(client, id, fallback.skip()).await?;
+            return Ok(InputAdmission::Unavailable);
         };
-        if *self.cancel.borrow() {
-            return send(client, id, reply.cancel()).await;
-        }
         let request_id = RuntimeRequestId::new();
         let rx = self.handler.register_user_input(&request_id);
         let mut cancel = self.cancel.clone();
@@ -116,7 +124,8 @@ impl InputRequests {
             prompt: "Agent needs your input".into(),
             payload: Some(serde_json::to_value(form).expect("question form is serializable")),
         })
-        .await
+        .await?;
+        Ok(InputAdmission::Opened)
     }
 
     pub async fn next(&mut self) -> ReadyAnswer {
@@ -385,9 +394,9 @@ fn options(schema: &Value) -> Option<Vec<(QuestionOption, Value)>> {
         .collect()
 }
 
-/// ACP v1 form elicitation. Claude's bridge represents each question with an
-/// indexed field and an optional sibling for a custom answer or choice note.
-pub(crate) fn acp_form(params: &Value) -> Option<(QuestionForm, Reply)> {
+/// OpenCode's optional `_custom` field replaces a single selection or extends
+/// a multi-selection. Claude's bridge uses it for either a custom answer or a note.
+pub(crate) fn acp_form(params: &Value, opencode: bool) -> Option<(QuestionForm, Reply)> {
     if params
         .get("mode")
         .and_then(Value::as_str)
@@ -403,27 +412,32 @@ pub(crate) fn acp_form(params: &Value) -> Option<(QuestionForm, Reply)> {
             .and_then(Value::as_array)
             .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(key)))
     };
+    let question_index = |key: &str| {
+        let prefix = if opencode { "q" } else { "question_" };
+        key.strip_prefix(prefix)?.parse::<usize>().ok()
+    };
     let is_companion = |key: &str| {
+        let field = &fields[key];
         key.strip_suffix("_custom")
-            .filter(|base| {
-                base.strip_prefix("question_")
-                    .is_some_and(|i| i.parse::<usize>().is_ok())
-            })
+            .filter(|base| opencode || question_index(base).is_some())
             .filter(|base| {
                 fields
                     .get(*base)
                     .is_some_and(|field| options(field).is_some() || field["type"] == "array")
             })
-            .is_some_and(|_| fields[key]["type"] == "string" && !required(key))
+            .is_some_and(|_| {
+                field["type"] == "string"
+                    && field.get("enum").is_none()
+                    && field.get("oneOf").is_none()
+                    && field.get("anyOf").is_none()
+                    && !required(key)
+            })
     };
     let mut fields_ordered = fields
         .iter()
         .filter(|(key, _)| !is_companion(key))
         .collect::<Vec<_>>();
-    fields_ordered.sort_by_key(|(key, _)| {
-        key.strip_prefix("question_")
-            .and_then(|i| i.parse::<usize>().ok())
-    });
+    fields_ordered.sort_by_key(|(key, _)| question_index(key));
     let single = fields_ordered.len() == 1;
     let mut questions = Vec::new();
     let mut bindings = HashMap::new();
@@ -467,14 +481,15 @@ pub(crate) fn acp_form(params: &Value) -> Option<(QuestionForm, Reply)> {
             })
             .or_else(|| header.clone())
             .unwrap_or_else(|| key.clone());
-        let text = if companion {
-            TextAnswer::Alongside
-        } else if options.is_empty() {
+        let text = if options.is_empty() || (opencode && companion && !multiple) {
             TextAnswer::Instead
+        } else if companion {
+            TextAnswer::Alongside
         } else {
             TextAnswer::None
         };
-        let secret = field.get("format").and_then(Value::as_str) == Some("password");
+        let secret =
+            field["format"] == "password" || (companion && fields[&custom]["format"] == "password");
         questions.push(Question {
             id: key.clone(),
             header: header.filter(|header| header != &prompt),
