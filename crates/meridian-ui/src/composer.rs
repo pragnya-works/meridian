@@ -53,6 +53,7 @@ pub struct ComposerInput<'a> {
     pub cwd: Option<String>,
     pub request_focus: bool,
     pub hint: &'a str,
+    pub compact: bool,
 }
 
 const MODES: [(RuntimeMode, &str, &str); 4] = [
@@ -133,8 +134,8 @@ pub fn show(
         .inner_margin(Margin {
             left: 14,
             right: 10,
-            top: 12,
-            bottom: 10,
+            top: if input.compact { 8 } else { 12 },
+            bottom: if input.compact { 6 } else { 10 },
         })
         .shadow(egui::epaint::Shadow {
             offset: [0, 6],
@@ -148,7 +149,8 @@ pub fn show(
         ui.set_width(ui.available_width());
         egui::ScrollArea::vertical()
             .id_salt("composer-scroll")
-            .max_height(220.0)
+            .max_height(if input.compact { 58.0 } else { 220.0 })
+            .min_scrolled_height(if input.compact { 58.0 } else { 64.0 })
             .show(ui, |ui| {
                 let response = ui.add(
                     egui::TextEdit::multiline(input.text)
@@ -157,7 +159,7 @@ pub fn show(
                         .hint_text(RichText::new(input.hint).color(theme::TEXT_FAINT))
                         .font(theme::body(14.0))
                         .text_color(theme::TEXT_STRONG)
-                        .desired_rows(2)
+                        .desired_rows(if input.compact { 1 } else { 2 })
                         .desired_width(f32::INFINITY)
                         .margin(Margin::ZERO)
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
@@ -166,7 +168,7 @@ pub fn show(
                     response.request_focus();
                 }
             });
-        ui.add_space(8.0);
+        ui.add_space(if input.compact { 4.0 } else { 8.0 });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let empty = input.text.trim().is_empty();

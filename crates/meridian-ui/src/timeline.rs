@@ -87,6 +87,9 @@ fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
         .map(Entry::Item)
         .collect::<Vec<_>>();
     for request in &state.runtime_requests {
+        if request.kind == ProviderRequestKind::UserInput && request.resolved_at.is_none() {
+            continue;
+        }
         let index = entries
             .iter()
             .position(
@@ -891,8 +894,8 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
 fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<'_>) {
     if request.kind == ProviderRequestKind::UserInput {
         let (label, color, icon) = match request.input_status {
-            None => ("Agent asked for input", theme::ACCENT_STRONG, Icon::List),
-            Some(InputStatus::Sending) => ("Sending response…", theme::ACCENT_STRONG, Icon::List),
+            None => ("Question closed", theme::TEXT_MUTED, Icon::Question),
+            Some(InputStatus::Sending) => ("Sending response…", theme::TEXT_MUTED, Icon::Question),
             Some(InputStatus::Sent) => ("Answers sent", theme::SUCCESS, Icon::Check),
             Some(InputStatus::Skipped) => ("Question skipped", theme::TEXT_MUTED, Icon::Cross),
             Some(InputStatus::Closed) => ("Question closed", theme::TEXT_MUTED, Icon::Cross),
@@ -1070,11 +1073,11 @@ fn show_working(
         ui.spacing_mut().item_spacing.x = 8.0;
         if let Some(kind) = waiting {
             let (text, color) = if *kind == ProviderRequestKind::UserInput {
-                ("Waiting for your answer", theme::ACCENT_STRONG)
+                ("Waiting for your answer", theme::TEXT_MUTED)
             } else {
                 ("Waiting for your approval", theme::WARNING)
             };
-            widgets::status_dot(ui, color, true);
+            widgets::status_dot(ui, color, *kind != ProviderRequestKind::UserInput);
             ui.label(RichText::new(text).font(theme::medium(13.0)).color(color));
         } else {
             ui.add(egui::Spinner::new().size(13.0).color(theme::ACCENT));
@@ -1092,11 +1095,13 @@ fn show_working(
                     .color(shimmer(ui, theme::TEXT_MUTED)),
             );
         }
-        ui.label(
-            RichText::new(format_elapsed(elapsed))
-                .font(theme::mono(11.5))
-                .color(theme::TEXT_FAINT),
-        );
+        if waiting != Some(&ProviderRequestKind::UserInput) {
+            ui.label(
+                RichText::new(format_elapsed(elapsed))
+                    .font(theme::mono(11.5))
+                    .color(theme::TEXT_FAINT),
+            );
+        }
     });
 }
 

@@ -47,6 +47,7 @@ pub enum Icon {
     Dots,
     Compose,
     Shield,
+    Question,
 }
 
 pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
@@ -209,6 +210,29 @@ pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
                 p(-0.6, -0.45),
                 p(0.0, -0.7),
             ]);
+        }
+        Icon::Question => {
+            line(vec![
+                p(-0.75, 0.22),
+                p(-0.75, -0.48),
+                p(-0.56, -0.66),
+                p(0.55, -0.66),
+                p(0.75, -0.48),
+                p(0.75, 0.28),
+                p(0.55, 0.46),
+                p(-0.17, 0.46),
+                p(-0.62, 0.75),
+                p(-0.62, 0.40),
+                p(-0.75, 0.22),
+            ]);
+            line(vec![
+                p(-0.23, -0.22),
+                p(-0.11, -0.37),
+                p(0.13, -0.37),
+                p(0.24, -0.23),
+                p(0.03, -0.07),
+            ]);
+            painter.circle_filled(p(0.03, 0.19), s * 0.055, color);
         }
     }
 }

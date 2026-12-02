@@ -510,10 +510,16 @@ impl ProviderDriver for QuestionProvider {
                     id: "store".into(),
                     header: Some("Storage".into()),
                     prompt: "Which database?".into(),
-                    options: vec![QuestionOption {
-                        label: "Postgres".into(),
-                        description: Some("Shared and relational".into()),
-                    }],
+                    options: (1..=12)
+                        .map(|index| QuestionOption {
+                            label: format!("Storage option {index}"),
+                            description: Some("An alternative for the workspace".into()),
+                        })
+                        .chain([QuestionOption {
+                            label: "Postgres".into(),
+                            description: Some("Shared and relational".into()),
+                        }])
+                        .collect(),
                     multiple: false,
                     required: true,
                     secret: false,
@@ -682,17 +688,77 @@ fn desktop_answers_a_pending_form_across_websocket_and_keeps_the_reply_out_of_ev
     });
     desktop.open("Question round trip", &thread_id);
     desktop.window.get_by_label("Agent question");
+    desktop.window.get_by_label("1 of 2");
+    assert!(
+        desktop
+            .window
+            .query_by_label("Agent asked for input")
+            .is_none()
+    );
     let next = desktop.window.get_by_label("Next");
     assert!(next.accesskit_node().is_disabled());
-    desktop.window.get_by_label("Postgres").click();
+    let next_bounds = next.accesskit_node().bounding_box().unwrap();
+    let first = desktop.window.get_by_label("Storage option 1");
+    first.hover();
+    desktop.window.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -1200.0),
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+        phase: egui::TouchPhase::Move,
+    });
+    desktop.window.run();
+    assert_eq!(
+        desktop
+            .window
+            .get_by_label("Next")
+            .accesskit_node()
+            .bounding_box(),
+        Some(next_bounds)
+    );
+    let row = desktop
+        .window
+        .get_by_role_and_label(egui::accesskit::Role::RadioButton, "Postgres");
+    assert_eq!(
+        row.accesskit_node().description().as_deref(),
+        Some("Shared and relational")
+    );
+    let row_bounds = row.accesskit_node().bounding_box().unwrap();
+    assert!(
+        row_bounds.y1 < next_bounds.y0,
+        "{row_bounds:?}, {next_bounds:?}"
+    );
+    let pos = egui::pos2((row_bounds.x1 - 12.0) as f32, (row_bounds.y1 - 8.0) as f32);
+    desktop.window.hover_at(pos);
+    desktop.window.drag_at(pos);
+    desktop.window.drop_at(pos);
     desktop.draw();
+    assert!(
+        !desktop
+            .window
+            .get_by_label("Next")
+            .accesskit_node()
+            .is_disabled()
+    );
     desktop.click("Next");
+    desktop.window.get_by_label("2 of 2");
     desktop.window.get_by_label("How should we deploy?");
     desktop.click("Back");
     desktop.click("Next");
     let input = desktop.window.get_by_role_and_label(
         egui::accesskit::Role::PasswordInput,
         "Enter a private answer",
+    );
+    let input_bounds = input.accesskit_node().bounding_box().unwrap();
+    let footer_bounds = desktop
+        .window
+        .get_by_label("Send answers")
+        .accesskit_node()
+        .bounding_box()
+        .unwrap();
+    assert!(
+        input_bounds.y1 < footer_bounds.y0,
+        "{input_bounds:?} overlaps {footer_bounds:?}"
     );
     input.click();
     input.type_text("Canary in staging");
@@ -710,7 +776,7 @@ fn desktop_answers_a_pending_form_across_websocket_and_keeps_the_reply_out_of_ev
         .block_on(async { tokio::time::timeout(Duration::from_secs(5), observed.recv()).await })
         .unwrap()
         .unwrap();
-    assert_eq!(received["store"].choices, vec![0]);
+    assert_eq!(received["store"].choices, vec![12]);
     assert_eq!(
         received["custom"].text,
         Some(AnswerText("Canary in staging".into()))

@@ -465,6 +465,13 @@ impl Shell {
         summary: Option<&Thread>,
         now: DateTime<Utc>,
     ) {
+        let question_pending = self.model.thread.as_ref().is_some_and(|state| {
+            state
+                .runtime_requests
+                .iter()
+                .any(crate::user_input::is_pending)
+        });
+        let compact_composer = question_pending && ui.ctx().content_rect().height() < 660.0;
         Panel::top("thread-header")
             .exact_size(HEADER_HEIGHT)
             .frame(Frame::new())
@@ -559,10 +566,13 @@ impl Shell {
                             cwd: cwd.clone(),
                             request_focus: focus,
                             hint: &hint,
+                            compact: compact_composer,
                         },
                         &mut self.outbox,
                     );
-                    footer_hint(ui, cwd.as_deref(), active_run.is_some());
+                    if !compact_composer {
+                        footer_hint(ui, cwd.as_deref(), active_run.is_some());
+                    }
                     output
                 });
                 self.view.composers.insert(key, text);
@@ -624,12 +634,13 @@ impl Shell {
                 });
                 return;
             }
+            let transcript_padding = if compact_composer { 10.0 } else { 24.0 };
             egui::ScrollArea::vertical()
                 .id_salt(("timeline", thread_id.to_string()))
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.add_space(24.0);
+                    ui.add_space(transcript_padding);
                     column(ui, theme::COLUMN_WIDTH, |ui| {
                         let mut cx = TimelineContext {
                             toggled: &mut self.view.toggled,
@@ -639,7 +650,7 @@ impl Shell {
                         };
                         timeline::show(ui, state, &mut cx);
                     });
-                    ui.add_space(24.0);
+                    ui.add_space(transcript_padding);
                 });
         });
     }
@@ -832,6 +843,7 @@ impl Shell {
                     cwd: Some(project.workspace_root.clone()),
                     request_focus: focus,
                     hint: &hint,
+                    compact: false,
                 },
                 &mut self.outbox,
             );
