@@ -8,6 +8,7 @@ import droidIcon from '../assets/providers/factory-droid.svg';
 import geminiIcon from '../assets/providers/gemini.svg';
 
 const repositoryUrl = 'https://github.com/shubho0908/meridian';
+const macosDownload = '/download/macos';
 
 export function App() {
   return (
@@ -39,8 +40,8 @@ export function App() {
                 <p>Run Codex, Claude Code, and OpenCode side by side. Follow each run and pick up the same thread later, on the machine that holds your code.</p>
                 <div className="hero-actions">
                   <Button asChild className="button-primary">
-                    <a href="#download">
-                      Get the macOS preview <span aria-hidden="true">↘</span>
+                    <a href={macosDownload}>
+                      Download for macOS <span aria-hidden="true">↘</span>
                     </a>
                   </Button>
                 </div>
@@ -138,12 +139,12 @@ export function App() {
           <div className="frame download-layout">
             <div>
               <h2 id="download-title" className="section-title">Get Meridian for macOS.</h2>
-              <p>The preview runs on Apple silicon and Intel Macs with macOS 13 or later. Download the DMG from GitHub Releases, then drag Meridian into Applications.</p>
+              <p>The preview runs on Apple silicon and Intel Macs with macOS 13 or later. Open the DMG, then drag Meridian into Applications.</p>
             </div>
             <div className="download-actions">
               <Button asChild className="button-primary">
-                <a href={`${repositoryUrl}/releases`}>
-                  Open GitHub Releases <span aria-hidden="true">↗</span>
+                <a href={macosDownload}>
+                  Download .dmg <span aria-hidden="true">↘</span>
                 </a>
               </Button>
               <p>Requires access to the private repository. Preview builds aren’t notarized by Apple.</p>

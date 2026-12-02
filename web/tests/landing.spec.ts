@@ -48,9 +48,8 @@ test('links and the first example work without JavaScript', async ({ browser, ba
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     await page.getByText('File changes', { exact: false }).click();
     await expect(page.getByText('src/middleware.rs')).toBeVisible();
-    await page.getByRole('link', { name: 'Get the macOS preview' }).click();
-    await expect(page).toHaveURL(/#download$/);
-    await expect(page.getByRole('link', { name: 'Open GitHub Releases' })).toHaveAttribute('href', 'https://github.com/shubho0908/meridian/releases');
+    await expect(page.getByRole('link', { name: 'Download for macOS' })).toHaveAttribute('href', '/download/macos');
+    await expect(page.getByRole('link', { name: 'Download .dmg' })).toHaveAttribute('href', '/download/macos');
   } finally {
     await context.close();
   }
