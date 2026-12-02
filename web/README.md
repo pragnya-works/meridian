@@ -1,0 +1,39 @@
+# Meridian landing page
+
+The landing page uses Vite, React, TypeScript, Tailwind CSS, and shadcn/ui. From the repository root, with Node 22.12 or newer:
+
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+Run `npm run build` to type-check, bundle, and prerender the site. `npm run preview` serves the static build locally. The workspace preview uses illustrative threads, not real agent runs.
+
+### Downloads on Cloudflare Pages
+
+Connect the Git repository to Cloudflare Pages. Set the project root to `web`, the build command to `npm run build`, and the build output directory to `dist`. Use a Functions compatibility date of `2026-01-01` or later.
+
+In **Settings → Variables and Secrets**, add `MERIDIAN_DOWNLOAD_TOKEN` as a **Secret** for production and for any preview environment that should serve downloads. Use a fine-grained GitHub token scoped to `shubho0908/meridian` with **Contents: Read-only**. Do not use the Codemagic publishing token.
+
+Each click on either download link checks GitHub for the newest published release with an uploaded `Meridian-macOS-universal.dmg`, including prereleases. The Function redirects to the private GitHub asset without caching the result or proxying the file. Visitors still need access to the repository. New releases do not require a site rebuild.
+
+To test the download route locally, add the read-only token to a gitignored `web/.dev.vars` file, then run the following from `web/`. The Vite dev and preview servers do not run Pages Functions.
+
+```sh
+npm run build
+npx wrangler@4.170.0 pages dev dist --compatibility-date=2026-01-01
+```
+
+The display font is [Newsreader](https://github.com/productiontype/Newsreader), served locally as two Latin WOFF2 subsets under its [SIL Open Font License](assets/fonts/Newsreader-OFL.txt). Geist is subsetted from the fonts bundled with Meridian's desktop app under its [SIL Open Font License](assets/fonts/OFL.txt).
+
+To test the production build in Chromium:
+
+```sh
+npx playwright install chromium
+npm test
+```
+
+To run the same checks in WebKit, run `npx playwright install webkit` and `npm test -- --browser=webkit`.
+
+For a local cold-load and heap profile, start `npm run preview` and run `node scripts/profile.mjs` in another terminal.
