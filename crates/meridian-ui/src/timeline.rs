@@ -178,9 +178,7 @@ fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
     match item.kind {
         TurnItemKind::UserMessage => {
             user_message(ui, text);
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                copy_message(ui, item, text, "Copy message");
-            });
+            copy_message(ui, item, text, "Copy message");
         }
         TurnItemKind::AssistantMessage => {
             if text.is_empty() && item.status == TurnItemStatus::Streaming {
@@ -307,23 +305,21 @@ fn show_markdown(ui: &mut Ui, cache: &mut CommonMarkCache, item_id: &TurnItemId,
 }
 
 fn user_message(ui: &mut Ui, text: &str) {
-    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        let max_width = (ui.available_width() * 0.82).min(620.0);
-        Frame::new()
-            .fill(theme::RAISED)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-            .corner_radius(CornerRadius {
-                nw: 14,
-                ne: 14,
-                sw: 14,
-                se: 4,
-            })
-            .inner_margin(Margin::symmetric(14, 10))
-            .show(ui, |ui| {
-                ui.set_max_width(max_width);
-                ui.add(Label::new(RichText::new(text).color(theme::TEXT_STRONG)).wrap());
-            });
-    });
+    let max_width = (ui.available_width() * 0.82).min(620.0);
+    Frame::new()
+        .fill(theme::RAISED)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius {
+            nw: 14,
+            ne: 14,
+            sw: 4,
+            se: 14,
+        })
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_max_width(max_width);
+            ui.add(Label::new(RichText::new(text).color(theme::TEXT_STRONG)).wrap());
+        });
 }
 
 fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {

@@ -216,6 +216,110 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
 }
 
 #[test]
+fn user_messages_stay_left_aligned_in_the_transcript() {
+    use egui::epaint::Shape;
+    use meridian_core::domain::{TurnItem, TurnItemKind, TurnItemStatus};
+    use meridian_core::ids::TurnItemId;
+
+    let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+    let prompt = "A user prompt long enough to wrap across the transcript column and expose whether the message card is anchored to the left or right edge.";
+    let thread_id = ThreadId::new();
+    let item = |ordinal, kind, text: &str| TurnItem {
+        id: TurnItemId::new(),
+        thread_id: thread_id.clone(),
+        run_id: None,
+        ordinal,
+        kind,
+        status: TurnItemStatus::Completed,
+        title: None,
+        text: Some(text.to_owned()),
+        payload: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let state = ThreadState {
+        turn_items: vec![
+            item(1, TurnItemKind::UserMessage, prompt),
+            item(2, TurnItemKind::AssistantMessage, "Assistant reply"),
+        ],
+        ..Default::default()
+    };
+    let mut styled = false;
+    let mut toggled = Default::default();
+    let mut markdown = Default::default();
+    let mut commands = Vec::new();
+    let harness = Harness::builder()
+        .with_size(egui::vec2(540.0, 180.0))
+        .build_ui(move |ui| {
+            if !styled {
+                meridian_ui::theme::install(ui.ctx());
+                styled = true;
+                ui.ctx().request_discard("installing fonts");
+                return;
+            }
+            timeline::show(
+                ui,
+                &state,
+                &mut TimelineContext {
+                    toggled: &mut toggled,
+                    markdown: &mut markdown,
+                    commands: &mut commands,
+                    now,
+                },
+            );
+        });
+
+    let bubble = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|entry| match &entry.shape {
+            Shape::Rect(rect) if rect.fill == meridian_ui::theme::RAISED => Some(rect.rect),
+            _ => None,
+        })
+        .expect("the user message bubble renders");
+    let text = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|entry| match &entry.shape {
+            Shape::Text(text) if text.galley.job.text.starts_with("A user prompt") => Some(text),
+            _ => None,
+        })
+        .expect("the user message text renders");
+
+    let assistant = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|entry| match &entry.shape {
+            Shape::Text(text) if text.galley.job.text == "Assistant reply" => Some(text),
+            _ => None,
+        })
+        .expect("the assistant message text renders");
+
+    assert!(
+        (bubble.left() - assistant.pos.x).abs() <= 1.0,
+        "user bubble should align with assistant content, got bubble x={} and assistant x={}",
+        bubble.left(),
+        assistant.pos.x
+    );
+    assert!(
+        (text.pos.x - (bubble.left() + 14.0)).abs() <= 1.0,
+        "user text should keep its normal left-to-right inset, got text x={} and bubble x={}",
+        text.pos.x,
+        bubble.left()
+    );
+    let copy = harness.get_by_role_and_label(Role::Button, "Copy message");
+    assert!(
+        (copy.rect().left() - bubble.left()).abs() <= 1.0,
+        "copy action should align with the user bubble, got button x={} and bubble x={}",
+        copy.rect().left(),
+        bubble.left()
+    );
+}
+
+#[test]
 fn markdown_list_markers_align_with_the_first_line_at_both_display_scales() {
     use egui::epaint::Shape;
     use meridian_core::domain::{TurnItem, TurnItemKind, TurnItemStatus};
