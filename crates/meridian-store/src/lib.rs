@@ -73,6 +73,10 @@ enum StoreRequest {
         thread_id: ThreadId,
         reply: oneshot::Sender<StoreResult<ThreadState>>,
     },
+    GetThread {
+        thread_id: ThreadId,
+        reply: oneshot::Sender<StoreResult<Option<Thread>>>,
+    },
     SubmittedMessage {
         thread_id: ThreadId,
         message_id: MessageId,
@@ -191,6 +195,9 @@ impl Store {
                 StoreRequest::LoadThread { thread_id, reply } => {
                     let _ = reply.send(load_thread(connection, &thread_id));
                 }
+                StoreRequest::GetThread { thread_id, reply } => {
+                    let _ = reply.send(get_thread(connection, &thread_id));
+                }
                 StoreRequest::SubmittedMessage {
                     thread_id,
                     message_id,
@@ -291,6 +298,11 @@ impl Store {
 
     pub async fn load_thread(&self, thread_id: ThreadId) -> StoreResult<ThreadState> {
         self.send(|reply| StoreRequest::LoadThread { thread_id, reply })
+            .await
+    }
+
+    pub async fn get_thread(&self, thread_id: ThreadId) -> StoreResult<Option<Thread>> {
+        self.send(|reply| StoreRequest::GetThread { thread_id, reply })
             .await
     }
 
@@ -960,7 +972,7 @@ fn upsert_checkpoint_tx(
     Ok(())
 }
 
-fn load_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<ThreadState> {
+fn get_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<Option<Thread>> {
     let thread_payload: Option<String> = connection
         .query_row(
             "SELECT payload_json FROM projection_threads WHERE thread_id=?1",
@@ -968,9 +980,13 @@ fn load_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<Thr
             |row| row.get(0),
         )
         .optional()?;
-    let thread = thread_payload
+    Ok(thread_payload
         .map(|payload| serde_json::from_str(&payload))
-        .transpose()?;
+        .transpose()?)
+}
+
+fn load_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<ThreadState> {
+    let thread = get_thread(connection, thread_id)?;
 
     let mut statement = connection.prepare("SELECT payload_json FROM projection_messages WHERE thread_id=?1 ORDER BY created_at,message_id")?;
     let messages = statement

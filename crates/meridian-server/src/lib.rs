@@ -203,6 +203,12 @@ pub struct CreateProjectInput {
     pub workspace_root: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceBranch {
+    pub cwd: String,
+    pub branch: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreateThreadInput {
     pub thread_id: ThreadId,
@@ -728,6 +734,32 @@ impl Runtime {
             .await
             .map_err(|_| RuntimeError::WorkerStopped)?;
         rx.await.map_err(|_| RuntimeError::WorkerStopped)?
+    }
+
+    pub(crate) async fn workspace_branch(
+        &self,
+        project_id: ProjectId,
+        thread_id: Option<ThreadId>,
+    ) -> RuntimeResult<Option<WorkspaceBranch>> {
+        let Some(project) = self.store.get_project(project_id).await? else {
+            return Ok(None);
+        };
+        let worktree = match thread_id {
+            Some(thread_id) => {
+                let Some(thread) = self.store.get_thread(thread_id).await? else {
+                    return Ok(None);
+                };
+                if thread.project_id != project.id {
+                    return Ok(None);
+                }
+                thread.worktree_path
+            }
+            None => None,
+        };
+        let cwd = worktree.unwrap_or(project.workspace_root);
+        Ok(worktree::current_branch(&cwd)
+            .await
+            .map(|branch| WorkspaceBranch { cwd, branch }))
     }
 
     pub async fn list_threads(&self) -> RuntimeResult<Vec<meridian_core::domain::Thread>> {

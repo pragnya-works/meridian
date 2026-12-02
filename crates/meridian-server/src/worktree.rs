@@ -9,6 +9,35 @@ pub struct PreparedWorktree {
     pub path: PathBuf,
 }
 
+pub(crate) async fn current_branch(cwd: &str) -> Option<String> {
+    async fn read_git(cwd: &str, args: &[&str]) -> Option<String> {
+        let output = tokio::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let branch = read_git(cwd, &["branch", "--show-current"]).await?;
+        if branch.is_empty() {
+            let head = read_git(cwd, &["rev-parse", "--short", "HEAD"]).await?;
+            Some(format!("detached @ {head}"))
+        } else {
+            Some(branch)
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Creates or reuses the deterministic worktree belonging to one Meridian
 /// thread. The worktree is kept inside Meridian's data directory and uses a
 /// thread-specific branch rooted at the project's current HEAD.
@@ -104,8 +133,8 @@ mod tests {
         String::from_utf8(output.stdout).unwrap()
     }
 
-    #[test]
-    fn prepares_and_reuses_a_thread_worktree() {
+    #[tokio::test]
+    async fn prepares_and_reuses_a_thread_worktree() {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -130,5 +159,15 @@ mod tests {
         let second = prepare(repo.to_str().unwrap(), &id, &roots).unwrap();
         assert_eq!(second.path, first.path);
         assert!(second.path.join("agent.txt").exists());
+
+        let cwd = second.path.to_str().unwrap();
+        assert_eq!(current_branch(cwd).await, Some(second.branch));
+        git_ok(&second.path, &["switch", "--detach"]);
+        let head = git_ok(&second.path, &["rev-parse", "--short", "HEAD"]);
+        assert_eq!(
+            current_branch(cwd).await,
+            Some(format!("detached @ {}", head.trim()))
+        );
+        assert_eq!(current_branch(temp.path().to_str().unwrap()).await, None);
     }
 }

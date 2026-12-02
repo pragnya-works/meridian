@@ -16,7 +16,7 @@ use meridian_server::transport::{
     ServerEnvelope, SteerMessageInput, UserInputResolveInput, WithAttachments,
 };
 use meridian_server::{
-    CreateProjectInput, CreateThreadInput, DispatchMessageInput, UpdateThreadInput,
+    CreateProjectInput, CreateThreadInput, DispatchMessageInput, UpdateThreadInput, WorkspaceBranch,
 };
 use meridian_store::StoredEvent;
 use serde_json::{Value, json};
@@ -64,6 +64,10 @@ pub enum ClientUpdate {
         load_id: u64,
         state: Box<ThreadState>,
     },
+    WorkspaceBranch {
+        cwd: String,
+        branch: Option<String>,
+    },
     Events(Vec<StoredEvent>),
     /// The server dropped events for this connection; cached state is stale.
     ResyncRequired,
@@ -90,6 +94,11 @@ pub enum ClientCommand {
     LoadThread {
         thread_id: ThreadId,
         load_id: u64,
+    },
+    LoadWorkspaceBranch {
+        project_id: ProjectId,
+        thread_id: Option<ThreadId>,
+        cwd: String,
     },
     LoadModels {
         provider_instance_id: String,
@@ -215,6 +224,7 @@ enum Pending {
     Obsolete,
     Models(String, Option<String>),
     Thread(ThreadId, u64),
+    WorkspaceBranch(String),
     ProjectCreated(ProjectId),
     Submit(MessageId),
     UserInput(RuntimeRequestId),
@@ -398,6 +408,18 @@ where
                     "thread.get",
                     json!({ "thread_id": thread_id }),
                     Pending::Thread(thread_id, load_id),
+                )
+                .await?;
+            }
+            ClientCommand::LoadWorkspaceBranch {
+                project_id,
+                thread_id,
+                cwd,
+            } => {
+                self.call(
+                    "workspace.branch",
+                    json!({ "project_id": project_id, "thread_id": thread_id }),
+                    Pending::WorkspaceBranch(cwd),
                 )
                 .await?;
             }
@@ -596,6 +618,15 @@ where
                     result,
                 });
             }
+            (Pending::WorkspaceBranch(cwd), result) => {
+                let branch = result
+                    .and_then(decode::<Option<WorkspaceBranch>>)
+                    .ok()
+                    .flatten()
+                    .filter(|workspace| workspace.cwd == cwd)
+                    .map(|workspace| workspace.branch);
+                notifier.send(ClientUpdate::WorkspaceBranch { cwd, branch });
+            }
             (
                 Pending::ProjectCreated(project_id) | Pending::Projects(Some(project_id)),
                 Err(message),
@@ -653,6 +684,7 @@ impl Pending {
             Self::Obsolete => "obsolete request",
             Self::Models(..) => "provider.models",
             Self::Thread(..) => "thread.get",
+            Self::WorkspaceBranch(_) => "workspace.branch",
             Self::ProjectCreated(_) => "project.create",
             Self::Submit(_) => "send message",
             Self::UserInput(_) => "answer question",

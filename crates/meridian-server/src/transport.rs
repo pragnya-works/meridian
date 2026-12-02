@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::PermissionDecision;
-use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId};
+use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::user_input::Answers;
 use meridian_store::StoredEvent;
 use serde::{Deserialize, Serialize};
@@ -121,6 +121,12 @@ impl WireError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadGetInput {
     pub thread_id: ThreadId,
+}
+
+#[derive(Deserialize)]
+struct WorkspaceBranchInput {
+    project_id: ProjectId,
+    thread_id: Option<ThreadId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,9 +404,9 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
         }
     });
 
-    let mut model_requests = tokio::task::JoinSet::new();
+    let mut background_requests = tokio::task::JoinSet::new();
     while let Some(message) = socket_receiver.next().await {
-        while model_requests.try_join_next().is_some() {}
+        while background_requests.try_join_next().is_some() {}
         let Ok(message) = message else {
             break;
         };
@@ -413,23 +419,23 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
             Ok(request)
                 if matches!(
                     request.method.as_str(),
-                    "provider.models" | "provider.testCustomModel"
+                    "provider.models" | "provider.testCustomModel" | "workspace.branch"
                 ) =>
             {
-                // Discovery and endpoint probes can take time. Let Send and Stop pass them.
-                if model_requests.len() >= 4 {
+                // Let Send and Stop pass slow lookups.
+                if background_requests.len() >= 4 {
                     ServerEnvelope::Response {
                         id: request.id,
                         result: None,
                         error: Some(WireError {
                             code: -32000,
-                            message: "Too many model requests in progress".to_owned(),
+                            message: "Too many background requests in progress".to_owned(),
                         }),
                     }
                 } else {
                     let runtime = runtime.clone();
                     let outbound = outbound.clone();
-                    model_requests.spawn(async move {
+                    background_requests.spawn(async move {
                         let response = handle_request(&runtime, request).await;
                         let _ = outbound.send(response).await;
                     });
@@ -502,6 +508,16 @@ async fn dispatch_request(
                 code: -32603,
                 message: error.to_string(),
             })
+        }
+        "workspace.branch" => {
+            let input: WorkspaceBranchInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .workspace_branch(input.project_id, input.thread_id)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
         }
         "thread.create" | "thread.create-with-attachments" => {
             let input: WithAttachments<CreateThreadInput> = decode_submission(params)?;

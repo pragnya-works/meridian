@@ -1106,6 +1106,120 @@ fn next_run(
 }
 
 #[test]
+fn composer_footer_shows_the_branch_for_its_working_directory_only() {
+    use meridian_ui::client::ClientUpdate;
+
+    let LiveDesktop {
+        _data,
+        runtime,
+        orchestration,
+        server,
+        mut desktop,
+        alpha,
+        ..
+    } = live_desktop();
+    let plain = _data.path().display().to_string();
+
+    let paths = tempfile::tempdir().unwrap();
+    let init = |folder, branch| {
+        let cwd = paths.path().join(folder);
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q", "-b", branch])
+                .arg(&cwd)
+                .status()
+                .unwrap()
+                .success()
+        );
+        cwd.display().to_string()
+    };
+    let root = init("project", "footer-project");
+    let worktree = init("isolated", "footer-isolated");
+    let project_id = ProjectId::new();
+    let thread_id = ThreadId::new();
+    runtime.block_on(async {
+        orchestration
+            .create_project(CreateProjectInput {
+                project_id: project_id.clone(),
+                title: "Git project".into(),
+                workspace_root: root.clone(),
+            })
+            .await
+            .unwrap();
+        orchestration
+            .create_thread(CreateThreadInput {
+                thread_id: thread_id.clone(),
+                project_id: project_id.clone(),
+                title: "Isolated thread".into(),
+                model_selection: ModelSelection {
+                    provider_instance_id: "navigation-test".into(),
+                    model: None,
+                    options: Default::default(),
+                },
+                runtime_mode: RuntimeMode::Auto,
+                interaction_mode: InteractionMode::Default,
+                branch: Some("stale-saved-branch".into()),
+                worktree_path: Some(worktree.clone()),
+                worktree_isolation: true,
+                initial_message: None,
+            })
+            .await
+            .unwrap();
+    });
+
+    let wait_for_branch = |desktop: &mut Desktop, cwd: &str, expected: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let update = desktop
+                .client
+                .updates
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("timed out waiting for branch for {cwd}"));
+            let done = matches!(&update, ClientUpdate::WorkspaceBranch { cwd: path, branch }
+                if path == cwd && branch.as_deref() == Some(expected));
+            desktop.window.state_mut().apply(update);
+            desktop.draw();
+            if done {
+                break;
+            }
+        }
+    };
+
+    desktop.client.send(ClientCommand::Refresh);
+    desktop.wait("Git project and isolated thread", |model| {
+        model.project(&project_id).is_some()
+            && model.threads.iter().any(|thread| thread.id == thread_id)
+    });
+    desktop.click("Git project");
+    desktop.click("New thread");
+    wait_for_branch(&mut desktop, &root, "footer-project");
+    desktop.window.get_by_label("· footer-project");
+
+    desktop.open("Isolated thread", &thread_id);
+    wait_for_branch(&mut desktop, &worktree, "footer-isolated");
+    desktop.window.get_by_label(&worktree);
+    desktop.window.get_by_label("· footer-isolated");
+    assert!(desktop.window.query_by_label("· footer-project").is_none());
+    assert!(
+        desktop
+            .window
+            .query_by_label_contains("stale-saved-branch")
+            .is_none()
+    );
+
+    desktop.open("Alpha thread", &alpha);
+    desktop.window.get_by_label(&plain);
+    assert!(
+        desktop
+            .window
+            .query_by_label_contains("· footer-")
+            .is_none()
+    );
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[test]
 fn desktop_attaches_files_to_new_queued_and_steered_messages() {
     use egui::accesskit::Role;
     use std::cell::RefCell;

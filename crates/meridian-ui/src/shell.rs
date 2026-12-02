@@ -25,11 +25,12 @@ use meridian_core::orchestration::{DomainEventKind, MessageInput};
 use meridian_server::{CreateThreadInput, UpdateThreadInput};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SIDEBAR_WIDTH: f32 = 268.0;
 const HEADER_HEIGHT: f32 = 52.0;
 const TITLE_LIMIT: usize = 56;
+const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ComposerKey {
@@ -52,6 +53,7 @@ enum CustomModelDialog {
 #[derive(Default)]
 pub struct ViewState {
     composers: HashMap<ComposerKey, Draft>,
+    branches: HashMap<String, BranchStatus>,
     preview: Option<Preview>,
     pending_messages: HashMap<MessageId, PendingMessage>,
     question_drafts: user_input::Drafts,
@@ -64,6 +66,12 @@ pub struct ViewState {
     custom_model: Option<CustomModelDialog>,
     pub(crate) show_archived: bool,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
+}
+
+struct BranchStatus {
+    name: Option<String>,
+    // None while a lookup is in flight.
+    refresh_at: Option<Instant>,
 }
 
 struct PendingMessage {
@@ -134,6 +142,13 @@ impl Shell {
     }
 
     pub fn apply(&mut self, update: ClientUpdate) {
+        if let ClientUpdate::WorkspaceBranch { cwd, branch } = update {
+            if let Some(status) = self.view.branches.get_mut(&cwd) {
+                status.name = branch;
+                status.refresh_at = Some(Instant::now() + BRANCH_REFRESH_INTERVAL);
+            }
+            return;
+        }
         self.view.question_drafts.observe(&update);
         match &update {
             ClientUpdate::MessageSent { message_id, result } => {
@@ -149,6 +164,7 @@ impl Shell {
             _ => {}
         }
         if matches!(update, ClientUpdate::Disconnected) {
+            self.view.branches.clear();
             let mut restored = false;
             for (message_id, message) in std::mem::take(&mut self.view.pending_messages) {
                 let committed =
@@ -641,7 +657,13 @@ impl Shell {
                         &mut self.outbox,
                     );
                     if !compact_composer {
-                        footer_hint(ui, cwd.as_deref(), active_run.is_some());
+                        self.composer_footer(
+                            ui,
+                            &thread.project_id,
+                            Some(thread_id),
+                            thread.worktree_path.as_deref().or(cwd.as_deref()),
+                            active_run.is_some(),
+                        );
                     }
                     output
                 });
@@ -858,6 +880,43 @@ impl Shell {
         }
     }
 
+    fn composer_footer(
+        &mut self,
+        ui: &mut Ui,
+        project_id: &ProjectId,
+        thread_id: Option<&ThreadId>,
+        cwd: Option<&str>,
+        busy: bool,
+    ) {
+        let branch = cwd
+            .filter(|_| self.model.connection == ConnectionState::Connected)
+            .and_then(|cwd| {
+                let now = Instant::now();
+                let status = self
+                    .view
+                    .branches
+                    .entry(cwd.to_owned())
+                    .or_insert(BranchStatus {
+                        name: None,
+                        refresh_at: Some(now),
+                    });
+                if let Some(refresh_at) = status.refresh_at {
+                    if refresh_at > now {
+                        ui.ctx().request_repaint_after(refresh_at - now);
+                    } else {
+                        status.refresh_at = None;
+                        self.outbox.push(ClientCommand::LoadWorkspaceBranch {
+                            project_id: project_id.clone(),
+                            thread_id: thread_id.cloned(),
+                            cwd: cwd.to_owned(),
+                        });
+                    }
+                }
+                status.name.as_deref()
+            });
+        footer_hint(ui, cwd, branch, busy);
+    }
+
     fn draft_view(&mut self, ui: &mut Ui) {
         let top = self.top_inset;
         drag_area(
@@ -936,7 +995,7 @@ impl Shell {
                 },
                 &mut self.outbox,
             );
-            footer_hint(ui, None, false);
+            self.composer_footer(ui, &project.id, None, Some(&project.workspace_root), false);
             output
         });
         self.view.composers.insert(key.clone(), draft);
@@ -1202,7 +1261,7 @@ fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn footer_hint(ui: &mut Ui, cwd: Option<&str>, busy: bool) {
+fn footer_hint(ui: &mut Ui, cwd: Option<&str>, branch: Option<&str>, busy: bool) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(6.0);
@@ -1221,6 +1280,18 @@ fn footer_hint(ui: &mut Ui, cwd: Option<&str>, busy: bool) {
         if let Some(cwd) = cwd {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(6.0);
+                if let Some(branch) = branch {
+                    ui.scope(|ui| {
+                        ui.set_max_width(ui.available_width() * 0.45);
+                        widgets::truncated(
+                            ui,
+                            RichText::new(format!("· {branch}"))
+                                .font(theme::mono(11.0))
+                                .color(theme::TEXT_MUTED),
+                        )
+                        .on_hover_text(branch);
+                    });
+                }
                 widgets::truncated(
                     ui,
                     RichText::new(shorten_home(cwd))
