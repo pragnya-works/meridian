@@ -1,0 +1,41 @@
+workflows:
+  meridian-macos-preview:
+    name: Meridian macOS preview DMG
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: '26.5'
+      vars:
+        MACOSX_DEPLOYMENT_TARGET: '13.0'
+    scripts:
+      - name: Build and verify the universal DMG
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install rustup
+            rustup_prefix=$(brew --prefix rustup)
+            export PATH="$rustup_prefix/bin:$PATH"
+          fi
+
+          toolchain=1.95.0
+          rustup toolchain install "$toolchain" --profile minimal \
+            --target aarch64-apple-darwin,x86_64-apple-darwin
+          rustup run "$toolchain" cargo build --release --locked -p meridian-cli \
+            --bin meridian --target-dir target --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup run "$toolchain" bash scripts/package-macos.sh "$PROJECT_BUILD_NUMBER"
+
+          dmg=Meridian-macOS-universal.dmg
+          cpus=(arm64)
+          if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+            cpus+=(x86_64)
+          else
+            echo "Rosetta is unavailable; checking the Intel slice without running it."
+          fi
+          bash tests/macos-dmg.sh "target/macos/$dmg" "${cpus[@]}"
+          (cd target/macos && shasum -a 256 "$dmg" > "$dmg.sha256")
+          mkdir -p artifacts/macos
+          mv "target/macos/$dmg" "target/macos/$dmg.sha256" artifacts/macos/
+    artifacts:
+      - artifacts/macos/Meridian-macOS-universal.dmg
+      - artifacts/macos/Meridian-macOS-universal.dmg.sha256

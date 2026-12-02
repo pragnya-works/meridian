@@ -32,6 +32,16 @@ The important invariant is that `meridian-core` is pure. A client command is fir
 
 ## Running
 
+### Install on macOS
+
+Open `Meridian-macOS-universal.dmg`, drag Meridian into **Applications**, then open it from there. The disk image contains a universal app for Apple Silicon and Intel Macs and requires macOS 13 or later. You don't need Rust, Cargo, or a separate Meridian server. Install and sign in to any agent CLI you want to use separately.
+
+Preview builds are not notarized by Apple, so Gatekeeper may block them on first open. Use preview builds only if you trust the source.
+
+To update, quit Meridian and replace the old app in Applications with the new one. Your data stays in `~/.meridian` by default. Meridian does not update itself.
+
+### Build from source
+
 Building from source requires Rust 1.95 or newer. The desktop renderer uses system fonts for additional scripts and bundles [Noto Sans Bengali](https://github.com/google/fonts/tree/main/ofl/notosansbengali).
 
 ### Desktop app with an embedded server
@@ -231,13 +241,38 @@ cargo test -p meridian-provider --test real_agent real_codex_asks_before_writing
 
 `MERIDIAN_CODEX_SMOKE` can point at a nonstandard `codex` binary.
 
+## Build a macOS DMG
+
+### On Codemagic
+
+1. Add Meridian to a personal Codemagic account. When you [install the Codemagic GitHub App](https://docs.codemagic.io/getting-started/adding-apps/), grant it access to Meridian only. Select **Other** as the project type and use [codemagic.yaml](codemagic.yaml).
+2. Once the configuration is on the branch you want to build, choose **Start new build** in Codemagic and select **Meridian macOS preview DMG**.
+3. Download the DMG and its `.sha256` file from the successful build's artifacts. With both files in the same directory, run `shasum -a 256 -c Meridian-macOS-universal.dmg.sha256` to verify the download.
+
+This workflow runs on an M2 builder and creates a preview. It does not run on pushes or tags, and it does not publish a release. Keep GitHub's existing checks as the release gate. If you publish to the private GitHub repository, only people with repository access can download the release.
+
+### On a Mac
+
+Run these commands on a Mac with Rust and the Xcode Command Line Tools:
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked -p meridian-cli \
+  --bin meridian --target-dir target --target aarch64-apple-darwin --target x86_64-apple-darwin
+bash scripts/package-macos.sh
+bash tests/macos-dmg.sh target/macos/Meridian-macOS-universal.dmg
+```
+
+The smoke test mounts the DMG, copies the app, and runs the installed binary. To test both slices on an Apple Silicon Mac with Rosetta, append `arm64 x86_64` to the test command.
+
+For distribution outside your team, set `MACOS_SIGNING_IDENTITY` to a Developer ID Application identity when running the packaging script. Then submit the signed DMG using `xcrun notarytool submit` and a Keychain credential profile. After Apple returns `Accepted`, staple and validate the ticket with `xcrun stapler`. Keep signing keys out of the repository.
+
 ## Known limitations
 
 - The desktop client does not reconnect after losing the server; it shows a banner and asks for a restart.
 - Codex MCP tool prompts and custom tool calls are only partly handled.
 - Codex plan mode is disabled because upstream support is experimental.
 - CI currently runs on macOS only.
-- There is no signed `.app`, installer, or auto-updater yet.
 
 ## License
 
