@@ -251,7 +251,9 @@ cargo test -p meridian-provider --test real_agent real_codex_asks_before_writing
 2. In the application settings, add a **Secret** environment variable named `MERIDIAN_RELEASE_TOKEN` to the group `meridian_github_release`. Use a [fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new) limited to `shubho0908/meridian` with **Contents: Read and write** and **Actions: Read-only**. Keep this workflow on trusted branches and renew the token before it expires.
 3. Verify that Codemagic receives push events under **Webhooks**. If the GitHub App doesn't already deliver them, follow the [Codemagic webhook setup](https://docs.codemagic.io/yaml-running-builds/webhooks/) for push events.
 
-Each push to `main` builds on an M2 runner. After the DMG passes its smoke test and GitHub CI passes for the same commit, Codemagic publishes `v<version>-preview.<Codemagic build number>` with the direct DMG and checksum attached. Tags, pull requests, and manual builds do not publish. To test on demand, choose **Start new build → Meridian macOS preview DMG** and download the artifact ZIP from Codemagic.
+Codemagic checks pushes to `main` for changes to app source, assets, Cargo manifests, the lockfile, or macOS build and packaging inputs. Docs-only pushes and changes under standalone test directories do not rebuild or publish a DMG. Codemagic also rebuilds when `codemagic.yaml` changes.
+
+After the DMG passes its smoke test and GitHub CI passes for the same commit, Codemagic publishes `v<version>-preview.<Codemagic build number>` with the direct DMG and checksum attached. Tags, pull requests, and manual builds do not publish. For a manual preview, choose **Start new build → Meridian macOS preview DMG** and download the artifact ZIP from Codemagic.
 
 With the DMG and checksum in the same directory, run `shasum -a 256 -c Meridian-macOS-universal.dmg.sha256` to verify the download.
 

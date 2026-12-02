@@ -9,6 +9,22 @@ workflows:
       branch_patterns:
         - pattern: main
           include: true
+    when:
+      changeset:
+        includes:
+          - Cargo.toml
+          - Cargo.lock
+          - LICENSE
+          - 'rust-toolchain*'
+          - '.cargo/config*'
+          - 'crates/*/Cargo.toml'
+          - 'crates/*/build.rs'
+          - 'crates/*/src/**'
+          - 'crates/*/assets/**'
+          - scripts/package-macos.sh
+        excludes:
+          - 'crates/meridian-testkit/**'
+          - '**/*.md'
     environment:
       xcode: '26.5'
       groups:
