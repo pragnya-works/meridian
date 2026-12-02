@@ -1,5 +1,6 @@
 //! Authenticated HTTP and WebSocket transport for runtime clients.
 
+use crate::attachments::AttachmentUpload;
 use crate::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, RuntimeError,
     UpdateThreadInput,
@@ -12,7 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::PermissionDecision;
-use meridian_core::ids::{RunId, RuntimeRequestId, ThreadId};
+use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::user_input::Answers;
 use meridian_store::StoredEvent;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 const TICKET_TTL: Duration = Duration::from_secs(30);
+// A 20 MiB upload fits with base64 overhead and room for message text.
+const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct TransportConfig {
@@ -131,6 +134,14 @@ pub struct SteerMessageInput {
     #[serde(flatten)]
     pub message: DispatchMessageInput,
     pub target_run_id: RunId,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WithAttachments<T> {
+    #[serde(flatten)]
+    pub input: T,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentUpload>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +255,12 @@ struct WsQuery {
     ticket: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AttachmentReadInput {
+    pub message_id: MessageId,
+    pub index: usize,
+}
+
 pub async fn serve(
     runtime: Runtime,
     config: TransportConfig,
@@ -255,6 +272,7 @@ pub async fn serve(
     let app = Router::new()
         .route("/health", get(health))
         .route("/auth/tickets", post(issue_ticket))
+        .route("/attachments", get(read_attachment))
         .route("/ws", get(ws_handler))
         .with_state(state);
 
@@ -279,6 +297,34 @@ async fn health() -> &'static str {
     "ok"
 }
 
+async fn read_attachment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(input): Query<AttachmentReadInput>,
+) -> Response {
+    if !state.auth.bearer_valid(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match state
+        .runtime
+        .read_attachment(input.message_id, input.index)
+        .await
+    {
+        Ok(Some(bytes)) => (
+            [
+                ("content-type", "application/octet-stream"),
+                ("cache-control", "no-store"),
+                ("content-disposition", "attachment"),
+                ("x-content-type-options", "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
 async fn issue_ticket(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if !state.auth.bearer_valid(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -299,7 +345,9 @@ async fn ws_handler(
     if !ticket_valid && !state.auth.bearer_valid(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    ws.on_upgrade(move |socket| handle_socket(socket, state.runtime))
+    ws.max_message_size(MAX_REQUEST_BYTES)
+        .max_frame_size(MAX_REQUEST_BYTES)
+        .on_upgrade(move |socket| handle_socket(socket, state.runtime))
 }
 
 async fn handle_socket(socket: WebSocket, runtime: Runtime) {
@@ -389,12 +437,12 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
                 }
             }
             Ok(request) => handle_request(&runtime, request).await,
-            Err(error) => ServerEnvelope::Response {
+            Err(_) => ServerEnvelope::Response {
                 id: String::new(),
                 result: None,
                 error: Some(WireError {
                     code: -32600,
-                    message: format!("invalid request: {error}"),
+                    message: "Invalid request JSON.".into(),
                 }),
             },
         };
@@ -405,6 +453,16 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
 
     event_forwarder.abort();
     writer.abort();
+}
+
+fn decode_submission<T: serde::de::DeserializeOwned>(
+    params: Value,
+) -> Result<WithAttachments<T>, WireError> {
+    // Deserialization errors can include the original data-bearing string.
+    serde_json::from_value(params).map_err(|_| WireError {
+        code: -32602,
+        message: "Invalid message or attachment parameters.".into(),
+    })
 }
 
 async fn handle_request(runtime: &Runtime, request: WireRequest) -> ServerEnvelope {
@@ -445,11 +503,10 @@ async fn dispatch_request(
                 message: error.to_string(),
             })
         }
-        "thread.create" => {
-            let input: CreateThreadInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+        "thread.create" | "thread.create-with-attachments" => {
+            let input: WithAttachments<CreateThreadInput> = decode_submission(params)?;
             let accepted = runtime
-                .create_thread(input)
+                .create_thread_with_attachments(input.input, input.attachments)
                 .await
                 .map_err(WireError::internal)?;
             serde_json::to_value(accepted).map_err(|error| WireError {
@@ -496,11 +553,10 @@ async fn dispatch_request(
                 message: error.to_string(),
             })
         }
-        "message.dispatch" => {
-            let input: DispatchMessageInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+        "message.dispatch" | "message.dispatch-with-attachments" => {
+            let input: WithAttachments<DispatchMessageInput> = decode_submission(params)?;
             let accepted = runtime
-                .dispatch_message(input)
+                .dispatch_message_with_attachments(input.input, None, input.attachments)
                 .await
                 .map_err(WireError::internal)?;
             serde_json::to_value(accepted).map_err(|error| WireError {
@@ -508,11 +564,14 @@ async fn dispatch_request(
                 message: error.to_string(),
             })
         }
-        "message.steer" => {
-            let input: SteerMessageInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+        "message.steer" | "message.steer-with-attachments" => {
+            let input: WithAttachments<SteerMessageInput> = decode_submission(params)?;
             let accepted = runtime
-                .steer_message(input.message, input.target_run_id)
+                .dispatch_message_with_attachments(
+                    input.input.message,
+                    Some(input.input.target_run_id),
+                    input.attachments,
+                )
                 .await
                 .map_err(WireError::internal)?;
             serde_json::to_value(accepted).map_err(|error| WireError {

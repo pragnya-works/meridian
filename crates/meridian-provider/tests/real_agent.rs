@@ -174,6 +174,7 @@ fn smoke_request(prompt: &str) -> ProviderTurnRequest {
             created_at: now,
             updated_at: now,
         },
+        attachments: vec![],
         workspace_root: workspace.display().to_string(),
         permission_handler: Arc::new(AutoPermissionHandler),
     }

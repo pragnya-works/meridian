@@ -56,11 +56,14 @@ async fn replay_runtime() -> (Runtime, Store) {
 
 #[tokio::test]
 async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use chrono::Utc;
-    use meridian_core::domain::Project;
+    use meridian_core::domain::{Attachment, Project};
     use meridian_core::ids::CommandId;
     use meridian_core::orchestration::{OrchestrationCommand, Orchestrator};
     use meridian_core::user_input::{Answer, AnswerText, InputStatus};
+    use meridian_server::attachments::AttachmentUpload;
+    use sha2::{Digest, Sha256};
 
     let data = tempfile::tempdir().unwrap();
     let path = data.path().join("state.sqlite");
@@ -108,15 +111,30 @@ async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
         message_id: MessageId::new(),
         text: "still waiting".into(),
     };
-    let receipt = seed(OrchestrationCommand::MessageDispatch {
+    let file = b"%PDF-1.4\n% queued attachment fixture\n";
+    let attachment = || AttachmentUpload {
+        name: "queued.pdf".into(),
+        data_base64: STANDARD.encode(file),
+    };
+    let command = OrchestrationCommand::MessageDispatch {
         command_id: CommandId::new(),
         thread_id: thread_id.clone(),
         message_id: queued.message_id.clone(),
         text: queued.text.clone(),
-        attachments: vec![],
+        attachments: vec![Attachment {
+            name: "queued.pdf".into(),
+            size: file.len(),
+            media_type: "application/pdf".into(),
+            sha256: hex::encode(Sha256::digest(file)),
+        }],
         output_schema: None,
-    })
-    .await;
+    };
+    let state = store.load_thread(thread_id.clone()).await.unwrap();
+    let decision = Orchestrator::decide(&state, &command, Utc::now()).unwrap();
+    let receipt = store
+        .append_command_with_files(command, decision, vec![file.to_vec()])
+        .await
+        .unwrap();
     let state = store.load_thread(thread_id.clone()).await.unwrap();
     let first = state.runs[0].id.clone();
     let second = state.runs[1].id.clone();
@@ -141,6 +159,7 @@ async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
         thread_id: thread_id.clone(),
         message_id: uncertain_message.clone(),
         text: "unconfirmed steer".into(),
+        attachments: vec![],
         target_run_id: first.clone(),
     })
     .await;
@@ -265,17 +284,24 @@ async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
             .all(|message| message.role == MessageRole::User)
     );
 
-    let duplicate = recovered.dispatch_message(queued.clone()).await.unwrap();
+    let duplicate = recovered
+        .dispatch_message_with_attachments(queued.clone(), None, vec![attachment()])
+        .await
+        .unwrap();
     assert!(duplicate.duplicate);
     assert_eq!(
         (duplicate.first_sequence, duplicate.last_sequence),
         (receipt.first_sequence, receipt.last_sequence)
     );
     let conflict = recovered
-        .dispatch_message(DispatchMessageInput {
-            text: "changed payload".into(),
-            ..queued
-        })
+        .dispatch_message_with_attachments(
+            DispatchMessageInput {
+                text: "changed payload".into(),
+                ..queued.clone()
+            },
+            None,
+            vec![attachment()],
+        )
         .await;
     assert!(matches!(
         conflict,
@@ -311,6 +337,11 @@ async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
         .unwrap();
     recovered.resume_queue(thread_id.clone()).await.unwrap();
     wait_for_run_status(&mut events, &second, RunStatus::Completed).await;
+    let copies = std::fs::read_dir(data.path().join("state.sqlite.attachments"))
+        .unwrap()
+        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(copies, [file.to_vec()]);
     let state = recovered.load_thread(thread_id).await.unwrap();
     assert_eq!(state.runs.len(), 4);
     let answers = state

@@ -114,6 +114,7 @@ fn request(questions: Arc<Questions>, prompt: &str) -> ProviderTurnRequest {
             created_at: now,
             updated_at: now,
         },
+        attachments: vec![],
         workspace_root: std::env::temp_dir().display().to_string(),
         permission_handler: questions,
     }

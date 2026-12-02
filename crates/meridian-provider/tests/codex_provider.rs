@@ -117,6 +117,7 @@ fn request(spec: &Spec<'_>, thread_id: ThreadId, handler: Arc<Recorded>) -> Prov
             created_at: now,
             updated_at: now,
         },
+        attachments: vec![],
         workspace_root: std::env::temp_dir().display().to_string(),
         permission_handler: handler,
     }
@@ -372,15 +373,29 @@ async fn file_changes_carry_diffs_and_auto_accept_with_edit_mode() {
 
 #[tokio::test]
 async fn steer_uses_the_native_turn_precondition_and_handles_completion_races() {
-    use meridian_provider::SteerDelivery;
+    use meridian_core::domain::Attachment;
+    use meridian_provider::{ProviderAttachment, SteerDelivery};
 
     let provider = Arc::new(provider());
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chart image.png");
+    let png = b"\x89PNG\r\n\x1a\n";
+    std::fs::write(&path, png).unwrap();
+    let image = ProviderAttachment {
+        metadata: Attachment {
+            name: "chart image.png".into(),
+            size: png.len(),
+            media_type: "image/png".into(),
+            sha256: String::new(),
+        },
+        path,
+    };
     for (text, expected) in [
         ("change direction", SteerDelivery::Accepted),
         ("too late", SteerDelivery::Unavailable),
     ] {
         let thread_id = ThreadId::new();
-        let turn = request(
+        let mut turn = request(
             &Spec::new("wait"),
             thread_id.clone(),
             Arc::new(Recorded {
@@ -388,6 +403,12 @@ async fn steer_uses_the_native_turn_precondition_and_handles_completion_races() 
                 seen: Mutex::default(),
             }),
         );
+        let attachments = if expected == SteerDelivery::Accepted {
+            vec![image.clone()]
+        } else {
+            vec![]
+        };
+        turn.attachments = attachments.clone();
         let run_id = turn.run.id.clone();
         let mut message = turn.prompt.clone();
         message.id = MessageId::new();
@@ -401,16 +422,19 @@ async fn steer_uses_the_native_turn_precondition_and_handles_completion_races() 
         assert!(matches!(started, ProviderEvent::TurnStarted { .. }));
         assert_eq!(
             provider
-                .steer_turn(&thread_id, &RunId::new(), &message)
+                .steer_turn(&thread_id, &RunId::new(), &message, &[])
                 .await
                 .unwrap(),
             SteerDelivery::Unavailable
         );
         assert_eq!(
-            timeout(DEADLINE, provider.steer_turn(&thread_id, &run_id, &message))
-                .await
-                .unwrap()
-                .unwrap(),
+            timeout(
+                DEADLINE,
+                provider.steer_turn(&thread_id, &run_id, &message, &attachments)
+            )
+            .await
+            .unwrap()
+            .unwrap(),
             expected
         );
         timeout(DEADLINE, job).await.unwrap().unwrap().unwrap();

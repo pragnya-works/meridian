@@ -429,6 +429,7 @@ impl ProviderDriver for NavigationProvider {
         thread_id: &ThreadId,
         run_id: &RunId,
         message: &Message,
+        _attachments: &[meridian_provider::ProviderAttachment],
     ) -> Result<SteerDelivery, ProviderError> {
         match message.text.as_str() {
             "Provider rejects this steer" => return Ok(SteerDelivery::Unavailable),

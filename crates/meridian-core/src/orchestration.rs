@@ -1,8 +1,8 @@
 use crate::domain::{
-    AssistantStreamTiming, Checkpoint, CheckpointFile, CheckpointStatus, InteractionMode, Message,
-    MessageRole, MessageStatus, ModelSelection, PermissionDecision, ProviderRequestKind, Run,
-    RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState, TurnItem, TurnItemKind,
-    TurnItemStatus,
+    AssistantStreamTiming, Attachment, Checkpoint, CheckpointFile, CheckpointStatus,
+    InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision,
+    ProviderRequestKind, Run, RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
+    TurnItem, TurnItemKind, TurnItemStatus,
 };
 use crate::ids::{
     CheckpointId, CommandId, EventId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
@@ -18,7 +18,7 @@ pub struct MessageInput {
     pub message_id: MessageId,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<Value>,
+    pub attachments: Vec<crate::domain::Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
 }
@@ -88,7 +88,7 @@ pub enum OrchestrationCommand {
         message_id: MessageId,
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        attachments: Vec<Value>,
+        attachments: Vec<crate::domain::Attachment>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_schema: Option<Value>,
     },
@@ -97,6 +97,8 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         message_id: MessageId,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<crate::domain::Attachment>,
         target_run_id: RunId,
     },
     RunInterrupt {
@@ -219,6 +221,28 @@ pub enum OrchestrationCommand {
 }
 
 impl OrchestrationCommand {
+    pub fn submitted_message(&self) -> Option<(&MessageId, &str, &[Attachment])> {
+        match self {
+            Self::MessageDispatch {
+                message_id,
+                text,
+                attachments,
+                ..
+            }
+            | Self::MessageSteer {
+                message_id,
+                text,
+                attachments,
+                ..
+            } => Some((message_id, text, attachments)),
+            Self::ThreadCreate {
+                initial_message: Some(message),
+                ..
+            } => Some((&message.message_id, &message.text, &message.attachments)),
+            _ => None,
+        }
+    }
+
     pub fn command_id(&self) -> &CommandId {
         match self {
             Self::ThreadCreate { command_id, .. }
@@ -548,7 +572,7 @@ impl Orchestrator {
                 ));
 
                 if let Some(input) = initial_message {
-                    if input.text.trim().is_empty() {
+                    if input.text.trim().is_empty() && input.attachments.is_empty() {
                         return Err(CommandRejection::EmptyMessage);
                     }
                     let (message, item, run) = queued_user_turn(
@@ -671,12 +695,14 @@ impl Orchestrator {
                 thread_id,
                 message_id,
                 text,
+                attachments,
                 ..
             }
             | OrchestrationCommand::MessageSteer {
                 thread_id,
                 message_id,
                 text,
+                attachments,
                 ..
             } => {
                 let thread = state
@@ -689,22 +715,16 @@ impl Orchestrator {
                 if thread.archived_at.is_some() {
                     return Err(CommandRejection::ThreadArchived);
                 }
-                if text.trim().is_empty() {
+                if text.trim().is_empty() && attachments.is_empty() {
                     return Err(CommandRejection::EmptyMessage);
                 }
 
-                let attachments = match command {
-                    OrchestrationCommand::MessageDispatch { attachments, .. } => {
-                        attachments.clone()
-                    }
-                    _ => vec![],
-                };
                 let (message, item, run) = queued_user_turn(
                     state,
                     thread_id.clone(),
                     message_id.clone(),
                     text.clone(),
-                    attachments,
+                    attachments.clone(),
                     now,
                 );
                 let mut decision = CommandDecision::default();
@@ -1537,10 +1557,11 @@ fn queued_user_turn(
     thread_id: ThreadId,
     message_id: MessageId,
     text: String,
-    attachments: Vec<Value>,
+    attachments: Vec<crate::domain::Attachment>,
     now: DateTime<Utc>,
 ) -> (Message, TurnItem, Run) {
     let run_id = RunId::new();
+    let payload = (!attachments.is_empty()).then(|| serde_json::json!({"message_id": message_id}));
     let message = Message {
         id: message_id.clone(),
         thread_id: thread_id.clone(),
@@ -1561,7 +1582,7 @@ fn queued_user_turn(
         status: TurnItemStatus::Completed,
         title: None,
         text: Some(text),
-        payload: None,
+        payload,
         created_at: now,
         updated_at: now,
     };

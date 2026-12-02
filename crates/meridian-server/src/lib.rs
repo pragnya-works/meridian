@@ -1,11 +1,13 @@
 //! Orchestration runtime and client-facing server services.
 
+pub mod attachments;
 pub mod checkpoint;
 pub mod custom_models;
 pub mod transport;
 pub mod worktree;
 
 use async_trait::async_trait;
+use attachments::{AttachmentCache, AttachmentUpload};
 use checkpoint::CheckpointStore;
 use chrono::Utc;
 use meridian_core::domain::{
@@ -27,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch};
 use worktree::PreparedWorktree;
 
 #[derive(Debug)]
@@ -188,6 +190,8 @@ pub enum RuntimeError {
     Provider(#[from] meridian_provider::ProviderError),
     #[error("{0}")]
     CustomModel(String),
+    #[error("{0}")]
+    Attachment(String),
 }
 
 pub type RuntimeResult<T> = Result<T, RuntimeError>;
@@ -247,6 +251,7 @@ pub struct AcceptedCommand {
 enum RuntimeRequest {
     Submit {
         command: Box<OrchestrationCommand>,
+        files: Vec<Vec<u8>>,
         reply: oneshot::Sender<RuntimeResult<AcceptedCommand>>,
     },
     LoadThread {
@@ -293,8 +298,12 @@ impl RuntimeActor {
     async fn run(mut self) {
         while let Some(request) = self.rx.recv().await {
             match request {
-                RuntimeRequest::Submit { command, reply } => {
-                    let _ = reply.send(self.handle_command(*command).await);
+                RuntimeRequest::Submit {
+                    command,
+                    files,
+                    reply,
+                } => {
+                    let _ = reply.send(self.handle_command(*command, files).await);
                 }
                 RuntimeRequest::LoadThread { thread_id, reply } => {
                     let _ = reply.send(self.store.load_thread(thread_id).await.map_err(Into::into));
@@ -336,25 +345,18 @@ impl RuntimeActor {
     async fn handle_command(
         &mut self,
         command: OrchestrationCommand,
+        files: Vec<Vec<u8>>,
     ) -> RuntimeResult<AcceptedCommand> {
         let thread_id = command.thread_id().clone();
-        let submitted_message = match &command {
-            OrchestrationCommand::MessageDispatch {
-                message_id, text, ..
-            }
-            | OrchestrationCommand::MessageSteer {
-                message_id, text, ..
-            } => Some((message_id, text)),
-            OrchestrationCommand::ThreadCreate {
-                initial_message: Some(message),
-                ..
-            } => Some((&message.message_id, &message.text)),
-            _ => None,
-        };
-        if let Some((message_id, text)) = submitted_message
+        if let Some((message_id, text, attachments)) = command.submitted_message()
             && let Some(receipt) = self
                 .store
-                .submitted_message(thread_id.clone(), message_id.clone(), text.clone())
+                .submitted_message(
+                    thread_id.clone(),
+                    message_id.clone(),
+                    text.to_owned(),
+                    attachments.to_vec(),
+                )
                 .await?
         {
             return Ok(AcceptedCommand {
@@ -390,7 +392,11 @@ impl RuntimeActor {
         } else {
             None
         };
-        let outcome = match self.store.append_command(command, decision.clone()).await {
+        let outcome = match self
+            .store
+            .append_command_with_files(command, decision.clone(), files)
+            .await
+        {
             Ok(outcome) => outcome,
             Err(error) => {
                 if let Some(id) = staged {
@@ -444,10 +450,12 @@ impl RuntimeActor {
 #[derive(Clone)]
 pub struct Runtime {
     tx: mpsc::Sender<RuntimeRequest>,
+    store: Store,
     notifications: broadcast::Sender<Vec<StoredEvent>>,
     permissions: PermissionBroker,
     providers: Arc<ProviderRegistry>,
     custom_models: Option<Arc<custom_models::CustomModels>>,
+    attachment_slots: Arc<Semaphore>,
     _lifetime: watch::Sender<()>,
 }
 
@@ -490,6 +498,11 @@ impl Runtime {
         custom_models: Option<Arc<custom_models::CustomModels>>,
     ) -> RuntimeResult<Self> {
         let database_lock = store.lock_runtime()?;
+        let attachment_cache = Arc::new(
+            AttachmentCache::new(store.attachment_cache_path()).map_err(|_| {
+                RuntimeError::Attachment("Could not prepare attachment storage.".into())
+            })?,
+        );
         store.requeue_running_effects().await?;
         let providers = Arc::new(providers);
         let (tx, rx) = mpsc::channel(1024);
@@ -508,11 +521,12 @@ impl Runtime {
 
         let (lifetime, shutdown) = watch::channel(());
         let worker = OutboxWorker {
-            store,
+            store: store.clone(),
             providers: providers.clone(),
             tx: tx.clone(),
             permissions: permissions.clone(),
             workspace_effects,
+            attachment_cache,
             ready: outbox_ready.clone(),
             _database_lock: Arc::new(database_lock),
         };
@@ -521,10 +535,12 @@ impl Runtime {
 
         Ok(Self {
             tx,
+            store,
             notifications,
             permissions,
             providers,
             custom_models,
+            attachment_slots: Arc::new(Semaphore::new(2)),
             _lifetime: lifetime,
         })
     }
@@ -591,15 +607,63 @@ impl Runtime {
     }
 
     pub async fn submit(&self, command: OrchestrationCommand) -> RuntimeResult<AcceptedCommand> {
+        self.submit_files(command, vec![]).await
+    }
+
+    async fn submit_files(
+        &self,
+        command: OrchestrationCommand,
+        files: Vec<Vec<u8>>,
+    ) -> RuntimeResult<AcceptedCommand> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(RuntimeRequest::Submit {
                 command: Box::new(command),
+                files,
                 reply,
             })
             .await
             .map_err(|_| RuntimeError::WorkerStopped)?;
         rx.await.map_err(|_| RuntimeError::WorkerStopped)?
+    }
+
+    async fn submit_uploads(
+        &self,
+        mut command: OrchestrationCommand,
+        uploads: Vec<AttachmentUpload>,
+    ) -> RuntimeResult<AcceptedCommand> {
+        if uploads.is_empty() {
+            return self.submit(command).await;
+        }
+        let metadata = match &mut command {
+            OrchestrationCommand::ThreadCreate {
+                initial_message: Some(input),
+                ..
+            } => &mut input.attachments,
+            OrchestrationCommand::MessageDispatch { attachments, .. }
+            | OrchestrationCommand::MessageSteer { attachments, .. } => attachments,
+            _ => {
+                return Err(RuntimeError::Attachment(
+                    "Attachments require a message.".into(),
+                ));
+            }
+        };
+        let permit = self
+            .attachment_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                RuntimeError::Attachment(
+                    "The host is busy processing attachments. Try again.".into(),
+                )
+            })?;
+        let (decoded, _permit) =
+            tokio::task::spawn_blocking(move || (attachments::decode(uploads), permit))
+                .await
+                .map_err(|_| RuntimeError::Attachment("Could not process attachments.".into()))?;
+        let (attachments, data) = decoded.map_err(RuntimeError::Attachment)?;
+        *metadata = attachments;
+        self.submit_files(command, data).await
     }
 
     pub async fn load_thread(&self, thread_id: ThreadId) -> RuntimeResult<ThreadState> {
@@ -609,6 +673,20 @@ impl Runtime {
             .await
             .map_err(|_| RuntimeError::WorkerStopped)?;
         rx.await.map_err(|_| RuntimeError::WorkerStopped)?
+    }
+
+    pub(crate) async fn read_attachment(
+        &self,
+        message_id: MessageId,
+        index: usize,
+    ) -> RuntimeResult<Option<Vec<u8>>> {
+        if index >= attachments::MAX_FILES {
+            return Ok(None);
+        }
+        let _permit = self.attachment_slots.try_acquire().map_err(|_| {
+            RuntimeError::Attachment("The host is busy processing attachments. Try again.".into())
+        })?;
+        Ok(self.store.find_attachment_bytes(message_id, index).await?)
     }
 
     pub async fn create_project(&self, input: CreateProjectInput) -> RuntimeResult<ProjectId> {
@@ -679,19 +757,39 @@ impl Runtime {
     }
 
     pub async fn create_thread(&self, input: CreateThreadInput) -> RuntimeResult<AcceptedCommand> {
-        self.submit(OrchestrationCommand::ThreadCreate {
-            command_id: CommandId::new(),
-            thread_id: input.thread_id,
-            project_id: input.project_id,
-            title: input.title,
-            model_selection: input.model_selection,
-            runtime_mode: input.runtime_mode,
-            interaction_mode: input.interaction_mode,
-            branch: input.branch,
-            worktree_path: input.worktree_path,
-            worktree_isolation: input.worktree_isolation,
-            initial_message: input.initial_message,
-        })
+        self.create_thread_with_attachments(input, vec![]).await
+    }
+
+    pub async fn create_thread_with_attachments(
+        &self,
+        input: CreateThreadInput,
+        uploads: Vec<AttachmentUpload>,
+    ) -> RuntimeResult<AcceptedCommand> {
+        if input
+            .initial_message
+            .as_ref()
+            .is_some_and(|message| !message.attachments.is_empty())
+        {
+            return Err(RuntimeError::Attachment(
+                "Send attachment bytes, not attachment metadata.".into(),
+            ));
+        }
+        self.submit_uploads(
+            OrchestrationCommand::ThreadCreate {
+                command_id: CommandId::new(),
+                thread_id: input.thread_id,
+                project_id: input.project_id,
+                title: input.title,
+                model_selection: input.model_selection,
+                runtime_mode: input.runtime_mode,
+                interaction_mode: input.interaction_mode,
+                branch: input.branch,
+                worktree_path: input.worktree_path,
+                worktree_isolation: input.worktree_isolation,
+                initial_message: input.initial_message,
+            },
+            uploads,
+        )
         .await
     }
 
@@ -727,15 +825,36 @@ impl Runtime {
         &self,
         input: DispatchMessageInput,
     ) -> RuntimeResult<AcceptedCommand> {
-        self.submit(OrchestrationCommand::MessageDispatch {
-            command_id: CommandId::new(),
-            thread_id: input.thread_id,
-            message_id: input.message_id,
-            text: input.text,
-            attachments: vec![],
-            output_schema: None,
-        })
-        .await
+        self.dispatch_message_with_attachments(input, None, vec![])
+            .await
+    }
+
+    pub async fn dispatch_message_with_attachments(
+        &self,
+        input: DispatchMessageInput,
+        target_run_id: Option<RunId>,
+        uploads: Vec<AttachmentUpload>,
+    ) -> RuntimeResult<AcceptedCommand> {
+        let command = if let Some(target_run_id) = target_run_id {
+            OrchestrationCommand::MessageSteer {
+                command_id: CommandId::new(),
+                thread_id: input.thread_id,
+                message_id: input.message_id,
+                text: input.text,
+                attachments: vec![],
+                target_run_id,
+            }
+        } else {
+            OrchestrationCommand::MessageDispatch {
+                command_id: CommandId::new(),
+                thread_id: input.thread_id,
+                message_id: input.message_id,
+                text: input.text,
+                attachments: vec![],
+                output_schema: None,
+            }
+        };
+        self.submit_uploads(command, uploads).await
     }
 
     pub async fn steer_message(
@@ -743,14 +862,8 @@ impl Runtime {
         input: DispatchMessageInput,
         target_run_id: RunId,
     ) -> RuntimeResult<AcceptedCommand> {
-        self.submit(OrchestrationCommand::MessageSteer {
-            command_id: CommandId::new(),
-            thread_id: input.thread_id,
-            message_id: input.message_id,
-            text: input.text,
-            target_run_id,
-        })
-        .await
+        self.dispatch_message_with_attachments(input, Some(target_run_id), vec![])
+            .await
     }
 
     pub async fn resolve_permission(
@@ -845,6 +958,7 @@ struct OutboxWorker {
     tx: mpsc::Sender<RuntimeRequest>,
     permissions: PermissionBroker,
     workspace_effects: WorkspaceEffects,
+    attachment_cache: Arc<AttachmentCache>,
     ready: Arc<Notify>,
     _database_lock: Arc<Option<std::fs::File>>,
 }
@@ -889,6 +1003,7 @@ impl OutboxWorker {
             self.tx.clone(),
             self.permissions.clone(),
             self.workspace_effects.clone(),
+            self.attachment_cache.clone(),
         )
         .await;
         let error = result.as_ref().err().map(ToString::to_string);
@@ -934,6 +1049,7 @@ async fn submit_checkpoint(
             run_id,
             capture,
         }),
+        files: vec![],
         reply,
     })
     .await
@@ -949,6 +1065,7 @@ async fn submit_command(
     let (reply, rx) = oneshot::channel();
     tx.send(RuntimeRequest::Submit {
         command: Box::new(command),
+        files: vec![],
         reply,
     })
     .await
@@ -964,6 +1081,7 @@ async fn execute_effect(
     tx: mpsc::Sender<RuntimeRequest>,
     permissions: PermissionBroker,
     workspace_effects: WorkspaceEffects,
+    attachment_cache: Arc<AttachmentCache>,
 ) -> RuntimeResult<()> {
     match effect {
         EffectIntent::OpenProviderSession { .. } => Ok(()),
@@ -1075,6 +1193,11 @@ async fn execute_effect(
                 if !provider.descriptor().capabilities.steer {
                     return Ok(());
                 }
+                let attachments = attachment_cache.materialize(&store, message).await;
+                // If nothing could be sent, let the regular queue retry preparation.
+                let Ok(attachments) = attachments else {
+                    return Ok(());
+                };
                 match submit_command(
                     tx.clone(),
                     OrchestrationCommand::ProviderSteerStarted {
@@ -1092,7 +1215,7 @@ async fn execute_effect(
                     result => result?,
                 }
                 match provider
-                    .steer_turn(&thread_id, &target_run_id, message)
+                    .steer_turn(&thread_id, &target_run_id, message, &attachments)
                     .await
                 {
                     Ok(SteerDelivery::Accepted) => SteerOutcome::Delivered,
@@ -1244,6 +1367,10 @@ async fn execute_effect(
                 .await;
             }
             let provider = providers.get(&thread.model_selection.provider_instance_id)?;
+            let attachments = attachment_cache
+                .materialize(&store, &prompt)
+                .await
+                .map_err(RuntimeError::Attachment)?;
             let workspace_root = thread
                 .worktree_path
                 .clone()
@@ -1252,6 +1379,7 @@ async fn execute_effect(
                 thread,
                 run,
                 prompt,
+                attachments,
                 workspace_root,
                 permission_handler: Arc::new(permissions),
             };
@@ -1279,6 +1407,7 @@ async fn execute_effect(
                     if tx
                         .send(RuntimeRequest::Submit {
                             command: Box::new(command),
+                            files: vec![],
                             reply,
                         })
                         .await

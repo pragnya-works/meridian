@@ -7,8 +7,8 @@ mod user_input;
 
 use async_trait::async_trait;
 use meridian_core::domain::{
-    AssistantStreamTiming, Message, PermissionDecision, ProviderRequestKind, Run, RuntimeMode,
-    Thread, TurnItemKind, TurnItemStatus,
+    AssistantStreamTiming, Attachment, Message, PermissionDecision, ProviderRequestKind, Run,
+    RuntimeMode, Thread, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -16,6 +16,7 @@ use meridian_core::user_input::{Answers, InputStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
@@ -35,8 +36,42 @@ pub struct ProviderTurnRequest {
     pub thread: Thread,
     pub run: Run,
     pub prompt: Message,
+    pub attachments: Vec<ProviderAttachment>,
     pub workspace_root: String,
     pub permission_handler: Arc<dyn PermissionHandler>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProviderAttachment {
+    pub metadata: Attachment,
+    pub path: PathBuf,
+}
+
+impl ProviderAttachment {
+    pub(crate) fn native_image(&self) -> bool {
+        // Bound native payloads even when a message contains multiple images.
+        self.metadata.size <= 4 * 1024 * 1024
+            && matches!(
+                self.metadata.media_type.as_str(),
+                "image/png" | "image/jpeg"
+            )
+    }
+}
+
+pub(crate) fn prompt_text(text: &str, attachments: &[ProviderAttachment]) -> String {
+    if attachments.is_empty() {
+        return text.to_owned();
+    }
+    use std::fmt::Write as _;
+    let mut prompt = text.to_owned();
+    if !prompt.is_empty() {
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str("Attached files (read from these paths on the agent host as needed):\n");
+    for file in attachments {
+        let _ = writeln!(prompt, "- {:?}: {:?}", file.metadata.name, file.path);
+    }
+    prompt
 }
 
 /// Directory the agent works in for a turn: the thread's worktree when it
@@ -267,6 +302,7 @@ pub trait ProviderDriver: Send + Sync {
         _thread_id: &ThreadId,
         _run_id: &RunId,
         _message: &Message,
+        _attachments: &[ProviderAttachment],
     ) -> Result<SteerDelivery, ProviderError> {
         Ok(SteerDelivery::Unavailable)
     }

@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 meridian-acp = { path = "../meridian-acp" }
 async-trait.workspace = true
+base64.workspace = true
 meridian-core = { path = "../meridian-core" }
 serde.workspace = true
 serde_json.workspace = true

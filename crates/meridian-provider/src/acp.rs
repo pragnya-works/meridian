@@ -68,6 +68,7 @@ struct AcpSession {
     session_id: String,
     agent_name: String,
     opencode: bool,
+    images: bool,
     turn_lock: Mutex<()>,
     sink: TurnSink,
     cancel: std::sync::Mutex<Option<(RunId, watch::Sender<bool>)>>,
@@ -462,6 +463,7 @@ impl LaunchProfile {
             session_id: String::new(),
             agent_name: self.config.instance_id.clone(),
             opencode: false,
+            images: false,
             turn_lock: Mutex::new(()),
             sink,
             cancel: std::sync::Mutex::new(None),
@@ -487,6 +489,10 @@ impl LaunchProfile {
         session.opencode = init["agentInfo"]["name"]
             .as_str()
             .is_some_and(|name| name.eq_ignore_ascii_case("opencode"));
+        session.images = init
+            .pointer("/agentCapabilities/promptCapabilities/image")
+            .and_then(Value::as_bool)
+            == Some(true);
         if let Some(name) = init
             .pointer("/agentInfo/title")
             .or_else(|| init.pointer("/agentInfo/name"))
@@ -766,6 +772,11 @@ impl ProviderDriver for AcpProvider {
             run_id: request.run.id.clone(),
             runtime_mode: request.thread.runtime_mode.clone(),
             workspace_root: PathBuf::from(turn_cwd(&request)),
+            attachment_paths: request
+                .attachments
+                .iter()
+                .map(|file| file.path.clone())
+                .collect(),
             permission_handler: request.permission_handler.clone(),
             cancel: cancel_rx,
             message: None,
@@ -774,12 +785,44 @@ impl ProviderDriver for AcpProvider {
             tools: HashMap::new(),
             question_tools: Default::default(),
         };
-        let prompt = json!([{ "type": "text", "text": request.prompt.text }]);
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut prompt = vec![json!({
+            "type": "text", "text": crate::prompt_text(&request.prompt.text, &request.attachments),
+        })];
+        let mut native_image_bytes = 0;
+        if session.images {
+            for attachment in request
+                .attachments
+                .iter()
+                .filter(|file| file.native_image())
+            {
+                if native_image_bytes + attachment.metadata.size > 8 * 1024 * 1024 {
+                    continue;
+                }
+                let bytes = tokio::fs::read(&attachment.path).await.map_err(|_| {
+                    ProviderError::Runtime("Could not read the attached image.".into())
+                })?;
+                native_image_bytes += bytes.len();
+                prompt.push(json!({
+                    "type": "image",
+                    "mimeType": attachment.metadata.media_type,
+                    "data": STANDARD.encode(bytes),
+                }));
+            }
+        }
         let prompt = session
             .client
-            .start_prompt(&session.session_id, prompt)
+            .start_prompt(&session.session_id, Value::Array(prompt))
             .await
-            .map_err(|error| session.failure("session/prompt failed", error))?;
+            .map_err(|error| {
+                if native_image_bytes != 0 {
+                    ProviderError::Runtime(
+                        "Could not send the message and images to the agent.".into(),
+                    )
+                } else {
+                    session.failure("session/prompt failed", error)
+                }
+            })?;
         turn.emit(ProviderEvent::TurnStarted {
             thread_id: turn.thread_id.clone(),
             run_id: turn.run_id.clone(),
@@ -806,6 +849,10 @@ impl ProviderDriver for AcpProvider {
             Ok(result) => stop_status(
                 result.get("stopReason").and_then(Value::as_str),
                 interrupted,
+            ),
+            Err(_) if native_image_bytes != 0 => (
+                TerminalRunStatus::Failed,
+                Some("The agent could not process the message and images.".into()),
             ),
             Err(error) => {
                 if session.client.close_reason().is_some() {
@@ -909,6 +956,7 @@ struct TurnState {
     run_id: RunId,
     runtime_mode: RuntimeMode,
     workspace_root: PathBuf,
+    attachment_paths: Vec<PathBuf>,
     permission_handler: Arc<dyn crate::PermissionHandler>,
     cancel: watch::Receiver<bool>,
     /// Assistant text after a tool call or thought starts a new message so
@@ -1271,7 +1319,23 @@ impl TurnState {
     }
 
     async fn read_text_file(&self, params: &Value) -> Result<Value, JsonRpcError> {
-        let path = self.resolve_path(params)?;
+        let attachment = params
+            .get("path")
+            .and_then(Value::as_str)
+            .map(Path::new)
+            .filter(|path| self.attachment_paths.iter().any(|file| file == path));
+        let path = match attachment {
+            Some(path)
+                if tokio::fs::symlink_metadata(path)
+                    .await
+                    .map_err(io_error)?
+                    .is_file() =>
+            {
+                path.to_path_buf()
+            }
+            Some(_) => return Err(invalid_params("attachment is not a regular file")),
+            None => self.resolve_path(params)?,
+        };
         let metadata = tokio::fs::metadata(&path).await.map_err(io_error)?;
         if metadata.len() > MAX_READ_BYTES {
             return Err(invalid_params("file is larger than 8 MiB"));

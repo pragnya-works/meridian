@@ -106,6 +106,7 @@ fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
             created_at: now,
             updated_at: now,
         },
+        attachments: vec![],
         workspace_root: spec.workspace_root.clone(),
         permission_handler: Arc::new(FixedDecision(spec.decision.clone())),
     }
@@ -161,6 +162,67 @@ fn finished(events: &[ProviderEvent]) -> Option<TerminalRunStatus> {
         ProviderEvent::TurnFinished { status, .. } => Some(*status),
         _ => None,
     })
+}
+
+#[tokio::test]
+async fn acp_delivers_images_only_when_advertised_and_can_read_an_attached_file() {
+    use meridian_core::domain::Attachment;
+    use meridian_provider::ProviderAttachment;
+
+    let outside = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let png = b"\x89PNG\r\n\x1a\n";
+    let files = [
+        (
+            "details.txt",
+            "text/plain",
+            b"attachment file bytes".as_slice(),
+        ),
+        ("pixel.png", "image/png", png),
+    ]
+    .map(|(name, media_type, bytes)| {
+        let path = outside.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        ProviderAttachment {
+            metadata: Attachment {
+                name: name.into(),
+                size: bytes.len(),
+                media_type: media_type.into(),
+                sha256: String::new(),
+            },
+            path,
+        }
+    });
+    for images in [false, true] {
+        let provider = AcpProvider::new(AcpProviderConfig {
+            instance_id: "acp-mock".to_owned(),
+            display_name: "ACP mock".to_owned(),
+            program: env!("CARGO_BIN_EXE_acp_mock_agent").to_owned(),
+            args: vec![],
+            env: images
+                .then(|| ("MOCK_IMAGE_INPUT".into(), "1".into()))
+                .into_iter()
+                .collect(),
+            mcp_servers: serde_json::json!([]),
+        });
+        let mut input = request(
+            &TurnSpec {
+                workspace_root: workspace.path().display().to_string(),
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                ..TurnSpec::new("inspect attachment fixture")
+            },
+            ThreadId::new(),
+        );
+        input.attachments = files.to_vec();
+        let (events, mut rx) = mpsc::channel(32);
+        timeout(Duration::from_secs(5), provider.start_turn(input, events))
+            .await
+            .unwrap()
+            .unwrap();
+        let collected = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert_eq!(finished(&collected), Some(TerminalRunStatus::Completed));
+        assert_eq!(assistant_text(&collected), "read: attachment file bytes");
+    }
 }
 
 #[tokio::test]

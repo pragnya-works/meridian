@@ -148,11 +148,21 @@ struct Server {
     waiting: Option<Turn>,
 }
 
+fn assert_image_attachment(input: &Value) {
+    assert_eq!(input.as_array().unwrap().len(), 2);
+    assert_eq!(input[1]["type"], "localImage");
+    let path = input[1]["path"].as_str().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"\x89PNG\r\n\x1a\n");
+}
+
 impl Server {
     fn on_turn_start(&mut self, id: Value, params: &Value) {
         self.next_turn += 1;
         let thread = params["threadId"].as_str().unwrap_or("").to_owned();
         let prompt = params["input"][0]["text"].as_str().unwrap_or("").to_owned();
+        if prompt.starts_with("wait\n\nAttached files") {
+            assert_image_attachment(&params["input"]);
+        }
         let mut suffix = format!(
             " [approval={} sandbox={}",
             params["approvalPolicy"].as_str().unwrap_or("-"),
@@ -362,6 +372,9 @@ impl Server {
             "turn/start" => self.on_turn_start(id, params),
             "turn/steer" => {
                 let text = params["input"][0]["text"].as_str().unwrap_or_default();
+                if text.starts_with("change direction\n\nAttached files") {
+                    assert_image_attachment(&params["input"]);
+                }
                 let Some(turn) = self.waiting.as_ref().filter(|turn| {
                     params["threadId"] == turn.thread
                         && params["expectedTurnId"] == turn.id

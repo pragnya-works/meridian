@@ -113,6 +113,19 @@ impl Drop for TurnGuard {
     }
 }
 
+fn turn_input(message: &Message, attachments: &[crate::ProviderAttachment]) -> Vec<Value> {
+    let mut input = vec![json!({
+        "type": "text", "text": crate::prompt_text(&message.text, attachments), "text_elements": [],
+    })];
+    input.extend(
+        attachments
+            .iter()
+            .filter(|file| file.native_image())
+            .map(|file| json!({"type": "localImage", "path": file.path})),
+    );
+    input
+}
+
 /// Codex approval and sandbox settings for a Meridian runtime mode.
 struct Policy {
     approval: &'static str,
@@ -489,7 +502,7 @@ impl ProviderDriver for CodexProvider {
         let policy = Policy::for_mode(&request.thread.runtime_mode);
         let mut params = json!({
             "threadId": thread.codex_id,
-            "input": [{ "type": "text", "text": request.prompt.text, "text_elements": [] }],
+            "input": turn_input(&request.prompt, &request.attachments),
             "cwd": turn_cwd(&request),
             "approvalPolicy": policy.approval,
             "sandboxPolicy": policy.sandbox_policy,
@@ -603,6 +616,7 @@ impl ProviderDriver for CodexProvider {
         thread_id: &ThreadId,
         run_id: &RunId,
         message: &Message,
+        attachments: &[crate::ProviderAttachment],
     ) -> Result<SteerDelivery, ProviderError> {
         let Some(thread) = self.threads.lock().await.get(thread_id).cloned() else {
             return Ok(SteerDelivery::Unavailable);
@@ -630,7 +644,7 @@ impl ProviderDriver for CodexProvider {
             "threadId": thread.codex_id,
             "expectedTurnId": expected,
             "clientUserMessageId": message.id,
-            "input": [{ "type": "text", "text": message.text, "text_elements": [] }],
+            "input": turn_input(message, attachments),
         });
         match tokio::time::timeout(
             HANDSHAKE_TIMEOUT,

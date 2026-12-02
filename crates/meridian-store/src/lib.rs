@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use meridian_core::domain::{
-    Checkpoint, Message, Project, Run, RuntimeRequest, Thread, ThreadState, TurnItem,
+    Attachment, Checkpoint, Message, Project, Run, RuntimeRequest, Thread, ThreadState, TurnItem,
 };
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
@@ -32,6 +32,10 @@ pub enum StoreError {
     RuntimeAlreadyRunning,
     #[error("message ID is already in use")]
     MessageIdConflict,
+    #[error("attachment storage is full (1 GiB per Meridian database)")]
+    AttachmentQuota,
+    #[error("attachment bytes do not match the message")]
+    InvalidAttachments,
 }
 
 type StoreResult<T> = Result<T, StoreError>;
@@ -62,6 +66,7 @@ enum StoreRequest {
     Append {
         command: Box<OrchestrationCommand>,
         decision: Box<CommandDecision>,
+        files: Vec<Vec<u8>>,
         reply: oneshot::Sender<StoreResult<AppendOutcome>>,
     },
     LoadThread {
@@ -72,7 +77,13 @@ enum StoreRequest {
         thread_id: ThreadId,
         message_id: MessageId,
         text: String,
+        attachments: Vec<Attachment>,
         reply: oneshot::Sender<StoreResult<Option<AppendOutcome>>>,
+    },
+    AttachmentBytes {
+        message_id: MessageId,
+        index: usize,
+        reply: oneshot::Sender<StoreResult<Option<Vec<u8>>>>,
     },
     ListThreads {
         reply: oneshot::Sender<StoreResult<Vec<Thread>>>,
@@ -128,6 +139,8 @@ impl Store {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
+            #[cfg(unix)]
+            protect_database(&path)?;
             Ok(Connection::open(path)?)
         })
         .await?;
@@ -170,9 +183,10 @@ impl Store {
                 StoreRequest::Append {
                     command,
                     decision,
+                    files,
                     reply,
                 } => {
-                    let _ = reply.send(append_command(connection, &command, &decision));
+                    let _ = reply.send(append_command(connection, &command, &decision, &files));
                 }
                 StoreRequest::LoadThread { thread_id, reply } => {
                     let _ = reply.send(load_thread(connection, &thread_id));
@@ -181,6 +195,7 @@ impl Store {
                     thread_id,
                     message_id,
                     text,
+                    attachments,
                     reply,
                 } => {
                     let _ = reply.send(submitted_message(
@@ -188,7 +203,19 @@ impl Store {
                         &thread_id,
                         &message_id,
                         &text,
+                        &attachments,
                     ));
+                }
+                StoreRequest::AttachmentBytes {
+                    message_id,
+                    index,
+                    reply,
+                } => {
+                    let _ = reply.send(connection.query_row(
+                        "SELECT content FROM message_attachments WHERE message_id=?1 AND ordinal=?2",
+                        params![message_id.as_str(), index],
+                        |row| row.get(0),
+                    ).optional().map_err(Into::into));
                 }
                 StoreRequest::ListThreads { reply } => {
                     let _ = reply.send(list_threads(connection));
@@ -243,9 +270,20 @@ impl Store {
         command: OrchestrationCommand,
         decision: CommandDecision,
     ) -> StoreResult<AppendOutcome> {
+        self.append_command_with_files(command, decision, vec![])
+            .await
+    }
+
+    pub async fn append_command_with_files(
+        &self,
+        command: OrchestrationCommand,
+        decision: CommandDecision,
+        files: Vec<Vec<u8>>,
+    ) -> StoreResult<AppendOutcome> {
         self.send(|reply| StoreRequest::Append {
             command: Box::new(command),
             decision: Box::new(decision),
+            files,
             reply,
         })
         .await
@@ -280,14 +318,47 @@ impl Store {
         thread_id: ThreadId,
         message_id: MessageId,
         text: String,
+        attachments: Vec<Attachment>,
     ) -> StoreResult<Option<AppendOutcome>> {
         self.send(|reply| StoreRequest::SubmittedMessage {
             thread_id,
             message_id,
             text,
+            attachments,
             reply,
         })
         .await
+    }
+
+    pub async fn attachment_bytes(
+        &self,
+        message_id: MessageId,
+        index: usize,
+    ) -> StoreResult<Vec<u8>> {
+        self.find_attachment_bytes(message_id, index)
+            .await?
+            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+    }
+
+    pub async fn find_attachment_bytes(
+        &self,
+        message_id: MessageId,
+        index: usize,
+    ) -> StoreResult<Option<Vec<u8>>> {
+        self.send(|reply| StoreRequest::AttachmentBytes {
+            message_id,
+            index,
+            reply,
+        })
+        .await
+    }
+
+    pub fn attachment_cache_path(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|path| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(".attachments");
+            PathBuf::from(name)
+        })
     }
 
     pub async fn list_threads(&self) -> StoreResult<Vec<Thread>> {
@@ -342,6 +413,28 @@ impl Store {
     }
 }
 
+#[cfg(unix)]
+fn protect_database(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        match std::fs::set_permissions(name, std::fs::Permissions::from_mode(0o600)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn migrate(connection: &mut Connection) -> StoreResult<()> {
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "synchronous", "NORMAL")?;
@@ -379,6 +472,14 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
           completed_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_command_receipts_thread ON command_receipts(thread_id, completed_at);
+
+        CREATE TABLE IF NOT EXISTS message_attachments (
+          message_id TEXT NOT NULL REFERENCES projection_messages(message_id) ON DELETE CASCADE,
+          ordinal INTEGER NOT NULL,
+          size INTEGER NOT NULL,
+          content BLOB NOT NULL,
+          PRIMARY KEY (message_id, ordinal)
+        );
 
         CREATE TABLE IF NOT EXISTS outbox_effects (
           effect_id TEXT PRIMARY KEY,
@@ -517,22 +618,31 @@ fn submitted_message(
     thread_id: &ThreadId,
     message_id: &MessageId,
     text: &str,
+    attachments: &[Attachment],
 ) -> StoreResult<Option<AppendOutcome>> {
     let previous = connection.query_row(
-        "SELECT message.thread_id,message.text,message.role,receipt.first_sequence,receipt.last_sequence
+        "SELECT message.thread_id,message.text,message.role,receipt.first_sequence,receipt.last_sequence,message.payload_json
            FROM projection_messages message
            LEFT JOIN projection_runs run ON run.trigger_message_id=message.message_id
            LEFT JOIN events event ON event.run_id=run.run_id AND event.event_type='message.updated'
            LEFT JOIN command_receipts receipt ON receipt.command_id=event.command_id
           WHERE message.message_id=?1 ORDER BY event.sequence LIMIT 1",
         params![message_id.as_str()],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, Option<i64>>(4)?)),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, Option<i64>>(4)?, row.get::<_, String>(5)?)),
     ).optional()?;
     match previous {
         None => Ok(None),
-        Some((thread, previous_text, role, Some(first_sequence), Some(last_sequence)))
-            if thread == thread_id.as_str() && previous_text == text && role == "\"user\"" =>
-        {
+        Some((
+            thread,
+            previous_text,
+            role,
+            Some(first_sequence),
+            Some(last_sequence),
+            full_json,
+        )) if thread == thread_id.as_str() && previous_text == text && role == "\"user\"" => {
+            if serde_json::from_str::<Message>(&full_json)?.attachments != attachments {
+                return Err(StoreError::MessageIdConflict);
+            }
             Ok(Some(AppendOutcome {
                 duplicate: true,
                 first_sequence,
@@ -547,6 +657,7 @@ fn append_command(
     connection: &mut Connection,
     command: &OrchestrationCommand,
     decision: &CommandDecision,
+    files: &[Vec<u8>],
 ) -> StoreResult<AppendOutcome> {
     let command_id = command.command_id().to_string();
     if let Some((first, last)) = connection
@@ -589,6 +700,38 @@ fn append_command(
         }
         last_sequence = sequence;
         apply_projection(&tx, event)?;
+    }
+
+    let submitted = command
+        .submitted_message()
+        .filter(|(_, _, attachments)| !attachments.is_empty());
+    match (submitted, files.is_empty()) {
+        (Some((message_id, _, attachments)), false) => {
+            if attachments.len() != files.len()
+                || attachments
+                    .iter()
+                    .zip(files)
+                    .any(|(meta, file)| meta.size != file.len())
+            {
+                return Err(StoreError::InvalidAttachments);
+            }
+            let used: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(size), 0) FROM message_attachments",
+                [],
+                |row| row.get(0),
+            )?;
+            if used + files.iter().map(|file| file.len() as i64).sum::<i64>() > 1024 * 1024 * 1024 {
+                return Err(StoreError::AttachmentQuota);
+            }
+            for (index, file) in files.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO message_attachments(message_id,ordinal,size,content) VALUES (?1,?2,?3,?4)",
+                    params![message_id.as_str(), index, file.len(), file],
+                )?;
+            }
+        }
+        (None, true) => {}
+        _ => return Err(StoreError::InvalidAttachments),
     }
 
     for effect in &decision.effects {

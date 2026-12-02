@@ -163,7 +163,26 @@ impl Agent {
             .unwrap_or("")
             .to_owned();
         let prompt = self.prompt.clone();
-        if prompt.starts_with("question") {
+        if prompt.starts_with("inspect attachment fixture") {
+            let images = std::env::var_os("MOCK_IMAGE_INPUT").is_some();
+            let blocks = params["prompt"].as_array().unwrap();
+            assert_eq!(blocks.len(), if images { 2 } else { 1 });
+            if images {
+                assert_eq!(
+                    blocks[1],
+                    json!({"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="})
+                );
+            }
+            let line = prompt
+                .lines()
+                .find(|line| line.starts_with("- \"details.txt\": "))
+                .unwrap();
+            let path: String = serde_json::from_str(line.split_once(": ").unwrap().1).unwrap();
+            write(
+                json!({"jsonrpc":"2.0","id":901,"method":"fs/read_text_file",
+                "params":{"sessionId":SESSION,"path":path}}),
+            );
+        } else if prompt.starts_with("question") {
             assert!(
                 self.forms,
                 "Agent only exposes questions to clients with forms"
@@ -255,7 +274,7 @@ fn main() {
                 eprintln!("mock agent initializing");
                 write(json!({"jsonrpc":"2.0","id":id,"result":{
                     "protocolVersion":1,
-                    "agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":false}},
+                    "agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":std::env::var_os("MOCK_IMAGE_INPUT").is_some()}},
                     "authMethods":[],
                     "agentInfo":{"name":name,"version":"0.2.0"}
                 }}));
