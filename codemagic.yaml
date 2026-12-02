@@ -22,6 +22,8 @@ workflows:
           - 'crates/*/src/**'
           - 'crates/*/assets/**'
           - scripts/package-macos.sh
+          - scripts/publish-macos-preview.sh
+          - tests/macos-dmg.sh
         excludes:
           - 'crates/meridian-testkit/**'
           - '**/*.md'
