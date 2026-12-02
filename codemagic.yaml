@@ -3,14 +3,23 @@ workflows:
     name: Meridian macOS preview DMG
     instance_type: mac_mini_m2
     max_build_duration: 30
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
     environment:
       xcode: '26.5'
+      groups:
+        - meridian_github_release
       vars:
         MACOSX_DEPLOYMENT_TARGET: '13.0'
     scripts:
       - name: Build and verify the universal DMG
         script: |
           set -euo pipefail
+          unset MERIDIAN_RELEASE_TOKEN GH_TOKEN GITHUB_TOKEN
           export PATH="$HOME/.cargo/bin:$PATH"
           if ! command -v rustup >/dev/null; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install rustup
@@ -36,6 +45,8 @@ workflows:
           (cd target/macos && shasum -a 256 "$dmg" > "$dmg.sha256")
           mkdir -p artifacts/macos
           mv "target/macos/$dmg" "target/macos/$dmg.sha256" artifacts/macos/
+      - name: Publish the verified GitHub preview
+        script: bash scripts/publish-macos-preview.sh
     artifacts:
       - artifacts/macos/Meridian-macOS-universal.dmg
       - artifacts/macos/Meridian-macOS-universal.dmg.sha256
