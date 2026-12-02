@@ -4,17 +4,18 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     mpsc,
 };
 
 #[derive(Clone)]
 pub enum SelectedAttachment {
-    File(PathBuf),
+    File { path: PathBuf, selection: u64 },
     PastedImage { name: String, png: Arc<PastedImage> },
 }
 
 pub struct PastedImage {
+    selection: u64,
     bytes: Vec<u8>,
     retained: Arc<AtomicUsize>,
 }
@@ -30,7 +31,7 @@ impl PastedImage {
 
     fn new(bytes: Vec<u8>, retained: Arc<AtomicUsize>) -> Result<Self, String> {
         retained
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 let next = used + bytes.capacity();
                 (next <= MAX_RETAINED_BYTES).then_some(next)
             })
@@ -38,7 +39,11 @@ impl PastedImage {
                 "Too many pasted images in drafts. Send or remove some before pasting another."
                     .to_owned()
             })?;
-        Ok(Self { bytes, retained })
+        Ok(Self {
+            selection: next_selection(),
+            bytes,
+            retained,
+        })
     }
 }
 
@@ -59,9 +64,23 @@ impl fmt::Debug for SelectedAttachment {
 }
 
 impl SelectedAttachment {
+    pub(crate) fn file(path: PathBuf) -> Self {
+        Self::File {
+            path,
+            selection: next_selection(),
+        }
+    }
+
+    pub(crate) fn selection(&self) -> u64 {
+        match self {
+            Self::File { selection, .. } => *selection,
+            Self::PastedImage { png, .. } => png.selection,
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
-            Self::File(path) => path
+            Self::File { path, .. } => path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("Attachment"),
@@ -71,7 +90,7 @@ impl SelectedAttachment {
 
     pub(crate) fn same_selection(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::File(left), Self::File(right)) => left == right,
+            (Self::File { path: left, .. }, Self::File { path: right, .. }) => left == right,
             (Self::PastedImage { png: left, .. }, Self::PastedImage { png: right, .. }) => {
                 Arc::ptr_eq(left, right)
             }
@@ -81,12 +100,17 @@ impl SelectedAttachment {
 
     pub(crate) fn upload(&self, remaining: usize) -> Result<(AttachmentUpload, usize), String> {
         match self {
-            Self::File(path) => AttachmentUpload::read(path, remaining),
+            Self::File { path, .. } => AttachmentUpload::read(path, remaining),
             Self::PastedImage { name, png } => {
                 AttachmentUpload::from_bytes(name, &png.bytes, remaining)
             }
         }
     }
+}
+
+fn next_selection() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 pub(crate) enum ImageSource {
@@ -332,7 +356,7 @@ mod tests {
         let rejected = encode_png(4096, 4096, |writer| {
             let mut row = [0; 4096 * 4];
             for _ in 0..4096 {
-                for pixel in row.chunks_exact_mut(4) {
+                for pixel in row.as_chunks_mut::<4>().0 {
                     state ^= state << 13;
                     state ^= state >> 17;
                     state ^= state << 5;

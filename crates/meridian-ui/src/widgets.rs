@@ -99,6 +99,14 @@ pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
     icon_image(icon).tint(color).paint_at(ui, rect);
 }
 
+pub(crate) fn attachment_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 0.0),
+        egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true),
+        contents,
+    );
+}
+
 pub fn attachment_button(ui: &mut Ui, icon: Icon, name: &str) -> Response {
     let response = ui.add(
         egui::Button::image_and_text(
@@ -112,6 +120,42 @@ pub fn attachment_button(ui: &mut Ui, icon: Icon, name: &str) -> Response {
         .min_size(vec2(0.0, 32.0))
         .truncate(),
     );
+    describe_attachment(ui, name, response)
+}
+
+pub(crate) fn image_attachment_button(
+    ui: &mut Ui,
+    texture: &egui::TextureHandle,
+    name: &str,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(104.0, 80.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let style = ui.style().interact(&response);
+        ui.painter().rect(
+            rect,
+            6.0,
+            style.weak_bg_fill,
+            style.bg_stroke,
+            StrokeKind::Inside,
+        );
+        let image_area = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(96.0, 56.0));
+        let dimensions = texture.size_vec2();
+        let size = dimensions
+            * (image_area.width() / dimensions.x).min(image_area.height() / dimensions.y);
+        egui::Image::new(texture)
+            .corner_radius(4.0)
+            .paint_at(ui, Rect::from_center_size(image_area.center(), size));
+        let caption = single_line(ui, name, theme::medium(11.5), theme::TEXT_STRONG, 94.0);
+        let pos = pos2(
+            rect.center().x - caption.size().x * 0.5,
+            rect.bottom() - 17.0,
+        );
+        ui.painter().galley(pos, caption, theme::TEXT_STRONG);
+    }
+    describe_attachment(ui, name, response)
+}
+
+fn describe_attachment(ui: &Ui, name: &str, response: Response) -> Response {
     response.widget_info(|| {
         WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("Preview {name}"))
     });

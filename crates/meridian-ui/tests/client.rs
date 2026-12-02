@@ -1276,6 +1276,7 @@ fn desktop_pastes_an_image_into_its_draft_and_sends_png_bytes_to_the_agent() {
     use std::sync::mpsc::sync_channel;
 
     let (repaint, prepared) = sync_channel(3);
+    let (thumbnail, thumbnail_ready) = sync_channel(3);
     let LiveDesktop {
         _data,
         runtime,
@@ -1286,13 +1287,14 @@ fn desktop_pastes_an_image_into_its_draft_and_sends_png_bytes_to_the_agent() {
         beta,
         ..
     } = live_desktop_with_shell(Shell::default(), move |context| {
-        context.set_repaint_observer(move |_| {
-            if matches!(
-                std::thread::current().name(),
-                Some("meridian-clipboard-image" | "meridian-attachment-preview")
-            ) {
+        context.set_repaint_observer(move |_| match std::thread::current().name() {
+            Some("meridian-clipboard-image" | "meridian-attachment-preview") => {
                 let _ = repaint.try_send(());
             }
+            Some("meridian-attachment-thumbnail") => {
+                let _ = thumbnail.try_send(());
+            }
+            _ => {}
         });
     });
     desktop.open("Alpha thread", &alpha);
@@ -1322,12 +1324,30 @@ fn desktop_pastes_an_image_into_its_draft_and_sends_png_bytes_to_the_agent() {
     );
     desktop.open("Alpha thread", &alpha);
     desktop.window.get_by_label("Remove Pasted image.png");
+    thumbnail_ready
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    desktop.draw();
+    assert_inline_image(&desktop, "Pasted image.png");
     desktop.window.get_by_role(Role::MultilineTextInput).click();
     desktop.draw();
-    desktop.window.event(egui::Event::PasteImage(image));
+    let portrait = egui::ColorImage::filled([3, 4], egui::Color32::GREEN);
+    desktop
+        .window
+        .event(egui::Event::PasteImage(Arc::new(portrait)));
     desktop.draw();
     prepared.recv_timeout(Duration::from_secs(3)).unwrap();
     desktop.draw();
+    thumbnail_ready
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    desktop.draw();
+    let first = assert_inline_image(&desktop, "Pasted image.png");
+    let second = assert_inline_image(&desktop, "Pasted image 2.png");
+    assert!(
+        (first.top() - second.top()).abs() <= 0.5 && first.right() <= second.left(),
+        "both previews should share a row without overlap: {first:?} {second:?}"
+    );
     desktop.click("Remove Pasted image 2.png");
     desktop.click("Preview Pasted image.png");
     prepared.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -1355,20 +1375,58 @@ fn desktop_pastes_an_image_into_its_draft_and_sends_png_bytes_to_the_agent() {
     let info = reader.next_frame(&mut decoded).unwrap();
     assert_eq!((info.width, info.height), (2, 1));
     assert_eq!(decoded, [0, 12, 255, 255, 255, 0, 0, 128]);
+    started
+        .steps
+        .send(ReplyStep::Text("I see the image"))
+        .unwrap();
+    desktop.wait_for_text("I see the image");
+    thumbnail_ready
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    desktop.draw();
+    assert_inline_image(&desktop, "Pasted image.png");
+    assert!(desktop.window.query_by_label_contains("tok/s").is_none());
+
     started.steps.send(ReplyStep::Finish).unwrap();
-    desktop.wait("image in transcript", |model| {
+    desktop.wait("completed response in transcript", |model| {
         model.thread.as_ref().is_some_and(|state| {
-            state
-                .runs
-                .iter()
-                .any(|run| run.status == RunStatus::Completed)
+            state.turn_items.iter().any(|item| {
+                item.kind == TurnItemKind::AssistantMessage
+                    && item.status == meridian_core::domain::TurnItemStatus::Completed
+            })
         })
     });
-    desktop
-        .window
-        .get_by_role_and_label(Role::Button, "Preview Pasted image.png");
+    desktop.window.get_by_label_contains("tok/s avg");
+    assert_inline_image(&desktop, "Pasted image.png");
     drop(desktop);
     runtime.block_on(server.shutdown()).unwrap();
+}
+
+fn assert_inline_image(desktop: &Desktop, name: &str) -> egui::Rect {
+    let button = desktop
+        .window
+        .get_by_role_and_label(egui::accesskit::Role::Button, &format!("Preview {name}"))
+        .rect();
+    let output = desktop.window.output();
+    let thumbnails = desktop
+        .window
+        .ctx
+        .tessellate(output.shapes.clone(), output.pixels_per_point);
+    assert!(
+        thumbnails.iter().any(|shape| {
+            let egui::epaint::Primitive::Mesh(mesh) = &shape.primitive else {
+                return false;
+            };
+            let rect = mesh.calc_bounds();
+            mesh.texture_id != egui::TextureId::default()
+                && rect.width() >= 40.0
+                && rect.height() >= 24.0
+                && button.contains_rect(rect)
+                && shape.clip_rect.expand(0.5).contains_rect(rect)
+        }),
+        "the inline preview button for {name} must paint the whole thumbnail"
+    );
+    button
 }
 
 #[test]
@@ -1384,6 +1442,7 @@ fn desktop_previews_draft_and_saved_attachment_carousels() {
     std::fs::write(&notes, "Check the purple diagram.").unwrap();
     let selection = vec![diagram.clone(), notes.clone()];
     let (repaint, loaded) = sync_channel(4);
+    let (thumbnail, thumbnail_ready) = sync_channel(4);
     let LiveDesktop {
         _data,
         runtime,
@@ -1395,10 +1454,14 @@ fn desktop_previews_draft_and_saved_attachment_carousels() {
     } = live_desktop_with_shell(
         Shell::default().with_file_picker(Box::new(move || selection.clone())),
         move |context| {
-            context.set_repaint_observer(move |_| {
-                if std::thread::current().name() == Some("meridian-attachment-preview") {
+            context.set_repaint_observer(move |_| match std::thread::current().name() {
+                Some("meridian-attachment-preview") => {
                     let _ = repaint.try_send(());
                 }
+                Some("meridian-attachment-thumbnail") => {
+                    let _ = thumbnail.try_send(());
+                }
+                _ => {}
             })
         },
     );
@@ -1408,6 +1471,15 @@ fn desktop_previews_draft_and_saved_attachment_carousels() {
     };
     desktop.open("Alpha thread", &alpha);
     desktop.click("Attach files");
+    thumbnail_ready
+        .recv_timeout(Duration::from_secs(4))
+        .unwrap();
+    desktop.draw();
+    assert_inline_image(&desktop, "diagram.png");
+    thumbnail_ready
+        .recv_timeout(Duration::from_secs(4))
+        .unwrap();
+    desktop.draw();
     desktop.click("Preview diagram.png");
     await_preview(&mut desktop);
     desktop.window.get_by_label("1 of 2");
@@ -1452,6 +1524,11 @@ fn desktop_previews_draft_and_saved_attachment_carousels() {
                 .any(|run| run.status == RunStatus::Completed)
         })
     });
+    thumbnail_ready
+        .recv_timeout(Duration::from_secs(4))
+        .unwrap();
+    desktop.draw();
+    assert_inline_image(&desktop, "diagram.png");
     desktop.click("Preview notes.txt");
     await_preview(&mut desktop);
     desktop.window.get_by_label("2 of 2");

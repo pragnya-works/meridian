@@ -19,7 +19,6 @@ repository = "https://github.com/shubho0908/meridian"
 rust-version = "1.95"
 
 [workspace.dependencies]
-anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -31,7 +30,6 @@ egui_commonmark = "0.26"
 egui_kittest = "0.37"
 futures-util = "0.3"
 hex = "0.4"
-parking_lot = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rfd = "0.17.2"
 rusqlite = { version = "0.37", features = ["bundled"] }
@@ -42,9 +40,7 @@ similar = "3.2.1"
 thiserror = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process", "io-util", "fs", "signal", "io-std"] }
-tokio-stream = "0.1"
 tokio-tungstenite = "0.29"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "serde"] }

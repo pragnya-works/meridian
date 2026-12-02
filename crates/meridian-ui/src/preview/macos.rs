@@ -61,37 +61,30 @@ pub(super) fn pdf(bytes: &[u8], index: usize) -> Result<(ColorImage, usize), &'s
 pub(super) fn thumbnail(
     name: &str,
     bytes: &[u8],
+    max_side: u32,
     cancelled: &mut oneshot::Receiver<()>,
 ) -> Option<ColorImage> {
     let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     // Use content previews for document and image formats, not launchable files or archives.
-    if !matches!(
-        ext.as_str(),
-        "doc"
-            | "docx"
-            | "xls"
-            | "xlsx"
-            | "ppt"
-            | "pptx"
-            | "odt"
-            | "ods"
-            | "odp"
-            | "pages"
-            | "numbers"
-            | "key"
-            | "rtf"
-            | "epub"
-            | "heic"
-            | "heif"
-            | "avif"
-            | "svg"
-            | "psd"
-            | "dng"
-            | "cr2"
-            | "nef"
-            | "arw"
-            | "icns"
-    ) {
+    if !super::native_image(name)
+        && !matches!(
+            ext.as_str(),
+            "doc"
+                | "docx"
+                | "xls"
+                | "xlsx"
+                | "ppt"
+                | "pptx"
+                | "odt"
+                | "ods"
+                | "odp"
+                | "pages"
+                | "numbers"
+                | "key"
+                | "rtf"
+                | "epub"
+        )
+    {
         return None;
     }
     let dir = tempfile::tempdir().ok()?;
@@ -99,7 +92,7 @@ pub(super) fn thumbnail(
     std::fs::write(&path, bytes).ok()?;
     autoreleasepool(|_| {
         let url = NSURL::from_file_path(&path)?;
-        let side = f64::from(MAX_PREVIEW_SIDE);
+        let side = f64::from(max_side);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -119,6 +112,9 @@ pub(super) fn thumbnail(
                     |image| {
                         let w = CGImage::width(Some(&image));
                         let h = CGImage::height(Some(&image));
+                        if w.max(h) > max_side as usize {
+                            return None;
+                        }
                         raster(w, h, |ctx, rect| {
                             CGContext::draw_image(Some(ctx), rect, Some(&image))
                         })

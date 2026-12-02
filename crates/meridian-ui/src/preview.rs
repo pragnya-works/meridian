@@ -10,6 +10,7 @@ use image::ImageDecoder;
 use meridian_core::domain::Message;
 use meridian_server::attachments::{MAX_FILE_BYTES, read_file};
 use meridian_server::transport::AttachmentReadInput;
+use std::cell::RefCell;
 use std::io::{Cursor, Write};
 use std::path::Path;
 use std::sync::{
@@ -20,6 +21,7 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+mod inline;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -64,9 +66,10 @@ struct Host {
 }
 
 #[derive(Default)]
-pub(crate) struct PreviewJobs {
+pub struct PreviewJobs {
     host: Option<Host>,
     busy: Arc<AtomicBool>,
+    thumbnails: RefCell<inline::Thumbnails>,
 }
 
 struct PreviewWork(Arc<AtomicBool>, Context);
@@ -140,7 +143,7 @@ fn read_source(
     cancelled: &mut oneshot::Receiver<()>,
 ) -> Result<Vec<u8>, String> {
     match source {
-        Source::Draft(SelectedAttachment::File(path)) => {
+        Source::Draft(SelectedAttachment::File { path, .. }) => {
             read_file(&path, MAX_FILE_BYTES).map(|(_, bytes)| bytes)
         }
         Source::Draft(SelectedAttachment::PastedImage { png, .. }) => Ok(png.as_bytes().to_vec()),
@@ -217,9 +220,13 @@ fn inspect(
     _page: usize,
     _cancelled: &mut oneshot::Receiver<()>,
 ) -> Visual {
-    if let Ok(format) = image::guess_format(bytes) {
-        return decode_image(bytes, format).unwrap_or_else(Visual::Details);
-    }
+    let image_error = match image::guess_format(bytes) {
+        Ok(format) => match decode_image(bytes, format, MAX_PREVIEW_SIDE) {
+            Ok((image, dimensions)) => return Visual::Image(image, dimensions),
+            Err(error) => Some(error),
+        },
+        Err(_) => None,
+    };
     if bytes.trim_ascii_start().starts_with(b"%PDF-") {
         #[cfg(target_os = "macos")]
         return match macos::pdf(bytes, _page) {
@@ -230,8 +237,11 @@ fn inspect(
         return Visual::Details("Inline PDF previews are not available on this platform.");
     }
     #[cfg(target_os = "macos")]
-    if let Some(image) = macos::thumbnail(_name, bytes, _cancelled) {
+    if let Some(image) = macos::thumbnail(_name, bytes, MAX_PREVIEW_SIDE, _cancelled) {
         return Visual::Thumbnail(image);
+    }
+    if let Some(error) = image_error {
+        return Visual::Details(error);
     }
     let prefix = &bytes[..bytes.len().min(TEXT_BYTES)];
     let text = match std::str::from_utf8(prefix) {
@@ -258,7 +268,11 @@ fn inspect(
     Visual::Details("No inline preview is available for this file format.")
 }
 
-fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Result<Visual, &'static str> {
+fn decode_image(
+    bytes: &[u8],
+    format: image::ImageFormat,
+    max_side: u32,
+) -> Result<(ColorImage, [u32; 2]), &'static str> {
     const INVALID: &str = "This image is damaged or its format isn't supported for inline preview.";
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
@@ -273,18 +287,41 @@ fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Result<Visual, &'st
     decoder.set_limits(limits).map_err(|_| INVALID)?;
     let orientation = decoder.orientation().map_err(|_| INVALID)?;
     let image = image::DynamicImage::from_decoder(decoder).map_err(|_| INVALID)?;
-    let mut image = if image.width().max(image.height()) > MAX_PREVIEW_SIDE {
-        image.thumbnail(MAX_PREVIEW_SIDE, MAX_PREVIEW_SIDE)
+    let mut image = if width.max(height) > max_side {
+        image.thumbnail(max_side, max_side)
     } else {
         image
     };
     image.apply_orientation(orientation);
     let rgba = image.into_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
-    Ok(Visual::Image(
+    Ok((
         ColorImage::from_rgba_unmultiplied(size, &rgba),
         [width, height],
     ))
+}
+
+#[cfg(target_os = "macos")]
+fn native_image(name: &str) -> bool {
+    ext_in(
+        name,
+        &[
+            "heic", "heif", "avif", "svg", "psd", "dng", "cr2", "nef", "arw", "icns",
+        ],
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn native_image(_: &str) -> bool {
+    false
+}
+
+fn ext_in(name: &str, extensions: &[&str]) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        extensions
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    })
 }
 
 enum Body {
@@ -763,15 +800,16 @@ fn save_copy(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub(crate) fn icon_for(name: &str) -> Icon {
-    match name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-        .as_deref()
+    if native_image(name)
+        || ext_in(
+            name,
+            &[
+                "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico",
+            ],
+        )
     {
-        Some(
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "svg"
-            | "avif" | "heic",
-        ) => Icon::Image,
-        _ => Icon::File,
+        Icon::Image
+    } else {
+        Icon::File
     }
 }

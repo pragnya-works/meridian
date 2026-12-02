@@ -625,6 +625,7 @@ impl Shell {
                             draft: &mut draft,
                             pick_files: &*self.pick_files,
                             image_jobs: &self.image_jobs,
+                            preview_jobs: &self.preview_jobs,
                             accept_drop,
                             sending,
                             settings: &settings,
@@ -726,6 +727,7 @@ impl Shell {
                             markdown: &mut self.view.markdown,
                             commands: &mut self.outbox,
                             preview: &mut self.view.preview,
+                            preview_jobs: &self.preview_jobs,
                             now,
                         };
                         timeline::show(ui, state, &mut cx);
@@ -919,6 +921,7 @@ impl Shell {
                     draft: &mut draft,
                     pick_files: &*self.pick_files,
                     image_jobs: &self.image_jobs,
+                    preview_jobs: &self.preview_jobs,
                     accept_drop,
                     sending,
                     settings: &settings,

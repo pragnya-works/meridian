@@ -7,10 +7,12 @@ use meridian_core::ids::{CheckpointId, RunId, ThreadId};
 use meridian_ui::timeline::{self, TimelineContext};
 
 #[test]
-fn message_actions_copy_source_text_and_keep_the_final_stream_rate() {
+fn message_actions_copy_source_text_and_show_rates_only_when_complete() {
     use chrono::TimeDelta;
     use egui::OutputCommand;
-    use meridian_core::domain::{AssistantStreamTiming, TurnItem, TurnItemKind, TurnItemStatus};
+    use meridian_core::domain::{
+        AssistantStreamTiming, Run, RunStatus, TurnItem, TurnItemKind, TurnItemStatus,
+    };
     use meridian_core::ids::TurnItemId;
 
     let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
@@ -61,7 +63,7 @@ fn message_actions_copy_source_text_and_keep_the_final_stream_rate() {
     let mut commands = Vec::new();
     let mut styled = false;
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(540.0, 480.0))
+        .with_size(egui::vec2(540.0, 620.0))
         .with_step_dt(1.0 / 60.0)
         .build_ui_state(
             move |ui, state| {
@@ -79,13 +81,14 @@ fn message_actions_copy_source_text_and_keep_the_final_stream_rate() {
                         markdown: &mut markdown,
                         commands: &mut commands,
                         preview: &mut None,
+                        preview_jobs: &Default::default(),
                         now,
                     },
                 );
             },
             state,
         );
-    harness.get_by_label("— tok/s");
+    assert!(harness.query_by_label_contains("tok/s").is_none());
     harness
         .get_by_role_and_label(Role::Button, "Copy message")
         .click();
@@ -102,7 +105,7 @@ fn message_actions_copy_source_text_and_keep_the_final_stream_rate() {
     reply.text = Some(streaming.to_owned());
     reply.payload = payload(streaming, 500);
     harness.step();
-    harness.get_by_label("≈6.0 tok/s");
+    assert!(harness.query_by_label_contains("tok/s").is_none());
     harness.get_by_role_and_label(Role::Button, "Copied");
 
     let reply = &mut harness.state_mut().turn_items[1];
@@ -130,6 +133,54 @@ fn message_actions_copy_source_text_and_keep_the_final_stream_rate() {
             .count(),
         2
     );
+
+    let batched = "Hello world";
+    let finished_at = now + TimeDelta::milliseconds(500);
+    let run_id = RunId::new();
+    let state = harness.state_mut();
+    state.runs.push(Run {
+        id: run_id.clone(),
+        thread_id: thread_id.clone(),
+        ordinal: 1,
+        status: RunStatus::Completed,
+        trigger_message_id: None,
+        root_node_id: None,
+        created_at: now - TimeDelta::minutes(1),
+        started_at: Some(now),
+        completed_at: Some(finished_at),
+        error: None,
+        metadata: Default::default(),
+    });
+    let mut reply = message(
+        3,
+        TurnItemKind::AssistantMessage,
+        TurnItemStatus::Completed,
+        batched,
+    );
+    reply.run_id = Some(run_id);
+    reply.payload = Some(serde_json::json!({ "stream_timing": AssistantStreamTiming {
+        first_chunk_bytes: batched.len(),
+        streamed_bytes: batched.len(),
+        elapsed_ms: 0,
+    }}));
+    state.turn_items.push(reply);
+    for (ordinal, status) in [(4, TurnItemStatus::Failed), (5, TurnItemStatus::Cancelled)] {
+        let mut partial = message(ordinal, TurnItemKind::AssistantMessage, status, streaming);
+        partial.payload = payload(streaming, 500);
+        state.turn_items.push(partial);
+    }
+    let mut legacy = message(
+        6,
+        TurnItemKind::AssistantMessage,
+        TurnItemStatus::Completed,
+        "No timestamps",
+    );
+    legacy.updated_at = finished_at;
+    state.turn_items.push(legacy);
+    harness.run();
+    harness.get_by_label("≈6.0 tok/s");
+    harness.get_by_label("≈4.0 tok/s avg");
+    assert_eq!(harness.query_all_by_label_contains("tok/s").count(), 2);
 }
 
 #[test]
@@ -177,6 +228,7 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
                             markdown: &mut markdown,
                             commands: &mut commands,
                             preview: &mut None,
+                            preview_jobs: &Default::default(),
                             now,
                         },
                     );
@@ -267,6 +319,7 @@ fn user_messages_stay_left_aligned_in_the_transcript() {
                     markdown: &mut markdown,
                     commands: &mut commands,
                     preview: &mut None,
+                    preview_jobs: &Default::default(),
                     now,
                 },
             );
@@ -370,6 +423,7 @@ fn markdown_list_markers_align_with_the_first_line_at_both_display_scales() {
                         markdown: &mut markdown,
                         commands: &mut commands,
                         preview: &mut None,
+                        preview_jobs: &Default::default(),
                         now,
                     },
                 );
@@ -467,6 +521,7 @@ fn markdown_shapes_bengali_in_mixed_language_messages() {
                     markdown: &mut markdown,
                     commands: &mut commands,
                     preview: &mut None,
+                    preview_jobs: &Default::default(),
                     now,
                 },
             );

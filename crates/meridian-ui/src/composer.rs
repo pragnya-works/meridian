@@ -4,7 +4,7 @@
 use crate::attachments::{ImageJobs, ImageResult, ImageSource, SelectedAttachment};
 use crate::client::ClientCommand;
 use crate::model::{AppModel, ModelCatalog};
-use crate::preview::{self, Preview};
+use crate::preview::{Preview, PreviewJobs};
 use crate::theme;
 use crate::widgets::{self, Icon};
 use egui::{
@@ -88,7 +88,7 @@ impl Draft {
         self.files
             .iter()
             .map(|file| match file {
-                SelectedAttachment::File(_) => 0,
+                SelectedAttachment::File { .. } => 0,
                 SelectedAttachment::PastedImage { png, .. } => png.len(),
             })
             .sum()
@@ -104,7 +104,7 @@ impl Draft {
             if self
                 .files
                 .iter()
-                .any(|file| matches!(file, SelectedAttachment::File(existing) if existing == &path))
+                .any(|file| matches!(file, SelectedAttachment::File { path: existing, .. } if existing == &path))
             {
                 continue;
             }
@@ -114,7 +114,7 @@ impl Draft {
             }
             match path.file_name().and_then(|name| name.to_str()) {
                 Some(name) => match validate_name(name) {
-                    Ok(()) => self.files.push(SelectedAttachment::File(path)),
+                    Ok(()) => self.files.push(SelectedAttachment::file(path)),
                     Err(error) => self.error = Some(error),
                 },
                 None => self.error = Some("Choose files with valid Unicode names.".into()),
@@ -189,6 +189,7 @@ pub struct ComposerInput<'a> {
     pub draft: &'a mut Draft,
     pub pick_files: &'a dyn Fn() -> Vec<PathBuf>,
     pub image_jobs: &'a ImageJobs,
+    pub preview_jobs: &'a PreviewJobs,
     pub accept_drop: bool,
     pub sending: bool,
     pub settings: &'a TurnSettings,
@@ -341,7 +342,7 @@ pub fn show(
                     response.request_focus();
                 }
             });
-        if let Some(index) = show_draft_files(ui, input.draft) {
+        if let Some(index) = show_draft_files(ui, input.draft, input.preview_jobs) {
             output.preview = Some(Preview::draft(&input.draft.files, index));
         }
         if input.draft.preparing_image.is_some() {
@@ -447,37 +448,32 @@ pub fn show(
     output
 }
 
-fn show_draft_files(ui: &mut Ui, draft: &mut Draft) -> Option<usize> {
+fn show_draft_files(ui: &mut Ui, draft: &mut Draft, jobs: &PreviewJobs) -> Option<usize> {
     let mut preview = None;
     if !draft.files.is_empty() {
         let mut remove = None;
         egui::ScrollArea::vertical()
             .id_salt("draft-attachments")
             .max_height(96.0)
+            .min_scrolled_height(96.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                widgets::attachment_row(ui, |ui| {
                     for (index, file) in draft.files.iter().enumerate() {
                         let name = file.name();
-                        ui.push_id(index, |ui| {
+                        ui.push_id(file.selection(), |ui| {
                             Frame::new()
                                 .fill(theme::SURFACE_HOVER)
                                 .corner_radius(6)
                                 .inner_margin(Margin::symmetric(6, 1))
                                 .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_top(|ui| {
                                         ui.spacing_mut().item_spacing.x = 2.0;
                                         ui.scope(|ui| {
                                             ui.set_max_width(
                                                 ui.available_width().min(200.0) - 32.0,
                                             );
-                                            if widgets::attachment_button(
-                                                ui,
-                                                preview::icon_for(name),
-                                                name,
-                                            )
-                                            .clicked()
-                                            {
+                                            if jobs.draft_button(ui, file).clicked() {
                                                 preview = Some(index);
                                             }
                                         });

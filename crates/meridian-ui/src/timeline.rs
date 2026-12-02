@@ -2,16 +2,15 @@
 //! run outcomes, ordered as they happened.
 
 use crate::client::ClientCommand;
-use crate::preview::{self, Preview};
+use crate::preview::{Preview, PreviewJobs};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use chrono::{DateTime, Utc};
 use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use meridian_core::domain::{
-    AssistantStreamTiming, Checkpoint, CheckpointStatus, Message, PermissionDecision,
-    ProviderRequestKind, Run, RunStatus, RuntimeRequest, ThreadState, TurnItem, TurnItemKind,
-    TurnItemStatus,
+    Checkpoint, CheckpointStatus, Message, PermissionDecision, ProviderRequestKind, Run, RunStatus,
+    RuntimeRequest, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::TurnItemId;
 use meridian_core::user_input::InputStatus;
@@ -29,6 +28,7 @@ pub struct TimelineContext<'a> {
     pub markdown: &'a mut CommonMarkCache,
     pub commands: &'a mut Vec<ClientCommand>,
     pub preview: &'a mut Option<Preview>,
+    pub preview_jobs: &'a PreviewJobs,
     pub now: DateTime<Utc>,
 }
 
@@ -191,7 +191,7 @@ fn show_item(ui: &mut Ui, item: &TurnItem, state: &ThreadState, cx: &mut Timelin
                         .iter()
                         .find(|message| message.id.as_str() == id)
                 });
-            if let Some(preview) = user_message(ui, text, message) {
+            if let Some(preview) = user_message(ui, text, message, cx.preview_jobs) {
                 *cx.preview = Some(preview);
             }
             if !text.is_empty() {
@@ -207,8 +207,8 @@ fn show_item(ui: &mut Ui, item: &TurnItem, state: &ThreadState, cx: &mut Timelin
             if !text.is_empty() {
                 ui.horizontal(|ui| {
                     let copy = copy_message(ui, item, text, "Copy response");
-                    if ui.is_rect_visible(copy.rect) {
-                        show_response_rate(ui, item, text);
+                    if item.status == TurnItemStatus::Completed && ui.is_rect_visible(copy.rect) {
+                        show_response_rate(ui, state, item, text);
                     }
                 });
             }
@@ -265,15 +265,32 @@ fn copy_message(ui: &mut Ui, item: &TurnItem, text: &str, label: &str) -> egui::
     response
 }
 
-fn show_response_rate(ui: &mut Ui, item: &TurnItem, text: &str) {
-    let (label, tooltip) = match response_rate(ui, item, text) {
-        Some(rate) => (
+#[derive(Clone, Copy)]
+enum ResponseRate {
+    Stream(f64),
+    TurnAverage(f64),
+}
+
+fn show_response_rate(ui: &mut Ui, state: &ThreadState, item: &TurnItem, text: &str) {
+    let id = egui::Id::unique((&item.id, item.updated_at, "response_rate"));
+    let cached = ui.data(|data| data.get_temp::<ResponseRate>(id));
+    let Some(rate) = cached.or_else(|| {
+        let rate = streamed_rate(item, text)
+            .map(ResponseRate::Stream)
+            .or_else(|| turn_average(state, item, text).map(ResponseRate::TurnAverage))?;
+        ui.data_mut(|data| data.insert_temp(id, rate));
+        Some(rate)
+    }) else {
+        return;
+    };
+    let (label, tooltip) = match rate {
+        ResponseRate::Stream(rate) => (
             format!("≈{rate:.1} tok/s"),
-            "Estimated visible tokens per second using o200k_base, from the first text chunk to the latest.",
+            "Estimated output tokens per second between the first and last timed text chunks.",
         ),
-        None => (
-            "— tok/s".to_owned(),
-            "Response speed is available once enough timed text has streamed.",
+        ResponseRate::TurnAverage(rate) => (
+            format!("≈{rate:.1} tok/s avg"),
+            "Not enough timed text to measure streaming speed. This estimate uses the full turn duration, including thinking and tool time.",
         ),
     };
     ui.label(
@@ -284,20 +301,10 @@ fn show_response_rate(ui: &mut Ui, item: &TurnItem, text: &str) {
     .on_hover_text(tooltip);
 }
 
-fn response_rate(ui: &Ui, item: &TurnItem, text: &str) -> Option<f64> {
+fn streamed_rate(item: &TurnItem, text: &str) -> Option<f64> {
     let timing = item.assistant_stream_timing()?;
     if timing.elapsed_ms < 100 || timing.streamed_bytes <= timing.first_chunk_bytes {
         return None;
-    }
-    let id = egui::Id::unique((&item.id, "response_rate"));
-    let cached = ui.data(|data| data.get_temp::<(AssistantStreamTiming, f64)>(id));
-    if let Some((sample, rate)) = cached
-        && (sample == timing
-            || (item.status == TurnItemStatus::Streaming
-                && (sample.elapsed_ms..sample.elapsed_ms.saturating_add(250))
-                    .contains(&timing.elapsed_ms)))
-    {
-        return Some(rate);
     }
     // Tokenize the whole prefix so merges across chunk boundaries count once.
     let prefix = text.get(..timing.streamed_bytes)?;
@@ -306,9 +313,18 @@ fn response_rate(ui: &Ui, item: &TurnItem, text: &str) -> Option<f64> {
     let tokens = tokenizer
         .count_ordinary(prefix)
         .checked_sub(tokenizer.count_ordinary(first))?;
-    let rate = tokens as f64 * 1_000.0 / timing.elapsed_ms as f64;
-    ui.data_mut(|data| data.insert_temp(id, (timing, rate)));
-    Some(rate)
+    (tokens > 0).then(|| tokens as f64 * 1_000.0 / timing.elapsed_ms as f64)
+}
+
+fn turn_average(state: &ThreadState, item: &TurnItem, text: &str) -> Option<f64> {
+    let run_id = item.run_id.as_ref()?;
+    let run = state.runs.iter().find(|run| &run.id == run_id)?;
+    let seconds = (run.completed_at? - run.started_at?)
+        .to_std()
+        .ok()?
+        .as_secs_f64();
+    (seconds > 0.0)
+        .then(|| tiktoken_rs::o200k_base_singleton().count_ordinary(text) as f64 / seconds)
 }
 
 fn show_markdown(ui: &mut Ui, cache: &mut CommonMarkCache, item_id: &TurnItemId, text: &str) {
@@ -322,7 +338,12 @@ fn show_markdown(ui: &mut Ui, cache: &mut CommonMarkCache, item_id: &TurnItemId,
     });
 }
 
-fn user_message(ui: &mut Ui, text: &str, message: Option<&Message>) -> Option<Preview> {
+fn user_message(
+    ui: &mut Ui,
+    text: &str,
+    message: Option<&Message>,
+    jobs: &PreviewJobs,
+) -> Option<Preview> {
     let max_width = (ui.available_width() * 0.82).min(620.0);
     Frame::new()
         .fill(theme::RAISED)
@@ -340,15 +361,10 @@ fn user_message(ui: &mut Ui, text: &str, message: Option<&Message>) -> Option<Pr
                 ui.add(Label::new(RichText::new(text).color(theme::TEXT_STRONG)).wrap());
             }
             let mut preview = None;
-            if let Some(message) = message {
-                ui.horizontal_wrapped(|ui| {
-                    for (index, file) in message.attachments.iter().enumerate() {
-                        let icon = if file.media_type.starts_with("image/") {
-                            Icon::Image
-                        } else {
-                            preview::icon_for(&file.name)
-                        };
-                        if widgets::attachment_button(ui, icon, &file.name).clicked() {
+            if let Some(message) = message.filter(|message| !message.attachments.is_empty()) {
+                widgets::attachment_row(ui, |ui| {
+                    for index in 0..message.attachments.len() {
+                        if jobs.sent_button(ui, message, index).clicked() {
                             preview = Some(Preview::sent(message, index));
                         }
                     }

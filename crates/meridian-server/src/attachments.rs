@@ -105,6 +105,25 @@ impl AttachmentUpload {
 }
 
 pub fn read_file(path: &Path, remaining: usize) -> Result<(String, Vec<u8>), String> {
+    read_attachment(path, remaining, None)?.ok_or_else(|| "Could not read the attachment.".into())
+}
+
+/// Read an attachment only when its header matches a lightweight check.
+pub fn read_file_if(
+    path: &Path,
+    remaining: usize,
+    accept: &dyn Fn(&[u8]) -> bool,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    read_attachment(path, remaining, Some(accept))
+}
+
+type HeaderCheck<'a> = &'a dyn Fn(&[u8]) -> bool;
+
+fn read_attachment(
+    path: &Path,
+    remaining: usize,
+    accept: Option<HeaderCheck<'_>>,
+) -> Result<Option<(String, Vec<u8>)>, String> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -122,9 +141,21 @@ pub fn read_file(path: &Path, remaining: usize) -> Result<(String, Vec<u8>), Str
             "“{name}” exceeds the file or message size limit. {LIMITS}"
         ));
     }
+    let mut header = [0; 64];
+    let mut header_len = 0;
+    if let Some(accept) = accept {
+        header_len = header.len().min(size as usize);
+        (&file)
+            .read_exact(&mut header[..header_len])
+            .map_err(|_| format!("Could not read “{name}”."))?;
+        if !accept(&header[..header_len]) {
+            return Ok(None);
+        }
+    }
     let mut bytes = Vec::with_capacity(size as usize);
+    bytes.extend_from_slice(&header[..header_len]);
     (&file)
-        .take(max as u64 + 1)
+        .take((max - header_len) as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| format!("Could not read “{name}”."))?;
     if bytes.len() > max {
@@ -140,7 +171,7 @@ pub fn read_file(path: &Path, remaining: usize) -> Result<(String, Vec<u8>), Str
             "“{name}” changed while reading it. Try sending it again."
         ));
     }
-    Ok((name.to_owned(), bytes))
+    Ok(Some((name.to_owned(), bytes)))
 }
 
 fn open_regular(path: &Path) -> std::io::Result<File> {
