@@ -534,7 +534,12 @@ fn model_modal(id: &str) -> Modal {
 
 fn title(ui: &mut Ui, title: &str, can_close: bool) -> bool {
     ui.horizontal(|ui| {
-        widgets::icon(ui, Icon::Sparkle, 18.0, theme::ACCENT_STRONG);
+        widgets::icon(
+            ui,
+            Icon::Sliders,
+            widgets::ICON_TOOLBAR,
+            theme::ACCENT_STRONG,
+        );
         ui.label(RichText::new(title).font(theme::semibold(18.0)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_enabled_ui(can_close, |ui| {

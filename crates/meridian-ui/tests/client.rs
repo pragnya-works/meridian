@@ -221,22 +221,25 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
 
     // Select before the create commits: the load may race the creation event.
     let thread_id = ThreadId::new();
-    harness.send([ClientCommand::CreateThread(Box::new(CreateThreadInput {
-        thread_id: thread_id.clone(),
-        project_id: harness.model.selected_project.clone().unwrap(),
-        title: "UI thread".to_owned(),
-        model_selection: ModelSelection {
-            provider_instance_id: "replay".to_owned(),
-            model: Some("replay-small".to_owned()),
-            options: Default::default(),
-        },
-        runtime_mode: RuntimeMode::FullAccess,
-        interaction_mode: InteractionMode::Default,
-        branch: None,
-        worktree_path: None,
-        worktree_isolation: false,
-        initial_message: None,
-    }))]);
+    harness.send([ClientCommand::CreateThread(
+        Box::new(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id: harness.model.selected_project.clone().unwrap(),
+            title: "UI thread".to_owned(),
+            model_selection: ModelSelection {
+                provider_instance_id: "replay".to_owned(),
+                model: Some("replay-small".to_owned()),
+                options: Default::default(),
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            worktree_isolation: false,
+            initial_message: None,
+        }),
+        vec![],
+    )]);
     let load = harness.model.select_thread(thread_id.clone());
     harness.send(load);
     harness.wait_until("thread", |model| {
@@ -264,6 +267,7 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
         thread_id: thread_id.clone(),
         message_id: MessageId::new(),
         text: "hello from the native client".to_owned(),
+        files: vec![],
     }]);
     harness.wait_until("first chunk while the provider is blocked", |model| {
         model.thread.as_ref().and_then(final_reply) == Some("First chunk")
@@ -337,6 +341,7 @@ struct ControlledReply {
     thread_id: ThreadId,
     run_id: RunId,
     prompt: String,
+    attachments: Vec<meridian_provider::ProviderAttachment>,
     steps: mpsc::UnboundedSender<ReplyStep>,
 }
 
@@ -376,6 +381,7 @@ impl ProviderDriver for NavigationProvider {
             thread_id: thread_id.clone(),
             run_id: run_id.clone(),
             prompt: request.prompt.text.clone(),
+            attachments: request.attachments.clone(),
             steps: steps.clone(),
         };
         self.active
@@ -429,7 +435,7 @@ impl ProviderDriver for NavigationProvider {
         thread_id: &ThreadId,
         run_id: &RunId,
         message: &Message,
-        _attachments: &[meridian_provider::ProviderAttachment],
+        attachments: &[meridian_provider::ProviderAttachment],
     ) -> Result<SteerDelivery, ProviderError> {
         match message.text.as_str() {
             "Provider rejects this steer" => return Ok(SteerDelivery::Unavailable),
@@ -440,6 +446,12 @@ impl ProviderDriver for NavigationProvider {
             }
             _ => {}
         }
+        let text = if attachments.is_empty() {
+            message.text.clone()
+        } else {
+            let bytes = std::fs::read(&attachments[0].path).unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
         let active = self.active.lock().unwrap();
         let Some(reply) = active
             .get(thread_id)
@@ -449,7 +461,7 @@ impl ProviderDriver for NavigationProvider {
         };
         reply
             .steps
-            .send(ReplyStep::Steered(message.text.clone()))
+            .send(ReplyStep::Steered(text))
             .map_err(|_| ProviderError::EventConsumerStopped)?;
         Ok(SteerDelivery::Accepted)
     }
@@ -992,6 +1004,13 @@ struct LiveDesktop {
 }
 
 fn live_desktop() -> LiveDesktop {
+    live_desktop_with_shell(Shell::default(), |_| {})
+}
+
+fn live_desktop_with_shell(
+    shell: Shell,
+    setup: impl FnOnce(&egui::Context) + 'static,
+) -> LiveDesktop {
     let data = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let (started, replies) = mpsc::unbounded_channel();
@@ -1049,15 +1068,15 @@ fn live_desktop() -> LiveDesktop {
         .unwrap();
         (orchestration, server)
     });
+    let url = format!("http://{}", server.local_addr());
+    let token = "navigation-test-token";
+    let shell = shell.with_attachment_server(&url, token.to_owned());
     let mut desktop = Desktop {
         window: egui_kittest::Harness::builder()
             .with_size(egui::vec2(860.0, 560.0))
-            .build_ui_state(|ui, shell| shell.ui(ui), Shell::default()),
-        client: UiClient::connect(
-            format!("http://{}", server.local_addr()),
-            "navigation-test-token".to_owned(),
-            Arc::new(|| {}),
-        ),
+            .with_context_setup(setup)
+            .build_ui_state(|ui, shell| shell.ui(ui), shell),
+        client: UiClient::connect(url, token.to_owned(), Arc::new(|| {})),
     };
     desktop.wait("both sidebar rows", |model| {
         model.projects.len() == 1 && model.threads.len() == 2
@@ -1084,6 +1103,454 @@ fn next_run(
             .unwrap()
             .unwrap()
     })
+}
+
+#[test]
+fn desktop_attaches_files_to_new_queued_and_steered_messages() {
+    use egui::accesskit::Role;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::path::{Path, PathBuf};
+
+    #[derive(Debug)]
+    struct FileDrop(PathBuf);
+
+    impl egui::DroppedFile for FileDrop {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            panic!("the desktop must read file drops off the UI thread")
+        }
+    }
+
+    let source = tempfile::tempdir().unwrap();
+    let pdf = source.path().join("Spec – résumé.pdf");
+    let remove = source.path().join("remove.txt");
+    let rejected = source.path().join("movie.MOV");
+    let notes = source.path().join("notes.txt");
+    let steer = source.path().join("direction.txt");
+    let choices = RefCell::new(VecDeque::from([
+        vec![pdf.clone(), remove, rejected, pdf.clone()],
+        vec![steer.clone()],
+    ]));
+    let LiveDesktop {
+        _data,
+        runtime,
+        orchestration,
+        server,
+        mut replies,
+        mut desktop,
+        ..
+    } = live_desktop_with_shell(
+        Shell::default().with_file_picker(Box::new(move || {
+            choices.borrow_mut().pop_front().unwrap_or_default()
+        })),
+        |_| {},
+    );
+    desktop.click("New thread");
+    desktop.click("Attach files");
+    desktop
+        .window
+        .get_by_label("Video attachments are not supported.");
+    desktop.click("Remove remove.txt");
+    desktop.window.get_by_label("Remove Spec – résumé.pdf");
+
+    // The selected file is not available yet. A failed send must not create a
+    // thread or remove the file from the draft.
+    desktop.click("Send");
+    desktop.wait("local read error", |model| {
+        model
+            .errors
+            .iter()
+            .any(|error| error.contains("Could not read"))
+    });
+    desktop.window.get_by_label("Remove Spec – résumé.pdf");
+    assert_eq!(
+        runtime
+            .block_on(orchestration.list_threads())
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let contents = b"%PDF-1.4\n% Meridian attachment fixture\n";
+    std::fs::write(&pdf, contents).unwrap();
+    desktop.click("Send");
+    let first = next_run(&runtime, &mut replies);
+    let thread_id = first.thread_id.clone();
+    assert!(first.prompt.is_empty());
+    assert_eq!(first.attachments.len(), 1);
+    let file = &first.attachments[0];
+    assert_eq!(file.metadata.media_type, "application/pdf");
+    assert_ne!(file.path, pdf);
+    std::fs::remove_file(&pdf).unwrap();
+    assert_eq!(std::fs::read(&file.path).unwrap(), contents);
+    desktop.wait("new attachment thread", |model| {
+        model.selected_thread.as_ref() == Some(&thread_id)
+            && model.thread.as_ref().is_some_and(|state| {
+                state
+                    .runs
+                    .iter()
+                    .any(|run| run.status == RunStatus::Running)
+            })
+    });
+    assert!(
+        desktop
+            .window
+            .query_by_label("Remove Spec – résumé.pdf")
+            .is_none()
+    );
+
+    std::fs::write(&notes, "original notes").unwrap();
+    desktop
+        .window
+        .input_mut()
+        .dropped_files
+        .push(Arc::new(FileDrop(notes.clone())));
+    desktop.draw();
+    desktop.window.get_by_label("Remove notes.txt");
+    desktop.click("Queue message");
+    desktop.wait("attachment queued", |model| {
+        model
+            .thread
+            .as_ref()
+            .is_some_and(|state| state.runs.iter().any(|run| run.status == RunStatus::Queued))
+    });
+    desktop
+        .window
+        .get_by_label_contains("Cancel queued message “notes.txt”");
+    std::fs::write(&notes, "not the uploaded bytes").unwrap();
+
+    std::fs::write(&steer, "Use the red line").unwrap();
+    first
+        .steps
+        .send(ReplyStep::Text("Reading attachments"))
+        .unwrap();
+    desktop.wait_for_text("Reading attachments");
+    desktop.click("Attach files");
+    desktop.click("Steer active turn");
+    desktop.wait_for_text("Reading attachments | steered with Use the red line");
+    desktop.wait("steered attachment acknowledged", |model| {
+        model.thread.as_ref().is_some_and(|state| {
+            state.messages.iter().any(|message| {
+                message.run_id.as_ref() == Some(&first.run_id)
+                    && message
+                        .attachments
+                        .iter()
+                        .any(|file| file.name == "direction.txt")
+            })
+        })
+    });
+    first.steps.send(ReplyStep::Finish).unwrap();
+    let queued = next_run(&runtime, &mut replies);
+    assert_eq!(queued.thread_id, thread_id);
+    assert_eq!(
+        std::fs::read(&queued.attachments[0].path).unwrap(),
+        b"original notes"
+    );
+    queued.steps.send(ReplyStep::Finish).unwrap();
+    desktop.wait("queue finished", |model| {
+        model.thread.as_ref().is_some_and(|state| {
+            state.runs.len() == 3
+                && state
+                    .runs
+                    .iter()
+                    .all(|run| run.status == RunStatus::Completed)
+        })
+    });
+    desktop
+        .window
+        .get_by_role_and_label(Role::Button, "Preview notes.txt");
+    desktop
+        .window
+        .get_by_role_and_label(Role::Button, "Preview direction.txt");
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[test]
+fn desktop_pastes_an_image_into_its_draft_and_sends_png_bytes_to_the_agent() {
+    use egui::accesskit::Role;
+    use std::sync::mpsc::sync_channel;
+
+    let (repaint, prepared) = sync_channel(3);
+    let LiveDesktop {
+        _data,
+        runtime,
+        server,
+        mut replies,
+        mut desktop,
+        alpha,
+        beta,
+        ..
+    } = live_desktop_with_shell(Shell::default(), move |context| {
+        context.set_repaint_observer(move |_| {
+            if matches!(
+                std::thread::current().name(),
+                Some("meridian-clipboard-image" | "meridian-attachment-preview")
+            ) {
+                let _ = repaint.try_send(());
+            }
+        });
+    });
+    desktop.open("Alpha thread", &alpha);
+    desktop.type_message("Review this ");
+    desktop.window.event(egui::Event::Paste("diagram".into()));
+    desktop.draw();
+    assert_eq!(
+        desktop.window.state().composer_text(),
+        Some("Review this diagram")
+    );
+
+    let pixels = [
+        egui::Color32::from_rgb(0, 12, 255),
+        egui::Color32::from_rgba_unmultiplied(255, 0, 0, 128),
+    ];
+    let image = Arc::new(egui::ColorImage::new([2, 1], pixels.to_vec()));
+    desktop.window.event(egui::Event::PasteImage(image.clone()));
+    desktop.draw();
+    desktop.open("Beta thread", &beta);
+    prepared.recv_timeout(Duration::from_secs(3)).unwrap();
+    desktop.draw();
+    assert!(
+        desktop
+            .window
+            .query_by_label("Remove Pasted image.png")
+            .is_none()
+    );
+    desktop.open("Alpha thread", &alpha);
+    desktop.window.get_by_label("Remove Pasted image.png");
+    desktop.window.get_by_role(Role::MultilineTextInput).click();
+    desktop.draw();
+    desktop.window.event(egui::Event::PasteImage(image));
+    desktop.draw();
+    prepared.recv_timeout(Duration::from_secs(3)).unwrap();
+    desktop.draw();
+    desktop.click("Remove Pasted image 2.png");
+    desktop.click("Preview Pasted image.png");
+    prepared.recv_timeout(Duration::from_secs(3)).unwrap();
+    desktop.draw();
+    desktop
+        .window
+        .get_by_role_and_label(Role::Image, "Preview of Pasted image.png, 2 × 1 pixels");
+    assert!(desktop.window.query_by_label("Next attachment").is_none());
+    desktop.click("Close preview");
+    desktop.click("Send");
+
+    let started = next_run(&runtime, &mut replies);
+    assert_eq!(started.thread_id, alpha);
+    assert_eq!(started.prompt, "Review this diagram");
+    let [file] = started.attachments.as_slice() else {
+        panic!("expected one pasted image")
+    };
+    assert_eq!(file.metadata.name, "Pasted image.png");
+    assert_eq!(file.metadata.media_type, "image/png");
+    let png = std::fs::read(&file.path).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut decoded = [0; 8];
+    let info = reader.next_frame(&mut decoded).unwrap();
+    assert_eq!((info.width, info.height), (2, 1));
+    assert_eq!(decoded, [0, 12, 255, 255, 255, 0, 0, 128]);
+    started.steps.send(ReplyStep::Finish).unwrap();
+    desktop.wait("image in transcript", |model| {
+        model.thread.as_ref().is_some_and(|state| {
+            state
+                .runs
+                .iter()
+                .any(|run| run.status == RunStatus::Completed)
+        })
+    });
+    desktop
+        .window
+        .get_by_role_and_label(Role::Button, "Preview Pasted image.png");
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[test]
+fn desktop_previews_draft_and_saved_attachment_carousels() {
+    use egui::accesskit::Role;
+    use std::sync::mpsc::sync_channel;
+
+    let files = tempfile::tempdir().unwrap();
+    let diagram = files.path().join("diagram.png");
+    let notes = files.path().join("notes.txt");
+    let image = image::RgbaImage::from_pixel(3, 2, image::Rgba([101, 31, 202, 255]));
+    image.save(&diagram).unwrap();
+    std::fs::write(&notes, "Check the purple diagram.").unwrap();
+    let selection = vec![diagram.clone(), notes.clone()];
+    let (repaint, loaded) = sync_channel(4);
+    let LiveDesktop {
+        _data,
+        runtime,
+        server,
+        mut replies,
+        mut desktop,
+        alpha,
+        ..
+    } = live_desktop_with_shell(
+        Shell::default().with_file_picker(Box::new(move || selection.clone())),
+        move |context| {
+            context.set_repaint_observer(move |_| {
+                if std::thread::current().name() == Some("meridian-attachment-preview") {
+                    let _ = repaint.try_send(());
+                }
+            })
+        },
+    );
+    let await_preview = |desktop: &mut Desktop| {
+        loaded.recv_timeout(Duration::from_secs(4)).unwrap();
+        desktop.draw();
+    };
+    desktop.open("Alpha thread", &alpha);
+    desktop.click("Attach files");
+    desktop.click("Preview diagram.png");
+    await_preview(&mut desktop);
+    desktop.window.get_by_label("1 of 2");
+    desktop
+        .window
+        .get_by_label("Preview of diagram.png, 3 × 2 pixels");
+    assert!(
+        desktop
+            .window
+            .get_by_label("Previous attachment")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    desktop.window.key_press(egui::Key::ArrowRight);
+    desktop.draw();
+    await_preview(&mut desktop);
+    desktop.window.get_by_label("2 of 2");
+    desktop.window.get_by_label("Check the purple diagram.");
+    assert!(
+        desktop
+            .window
+            .get_by_label("Next attachment")
+            .accesskit_node()
+            .is_disabled()
+    );
+    desktop.window.key_press(egui::Key::Escape);
+    desktop.draw();
+    assert!(desktop.window.query_by_label("Close preview").is_none());
+    desktop.window.get_by_label("Remove diagram.png");
+    desktop.click("Send");
+    let sent = next_run(&runtime, &mut replies);
+    assert_eq!(sent.attachments.len(), 2);
+    std::fs::remove_file(&diagram).unwrap();
+    std::fs::remove_file(&notes).unwrap();
+    sent.steps.send(ReplyStep::Finish).unwrap();
+    desktop.wait("saved attachment gallery", |model| {
+        model.thread.as_ref().is_some_and(|state| {
+            state
+                .runs
+                .iter()
+                .any(|run| run.status == RunStatus::Completed)
+        })
+    });
+    desktop.click("Preview notes.txt");
+    await_preview(&mut desktop);
+    desktop.window.get_by_label("2 of 2");
+    desktop.window.get_by_label("Check the purple diagram.");
+    desktop.click("Previous attachment");
+    await_preview(&mut desktop);
+    desktop
+        .window
+        .get_by_role_and_label(Role::Image, "Preview of diagram.png, 3 × 2 pixels");
+    desktop.click("Close preview");
+    assert!(desktop.window.query_by_label("Close preview").is_none());
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_renders_pdf_pages_and_file_details_in_the_same_carousel() {
+    use egui::accesskit::Role;
+    use std::sync::mpsc::sync_channel;
+
+    let files = tempfile::tempdir().unwrap();
+    let pdf = files.path().join("sample.pdf");
+    let binary = files.path().join("fixture.bin");
+    std::fs::write(&pdf, meridian_testkit::two_page_pdf()).unwrap();
+    std::fs::write(&binary, [0, 1, 2, 255]).unwrap();
+    let selection = vec![pdf.clone(), binary];
+    let (repaint, loaded) = sync_channel(4);
+    let LiveDesktop {
+        _data,
+        runtime,
+        server,
+        mut replies,
+        mut desktop,
+        alpha,
+        ..
+    } = live_desktop_with_shell(
+        Shell::default().with_file_picker(Box::new(move || selection.clone())),
+        move |context| {
+            context.set_repaint_observer(move |_| {
+                if std::thread::current().name() == Some("meridian-attachment-preview") {
+                    let _ = repaint.try_send(());
+                }
+            })
+        },
+    );
+    let await_preview = |desktop: &mut Desktop, label: &str| {
+        loaded.recv_timeout(Duration::from_secs(5)).unwrap();
+        desktop.draw();
+        desktop.window.get_by_role_and_label(Role::Image, label);
+    };
+    desktop.open("Alpha thread", &alpha);
+    desktop.click("Attach files");
+    desktop.click("Preview sample.pdf");
+    await_preview(&mut desktop, "Page 1 of 2: sample.pdf");
+    desktop.window.get_by_label("1 of 2");
+    desktop.click("Fit width");
+    desktop.window.get_by_label("Fit page");
+    desktop.click("Fit page");
+    desktop.click("Next page");
+    await_preview(&mut desktop, "Page 2 of 2: sample.pdf");
+    assert!(
+        desktop
+            .window
+            .get_by_label("Next page")
+            .accesskit_node()
+            .is_disabled()
+    );
+    desktop.click("Next attachment");
+    loaded.recv_timeout(Duration::from_secs(5)).unwrap();
+    desktop.draw();
+    desktop.window.get_by_label("BIN file · 4 bytes");
+    desktop.window.get_by_label("Save a copy");
+    assert!(desktop.window.query_by_label("Next page").is_none());
+    desktop.click("Previous attachment");
+    await_preview(&mut desktop, "Page 1 of 2: sample.pdf");
+    desktop.click("Close preview");
+    desktop.click("Send");
+    let sent = next_run(&runtime, &mut replies);
+    assert_eq!(sent.attachments.len(), 2);
+    std::fs::remove_file(&pdf).unwrap();
+    sent.steps.send(ReplyStep::Finish).unwrap();
+    desktop.wait("saved PDF preview", |model| {
+        model.thread.as_ref().is_some_and(|state| {
+            state
+                .runs
+                .iter()
+                .any(|run| run.status == RunStatus::Completed)
+        })
+    });
+    desktop.click("Preview sample.pdf");
+    await_preview(&mut desktop, "Page 1 of 2: sample.pdf");
+    desktop.click("Next page");
+    await_preview(&mut desktop, "Page 2 of 2: sample.pdf");
+    desktop.window.key_press(egui::Key::Escape);
+    desktop.draw();
+    assert!(desktop.window.query_by_label("Close preview").is_none());
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
 }
 
 #[test]

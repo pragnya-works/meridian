@@ -1,9 +1,11 @@
 //! Native Meridian desktop UI.
 
+pub mod attachments;
 pub mod client;
 pub mod composer;
 mod custom_models;
 pub mod model;
+pub mod preview;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;
@@ -27,6 +29,7 @@ fn native_options() -> eframe::NativeOptions {
         .expect("embedded Meridian app icon is a valid PNG");
     let macos = cfg!(target_os = "macos");
     eframe::NativeOptions {
+        clipboard_shortcuts: !macos,
         viewport: egui::ViewportBuilder::default()
             .with_title("Meridian")
             .with_icon(icon)
@@ -48,16 +51,23 @@ pub fn run(server: ServerConnection) -> eframe::Result<()> {
         Box::new(move |creation| {
             let context = creation.egui_ctx.clone();
             let client = UiClient::connect(
-                server.url,
-                server.auth_token,
+                server.url.clone(),
+                server.auth_token.clone(),
                 Arc::new(move || context.request_repaint()),
             );
             let shell = Shell::default()
+                .with_attachment_server(&server.url, server.auth_token)
                 .with_top_inset(if cfg!(target_os = "macos") { 28.0 } else { 0.0 })
                 .with_folder_picker(Box::new(|| {
                     rfd::FileDialog::new()
                         .set_title("Add project folder")
                         .pick_folder()
+                }))
+                .with_file_picker(Box::new(|| {
+                    rfd::FileDialog::new()
+                        .set_title("Attach files")
+                        .pick_files()
+                        .unwrap_or_default()
                 }));
             Ok(Box::new(MeridianApp { client, shell }))
         }),
@@ -84,6 +94,11 @@ impl MeridianApp {
 }
 
 impl eframe::App for MeridianApp {
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, _context: &egui::Context, input: &mut egui::RawInput) {
+        attachments::translate_clipboard_keys(input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_updates();
         self.shell.ui(ui);

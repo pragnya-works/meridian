@@ -628,6 +628,7 @@ fn provider_picker_renders_bundled_marks_and_selects_factory_droid() {
         provider("replay", "Replay (offline)"),
         provider("codex", "Codex"),
         provider("devin", "Devin"),
+        provider("gemini", "Gemini CLI"),
         provider("kiro", "Kiro"),
         provider("factory-droid", "Factory Droid"),
     ]));
@@ -642,13 +643,21 @@ fn provider_picker_renders_bundled_marks_and_selects_factory_droid() {
         .shapes
         .iter()
         .filter_map(|shape| match &shape.shape {
-            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
-                Some(mesh.texture_id)
+            egui::Shape::Rect(rect)
+                if rect.fill == egui::Color32::WHITE
+                    && rect.rect.size() == egui::Vec2::splat(16.0) =>
+            {
+                rect.brush.as_ref().map(|brush| brush.fill_texture_id)
             }
             _ => None,
         })
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(logos.len(), 4, "each named provider draws a bundled SVG");
+    assert_eq!(
+        logos.len(),
+        4,
+        "providers with branded art draw distinct 16-point SVGs"
+    );
+    assert!(harness.query_by_label("Gemini CLI").is_some());
     harness.get_by_label("Factory Droid").click();
     harness.run_steps(5);
     assert!(harness.state_mut().take_commands().iter().any(|command| matches!(

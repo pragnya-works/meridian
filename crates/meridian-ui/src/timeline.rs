@@ -2,14 +2,16 @@
 //! run outcomes, ordered as they happened.
 
 use crate::client::ClientCommand;
+use crate::preview::{self, Preview};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use chrono::{DateTime, Utc};
 use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use meridian_core::domain::{
-    AssistantStreamTiming, Checkpoint, CheckpointStatus, PermissionDecision, ProviderRequestKind,
-    Run, RunStatus, RuntimeRequest, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
+    AssistantStreamTiming, Checkpoint, CheckpointStatus, Message, PermissionDecision,
+    ProviderRequestKind, Run, RunStatus, RuntimeRequest, ThreadState, TurnItem, TurnItemKind,
+    TurnItemStatus,
 };
 use meridian_core::ids::TurnItemId;
 use meridian_core::user_input::InputStatus;
@@ -26,6 +28,7 @@ pub struct TimelineContext<'a> {
     pub toggled: &'a mut HashSet<String>,
     pub markdown: &'a mut CommonMarkCache,
     pub commands: &'a mut Vec<ClientCommand>,
+    pub preview: &'a mut Option<Preview>,
     pub now: DateTime<Utc>,
 }
 
@@ -142,7 +145,7 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
         }
         previous_tool = entry.is_tool();
         match entry {
-            Entry::Item(item) => show_item(ui, item, cx),
+            Entry::Item(item) => show_item(ui, item, state, cx),
             Entry::Request(request) => show_request(ui, request, cx),
             Entry::Outcome(run) => show_outcome(ui, run),
             Entry::Checkpoint(checkpoint) => show_checkpoint(ui, checkpoint, cx),
@@ -173,12 +176,27 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
     }
 }
 
-fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
+fn show_item(ui: &mut Ui, item: &TurnItem, state: &ThreadState, cx: &mut TimelineContext<'_>) {
     let text = item.text.as_deref().unwrap_or("");
     match item.kind {
         TurnItemKind::UserMessage => {
-            user_message(ui, text);
-            copy_message(ui, item, text, "Copy message");
+            let message = item
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("message_id"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|id| {
+                    state
+                        .messages
+                        .iter()
+                        .find(|message| message.id.as_str() == id)
+                });
+            if let Some(preview) = user_message(ui, text, message) {
+                *cx.preview = Some(preview);
+            }
+            if !text.is_empty() {
+                copy_message(ui, item, text, "Copy message");
+            }
         }
         TurnItemKind::AssistantMessage => {
             if text.is_empty() && item.status == TurnItemStatus::Streaming {
@@ -212,7 +230,7 @@ fn show_item(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
             theme::DANGER.gamma_multiply(0.35),
             |ui| {
                 ui.horizontal_top(|ui| {
-                    widgets::icon(ui, Icon::Alert, 15.0, theme::DANGER);
+                    widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::DANGER);
                     ui.add(Label::new(RichText::new(text).color(theme::TEXT)).wrap());
                 });
             },
@@ -304,7 +322,7 @@ fn show_markdown(ui: &mut Ui, cache: &mut CommonMarkCache, item_id: &TurnItemId,
     });
 }
 
-fn user_message(ui: &mut Ui, text: &str) {
+fn user_message(ui: &mut Ui, text: &str, message: Option<&Message>) -> Option<Preview> {
     let max_width = (ui.available_width() * 0.82).min(620.0);
     Frame::new()
         .fill(theme::RAISED)
@@ -318,8 +336,27 @@ fn user_message(ui: &mut Ui, text: &str) {
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_max_width(max_width);
-            ui.add(Label::new(RichText::new(text).color(theme::TEXT_STRONG)).wrap());
-        });
+            if !text.is_empty() {
+                ui.add(Label::new(RichText::new(text).color(theme::TEXT_STRONG)).wrap());
+            }
+            let mut preview = None;
+            if let Some(message) = message {
+                ui.horizontal_wrapped(|ui| {
+                    for (index, file) in message.attachments.iter().enumerate() {
+                        let icon = if file.media_type.starts_with("image/") {
+                            Icon::Image
+                        } else {
+                            preview::icon_for(&file.name)
+                        };
+                        if widgets::attachment_button(ui, icon, &file.name).clicked() {
+                            preview = Some(Preview::sent(message, index));
+                        }
+                    }
+                });
+            }
+            preview
+        })
+        .inner
 }
 
 fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
@@ -344,7 +381,6 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
             } else {
                 theme::TEXT_FAINT
             };
-            widgets::icon(ui, Icon::Sparkle, 12.0, color);
             ui.label(RichText::new(label).font(theme::medium(12.5)).color(color));
             widgets::icon(
                 ui,
@@ -353,8 +389,8 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
                 } else {
                     Icon::ChevronRight
                 },
-                10.0,
-                theme::TEXT_FAINT,
+                widgets::ICON_INDICATOR,
+                theme::TEXT_MUTED,
             );
         })
         .response
@@ -470,7 +506,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
                 .rect_filled(tile, theme::RADIUS_SM, theme::RAISED);
             widgets::paint_icon(
                 ui,
-                egui::Rect::from_center_size(tile.center(), vec2(14.0, 14.0)),
+                egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(widgets::ICON_LABEL)),
                 tool_icon(kind),
                 theme::TEXT_MUTED,
             );
@@ -492,7 +528,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
                             } else {
                                 Icon::ChevronRight
                             },
-                            11.0,
+                            widgets::ICON_INDICATOR,
                             theme::TEXT_MUTED,
                         );
                     }
@@ -604,7 +640,7 @@ fn tool_icon(kind: &str) -> Icon {
         "read" => Icon::File,
         "search" => Icon::Search,
         "fetch" => Icon::Globe,
-        _ => Icon::Sparkle,
+        _ => Icon::Wrench,
     }
 }
 
@@ -647,7 +683,7 @@ fn diff_view(ui: &mut Ui, diff: &FileDiff, max_lines: usize) {
                 .color(theme::DIFF_ADD),
         );
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            widgets::icon(ui, Icon::File, 12.0, theme::TEXT_MUTED);
+            widgets::icon(ui, Icon::File, widgets::ICON_INLINE, theme::TEXT_MUTED);
             widgets::truncated(
                 ui,
                 RichText::new(&diff.path)
@@ -747,7 +783,7 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
                         ui.painter().circle_filled(center, 7.0, theme::ACCENT);
                         widgets::paint_icon(
                             ui,
-                            egui::Rect::from_center_size(center, egui::Vec2::splat(8.0)),
+                            egui::Rect::from_center_size(center, egui::Vec2::splat(12.0)),
                             Icon::Check,
                             theme::ON_ACCENT,
                         );
@@ -808,13 +844,13 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
                 } else {
                     Icon::ChevronRight
                 },
-                11.0,
-                theme::TEXT_FAINT,
+                widgets::ICON_INDICATOR,
+                theme::TEXT_MUTED,
             );
             if failed {
-                widgets::icon(ui, Icon::Alert, 13.0, theme::WARNING);
+                widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::WARNING);
             } else {
-                widgets::icon(ui, Icon::File, 13.0, theme::ACCENT);
+                widgets::icon(ui, Icon::File, widgets::ICON_INLINE, theme::ACCENT);
             }
             ui.label(
                 RichText::new(&title)
@@ -905,7 +941,7 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
             .and_then(|payload| payload.pointer("/questions/0/prompt"))
             .and_then(Value::as_str);
         ui.horizontal_wrapped(|ui| {
-            widgets::icon(ui, icon, 13.0, color);
+            widgets::icon(ui, icon, widgets::ICON_INLINE, color);
             ui.label(RichText::new(label).font(theme::medium(12.5)).color(color));
             if let Some(prompt) = summary {
                 widgets::truncated(
@@ -1007,9 +1043,9 @@ fn resolved_request(ui: &mut Ui, request: &RuntimeRequest) {
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        widgets::icon(ui, Icon::Shield, 12.0, theme::TEXT_FAINT);
+        widgets::icon(ui, Icon::Shield, widgets::ICON_INLINE, theme::TEXT_MUTED);
         ui.label(RichText::new(label).font(theme::medium(12.5)).color(color));
-        widgets::icon(ui, icon, 10.0, color);
+        widgets::icon(ui, icon, widgets::ICON_INDICATOR, color);
         widgets::truncated(
             ui,
             RichText::new(display_command(&request.prompt))
@@ -1052,7 +1088,7 @@ fn show_outcome(ui: &mut Ui, run: &Run) {
         } else {
             Icon::Stop
         };
-        widgets::icon(ui, icon, 12.0, color);
+        widgets::icon(ui, icon, widgets::ICON_INLINE, color);
         ui.add(Label::new(RichText::new(text).font(theme::body(12.5)).color(color)).wrap());
     });
 }
@@ -1112,7 +1148,7 @@ fn format_elapsed(millis: i64) -> String {
 
 fn header(ui: &mut Ui, icon: Icon, color: egui::Color32, title: &str) {
     ui.spacing_mut().item_spacing.x = 8.0;
-    widgets::icon(ui, icon, 14.0, color);
+    widgets::icon(ui, icon, widgets::ICON_INLINE, color);
     ui.label(
         RichText::new(title)
             .font(theme::semibold(13.5))

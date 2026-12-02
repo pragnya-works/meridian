@@ -79,7 +79,7 @@ pub fn show(
         ui,
         egui::Rect::from_center_size(
             egui::pos2(rect.left() + 18.0, rect.center().y),
-            egui::Vec2::splat(13.0),
+            egui::Vec2::splat(widgets::ICON_LABEL),
         ),
         Icon::Compose,
         theme::TEXT,
@@ -182,10 +182,10 @@ pub fn show(
                             } else {
                                 Icon::ChevronDown
                             },
-                            9.0,
-                            theme::TEXT_FAINT,
+                            widgets::ICON_INDICATOR,
+                            theme::TEXT_MUTED,
                         );
-                        widgets::icon(ui, Icon::Folder, 13.0, theme::TEXT_MUTED);
+                        widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::TEXT_MUTED);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if !threads.is_empty() {
                                 ui.label(
@@ -320,7 +320,7 @@ pub fn show(
                 }
             });
         });
-        if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Sparkle), "Custom models").clicked() {
+        if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Sliders), "Custom models").clicked() {
             action = Some(SidebarAction::CustomModels);
         }
     });
@@ -349,7 +349,7 @@ fn project_form(
         .show(ui, |ui| {
             let close = ui
                 .horizontal(|ui| {
-                    widgets::icon(ui, Icon::Folder, 16.0, theme::ACCENT_STRONG);
+                    widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::ACCENT_STRONG);
                     ui.label(
                         RichText::new("Add a project")
                             .font(theme::semibold(14.0))

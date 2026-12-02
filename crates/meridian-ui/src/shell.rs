@@ -2,10 +2,12 @@
 //! turns user intent into client commands. It never talks to the network
 //! itself, so tests can drive it with a model and inspect the commands.
 
+use crate::attachments::{ImageJobs, SelectedAttachment};
 use crate::client::{ClientCommand, ClientUpdate};
-use crate::composer::{self, ComposerInput, SettingChange, TurnSettings};
+use crate::composer::{self, ComposerInput, Draft, SettingChange, TurnSettings};
 use crate::custom_models::{self, CustomModelForm, ListAction, SavedModels};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
+use crate::preview::{Preview, PreviewJobs};
 use crate::sidebar::{self, ProjectForm, SidebarAction};
 use crate::theme;
 use crate::timeline::{self, TimelineContext};
@@ -19,8 +21,8 @@ use egui::{
 use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeMode, Thread};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
-use meridian_core::orchestration::MessageInput;
-use meridian_server::{CreateThreadInput, DispatchMessageInput, UpdateThreadInput};
+use meridian_core::orchestration::{DomainEventKind, MessageInput};
+use meridian_server::{CreateThreadInput, UpdateThreadInput};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -49,8 +51,9 @@ enum CustomModelDialog {
 /// UI-only state that is not part of the server's model.
 #[derive(Default)]
 pub struct ViewState {
-    composers: HashMap<ComposerKey, String>,
-    pending_messages: Vec<DispatchMessageInput>,
+    composers: HashMap<ComposerKey, Draft>,
+    preview: Option<Preview>,
+    pending_messages: HashMap<MessageId, PendingMessage>,
     question_drafts: user_input::Drafts,
     draft: Option<TurnSettings>,
     toggled: HashSet<String>,
@@ -63,7 +66,14 @@ pub struct ViewState {
     pub(crate) collapsed_projects: HashSet<ProjectId>,
 }
 
+struct PendingMessage {
+    key: ComposerKey,
+    thread_id: ThreadId,
+    draft: Draft,
+}
+
 pub type FolderPicker = Box<dyn Fn() -> Option<PathBuf>>;
+pub type FilePicker = Box<dyn Fn() -> Vec<PathBuf>>;
 
 pub struct Shell {
     pub model: AppModel,
@@ -73,6 +83,9 @@ pub struct Shell {
     top_inset: f32,
     clock: Option<DateTime<Utc>>,
     pick_folder: FolderPicker,
+    pick_files: FilePicker,
+    image_jobs: ImageJobs,
+    preview_jobs: PreviewJobs,
 }
 
 impl Default for Shell {
@@ -85,6 +98,9 @@ impl Default for Shell {
             top_inset: 0.0,
             clock: None,
             pick_folder: Box::new(|| None),
+            pick_files: Box::new(Vec::new),
+            image_jobs: ImageJobs::default(),
+            preview_jobs: PreviewJobs::default(),
         }
     }
 }
@@ -101,6 +117,16 @@ impl Shell {
         self
     }
 
+    pub fn with_file_picker(mut self, picker: FilePicker) -> Self {
+        self.pick_files = picker;
+        self
+    }
+
+    pub fn with_attachment_server(mut self, url: &str, token: String) -> Self {
+        self.preview_jobs = PreviewJobs::with_host(url, token);
+        self
+    }
+
     /// Pins "now" so relative times and timers render deterministically.
     pub fn with_clock(mut self, now: DateTime<Utc>) -> Self {
         self.clock = Some(now);
@@ -109,30 +135,26 @@ impl Shell {
 
     pub fn apply(&mut self, update: ClientUpdate) {
         self.view.question_drafts.observe(&update);
-        if let ClientUpdate::MessageSent { message_id, result } = &update
-            && let Some(position) = self
-                .view
-                .pending_messages
-                .iter()
-                .position(|message| message.message_id == *message_id)
-        {
-            let message = self.view.pending_messages.remove(position);
-            if result.is_err() {
-                self.restore_message_draft(message);
+        match &update {
+            ClientUpdate::MessageSent { message_id, result } => {
+                self.settle_message(message_id, result.is_ok());
             }
+            ClientUpdate::Events(events) => {
+                for event in events {
+                    if let DomainEventKind::MessageUpdated { message } = &event.event.kind {
+                        self.settle_message(&message.id, true);
+                    }
+                }
+            }
+            _ => {}
         }
         if matches!(update, ClientUpdate::Disconnected) {
             let mut restored = false;
-            for message in std::mem::take(&mut self.view.pending_messages)
-                .into_iter()
-                .rev()
-            {
-                let committed = self.model.thread.as_ref().is_some_and(|state| {
-                    state
-                        .messages
-                        .iter()
-                        .any(|saved| saved.id == message.message_id)
-                });
+            for (message_id, message) in std::mem::take(&mut self.view.pending_messages) {
+                let committed =
+                    self.model.thread.as_ref().is_some_and(|state| {
+                        state.messages.iter().any(|saved| saved.id == message_id)
+                    });
                 if !committed {
                     self.restore_message_draft(message);
                     restored = true;
@@ -216,16 +238,44 @@ impl Shell {
         }
     }
 
-    fn restore_message_draft(&mut self, message: DispatchMessageInput) {
-        let draft = self
-            .view
+    fn restore_message_draft(&mut self, message: PendingMessage) {
+        self.view
             .composers
-            .entry(ComposerKey::Thread(message.thread_id))
-            .or_default();
-        if !draft.is_empty() {
-            draft.insert_str(0, "\n\n");
+            .entry(message.key)
+            .or_default()
+            .restore(message.draft);
+    }
+
+    fn settle_message(&mut self, id: &MessageId, accepted: bool) {
+        let Some(message) = self.view.pending_messages.remove(id) else {
+            return;
+        };
+        if !accepted {
+            self.restore_message_draft(message);
+        } else if matches!(message.key, ComposerKey::Draft(_))
+            && self.composer_key().as_ref() == Some(&message.key)
+            && self
+                .view
+                .composers
+                .get(&message.key)
+                .is_none_or(Draft::is_empty)
+        {
+            self.outbox
+                .extend(self.model.select_thread(message.thread_id));
         }
-        draft.insert_str(0, &message.text);
+    }
+
+    fn composer_sending(&self, key: &ComposerKey) -> bool {
+        self.view
+            .pending_messages
+            .values()
+            .any(|pending| &pending.key == key)
+    }
+
+    fn accepts_file_drop(&self) -> bool {
+        self.view.custom_model.is_none()
+            && self.view.add_project.is_none()
+            && self.view.preview.is_none()
     }
 
     pub fn take_commands(&mut self) -> Vec<ClientCommand> {
@@ -236,7 +286,7 @@ impl Shell {
         self.view
             .composers
             .get(&self.composer_key()?)
-            .map(String::as_str)
+            .map(|draft| draft.text.as_str())
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
@@ -249,7 +299,9 @@ impl Shell {
             return;
         }
         let now = self.clock.unwrap_or_else(Utc::now);
-        if context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::N)) {
+        if self.view.preview.is_none()
+            && context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::N))
+        {
             self.start_draft(self.model.selected_project.clone());
         }
 
@@ -302,6 +354,15 @@ impl Shell {
                 }
             }
             None => {}
+        }
+        if self
+            .view
+            .preview
+            .as_mut()
+            .is_some_and(|preview| preview.show(&context, &self.preview_jobs))
+        {
+            self.view.preview = None;
+            context.request_repaint();
         }
         self.toasts(&context);
 
@@ -539,15 +600,19 @@ impl Shell {
                     .map(|project| project.workspace_root.clone());
                 let focus = std::mem::take(&mut self.view.focus_composer);
                 let key = ComposerKey::Thread(thread_id.clone());
-                let mut text = self.view.composers.remove(&key).unwrap_or_default();
+                let mut draft = self.view.composers.remove(&key).unwrap_or_default();
+                let sending = self.composer_sending(&key);
+                let accept_drop = self.accepts_file_drop() && thread.archived_at.is_none();
                 let output = column(ui, theme::COLUMN_WIDTH, |ui| {
                     if let Some(state) = self.model.thread.as_ref() {
-                        composer::show_queue(
+                        if let Some(preview) = composer::show_queue(
                             ui,
                             state,
                             active_run.as_ref().filter(|_| can_steer),
                             &mut self.outbox,
-                        );
+                        ) {
+                            self.view.preview = Some(preview);
+                        }
                         if let Some(command) = self.view.question_drafts.show(ui, state, can_submit)
                         {
                             self.outbox.push(command);
@@ -557,7 +622,11 @@ impl Shell {
                         ui,
                         &mut self.model,
                         ComposerInput {
-                            text: &mut text,
+                            draft: &mut draft,
+                            pick_files: &*self.pick_files,
+                            image_jobs: &self.image_jobs,
+                            accept_drop,
+                            sending,
                             settings: &settings,
                             busy: active_run.is_some(),
                             can_submit,
@@ -575,14 +644,22 @@ impl Shell {
                     }
                     output
                 });
-                self.view.composers.insert(key, text);
-                if let Some(text) = output.submit {
+                self.view.composers.insert(key.clone(), draft);
+                if let Some(preview) = output.preview {
+                    self.view.preview = Some(preview);
+                }
+                if let Some(draft) = output.submit {
                     let message_id = MessageId::new();
-                    self.view.pending_messages.push(DispatchMessageInput {
-                        thread_id: thread_id.clone(),
-                        message_id: message_id.clone(),
-                        text: text.clone(),
-                    });
+                    let text = draft.text.clone();
+                    let files = draft.files.clone();
+                    self.view.pending_messages.insert(
+                        message_id.clone(),
+                        PendingMessage {
+                            key,
+                            thread_id: thread_id.clone(),
+                            draft,
+                        },
+                    );
                     let command = if output.steer
                         && let Some(target_run_id) = active_run.clone()
                     {
@@ -591,12 +668,14 @@ impl Shell {
                             target_run_id,
                             message_id,
                             text,
+                            files,
                         }
                     } else {
                         ClientCommand::SendMessage {
                             thread_id: thread_id.clone(),
                             message_id,
                             text,
+                            files,
                         }
                     };
                     self.outbox.push(command);
@@ -646,6 +725,7 @@ impl Shell {
                             toggled: &mut self.view.toggled,
                             markdown: &mut self.view.markdown,
                             commands: &mut self.outbox,
+                            preview: &mut self.view.preview,
                             now,
                         };
                         timeline::show(ui, state, &mut cx);
@@ -792,7 +872,9 @@ impl Shell {
             .clone()
             .unwrap_or_else(|| self.default_settings());
         let key = ComposerKey::Draft(project.id.clone());
-        let mut text = self.view.composers.remove(&key).unwrap_or_default();
+        let mut draft = self.view.composers.remove(&key).unwrap_or_default();
+        let sending = self.composer_sending(&key);
+        let accept_drop = self.accepts_file_drop();
         let focus = std::mem::take(&mut self.view.focus_composer);
         ui.add_space((ui.available_height() * 0.26).max(40.0));
         let output = column(ui, theme::COLUMN_WIDTH, |ui| {
@@ -804,7 +886,7 @@ impl Shell {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                widgets::icon(ui, Icon::Folder, 13.0, theme::TEXT_MUTED);
+                widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::TEXT_MUTED);
                 widgets::truncated(
                     ui,
                     RichText::new(&project.title)
@@ -834,7 +916,11 @@ impl Shell {
                 ui,
                 &mut self.model,
                 ComposerInput {
-                    text: &mut text,
+                    draft: &mut draft,
+                    pick_files: &*self.pick_files,
+                    image_jobs: &self.image_jobs,
+                    accept_drop,
+                    sending,
                     settings: &settings,
                     busy: false,
                     can_submit,
@@ -850,7 +936,10 @@ impl Shell {
             footer_hint(ui, None, false);
             output
         });
-        self.view.composers.insert(key, text);
+        self.view.composers.insert(key.clone(), draft);
+        if let Some(preview) = output.preview {
+            self.view.preview = Some(preview);
+        }
         if let Some(change) = output.change {
             let mut next = settings.clone();
             match change {
@@ -870,13 +959,35 @@ impl Shell {
             }
             self.view.draft = Some(next);
         }
-        if let Some(text) = output.submit {
+        if let Some(draft) = output.submit {
             let thread_id = ThreadId::new();
-            self.outbox
-                .push(ClientCommand::CreateThread(Box::new(CreateThreadInput {
+            let message_id = MessageId::new();
+            let title = if draft.text.is_empty() {
+                derive_title(
+                    draft
+                        .files
+                        .first()
+                        .map(SelectedAttachment::name)
+                        .unwrap_or_default(),
+                )
+            } else {
+                derive_title(&draft.text)
+            };
+            let text = draft.text.clone();
+            let files = draft.files.clone();
+            self.view.pending_messages.insert(
+                message_id.clone(),
+                PendingMessage {
+                    key,
+                    thread_id: thread_id.clone(),
+                    draft,
+                },
+            );
+            self.outbox.push(ClientCommand::CreateThread(
+                Box::new(CreateThreadInput {
                     thread_id: thread_id.clone(),
                     project_id: project.id.clone(),
-                    title: derive_title(&text),
+                    title,
                     model_selection: ModelSelection {
                         provider_instance_id: settings.provider.clone(),
                         model: settings.model.clone(),
@@ -896,14 +1007,14 @@ impl Shell {
                     worktree_path: None,
                     worktree_isolation: settings.worktree_isolation,
                     initial_message: Some(MessageInput {
-                        message_id: MessageId::new(),
+                        message_id,
                         text,
                         attachments: vec![],
                         output_schema: None,
                     }),
-                })));
-            let commands = self.model.select_thread(thread_id);
-            self.outbox.extend(commands);
+                }),
+                files,
+            ));
         }
     }
 
@@ -998,7 +1109,7 @@ impl Shell {
                         .show(ui, |ui| {
                             ui.set_width(340.0);
                             ui.horizontal_top(|ui| {
-                                widgets::icon(ui, Icon::Alert, 14.0, theme::DANGER);
+                                widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::DANGER);
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                     if widgets::icon_button(ui, Icon::Cross, 20.0, "Dismiss")
                                         .clicked()
@@ -1126,7 +1237,7 @@ fn banner(ui: &mut Ui) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                widgets::icon(ui, Icon::Alert, 13.0, theme::DANGER);
+                widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::DANGER);
                 ui.label(
                     RichText::new(
                         "Lost connection to the Meridian server. Restart the app to reconnect.",

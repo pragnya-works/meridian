@@ -5,12 +5,16 @@
 //! state: committed events are forwarded as they arrive and the UI folds them
 //! into its own model.
 
+use crate::attachments::SelectedAttachment;
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
 use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_provider::{ModelOption, ProviderDescriptor};
+use meridian_server::attachments::{AttachmentUpload, LIMITS, MAX_FILES, MAX_MESSAGE_BYTES};
 use meridian_server::custom_models::{CustomModelInput, SavedCustomModel, UpdateCustomReasoning};
-use meridian_server::transport::{ServerEnvelope, UserInputResolveInput};
+use meridian_server::transport::{
+    ServerEnvelope, SteerMessageInput, UserInputResolveInput, WithAttachments,
+};
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, UpdateThreadInput,
 };
@@ -77,7 +81,7 @@ pub enum ClientCommand {
         title: String,
         workspace_root: String,
     },
-    CreateThread(Box<CreateThreadInput>),
+    CreateThread(Box<CreateThreadInput>, Vec<SelectedAttachment>),
     UpdateThread(Box<UpdateThreadInput>),
     SetArchived {
         thread_id: ThreadId,
@@ -96,12 +100,14 @@ pub enum ClientCommand {
         thread_id: ThreadId,
         message_id: MessageId,
         text: String,
+        files: Vec<SelectedAttachment>,
     },
     SteerMessage {
         thread_id: ThreadId,
         target_run_id: RunId,
         message_id: MessageId,
         text: String,
+        files: Vec<SelectedAttachment>,
     },
     ResolvePermission {
         thread_id: ThreadId,
@@ -248,7 +254,54 @@ where
             .await
     }
 
-    async fn execute(&mut self, command: ClientCommand) -> Result<bool, String> {
+    async fn submit<T: serde::Serialize>(
+        &mut self,
+        method: &'static str,
+        input: T,
+        pending: Pending,
+        files: Vec<SelectedAttachment>,
+        private_connection: bool,
+        notifier: &Notifier,
+    ) -> Result<(), String> {
+        if files.is_empty() {
+            return self.call(method, encode(input)?, pending).await;
+        }
+        let attachments = if private_connection {
+            read_attachments(files).await
+        } else {
+            Err("Connect over TLS or run Meridian locally to send attachments.".into())
+        };
+        let attachments = match attachments {
+            Ok(attachments) => attachments,
+            Err(error) => {
+                if let Pending::Submit(message_id) = pending {
+                    notifier.send(ClientUpdate::MessageSent {
+                        message_id,
+                        result: Err(error),
+                    });
+                } else {
+                    notifier.send(ClientUpdate::Error(error));
+                }
+                return Ok(());
+            }
+        };
+        // Older hosts ignore unknown parameters; a distinct method prevents
+        // them from acknowledging a message after silently dropping its files.
+        let method = format!("{method}-with-attachments");
+        self.call(
+            &method,
+            encode(WithAttachments { input, attachments })?,
+            pending,
+        )
+        .await
+    }
+
+    async fn execute(
+        &mut self,
+        command: ClientCommand,
+        private_connection: bool,
+        notifier: &Notifier,
+    ) -> Result<bool, String> {
         match command {
             ClientCommand::AddCustomModel(input) => {
                 self.call(
@@ -299,11 +352,20 @@ where
                 )
                 .await?;
             }
-            ClientCommand::CreateThread(input) => {
-                self.call(
+            ClientCommand::CreateThread(input, files) => {
+                let pending = input
+                    .initial_message
+                    .as_ref()
+                    .map_or(Pending::Ack("thread.create"), |message| {
+                        Pending::Submit(message.message_id.clone())
+                    });
+                self.submit(
                     "thread.create",
-                    encode(*input)?,
-                    Pending::Ack("thread.create"),
+                    *input,
+                    pending,
+                    files,
+                    private_connection,
+                    notifier,
                 )
                 .await?;
             }
@@ -355,16 +417,21 @@ where
                 thread_id,
                 message_id,
                 text,
+                files,
             } => {
                 let input = DispatchMessageInput {
                     thread_id,
                     message_id,
                     text,
                 };
-                self.call(
+                let pending = Pending::Submit(input.message_id.clone());
+                self.submit(
                     "message.dispatch",
-                    encode(&input)?,
-                    Pending::Submit(input.message_id),
+                    input,
+                    pending,
+                    files,
+                    private_connection,
+                    notifier,
                 )
                 .await?;
             }
@@ -373,8 +440,25 @@ where
                 target_run_id,
                 message_id,
                 text,
+                files,
             } => {
-                self.call("message.steer", json!({ "thread_id": thread_id, "message_id": message_id, "text": text, "target_run_id": target_run_id }), Pending::Submit(message_id)).await?;
+                let input = SteerMessageInput {
+                    message: DispatchMessageInput {
+                        thread_id,
+                        message_id: message_id.clone(),
+                        text,
+                    },
+                    target_run_id,
+                };
+                self.submit(
+                    "message.steer",
+                    input,
+                    Pending::Submit(message_id),
+                    files,
+                    private_connection,
+                    notifier,
+                )
+                .await?;
             }
             ClientCommand::ResolvePermission {
                 thread_id,
@@ -597,14 +681,8 @@ async fn run_connection(
 ) -> Result<(), String> {
     let ticket = issue_ticket(&server_url, &master_token).await?;
     let ws_url = format!("{}/ws?ticket={ticket}", normalize_ws_url(&server_url));
-    let private_connection = reqwest::Url::parse(&ws_url).is_ok_and(|url| {
-        url.scheme() == "wss"
-            || url.host_str().is_some_and(|host| {
-                host.trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-            })
-    });
+    let private_connection =
+        reqwest::Url::parse(&ws_url).is_ok_and(|url| is_private_endpoint(&url));
     let (socket, _) = connect_async(ws_url)
         .await
         .map_err(|error| format!("websocket connect failed: {error}"))?;
@@ -640,7 +718,7 @@ async fn run_connection(
                     });
                     continue;
                 }
-                if !connection.execute(command).await? {
+                if !connection.execute(command, private_connection, notifier).await? {
                     break;
                 }
             }
@@ -662,6 +740,29 @@ async fn run_connection(
     }
     let _ = connection.socket.close().await;
     Ok(())
+}
+
+async fn read_attachments(files: Vec<SelectedAttachment>) -> Result<Vec<AttachmentUpload>, String> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        tokio::task::spawn_blocking(move || {
+            if files.len() > MAX_FILES {
+                return Err(LIMITS.into());
+            }
+            let mut remaining = MAX_MESSAGE_BYTES;
+            files
+                .iter()
+                .map(|file| {
+                    let (upload, size) = file.upload(remaining)?;
+                    remaining -= size;
+                    Ok(upload)
+                })
+                .collect()
+        }),
+    )
+    .await
+    .map_err(|_| "Reading attachments timed out. Try copying them to a local folder.".to_owned())?
+    .map_err(|_| "Could not read the selected attachments.".to_owned())?
 }
 
 async fn issue_ticket(server_url: &str, master_token: &str) -> Result<String, String> {
@@ -690,7 +791,17 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|error| format!("invalid response payload: {error}"))
 }
 
-fn normalize_http_url(url: &str) -> String {
+pub(crate) fn is_private_endpoint(url: &reqwest::Url) -> bool {
+    matches!(url.scheme(), "https" | "wss")
+        || (matches!(url.scheme(), "http" | "ws")
+            && url.host_str().is_some_and(|host| {
+                host.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+            }))
+}
+
+pub(crate) fn normalize_http_url(url: &str) -> String {
     let url = url.trim_end_matches('/');
     if let Some(rest) = url.strip_prefix("ws://") {
         format!("http://{rest}")

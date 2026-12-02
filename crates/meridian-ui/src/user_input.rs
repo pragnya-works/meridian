@@ -249,7 +249,12 @@ impl Drafts {
 fn card_header(ui: &mut Ui, page: usize, total: usize, queued: usize) {
     ui.horizontal(|ui| {
         ui.set_min_height(21.0);
-        widgets::icon(ui, Icon::Question, 15.0, theme::ACCENT_STRONG);
+        widgets::icon(
+            ui,
+            Icon::Question,
+            widgets::ICON_INLINE,
+            theme::ACCENT_STRONG,
+        );
         ui.label(
             RichText::new("Agent question")
                 .font(theme::medium(12.5))
@@ -295,7 +300,7 @@ fn rule(ui: &mut Ui) {
 
 fn footer_notice(ui: &mut Ui, text: &str, color: Color32) {
     ui.horizontal_top(|ui| {
-        widgets::icon(ui, Icon::Alert, 13.0, color);
+        widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, color);
         ui.add(Label::new(RichText::new(text).font(theme::body(12.0)).color(color)).wrap());
     });
 }
@@ -429,7 +434,7 @@ fn render_answer(ui: &mut Ui, question: &Question, answer: &mut Answer) {
         let label = ui
             .horizontal(|ui| {
                 if question.secret {
-                    widgets::icon(ui, Icon::Shield, 12.0, theme::TEXT_MUTED);
+                    widgets::icon(ui, Icon::Shield, widgets::ICON_INLINE, theme::TEXT_MUTED);
                 }
                 ui.label(
                     RichText::new(hint)

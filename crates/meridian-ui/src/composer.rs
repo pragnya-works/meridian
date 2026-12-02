@@ -1,8 +1,10 @@
 //! Message composer with the provider, model, and access-mode pickers that
 //! apply to the next turn.
 
+use crate::attachments::{ImageJobs, ImageResult, ImageSource, SelectedAttachment};
 use crate::client::ClientCommand;
 use crate::model::{AppModel, ModelCatalog};
+use crate::preview::{self, Preview};
 use crate::theme;
 use crate::widgets::{self, Icon};
 use egui::{
@@ -11,6 +13,9 @@ use egui::{
 };
 use meridian_core::domain::{InteractionMode, RunStatus, RuntimeMode, ThreadState};
 use meridian_core::ids::RunId;
+use meridian_server::attachments::{LIMITS, MAX_FILES, MAX_MESSAGE_BYTES, validate_name};
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
 
 pub const COMPOSER_ID: &str = "meridian-composer";
 
@@ -37,14 +42,155 @@ pub enum SettingChange {
 
 #[derive(Default)]
 pub struct ComposerOutput {
-    pub submit: Option<String>,
+    pub submit: Option<Draft>,
+    pub preview: Option<Preview>,
     pub stop: bool,
     pub steer: bool,
     pub change: Option<SettingChange>,
 }
 
+#[derive(Default)]
+pub struct Draft {
+    pub text: String,
+    pub files: Vec<SelectedAttachment>,
+    error: Option<String>,
+    preparing_image: Option<mpsc::Receiver<ImageResult>>,
+}
+
+impl Draft {
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.files.is_empty() && self.preparing_image.is_none()
+    }
+
+    pub fn restore(&mut self, draft: Draft) {
+        if !draft.text.is_empty() {
+            if !self.text.is_empty() {
+                self.text.insert_str(0, "\n\n");
+            }
+            self.text.insert_str(0, &draft.text);
+        }
+        let newer = std::mem::replace(&mut self.files, draft.files);
+        for file in newer {
+            if !self
+                .files
+                .iter()
+                .any(|existing| existing.same_selection(&file))
+            {
+                self.files.push(file);
+            }
+        }
+        if !self.within_limits() {
+            self.error = Some(LIMITS.into());
+        }
+    }
+
+    fn pasted_bytes(&self) -> usize {
+        self.files
+            .iter()
+            .map(|file| match file {
+                SelectedAttachment::File(_) => 0,
+                SelectedAttachment::PastedImage { png, .. } => png.len(),
+            })
+            .sum()
+    }
+
+    fn within_limits(&self) -> bool {
+        self.files.len() <= MAX_FILES && self.pasted_bytes() <= MAX_MESSAGE_BYTES
+    }
+
+    fn add_files(&mut self, paths: Vec<PathBuf>) {
+        self.error = None;
+        for path in paths {
+            if self
+                .files
+                .iter()
+                .any(|file| matches!(file, SelectedAttachment::File(existing) if existing == &path))
+            {
+                continue;
+            }
+            if self.files.len() >= MAX_FILES {
+                self.error = Some(LIMITS.into());
+                break;
+            }
+            match path.file_name().and_then(|name| name.to_str()) {
+                Some(name) => match validate_name(name) {
+                    Ok(()) => self.files.push(SelectedAttachment::File(path)),
+                    Err(error) => self.error = Some(error),
+                },
+                None => self.error = Some("Choose files with valid Unicode names.".into()),
+            }
+        }
+    }
+
+    fn start_image(&mut self, source: ImageSource, jobs: &ImageJobs, context: &egui::Context) {
+        if self.files.len() >= MAX_FILES || self.pasted_bytes() >= MAX_MESSAGE_BYTES {
+            self.error = Some(LIMITS.into());
+        } else if self.preparing_image.is_some() {
+            self.error = Some("An image is already being prepared.".into());
+        } else {
+            match jobs.prepare(source, context.clone()) {
+                Ok(result) => {
+                    self.preparing_image = Some(result);
+                    self.error = None;
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+    }
+
+    fn finish_image(&mut self) {
+        let Some(receiver) = &self.preparing_image else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("Could not prepare the pasted image.".into())
+            }
+        };
+        self.preparing_image = None;
+        match result {
+            Ok(png)
+                if self.files.len() < MAX_FILES
+                    && self.pasted_bytes() + png.len() <= MAX_MESSAGE_BYTES =>
+            {
+                let name = std::iter::once("Pasted image.png".to_owned())
+                    .chain((2..).map(|index| format!("Pasted image {index}.png")))
+                    .find(|name| self.files.iter().all(|file| file.name() != name))
+                    .expect("a pasted image name is available");
+                self.files
+                    .push(SelectedAttachment::PastedImage { name, png });
+            }
+            Ok(_) => self.error = Some(LIMITS.into()),
+            Err(error) => self.error = Some(error),
+        }
+    }
+}
+
+fn paste_image_event(ui: &Ui) -> Option<Arc<egui::ColorImage>> {
+    ui.input_mut(|input| {
+        let mut pasted = None;
+        input.events.retain(|event| {
+            if let egui::Event::PasteImage(image) = event {
+                if pasted.is_none() {
+                    pasted = Some(image.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        pasted
+    })
+}
+
 pub struct ComposerInput<'a> {
-    pub text: &'a mut String,
+    pub draft: &'a mut Draft,
+    pub pick_files: &'a dyn Fn() -> Vec<PathBuf>,
+    pub image_jobs: &'a ImageJobs,
+    pub accept_drop: bool,
+    pub sending: bool,
     pub settings: &'a TurnSettings,
     pub busy: bool,
     pub can_submit: bool,
@@ -93,6 +239,16 @@ pub fn show(
     commands: &mut Vec<ClientCommand>,
 ) -> ComposerOutput {
     let mut output = ComposerOutput::default();
+    if input.accept_drop {
+        let paths = ui
+            .input_mut(|state| std::mem::take(&mut state.raw.dropped_files))
+            .into_iter()
+            .map(|file| file.path().to_path_buf())
+            .collect::<Vec<_>>();
+        if !paths.is_empty() {
+            input.draft.add_files(paths);
+        }
+    }
     if let Some(command) = model.ensure_models(&input.settings.provider, input.cwd.clone()) {
         commands.push(command);
     }
@@ -111,12 +267,29 @@ pub fn show(
     }
     let id = ui.make_persistent_id(COMPOSER_ID);
     let focused = ui.memory(|memory| memory.has_focus(id));
+    input.draft.finish_image();
+    if focused && input.accept_drop {
+        let read_clipboard = ui.input_mut(|input| {
+            input.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::V)
+                | input.consume_key(Modifiers::NONE, Key::Paste)
+        });
+        let source = paste_image_event(ui)
+            .map(ImageSource::Event)
+            .or_else(|| read_clipboard.then_some(ImageSource::Clipboard));
+        if let Some(source) = source {
+            input.draft.start_image(source, input.image_jobs, ui.ctx());
+        }
+    }
+    let can_submit = input.can_submit
+        && !input.sending
+        && input.draft.preparing_image.is_none()
+        && input.draft.within_limits();
     let steer_key = focused
-        && input.can_submit
+        && can_submit
         && input.can_steer
         && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Enter));
     let submit_key = focused
-        && input.can_submit
+        && can_submit
         && !steer_key
         && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
 
@@ -153,7 +326,7 @@ pub fn show(
             .min_scrolled_height(if input.compact { 58.0 } else { 64.0 })
             .show(ui, |ui| {
                 let response = ui.add(
-                    egui::TextEdit::multiline(input.text)
+                    egui::TextEdit::multiline(&mut input.draft.text)
                         .id(id)
                         .frame(Frame::NONE)
                         .hint_text(RichText::new(input.hint).color(theme::TEXT_FAINT))
@@ -168,10 +341,27 @@ pub fn show(
                     response.request_focus();
                 }
             });
+        if let Some(index) = show_draft_files(ui, input.draft) {
+            output.preview = Some(Preview::draft(&input.draft.files, index));
+        }
+        if input.draft.preparing_image.is_some() {
+            ui.label(
+                RichText::new("Preparing pasted image…")
+                    .font(theme::body(12.0))
+                    .color(theme::TEXT_MUTED),
+            );
+        }
+        if input.sending {
+            ui.label(
+                RichText::new("Sending…")
+                    .font(theme::body(12.0))
+                    .color(theme::TEXT_MUTED),
+            );
+        }
         ui.add_space(if input.compact { 4.0 } else { 8.0 });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let empty = input.text.trim().is_empty();
+            let empty = input.draft.is_empty();
             let (bg, fg) = if empty {
                 (theme::SURFACE_HOVER, theme::TEXT_FAINT)
             } else {
@@ -186,7 +376,7 @@ pub fn show(
             } else {
                 (Icon::ArrowUp, "Send", "Send (Enter)")
             };
-            send_clicked = round_button(ui, icon, bg, fg, !empty && input.can_submit, label)
+            send_clicked = round_button(ui, icon, bg, fg, !empty && can_submit, label)
                 .on_hover_text(hint)
                 .clicked();
             if input.can_steer {
@@ -195,7 +385,7 @@ pub fn show(
                     Icon::ArrowUp,
                     theme::SURFACE_HOVER,
                     theme::TEXT_STRONG,
-                    !empty,
+                    !empty && can_submit,
                     "Steer active turn",
                 )
                 .on_hover_text(if cfg!(target_os = "macos") {
@@ -220,6 +410,18 @@ pub fn show(
             ui.with_layout(
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
                 |ui| {
+                    let attach = widgets::icon_button(ui, Icon::Paperclip, 36.0, "Attach files")
+                        .on_hover_text(format!(
+                            "Choose files or drop them here. {LIMITS}\nPaste an image into the composer with {}.",
+                            if cfg!(target_os = "macos") { "⌘V or ⌘⇧V" } else { "Ctrl+V or Ctrl+Shift+V" },
+                        ));
+                    if attach.clicked() {
+                        let paths = (input.pick_files)();
+                        if !paths.is_empty() {
+                            input.draft.add_files(paths);
+                            ui.ctx().request_repaint();
+                        }
+                    }
                     provider_picker(ui, model, input.settings, &mut output);
                     model_picker(ui, model, input.settings, &mut output);
                     effort_picker(ui, model, input.settings, &mut output);
@@ -237,14 +439,77 @@ pub fn show(
     });
 
     output.steer = steer_key || steer_clicked;
-    if submit_key || send_clicked || output.steer {
-        let text = input.text.trim().to_owned();
-        if !text.is_empty() {
-            output.submit = Some(text);
-            input.text.clear();
-        }
+    if (submit_key || send_clicked || output.steer) && !input.draft.is_empty() {
+        let mut draft = std::mem::take(input.draft);
+        draft.text = draft.text.trim().to_owned();
+        output.submit = Some(draft);
     }
     output
+}
+
+fn show_draft_files(ui: &mut Ui, draft: &mut Draft) -> Option<usize> {
+    let mut preview = None;
+    if !draft.files.is_empty() {
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .id_salt("draft-attachments")
+            .max_height(96.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (index, file) in draft.files.iter().enumerate() {
+                        let name = file.name();
+                        ui.push_id(index, |ui| {
+                            Frame::new()
+                                .fill(theme::SURFACE_HOVER)
+                                .corner_radius(6)
+                                .inner_margin(Margin::symmetric(6, 1))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        ui.scope(|ui| {
+                                            ui.set_max_width(
+                                                ui.available_width().min(200.0) - 32.0,
+                                            );
+                                            if widgets::attachment_button(
+                                                ui,
+                                                preview::icon_for(name),
+                                                name,
+                                            )
+                                            .clicked()
+                                            {
+                                                preview = Some(index);
+                                            }
+                                        });
+                                        if widgets::icon_button(
+                                            ui,
+                                            Icon::Cross,
+                                            30.0,
+                                            &format!("Remove {name}"),
+                                        )
+                                        .clicked()
+                                        {
+                                            remove = Some(index);
+                                        }
+                                    });
+                                });
+                        });
+                    }
+                });
+            });
+        if let Some(index) = remove {
+            draft.files.remove(index);
+            draft.error = None;
+        }
+    }
+    if let Some(error) = draft.error.as_deref() {
+        ui.label(
+            RichText::new(error)
+                .font(theme::body(12.0))
+                .color(theme::DANGER),
+        );
+    }
+    preview
 }
 
 pub fn show_queue(
@@ -252,14 +517,12 @@ pub fn show_queue(
     state: &ThreadState,
     steer_target: Option<&RunId>,
     commands: &mut Vec<ClientCommand>,
-) {
+) -> Option<Preview> {
     let pending = state
         .runs
         .iter()
         .filter(|run| matches!(run.status, RunStatus::Queued | RunStatus::Steering));
-    if pending.clone().next().is_none() {
-        return;
-    }
+    pending.clone().next()?;
     if let Some(thread) = state.thread.as_ref().filter(|thread| thread.queue_paused) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Queue paused").color(theme::TEXT_MUTED));
@@ -278,8 +541,9 @@ pub fn show_queue(
     let messages: std::collections::HashMap<_, _> = state
         .messages
         .iter()
-        .map(|message| (&message.id, &message.text))
+        .map(|message| (&message.id, message))
         .collect();
+    let mut attachment_preview = None;
     egui::ScrollArea::vertical()
         .id_salt((
             "follow-up-queue",
@@ -291,14 +555,27 @@ pub fn show_queue(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for run in pending {
-                let Some(text) = run
+                let Some(message) = run
                     .trigger_message_id
                     .as_ref()
                     .and_then(|id| messages.get(id))
                 else {
                     continue;
                 };
-                let preview = text.lines().next().unwrap_or_default();
+                let names = message
+                    .attachments
+                    .iter()
+                    .map(|file| file.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let first_line = message.text.lines().next().unwrap_or_default();
+                let preview = if names.is_empty() {
+                    first_line.to_owned()
+                } else if first_line.is_empty() {
+                    names
+                } else {
+                    format!("{first_line} · {names}")
+                };
                 let accessible_preview = preview.chars().take(60).collect::<String>();
                 ui.push_id(&run.id, |ui| {
                     ui.horizontal(|ui| {
@@ -343,9 +620,20 @@ pub fn show_queue(
                                     target_run_id: target_run_id.clone(),
                                 });
                             }
+                            if !message.attachments.is_empty()
+                                && widgets::icon_button(
+                                    ui,
+                                    Icon::Paperclip,
+                                    32.0,
+                                    &format!("Preview attachments for “{accessible_preview}”"),
+                                )
+                                .clicked()
+                            {
+                                attachment_preview = Some(Preview::sent(message, 0));
+                            }
                             widgets::truncated(
                                 ui,
-                                RichText::new(preview).color(theme::TEXT_STRONG),
+                                RichText::new(&preview).color(theme::TEXT_STRONG),
                             );
                         });
                     });
@@ -353,6 +641,7 @@ pub fn show_queue(
             }
         });
     ui.add_space(6.0);
+    attachment_preview
 }
 
 fn round_button(
@@ -368,7 +657,7 @@ fn round_button(
     } else {
         Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), sense);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.0), sense);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled() && enabled, label)
     });
@@ -381,15 +670,19 @@ fn round_button(
     } else {
         bg
     };
-    ui.painter().circle_filled(rect.center(), 15.0, fill);
+    ui.painter().circle_filled(rect.center(), 18.0, fill);
     widgets::paint_icon(
         ui,
-        egui::Rect::from_center_size(rect.center(), Vec2::splat(13.0)),
+        egui::Rect::from_center_size(rect.center(), Vec2::splat(widgets::ICON_TOOLBAR)),
         icon,
         fg,
     );
     if enabled && response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.has_focus() {
+        ui.painter()
+            .circle_stroke(rect.center(), 17.0, Stroke::new(1.0, theme::TEXT_STRONG));
     }
     response
 }
@@ -416,22 +709,8 @@ enum PickerMark {
 impl PickerMark {
     fn paint(self, ui: &Ui, rect: egui::Rect, color: egui::Color32) {
         match self {
-            Self::Glyph(icon) => widgets::paint_icon(ui, rect.shrink(1.0), icon, color),
-            Self::Logo(source) => {
-                let image = egui::Image::new(source).fit_to_exact_size(rect.size());
-                match image.load_for_size(ui.ctx(), rect.size()) {
-                    Ok(egui::load::TexturePoll::Ready { texture }) => {
-                        let size = image.calc_size(rect.size(), Some(texture.size));
-                        ui.painter().image(
-                            texture.id,
-                            egui::Rect::from_center_size(rect.center(), size),
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    }
-                    _ => widgets::paint_icon(ui, rect.shrink(1.0), Icon::Sparkle, color),
-                }
-            }
+            Self::Glyph(icon) => widgets::paint_icon(ui, rect, icon, color),
+            Self::Logo(source) => egui::Image::new(source).paint_at(ui, rect.shrink(1.0)),
         }
     }
 }
@@ -444,12 +723,11 @@ fn provider_mark(id: &str) -> PickerMark {
         "kiro" => egui::include_image!("../assets/providers/kiro.svg"),
         "devin" => egui::include_image!("../assets/providers/devin.svg"),
         "factory-droid" => egui::include_image!("../assets/providers/factory-droid.svg"),
-        "gemini" => egui::include_image!("../assets/providers/gemini.svg"),
         "qwen" => egui::include_image!("../assets/providers/qwen.svg"),
         "kilo" => egui::include_image!("../assets/providers/kilo.svg"),
         "goose" => egui::include_image!("../assets/providers/goose.svg"),
         "auggie" => egui::include_image!("../assets/providers/auggie.svg"),
-        _ => return PickerMark::Glyph(Icon::Sparkle),
+        _ => return PickerMark::Glyph(Icon::Terminal),
     };
     PickerMark::Logo(source)
 }
@@ -471,8 +749,19 @@ fn picker_button_with_mark(
     };
     let galley = widgets::single_line(ui, label, theme::medium(12.5), color, 132.0);
     let elided = galley.elided;
-    let leading_width = if leading.is_some() { 18.0 } else { 0.0 };
-    let width = galley.size().x + leading_width + 30.0;
+    const PADDING: f32 = 8.0;
+    const GAP: f32 = 6.0;
+    let leading_width = if leading.is_some() {
+        widgets::ICON_INLINE + GAP
+    } else {
+        0.0
+    };
+    let trailing_width = if enabled {
+        GAP + widgets::ICON_INDICATOR
+    } else {
+        0.0
+    };
+    let width = galley.size().x + leading_width + PADDING * 2.0 + trailing_width;
     let sense = if enabled {
         Sense::click()
     } else {
@@ -492,11 +781,14 @@ fn picker_button_with_mark(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let color = if hovered { theme::TEXT_STRONG } else { color };
-    let mut x = rect.left() + 8.0;
+    let mut x = rect.left() + PADDING;
     if let Some(leading) = leading {
         leading.paint(
             ui,
-            egui::Rect::from_center_size(egui::pos2(x + 6.0, rect.center().y), Vec2::splat(14.0)),
+            egui::Rect::from_min_size(
+                egui::pos2(x, rect.center().y - widgets::ICON_INLINE / 2.0),
+                Vec2::splat(widgets::ICON_INLINE),
+            ),
             color,
         );
         x += leading_width;
@@ -507,15 +799,20 @@ fn picker_button_with_mark(
         galley,
         color,
     );
-    widgets::paint_icon(
-        ui,
-        egui::Rect::from_center_size(
-            egui::pos2(x + text_size.x + 9.0, rect.center().y + 0.5),
-            Vec2::splat(8.0),
-        ),
-        Icon::ChevronDown,
-        theme::TEXT_FAINT,
-    );
+    if enabled {
+        widgets::paint_icon(
+            ui,
+            egui::Rect::from_center_size(
+                egui::pos2(
+                    rect.right() - PADDING - widgets::ICON_INDICATOR / 2.0,
+                    rect.center().y,
+                ),
+                Vec2::splat(widgets::ICON_INDICATOR),
+            ),
+            Icon::ChevronDown,
+            color,
+        );
+    }
     if elided {
         response.on_hover_text(label)
     } else {
@@ -552,7 +849,7 @@ fn menu_option_with_mark(
             ui,
             egui::Rect::from_center_size(
                 egui::pos2(rect.left() + 16.0, rect.center().y),
-                Vec2::splat(16.0),
+                Vec2::splat(widgets::ICON_LABEL),
             ),
             theme::TEXT_MUTED,
         );
@@ -562,8 +859,10 @@ fn menu_option_with_mark(
     } else {
         rect.left() + 14.0
     };
-    let check =
-        egui::Rect::from_center_size(egui::pos2(check_x, rect.top() + 15.0), Vec2::splat(11.0));
+    let check = egui::Rect::from_center_size(
+        egui::pos2(check_x, rect.top() + 15.0),
+        Vec2::splat(widgets::ICON_INDICATOR),
+    );
     if selected {
         widgets::paint_icon(ui, check, Icon::Check, theme::ACCENT_STRONG);
     }
@@ -775,7 +1074,7 @@ fn model_search(ui: &mut Ui, query: &mut String, autofocus: bool) -> bool {
                 widgets::icon(
                     ui,
                     Icon::Search,
-                    14.0,
+                    widgets::ICON_INLINE,
                     if focused {
                         theme::ACCENT_STRONG
                     } else {
@@ -833,12 +1132,12 @@ fn effort_picker(
                 active_model = selected;
             }
             Some(ModelCatalog::Failed(error)) => {
-                picker_button(ui, Some(Icon::Sparkle), "Reasoning unavailable", false)
+                picker_button(ui, Some(Icon::Sliders), "Reasoning unavailable", false)
                     .on_hover_text(error);
                 return;
             }
             _ => {
-                picker_button(ui, Some(Icon::Sparkle), "Loading reasoning…", false);
+                picker_button(ui, Some(Icon::Sliders), "Loading reasoning…", false);
                 return;
             }
         }
@@ -862,7 +1161,7 @@ fn effort_picker(
     let label = selected_effort
         .map(effort_label)
         .unwrap_or_else(|| "Reasoning".to_owned());
-    let response = picker_button(ui, Some(Icon::Sparkle), &label, true);
+    let response = picker_button(ui, Some(Icon::Sliders), &label, true);
     Popup::menu(&response)
         .frame(menu_frame())
         .width(300.0)
@@ -931,7 +1230,7 @@ fn plan_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput
         },
     );
     let (rect, response) =
-        ui.allocate_exact_size(vec2(galley.size().x + 34.0, 28.0), Sense::click());
+        ui.allocate_exact_size(vec2(galley.size().x + 38.0, 28.0), Sense::click());
     let fill = if on {
         theme::ACCENT_WASH
     } else if response.hovered() {
@@ -949,14 +1248,14 @@ fn plan_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput
     widgets::paint_icon(
         ui,
         egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 14.0, rect.center().y),
-            Vec2::splat(12.0),
+            egui::pos2(rect.left() + 16.0, rect.center().y),
+            Vec2::splat(widgets::ICON_INLINE),
         ),
         Icon::List,
         color,
     );
     ui.painter().galley(
-        egui::pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0),
+        egui::pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0),
         galley,
         color,
     );

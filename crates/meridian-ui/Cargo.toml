@@ -7,16 +7,19 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+arboard = "3.7"
 chrono.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui_extras = { version = "0.37", features = ["svg"] }
 egui_commonmark.workspace = true
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 futures-util.workspace = true
 meridian-core = { path = "../meridian-core" }
 meridian-provider = { path = "../meridian-provider" }
 meridian-server = { path = "../meridian-server" }
 meridian-store = { path = "../meridian-store" }
+png = "0.18"
 reqwest.workspace = true
 rfd.workspace = true
 serde.workspace = true
@@ -27,8 +30,18 @@ tokio.workspace = true
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 tracing.workspace = true
 tiktoken-rs = "0.12.1"
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFData", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage", "CGPDFDocument", "CGPDFPage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSURL"] }
+objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, features = ["std", "QLThumbnailGenerationRequest", "QLThumbnailGenerator", "QLThumbnailRepresentation", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
 
 [dev-dependencies]
 async-trait.workspace = true
 egui_kittest.workspace = true
-tempfile.workspace = true
+meridian-testkit = { path = "../meridian-testkit" }

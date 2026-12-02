@@ -80,6 +80,20 @@ For Codex, click **Steer active turn** or press Cmd+Enter on macOS or Ctrl+Enter
 
 Stopping a turn, a turn failure, or recovering an interrupted turn after restart pauses any pending prompts. Click **Resume queue** to continue. Use one Meridian runtime per database. Multiple clients can connect to the same `serve` process.
 
+### File attachments
+
+Click **Attach files** in the desktop composer or drop files into the Meridian window. Remove any file from the draft before sending. You can send files with or without a message, including when starting a thread, queueing a follow-up, or steering an active turn.
+
+To paste a screenshot or copied image, focus the composer and press Cmd+V on macOS or Ctrl+V elsewhere. If the source copies text alongside the image, use Cmd+Shift+V or Ctrl+Shift+V to paste the image instead. Meridian prepares it as a PNG. Pasted images are limited to 16 megapixels, 8,192 pixels on either side, and the same file size limits as other attachments.
+
+Click an attachment in the draft, queue, or transcript to preview it. Use the arrow buttons or Left and Right to browse files in the same message, and Escape to close. The preview displays PNG, JPEG, GIF, WebP, BMP, TIFF, and ICO images, and excerpts of plain-text files. Animated images show their first frame. On macOS, PDFs display inline with separate page controls. Use **Fit width** for a larger, scrollable view. Quick Look can show previews for supported files such as Office documents and HEIC images. Files without a renderer show their type and size instead. **Save a copy** is available for every loaded file.
+
+Attach up to 8 regular files, no more than 16 MiB per file or 20 MiB total. Meridian accepts PDFs, images, documents, code, archives, audio, and other non-video files. It rejects common video extensions and recognized video formats. It does not unpack archives or fetch links. Directories and symbolic links are not attachments.
+
+Meridian copies the files when you send. The original files can change or disappear after the host accepts the message, without affecting a queued turn. The transcript shows file names. Codex and ACP agents that advertise image input can receive small PNG and JPEG files as images; other attachments are passed as readable files on the agent host. The agent must have tools that understand the file format.
+
+Desktop uploads require a local connection or WebSocket TLS. Attachment bytes stay out of the event stream, but Meridian keeps them in the host database and materializes local copies for agents. The database allows up to 1 GiB of attachment data. Archiving a thread does not delete its files. Only attach files you are willing to share with the selected agent and its model provider.
+
 ### Agent questions
 
 When a provider asks a structured question, Meridian shows an **Agent question** card above the composer. Choose an option, select multiple options when offered, or type a custom answer when the question allows it. For several questions, use **Back** and **Next**, then **Send answers**. **Skip request** answers without supplying any choices. A card answers the current turn directly; it does not send a chat message or approve a tool.

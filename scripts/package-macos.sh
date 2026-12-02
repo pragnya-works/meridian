@@ -60,6 +60,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$contents/Resources/Meridian.icns"
 cp LICENSE "$contents/Resources/LICENSE"
+cp crates/meridian-ui/assets/lucide/LICENSE "$contents/Resources/Lucide-LICENSE.txt"
 cp crates/meridian-ui/assets/fonts/OFL.txt "$contents/Resources/Geist-OFL.txt"
 cp crates/meridian-ui/assets/fonts/NotoSansBengali-OFL.txt "$contents/Resources/"
 

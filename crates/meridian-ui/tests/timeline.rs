@@ -78,6 +78,7 @@ fn message_actions_copy_source_text_and_keep_the_final_stream_rate() {
                         toggled: &mut toggled,
                         markdown: &mut markdown,
                         commands: &mut commands,
+                        preview: &mut None,
                         now,
                     },
                 );
@@ -175,6 +176,7 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
                             toggled: &mut toggled,
                             markdown: &mut markdown,
                             commands: &mut commands,
+                            preview: &mut None,
                             now,
                         },
                     );
@@ -264,6 +266,7 @@ fn user_messages_stay_left_aligned_in_the_transcript() {
                     toggled: &mut toggled,
                     markdown: &mut markdown,
                     commands: &mut commands,
+                    preview: &mut None,
                     now,
                 },
             );
@@ -366,6 +369,7 @@ fn markdown_list_markers_align_with_the_first_line_at_both_display_scales() {
                         toggled: &mut toggled,
                         markdown: &mut markdown,
                         commands: &mut commands,
+                        preview: &mut None,
                         now,
                     },
                 );
@@ -462,6 +466,7 @@ fn markdown_shapes_bengali_in_mixed_language_messages() {
                     toggled: &mut toggled,
                     markdown: &mut markdown,
                     commands: &mut commands,
+                    preview: &mut None,
                     now,
                 },
             );

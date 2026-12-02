@@ -1,11 +1,9 @@
-//! Small widgets shared by the views: input bars, vector icons, pills, status
-//! dots, and buttons. Icons are painted as strokes so they stay crisp at any
-//! scale without an icon font.
+//! Small widgets shared by the views. Icons use bundled Lucide vectors.
 
 use crate::theme;
 use egui::{
-    Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Response, RichText, Role, Sense,
-    Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetText, pos2, vec2,
+    Align2, Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Role, Sense, Shape,
+    Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetText, pos2, vec2,
 };
 
 pub fn input_bar() -> Frame {
@@ -38,9 +36,11 @@ pub enum Icon {
     Terminal,
     Pencil,
     File,
+    Paperclip,
     Search,
     Globe,
-    Sparkle,
+    Sliders,
+    Wrench,
     List,
     Alert,
     Folder,
@@ -48,7 +48,15 @@ pub enum Icon {
     Compose,
     Shield,
     Question,
+    Image,
+    ChevronLeft,
+    Download,
 }
+
+pub(crate) const ICON_INDICATOR: f32 = 14.0;
+pub(crate) const ICON_INLINE: f32 = 16.0;
+pub(crate) const ICON_LABEL: f32 = 18.0;
+pub(crate) const ICON_TOOLBAR: f32 = 20.0;
 
 pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
@@ -56,185 +64,61 @@ pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
     response
 }
 
+fn icon_image(icon: Icon) -> egui::Image<'static> {
+    egui::Image::new(match icon {
+        Icon::ChevronRight => egui::include_image!("../assets/lucide/chevron-right.svg"),
+        Icon::ChevronDown => egui::include_image!("../assets/lucide/chevron-down.svg"),
+        Icon::Check => egui::include_image!("../assets/lucide/check.svg"),
+        Icon::Copy => egui::include_image!("../assets/lucide/copy.svg"),
+        Icon::Cross => egui::include_image!("../assets/lucide/x.svg"),
+        Icon::Plus => egui::include_image!("../assets/lucide/plus.svg"),
+        Icon::ArrowUp => egui::include_image!("../assets/lucide/arrow-up.svg"),
+        Icon::Stop => egui::include_image!("../assets/lucide/square.svg"),
+        Icon::Terminal => egui::include_image!("../assets/lucide/terminal.svg"),
+        Icon::Pencil => egui::include_image!("../assets/lucide/pencil.svg"),
+        Icon::File => egui::include_image!("../assets/lucide/file-text.svg"),
+        Icon::Paperclip => egui::include_image!("../assets/lucide/paperclip.svg"),
+        Icon::Search => egui::include_image!("../assets/lucide/search.svg"),
+        Icon::Globe => egui::include_image!("../assets/lucide/globe.svg"),
+        Icon::Sliders => egui::include_image!("../assets/lucide/sliders-horizontal.svg"),
+        Icon::Wrench => egui::include_image!("../assets/lucide/wrench.svg"),
+        Icon::List => egui::include_image!("../assets/lucide/list-plus.svg"),
+        Icon::Alert => egui::include_image!("../assets/lucide/triangle-alert.svg"),
+        Icon::Folder => egui::include_image!("../assets/lucide/folder.svg"),
+        Icon::Dots => egui::include_image!("../assets/lucide/ellipsis.svg"),
+        Icon::Compose => egui::include_image!("../assets/lucide/square-pen.svg"),
+        Icon::Shield => egui::include_image!("../assets/lucide/shield.svg"),
+        Icon::Question => egui::include_image!("../assets/lucide/circle-help.svg"),
+        Icon::Image => egui::include_image!("../assets/lucide/image.svg"),
+        Icon::ChevronLeft => egui::include_image!("../assets/lucide/chevron-left.svg"),
+        Icon::Download => egui::include_image!("../assets/lucide/download.svg"),
+    })
+}
+
 pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
-    let painter = ui.painter();
-    let s = rect.width().min(rect.height());
-    let c = rect.center();
-    let stroke = Stroke::new((s / 11.0).clamp(1.2, 2.0), color);
-    let p = |x: f32, y: f32| pos2(c.x + x * s / 2.0, c.y + y * s / 2.0);
-    let line = |points: Vec<Pos2>| painter.add(Shape::line(points, stroke));
-    match icon {
-        Icon::ChevronRight => {
-            line(vec![p(-0.2, -0.45), p(0.25, 0.0), p(-0.2, 0.45)]);
-        }
-        Icon::ChevronDown => {
-            line(vec![p(-0.45, -0.2), p(0.0, 0.25), p(0.45, -0.2)]);
-        }
-        Icon::Check => {
-            line(vec![p(-0.6, 0.0), p(-0.15, 0.45), p(0.6, -0.45)]);
-        }
-        Icon::Copy => {
-            line(vec![p(-0.62, 0.28), p(-0.62, -0.62), p(0.28, -0.62)]);
-            painter.rect_stroke(
-                Rect::from_min_max(p(-0.28, -0.28), p(0.62, 0.62)),
-                CornerRadius::same(1),
-                stroke,
-                StrokeKind::Middle,
-            );
-        }
-        Icon::Cross => {
-            line(vec![p(-0.45, -0.45), p(0.45, 0.45)]);
-            line(vec![p(0.45, -0.45), p(-0.45, 0.45)]);
-        }
-        Icon::Plus => {
-            line(vec![p(0.0, -0.6), p(0.0, 0.6)]);
-            line(vec![p(-0.6, 0.0), p(0.6, 0.0)]);
-        }
-        Icon::ArrowUp => {
-            line(vec![p(0.0, 0.6), p(0.0, -0.55)]);
-            line(vec![p(-0.5, -0.05), p(0.0, -0.6), p(0.5, -0.05)]);
-        }
-        Icon::Stop => {
-            painter.rect_filled(
-                Rect::from_center_size(c, Vec2::splat(s * 0.62)),
-                CornerRadius::same(2),
-                color,
-            );
-        }
-        Icon::Terminal => {
-            painter.rect_stroke(
-                Rect::from_center_size(c, vec2(s * 1.6, s * 1.3) / 2.0 * 1.15),
-                CornerRadius::same(2),
-                stroke,
-                StrokeKind::Middle,
-            );
-            line(vec![p(-0.45, -0.2), p(-0.15, 0.05), p(-0.45, 0.3)]);
-            line(vec![p(0.0, 0.32), p(0.4, 0.32)]);
-        }
-        Icon::Pencil => {
-            line(vec![
-                p(-0.6, 0.6),
-                p(-0.5, 0.2),
-                p(0.3, -0.6),
-                p(0.6, -0.3),
-                p(-0.2, 0.5),
-                p(-0.6, 0.6),
-            ]);
-        }
-        Icon::File => {
-            line(vec![
-                p(-0.45, -0.7),
-                p(0.15, -0.7),
-                p(0.5, -0.35),
-                p(0.5, 0.7),
-                p(-0.45, 0.7),
-                p(-0.45, -0.7),
-            ]);
-            line(vec![p(0.15, -0.7), p(0.15, -0.35), p(0.5, -0.35)]);
-        }
-        Icon::Search => {
-            painter.circle_stroke(p(-0.12, -0.12), s * 0.27, stroke);
-            line(vec![p(0.25, 0.25), p(0.62, 0.62)]);
-        }
-        Icon::Globe => {
-            painter.circle_stroke(c, s * 0.36, stroke);
-            line(vec![p(-0.7, 0.0), p(0.7, 0.0)]);
-            painter.add(Shape::ellipse_stroke(c, vec2(s * 0.15, s * 0.36), stroke));
-        }
-        Icon::Sparkle => {
-            let points = (0..8)
-                .map(|index| {
-                    let angle = index as f32 * std::f32::consts::FRAC_PI_4;
-                    let radius = if index % 2 == 0 { 0.7 } else { 0.18 };
-                    p(angle.sin() * radius, -angle.cos() * radius)
-                })
-                .collect::<Vec<_>>();
-            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
-        }
-        Icon::List => {
-            for y in [-0.45, 0.0, 0.45] {
-                painter.circle_filled(p(-0.55, y), s * 0.06, color);
-                line(vec![p(-0.25, y), p(0.6, y)]);
-            }
-        }
-        Icon::Alert => {
-            line(vec![
-                p(0.0, -0.7),
-                p(0.72, 0.6),
-                p(-0.72, 0.6),
-                p(0.0, -0.7),
-            ]);
-            line(vec![p(0.0, -0.2), p(0.0, 0.2)]);
-            painter.circle_filled(p(0.0, 0.4), s * 0.05, color);
-        }
-        Icon::Folder => {
-            line(vec![
-                p(-0.7, -0.5),
-                p(-0.25, -0.5),
-                p(-0.1, -0.3),
-                p(0.7, -0.3),
-                p(0.7, 0.55),
-                p(-0.7, 0.55),
-                p(-0.7, -0.5),
-            ]);
-        }
-        Icon::Dots => {
-            for x in [-0.5, 0.0, 0.5] {
-                painter.circle_filled(p(x, 0.0), s * 0.075, color);
-            }
-        }
-        Icon::Compose => {
-            line(vec![
-                p(0.1, -0.6),
-                p(-0.6, -0.6),
-                p(-0.6, 0.6),
-                p(0.6, 0.6),
-                p(0.6, -0.1),
-            ]);
-            line(vec![
-                p(-0.15, 0.15),
-                p(-0.1, -0.1),
-                p(0.5, -0.7),
-                p(0.7, -0.5),
-                p(0.1, 0.1),
-                p(-0.15, 0.15),
-            ]);
-        }
-        Icon::Shield => {
-            line(vec![
-                p(0.0, -0.7),
-                p(0.6, -0.45),
-                p(0.55, 0.15),
-                p(0.0, 0.7),
-                p(-0.55, 0.15),
-                p(-0.6, -0.45),
-                p(0.0, -0.7),
-            ]);
-        }
-        Icon::Question => {
-            line(vec![
-                p(-0.75, 0.22),
-                p(-0.75, -0.48),
-                p(-0.56, -0.66),
-                p(0.55, -0.66),
-                p(0.75, -0.48),
-                p(0.75, 0.28),
-                p(0.55, 0.46),
-                p(-0.17, 0.46),
-                p(-0.62, 0.75),
-                p(-0.62, 0.40),
-                p(-0.75, 0.22),
-            ]);
-            line(vec![
-                p(-0.23, -0.22),
-                p(-0.11, -0.37),
-                p(0.13, -0.37),
-                p(0.24, -0.23),
-                p(0.03, -0.07),
-            ]);
-            painter.circle_filled(p(0.03, 0.19), s * 0.055, color);
-        }
+    icon_image(icon).tint(color).paint_at(ui, rect);
+}
+
+pub fn attachment_button(ui: &mut Ui, icon: Icon, name: &str) -> Response {
+    let response = ui.add(
+        egui::Button::image_and_text(
+            icon_image(icon)
+                .fit_to_exact_size(Vec2::splat(ICON_INLINE))
+                .tint(theme::TEXT_MUTED),
+            RichText::new(name)
+                .font(theme::medium(13.0))
+                .color(theme::TEXT_STRONG),
+        )
+        .min_size(vec2(0.0, 32.0))
+        .truncate(),
+    );
+    response.widget_info(|| {
+        WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("Preview {name}"))
+    });
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    response.on_hover_text(format!("Preview {name}"))
 }
 
 /// Clickable row background with hover feedback, returning the click
@@ -361,7 +245,11 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str)
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), theme::medium(13.0), fg);
-    let icon_width = if leading.is_some() { 18.0 } else { 0.0 };
+    let icon_width = if leading.is_some() {
+        ICON_LABEL + 6.0
+    } else {
+        0.0
+    };
     let size = vec2(galley.size().x + icon_width + 22.0, 30.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
@@ -380,7 +268,10 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str)
     );
     let mut x = rect.left() + 11.0;
     if let Some(leading) = leading {
-        let icon_rect = Rect::from_center_size(pos2(x + 6.0, rect.center().y), Vec2::splat(12.0));
+        let icon_rect = Rect::from_center_size(
+            pos2(x + ICON_LABEL / 2.0, rect.center().y),
+            Vec2::splat(ICON_LABEL),
+        );
         paint_icon(ui, icon_rect, leading, fg);
         x += icon_width;
     }
@@ -417,9 +308,17 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, tooltip: &str) -> Respons
     } else {
         theme::TEXT_MUTED
     };
+    // The paperclip fills its canvas more than the adjacent picker marks.
+    let glyph_size = if icon == Icon::Paperclip || size < 28.0 {
+        ICON_INLINE
+    } else if size >= 36.0 {
+        ICON_TOOLBAR
+    } else {
+        ICON_LABEL
+    };
     paint_icon(
         ui,
-        Rect::from_center_size(rect.center(), Vec2::splat(size * 0.48)),
+        Rect::from_center_size(rect.center(), Vec2::splat(glyph_size)),
         icon,
         color,
     );
@@ -498,6 +397,139 @@ pub fn duration_label(millis: i64) -> String {
 mod tests {
     use super::*;
     use chrono::{Duration, TimeZone, Utc};
+
+    #[test]
+    fn attachment_glyph_matches_inline_scale_with_a_toolbar_hit_target() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut target = Rect::NOTHING;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            target = icon_button(ui, Icon::Paperclip, 36.0, "Attach files").rect;
+        });
+        output.textures_delta.clear();
+        let glyph = output
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
+                _ => None,
+            })
+            .expect("attachment glyph is painted");
+        assert_eq!(target.size(), Vec2::splat(36.0));
+        assert_eq!(glyph.size(), Vec2::splat(16.0));
+        assert_eq!(glyph.center(), target.center());
+    }
+
+    #[test]
+    fn icons_rasterize_at_the_painted_size_without_clipping() {
+        let icons = [
+            Icon::ChevronRight,
+            Icon::ChevronDown,
+            Icon::Check,
+            Icon::Copy,
+            Icon::Cross,
+            Icon::Plus,
+            Icon::ArrowUp,
+            Icon::Stop,
+            Icon::Terminal,
+            Icon::Pencil,
+            Icon::File,
+            Icon::Paperclip,
+            Icon::Search,
+            Icon::Globe,
+            Icon::Sliders,
+            Icon::Wrench,
+            Icon::List,
+            Icon::Alert,
+            Icon::Folder,
+            Icon::Dots,
+            Icon::Compose,
+            Icon::Shield,
+            Icon::Question,
+            Icon::Image,
+            Icon::ChevronLeft,
+            Icon::Download,
+        ];
+        for scale in [1.0, 2.0] {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            let sizes = [14.0, 16.0, 18.0, 20.0];
+            let mut output = ctx.run_ui(input, |ui| {
+                for size in sizes {
+                    ui.horizontal(|ui| {
+                        for glyph in icons {
+                            icon(ui, glyph, size, Color32::WHITE);
+                        }
+                    });
+                }
+            });
+            let textures = std::mem::take(&mut output.textures_delta.set);
+            output.textures_delta.clear();
+            let painted: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    let Shape::Rect(rect) = &shape.shape else {
+                        return None;
+                    };
+                    let brush = rect.brush.as_ref()?;
+                    assert!(shape.clip_rect.contains_rect(rect.rect));
+                    Some((rect.rect, brush.fill_texture_id))
+                })
+                .collect();
+            assert_eq!(painted.len(), icons.len() * sizes.len());
+            for ((rect, id), (size, glyph)) in painted.into_iter().zip(
+                sizes
+                    .into_iter()
+                    .flat_map(|size| icons.map(|glyph| (size, glyph))),
+            ) {
+                let px = (size * scale) as usize;
+                let info = format!("{glyph:?}, {size} pt at {scale}×");
+                assert_eq!(rect.size() * scale, Vec2::splat(px as f32), "{info}");
+                assert_eq!(
+                    rect.min.to_vec2() * scale,
+                    (rect.min.to_vec2() * scale).round(),
+                    "{info}"
+                );
+                let texture = &textures[&id][0];
+                let egui::ImageData::Color(image) = &texture.image;
+                assert_eq!(image.size, [px, px], "{info}");
+                let mut ink = Rect::NOTHING;
+                for (i, pixel) in image.pixels.iter().enumerate() {
+                    let (x, y) = (i % px, i / px);
+                    if pixel.a() >= 192 {
+                        assert!(
+                            x > 0 && y > 0 && x + 1 < px && y + 1 < px,
+                            "{info} clips at raster edge"
+                        );
+                    }
+                    if pixel.a() >= 128 {
+                        ink.extend_with(pos2(x as f32 + 0.5, y as f32 + 0.5));
+                    }
+                }
+                assert!(
+                    ink.is_finite() && ink.size().max_elem() + 1.0 >= px as f32 * 0.45,
+                    "{info} has too little ink: {ink:?}"
+                );
+                assert!(
+                    (ink.center().to_vec2() - Vec2::splat(px as f32 / 2.0))
+                        .abs()
+                        .max_elem()
+                        <= px as f32 * 0.12,
+                    "{info} is off-center: {ink:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn relative_time_buckets() {
