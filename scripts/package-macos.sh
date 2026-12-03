@@ -14,15 +14,20 @@ version=${package_id##*[@#]}
 version=${version%%[-+]*}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
+python="$PWD/target/macos-tools/bin/python"
+if [[ ! -x "$python" ]]; then
+    echo "Set up the DMG build tools as described in docs/macos-packaging.md." >&2
+    exit 1
+fi
+
 out="$PWD/target/macos"
 mkdir -p "$out"
 tmp=$(mktemp -d "$out/.package.XXXXXX")
 trap 'rm -r "$tmp"' EXIT
 
-staging="$tmp/image"
-contents="$staging/Meridian.app/Contents"
+app="$tmp/Meridian.app"
+contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
-ln -s /Applications "$staging/Applications"
 lipo -create \
     target/aarch64-apple-darwin/release/meridian \
     target/x86_64-apple-darwin/release/meridian \
@@ -71,11 +76,13 @@ if [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
         sign+=(--keychain "$MACOS_SIGNING_KEYCHAIN")
     fi
 fi
-codesign --force --options runtime "${sign[@]}" "$staging/Meridian.app"
+codesign --force --options runtime "${sign[@]}" "$app"
 
 dmg=Meridian-macOS-universal.dmg
-hdiutil create -srcfolder "$staging" -volname Meridian -fs HFS+ \
-    -format UDZO "$tmp/$dmg"
+sips -s format png scripts/macos-dmg/background.svg --out "$tmp/background@2x.png" > /dev/null
+sips -z 280 560 "$tmp/background@2x.png" --out "$tmp/background.png" > /dev/null
+"$python" -m dmgbuild -s scripts/macos-dmg/layout.py \
+    -D "app=$app" -D "background=$tmp/background.png" Meridian "$tmp/$dmg"
 if [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
     codesign "${sign[@]}" "$tmp/$dmg"
 fi

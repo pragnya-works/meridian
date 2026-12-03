@@ -21,7 +21,9 @@ workflows:
           - 'crates/*/build.rs'
           - 'crates/*/src/**'
           - 'crates/*/assets/**'
+          - codemagic.yaml
           - scripts/package-macos.sh
+          - 'scripts/macos-dmg/**'
           - scripts/publish-macos-preview.sh
           - tests/macos-dmg.sh
         excludes:
@@ -50,6 +52,8 @@ workflows:
             --target aarch64-apple-darwin,x86_64-apple-darwin
           rustup run "$toolchain" cargo build --release --locked -p meridian-cli \
             --bin meridian --target-dir target --target aarch64-apple-darwin --target x86_64-apple-darwin
+          python3 -m venv target/macos-tools
+          target/macos-tools/bin/python -m pip install -r scripts/macos-dmg/requirements.txt
           rustup run "$toolchain" bash scripts/package-macos.sh "$PROJECT_BUILD_NUMBER"
 
           dmg=Meridian-macOS-universal.dmg

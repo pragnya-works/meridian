@@ -4,6 +4,7 @@ set -euo pipefail
 dmg=${1:?Usage: bash tests/macos-dmg.sh path/to/Meridian.dmg [architecture ...]}
 shift
 if (( $# == 0 )); then set -- "$(uname -m)"; fi
+root=$(cd "$(dirname "$0")/.." && pwd)
 
 tmp=$(mktemp -d)
 volume="$tmp/volume"
@@ -18,6 +19,31 @@ hdiutil verify "$dmg"
 hdiutil attach -readonly -nobrowse -mountpoint "$volume" "$dmg"
 mounted=1
 [[ "$(readlink "$volume/Applications")" == /Applications ]]
+
+"$root/target/macos-tools/bin/python" - "$volume" <<'PY'
+import sys
+from pathlib import Path
+
+from ds_store import DSStore
+from mac_alias import Alias
+
+volume = Path(sys.argv[1])
+with DSStore.open(str(volume / ".DS_Store"), "rb") as store:
+    assert store["."]["icvl"] == (b"type", b"icnv"), "Finder should use icon view"
+    window = store["."]["bwsp"]
+    assert not window["ShowToolbar"] and not window["ShowSidebar"], window
+    assert window["WindowBounds"].endswith(", {560, 312}}"), window
+    view = store["."]["icvp"]
+    assert view["backgroundType"] == 2 and view["iconSize"] == 96, view
+    filename = Alias.from_bytes(view["backgroundImageAlias"]).target.filename
+    assert filename == ".background.tiff" and (volume / filename).stat().st_size > 0
+    assert store["Meridian.app"]["Iloc"] == (158, 171), "Meridian should be on the left"
+    assert store["Applications"]["Iloc"] == (402, 171), "Applications should be on the right"
+print("DMG contains the branded Finder window and both drag-and-drop positions.")
+PY
+artwork=$(tiffutil -info "$volume/.background.tiff")
+grep -Fq 'Image Width: 560 Image Length: 280' <<< "$artwork"
+grep -Fq 'Image Width: 1120 Image Length: 560' <<< "$artwork"
 
 home="$tmp/home"
 mkdir -p "$home/Applications" "$home/.local/bin"
