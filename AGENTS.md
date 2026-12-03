@@ -24,3 +24,10 @@ When a feature crosses process, network, persistence, or UI boundaries, add an e
 ## Git workflow for this project
 
 The user explicitly requested small commits directly on `main` for this repository. Verify before every push.
+
+## Desktop UI conventions
+
+- Colors, radii and type come from `crates/meridian-ui/src/theme.rs`. Surfaces are one graphite ramp; primary actions are off-white (`PRIMARY`); the periwinkle `ACCENT` is only for focus, selection and live work.
+- Icons are Phosphor bold SVGs in `crates/meridian-ui/assets/phosphor`, recolored white so `tint` works. Add new ones there and to `widgets::Icon`; the raster test checks every icon.
+- Spacing sits on a 4px grid. Rows are 32px, and tool calls, reasoning and live status share the timeline rail in `timeline.rs`.
+- Looping animations repaint through `request_repaint_after`, never every frame.
