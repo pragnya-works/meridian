@@ -613,25 +613,28 @@ fn show_item(
             }
         }
         TurnItemKind::Plan => plan(ui, item),
-        TurnItemKind::ProposedPlan => card(ui, theme::SURFACE, theme::BORDER, |ui| {
-            header(ui, Icon::List, theme::ACCENT, "Proposed plan");
+        TurnItemKind::ProposedPlan => card(ui, theme::BORDER, |ui| {
+            header(ui, Icon::List, theme::TEXT_MUTED, "Proposed plan");
             ui.add_space(6.0);
             crate::markdown::show(ui, cx.markdown, &item.id, text);
             if !text.is_empty() {
                 copy_message(ui, item, text, "Copy plan");
             }
         }),
-        TurnItemKind::Error => card(
-            ui,
-            theme::DANGER_WASH,
-            theme::DANGER.gamma_multiply(0.35),
-            |ui| {
-                ui.horizontal_top(|ui| {
-                    widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::DANGER);
-                    ui.add(Label::new(RichText::new(text).color(theme::TEXT)).wrap());
-                });
-            },
-        ),
+        TurnItemKind::Error => card(ui, theme::DANGER.gamma_multiply(0.38), |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                widgets::icon(ui, Icon::Alert, widgets::ICON_LABEL, theme::DANGER);
+                ui.add(
+                    Label::new(
+                        RichText::new(text)
+                            .font(theme::body(13.5))
+                            .color(theme::TEXT),
+                    )
+                    .wrap(),
+                );
+            });
+        }),
         TurnItemKind::Notification
         | TurnItemKind::UserInputRequest
         | TurnItemKind::PermissionRequest => {
@@ -732,13 +735,12 @@ fn user_message(
         return None;
     };
     let frame = Frame::new()
-        .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::SURFACE_HOVER)
         .corner_radius(CornerRadius {
-            nw: 14,
-            ne: 14,
-            sw: 14,
-            se: 4,
+            nw: 16,
+            ne: 16,
+            sw: 16,
+            se: 6,
         })
         .inner_margin(Margin::symmetric(14, 10));
     ui.allocate_ui_with_layout(
@@ -816,71 +818,137 @@ fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32, follow_tail: b
 
 fn diff_view(ui: &mut Ui, diff: &FileDiff, max_lines: usize) {
     let (added, removed) = diff_stats(std::slice::from_ref(diff));
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(
-            RichText::new(format!("−{removed}"))
-                .font(theme::mono(11.5))
-                .color(theme::DIFF_DEL),
+    diff_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        file_heading(
+            ui,
+            rect.shrink2(vec2(12.0, 0.0)),
+            &diff.path,
+            added,
+            removed,
         );
-        ui.label(
-            RichText::new(format!("+{added}"))
-                .font(theme::mono(11.5))
-                .color(theme::DIFF_ADD),
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0, theme::BORDER),
         );
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            widgets::icon(ui, Icon::File, widgets::ICON_INLINE, theme::TEXT_MUTED);
-            widgets::truncated(
-                ui,
-                RichText::new(&diff.path)
-                    .font(theme::mono(12.0))
-                    .color(theme::TEXT),
-            )
-            .on_hover_text(&diff.path);
-        });
+        diff_lines(ui, &diff.lines, max_lines);
     });
-    ui.add_space(4.0);
+}
+
+fn diff_frame() -> Frame {
     Frame::new()
         .fill(theme::CODE)
-        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-        .inner_margin(Margin::symmetric(0, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let width = ui.available_width();
-            for line in diff.lines.iter().take(max_lines) {
-                let (fg, bg, sign) = match line.kind {
-                    DiffLineKind::Add => (theme::DIFF_ADD, theme::DIFF_ADD_BG, "+"),
-                    DiffLineKind::Remove => (theme::DIFF_DEL, theme::DIFF_DEL_BG, "−"),
-                    DiffLineKind::Hunk => (theme::TEXT_FAINT, theme::CODE, ""),
-                    DiffLineKind::Context => (theme::TEXT_MUTED, theme::CODE, " "),
-                };
-                let galley = ui.painter().layout(
-                    format!("{sign} {}", line.text),
-                    theme::mono(12.0),
-                    fg,
-                    width - 20.0,
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+}
+
+/// A file path with its line counts: the directory quiet, the name bright.
+fn file_heading(ui: &Ui, rect: Rect, path: &str, added: usize, removed: usize) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let mut right = rect.right();
+    let counts = [
+        (removed, format!("−{removed}"), theme::DIFF_DEL),
+        (added, format!("+{added}"), theme::DIFF_ADD),
+    ];
+    for (_, text, color) in counts.into_iter().filter(|(count, ..)| *count > 0) {
+        let galley = painter.layout_no_wrap(text, theme::mono(11.5), color);
+        right -= galley.size().x;
+        painter.galley(
+            pos2(right, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        right -= 8.0;
+    }
+    widgets::paint_icon(
+        ui,
+        Rect::from_center_size(
+            pos2(rect.left() + widgets::ICON_INLINE / 2.0, rect.center().y),
+            Vec2::splat(widgets::ICON_INLINE),
+        ),
+        Icon::File,
+        theme::TEXT_FAINT,
+    );
+    let (dir, name) = match path.rfind('/') {
+        Some(index) => path.split_at(index + 1),
+        None => ("", path),
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        dir,
+        0.0,
+        egui::TextFormat::simple(theme::mono(12.0), theme::TEXT_FAINT),
+    );
+    job.append(
+        name,
+        0.0,
+        egui::TextFormat::simple(theme::mono(12.0), theme::TEXT),
+    );
+    let left = rect.left() + widgets::ICON_INLINE + 8.0;
+    job.wrap.max_width = (right - 12.0 - left).max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = painter.layout_job(job);
+    painter.galley(
+        pos2(left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        theme::TEXT,
+    );
+}
+
+fn diff_lines(ui: &mut Ui, lines: &[DiffLine], max_lines: usize) {
+    ui.add_space(6.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.spacing_mut().interact_size.y = 0.0;
+    for line in lines.iter().take(max_lines) {
+        let (fg, bg, sign) = match line.kind {
+            DiffLineKind::Add => (theme::DIFF_ADD, theme::DIFF_ADD_BG, "+"),
+            DiffLineKind::Remove => (theme::DIFF_DEL, theme::DIFF_DEL_BG, "−"),
+            DiffLineKind::Hunk => (theme::TEXT_FAINT, theme::CODE, ""),
+            DiffLineKind::Context => (theme::TEXT_MUTED, theme::CODE, " "),
+        };
+        // Reserve the background slot so the label can stay selectable text.
+        let background = ui.painter().add(egui::Shape::Noop);
+        let row = ui
+            .horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("{sign} {}", line.text))
+                            .font(theme::mono(12.0))
+                            .color(fg),
+                    )
+                    .wrap(),
                 );
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(width, galley.size().y + 2.0), Sense::hover());
-                if bg != theme::CODE {
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
-                }
-                ui.painter()
-                    .galley(rect.left_top() + vec2(10.0, 1.0), galley, fg);
-            }
-            if diff.lines.len() > max_lines {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(format!("… {} more lines", diff.lines.len() - max_lines))
-                            .font(theme::body(11.5))
-                            .color(theme::TEXT_FAINT),
-                    );
-                });
-            }
+            })
+            .response
+            .rect;
+        if bg != theme::CODE {
+            ui.painter().set(
+                background,
+                egui::Shape::rect_filled(
+                    Rect::from_x_y_ranges(ui.max_rect().x_range(), row.y_range()),
+                    CornerRadius::ZERO,
+                    bg,
+                ),
+            );
+        }
+    }
+    if lines.len() > max_lines {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(format!("{} more lines", lines.len() - max_lines))
+                    .font(theme::body(12.0))
+                    .color(theme::TEXT_FAINT),
+            );
         });
+    }
+    ui.add_space(6.0);
 }
 
 fn plan(ui: &mut Ui, item: &TurnItem) {
@@ -890,30 +958,38 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    card(ui, theme::SURFACE, theme::BORDER, |ui| {
+    card(ui, theme::BORDER, |ui| {
         let done = entries
             .iter()
             .filter(|entry| entry.get("status").and_then(Value::as_str) == Some("completed"))
             .count();
         ui.horizontal(|ui| {
-            header(ui, Icon::List, theme::ACCENT, "Plan");
+            header(ui, Icon::List, theme::TEXT_MUTED, "Plan");
             if !entries.is_empty() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{done} of {}", entries.len()))
-                            .font(theme::body(12.0))
+                            .font(theme::mono(11.5))
                             .color(theme::TEXT_FAINT),
                     );
                 });
             }
         });
         if let Some(explanation) = payload.get("explanation").and_then(Value::as_str) {
-            ui.add(Label::new(RichText::new(explanation).color(theme::TEXT_MUTED)).wrap());
+            ui.add(
+                Label::new(
+                    RichText::new(explanation)
+                        .font(theme::body(13.0))
+                        .color(theme::TEXT_MUTED),
+                )
+                .wrap(),
+            );
         }
         ui.add_space(4.0);
         if entries.is_empty() {
             ui.label(item.text.as_deref().unwrap_or(""));
         }
+        ui.spacing_mut().item_spacing.y = 6.0;
         for entry in &entries {
             let content = entry.get("content").and_then(Value::as_str).unwrap_or("");
             let status = entry
@@ -922,16 +998,16 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
                 .unwrap_or("pending");
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let (rect, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2(16.0, 20.0), Sense::hover());
                 let center = rect.center();
                 match status {
                     "completed" => {
-                        ui.painter().circle_filled(center, 7.0, theme::ACCENT);
+                        ui.painter().circle_filled(center, 7.0, theme::TEXT_FAINT);
                         widgets::paint_icon(
                             ui,
-                            egui::Rect::from_center_size(center, egui::Vec2::splat(12.0)),
+                            Rect::from_center_size(center, Vec2::splat(10.0)),
                             Icon::Check,
-                            theme::ON_ACCENT,
+                            theme::SURFACE,
                         );
                     }
                     "in_progress" => {
@@ -940,17 +1016,17 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
                             6.5,
                             Stroke::new(1.5_f32, theme::ACCENT),
                         );
-                        ui.painter().circle_filled(center, 3.0, theme::ACCENT);
+                        ui.painter().circle_filled(center, 2.5, theme::ACCENT);
                     }
                     _ => {
                         ui.painter().circle_stroke(
                             center,
                             6.5,
-                            Stroke::new(1.2_f32, theme::BORDER_STRONG),
+                            Stroke::new(1.25_f32, theme::BORDER_STRONG),
                         );
                     }
                 }
-                let text = RichText::new(content);
+                let text = RichText::new(content).font(theme::body(13.5));
                 let text = match status {
                     "completed" => text.color(theme::TEXT_FAINT).strikethrough(),
                     "in_progress" => text.color(theme::TEXT_STRONG),
@@ -979,93 +1055,135 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
             count => format!("{count} files changed"),
         }
     };
-    let (response, _) = widgets::row(ui, false, 38.0, &title, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            widgets::icon(
-                ui,
-                if open {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                },
-                widgets::ICON_INDICATOR,
-                theme::TEXT_MUTED,
-            );
-            if failed {
-                widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::WARNING);
-            } else {
-                widgets::icon(ui, Icon::File, widgets::ICON_INLINE, theme::ACCENT);
-            }
-            ui.label(
-                RichText::new(&title)
-                    .font(theme::medium(13.0))
-                    .color(theme::TEXT_STRONG),
-            );
-            if !failed {
-                let added = checkpoint.added_lines();
-                let removed = checkpoint.removed_lines();
-                if added > 0 || removed > 0 {
-                    ui.label(
-                        RichText::new(format!("+{added}"))
-                            .font(theme::mono(12.0))
-                            .color(theme::DIFF_ADD),
-                    );
-                    ui.label(
-                        RichText::new(format!("−{removed}"))
-                            .font(theme::mono(12.0))
-                            .color(theme::DIFF_DEL),
-                    );
-                }
-            }
-        });
-    });
-    if response.clicked() {
-        cx.toggle(&id);
-    }
-    if !open {
-        return;
-    }
-    ui.add_space(6.0);
-    if failed {
-        ui.label(
-            RichText::new(
-                checkpoint
-                    .error
-                    .as_deref()
-                    .unwrap_or("Meridian could not capture file changes for this turn."),
-            )
-            .color(theme::DANGER),
+    diff_frame().fill(theme::SURFACE).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
+        let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+        ui.painter().rect_filled(
+            rect,
+            theme::RADIUS,
+            egui::Color32::TRANSPARENT.lerp_to_gamma(theme::RAISED, hover),
         );
-        return;
-    }
-    if !checkpoint.files.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            for file in checkpoint.files.iter().take(12) {
-                let label = if file.added_lines > 0 || file.removed_lines > 0 {
-                    format!(
-                        "{} +{} −{}",
-                        file.path, file.added_lines, file.removed_lines
-                    )
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(vec2(12.0, 0.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if failed {
+                    widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::WARNING);
                 } else {
-                    file.path.clone()
-                };
-                widgets::pill(ui, &label, theme::TEXT_MUTED, theme::SURFACE_HOVER);
-            }
-            if checkpoint.files.len() > 12 {
-                widgets::pill(
+                    widgets::icon(ui, Icon::Pencil, widgets::ICON_INLINE, theme::TEXT_MUTED);
+                }
+                ui.label(
+                    RichText::new(&title)
+                        .font(theme::medium(13.0))
+                        .color(theme::TEXT_STRONG),
+                );
+                if !failed {
+                    let added = checkpoint.added_lines();
+                    let removed = checkpoint.removed_lines();
+                    if added > 0 || removed > 0 {
+                        ui.label(
+                            RichText::new(format!("+{added}"))
+                                .font(theme::mono(12.0))
+                                .color(theme::DIFF_ADD),
+                        );
+                        ui.label(
+                            RichText::new(format!("−{removed}"))
+                                .font(theme::mono(12.0))
+                                .color(theme::DIFF_DEL),
+                        );
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    widgets::icon(ui, caret(open), widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+                });
+            },
+        );
+        if response.clicked() {
+            cx.toggle(&id);
+        }
+        if !open {
+            return;
+        }
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0, theme::BORDER),
+        );
+        if failed {
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(checkpoint.error.as_deref().unwrap_or(
+                                "Meridian could not capture file changes for this turn.",
+                            ))
+                            .font(theme::body(13.0))
+                            .color(theme::DANGER),
+                        )
+                        .wrap(),
+                    );
+                });
+            return;
+        }
+        if !checkpoint.files.is_empty() {
+            ui.add_space(4.0);
+            for file in checkpoint.files.iter().take(12) {
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+                file_heading(
                     ui,
-                    &format!("{} more", checkpoint.files.len() - 12),
-                    theme::TEXT_MUTED,
-                    theme::SURFACE_HOVER,
+                    rect.shrink2(vec2(12.0, 0.0)),
+                    &file.path,
+                    file.added_lines as usize,
+                    file.removed_lines as usize,
                 );
             }
-        });
-        ui.add_space(6.0);
-    }
-    if !checkpoint_diff(checkpoint).is_empty() {
-        code_block(ui, &id, checkpoint_diff(checkpoint), 560.0, false);
-    }
+            if checkpoint.files.len() > 12 {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0 + widgets::ICON_INLINE + 8.0);
+                    ui.label(
+                        RichText::new(format!("{} more files", checkpoint.files.len() - 12))
+                            .font(theme::body(12.0))
+                            .color(theme::TEXT_FAINT),
+                    );
+                });
+            }
+            ui.add_space(4.0);
+        }
+        let diff = checkpoint_diff(checkpoint);
+        if !diff.is_empty() {
+            let rule = ui.available_rect_before_wrap();
+            ui.painter().hline(
+                rule.x_range(),
+                rule.top() + 0.5,
+                Stroke::new(1.0, theme::BORDER),
+            );
+            let lines = parse_unified(diff, false);
+            if lines.is_empty() {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(diff)
+                                .font(theme::mono(12.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+            } else {
+                diff_lines(ui, &lines, MAX_DIFF_LINES);
+            }
+        }
+    });
 }
 
 fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<'_>) {
@@ -1073,7 +1191,7 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
         let (label, color, icon) = match request.input_status {
             None => ("Question closed", theme::TEXT_MUTED, Icon::Question),
             Some(InputStatus::Sending) => ("Sending response…", theme::TEXT_MUTED, Icon::Question),
-            Some(InputStatus::Sent) => ("Answers sent", theme::SUCCESS, Icon::Check),
+            Some(InputStatus::Sent) => ("Answers sent", theme::TEXT_MUTED, Icon::Check),
             Some(InputStatus::Skipped) => ("Question skipped", theme::TEXT_MUTED, Icon::Cross),
             Some(InputStatus::Closed) => ("Question closed", theme::TEXT_MUTED, Icon::Cross),
             Some(InputStatus::Unconfirmed) => {
@@ -1085,15 +1203,16 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
             .as_ref()
             .and_then(|payload| payload.pointer("/questions/0/prompt"))
             .and_then(Value::as_str);
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             widgets::icon(ui, icon, widgets::ICON_INLINE, color);
-            ui.label(RichText::new(label).font(theme::medium(12.5)).color(color));
+            ui.label(RichText::new(label).font(theme::medium(13.0)).color(color));
             if let Some(prompt) = summary {
                 widgets::truncated(
                     ui,
                     RichText::new(prompt)
-                        .font(theme::body(12.5))
-                        .color(theme::TEXT_MUTED),
+                        .font(theme::body(13.0))
+                        .color(theme::TEXT_FAINT),
                 )
                 .on_hover_text(prompt);
             }
@@ -1105,64 +1224,65 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
         return;
     }
     let payload = request.payload.as_ref().unwrap_or(&Value::Null);
-    card(
-        ui,
-        theme::WARNING_WASH,
-        theme::WARNING.gamma_multiply(0.35),
-        |ui| {
-            ui.horizontal(|ui| {
-                header(ui, Icon::Shield, theme::WARNING, "Approval needed");
-                widgets::pill(
-                    ui,
-                    request_kind_label(&request.kind),
-                    theme::WARNING,
-                    theme::WARNING.gamma_multiply(0.14),
-                );
-            });
+    card(ui, theme::WARNING.gamma_multiply(0.38), |ui| {
+        ui.horizontal(|ui| {
+            header(ui, Icon::ShieldCheck, theme::WARNING, "Approval needed");
+            ui.label(
+                RichText::new(request_kind_label(&request.kind))
+                    .font(theme::body(12.5))
+                    .color(theme::TEXT_FAINT),
+            );
+        });
+        ui.add_space(10.0);
+        if request.kind == ProviderRequestKind::Command {
+            code_block(
+                ui,
+                &request.id.to_string(),
+                &display_command(&request.prompt),
+                160.0,
+                false,
+            );
+        } else {
+            ui.add(
+                Label::new(
+                    RichText::new(&request.prompt)
+                        .font(theme::body(14.0))
+                        .color(theme::TEXT_STRONG),
+                )
+                .wrap(),
+            );
+        }
+        let diffs = file_diffs(payload);
+        for diff in &diffs {
             ui.add_space(8.0);
-            if request.kind == ProviderRequestKind::Command {
-                code_block(
-                    ui,
-                    &request.id.to_string(),
-                    &display_command(&request.prompt),
-                    160.0,
-                    false,
-                );
-            } else {
-                ui.add(Label::new(RichText::new(&request.prompt).color(theme::TEXT_STRONG)).wrap());
+            diff_view(ui, diff, APPROVAL_DIFF_LINES);
+        }
+        ui.add_space(14.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let mut decide = |decision| {
+                cx.commands.push(ClientCommand::ResolvePermission {
+                    thread_id: request.thread_id.clone(),
+                    request_id: request.id.clone(),
+                    decision,
+                });
+            };
+            if widgets::button(ui, ButtonKind::Primary, Some(Icon::Check), "Allow").clicked() {
+                decide(PermissionDecision::Accept);
             }
-            let diffs = file_diffs(payload);
-            for diff in &diffs {
-                ui.add_space(8.0);
-                diff_view(ui, diff, APPROVAL_DIFF_LINES);
+            if widgets::button(ui, ButtonKind::Secondary, None, "Allow for session").clicked() {
+                decide(PermissionDecision::AcceptForSession);
             }
-            ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let mut decide = |decision| {
-                    cx.commands.push(ClientCommand::ResolvePermission {
-                        thread_id: request.thread_id.clone(),
-                        request_id: request.id.clone(),
-                        decision,
-                    });
-                };
-                if widgets::button(ui, ButtonKind::Primary, Some(Icon::Check), "Allow").clicked() {
-                    decide(PermissionDecision::Accept);
-                }
-                if widgets::button(ui, ButtonKind::Secondary, None, "Allow for session").clicked() {
-                    decide(PermissionDecision::AcceptForSession);
-                }
-                if offers_always(payload)
-                    && widgets::button(ui, ButtonKind::Secondary, None, "Always allow").clicked()
-                {
-                    decide(PermissionDecision::AcceptAlways);
-                }
-                if widgets::button(ui, ButtonKind::Danger, None, "Decline").clicked() {
-                    decide(PermissionDecision::Decline);
-                }
-            });
-        },
-    );
+            if offers_always(payload)
+                && widgets::button(ui, ButtonKind::Ghost, None, "Always allow").clicked()
+            {
+                decide(PermissionDecision::AcceptAlways);
+            }
+            if widgets::button(ui, ButtonKind::Danger, None, "Decline").clicked() {
+                decide(PermissionDecision::Decline);
+            }
+        });
+    });
 }
 
 fn offers_always(payload: &Value) -> bool {
@@ -1178,23 +1298,24 @@ fn offers_always(payload: &Value) -> bool {
 
 fn resolved_request(ui: &mut Ui, request: &RuntimeRequest) {
     let (icon, color, label) = match request.decision {
-        Some(PermissionDecision::Accept) => (Icon::Check, theme::SUCCESS, "Allowed"),
+        Some(PermissionDecision::Accept) => (Icon::Check, theme::TEXT_MUTED, "Allowed"),
         Some(PermissionDecision::AcceptForSession) => {
-            (Icon::Check, theme::SUCCESS, "Allowed for session")
+            (Icon::Check, theme::TEXT_MUTED, "Allowed for session")
         }
-        Some(PermissionDecision::AcceptAlways) => (Icon::Check, theme::SUCCESS, "Always allowed"),
+        Some(PermissionDecision::AcceptAlways) => {
+            (Icon::Check, theme::TEXT_MUTED, "Always allowed")
+        }
         Some(PermissionDecision::Decline) => (Icon::Cross, theme::DANGER, "Declined"),
         Some(PermissionDecision::Cancel) | None => (Icon::Cross, theme::TEXT_FAINT, "Cancelled"),
     };
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        widgets::icon(ui, Icon::Shield, widgets::ICON_INLINE, theme::TEXT_MUTED);
-        ui.label(RichText::new(label).font(theme::medium(12.5)).color(color));
-        widgets::icon(ui, icon, widgets::ICON_INDICATOR, color);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        widgets::icon(ui, icon, widgets::ICON_INLINE, color);
+        ui.label(RichText::new(label).font(theme::medium(13.0)).color(color));
         widgets::truncated(
             ui,
             RichText::new(display_command(&request.prompt))
-                .font(theme::body(12.5))
+                .font(theme::mono(12.0))
                 .color(theme::TEXT_FAINT),
         );
     });
@@ -1304,17 +1425,17 @@ fn header(ui: &mut Ui, icon: Icon, color: egui::Color32, title: &str) {
     widgets::icon(ui, icon, widgets::ICON_INLINE, color);
     ui.label(
         RichText::new(title)
-            .font(theme::semibold(13.5))
+            .font(theme::medium(13.5))
             .color(theme::TEXT_STRONG),
     );
 }
 
-fn card(ui: &mut Ui, fill: egui::Color32, border: egui::Color32, add: impl FnOnce(&mut Ui)) {
+fn card(ui: &mut Ui, border: egui::Color32, add: impl FnOnce(&mut Ui)) {
     Frame::new()
-        .fill(fill)
+        .fill(theme::SURFACE)
         .stroke(Stroke::new(1.0_f32, border))
         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-        .inner_margin(Margin::symmetric(16, 14))
+        .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui);
