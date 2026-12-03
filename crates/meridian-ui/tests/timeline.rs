@@ -135,7 +135,7 @@ fn message_actions_copy_source_text_and_show_rates_only_when_complete() {
     );
     let copy_code = harness.get_by_role_and_label(Role::Button, "Copy code");
     let code_button = copy_code.rect();
-    assert_eq!(code_button.size(), egui::vec2(28.0, 28.0));
+    assert_eq!(code_button.height(), 24.0);
     let card = harness
         .output()
         .shapes

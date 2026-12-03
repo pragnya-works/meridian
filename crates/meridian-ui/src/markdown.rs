@@ -1,5 +1,6 @@
-use crate::{theme, widgets};
-use egui::{Align, Frame, Label, Layout, Margin, RichText, Stroke, Ui};
+use crate::theme;
+use crate::widgets::{self, Icon};
+use egui::{Align, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use meridian_core::ids::TurnItemId;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -128,50 +129,79 @@ pub(crate) fn show(ui: &mut Ui, cache: &mut CommonMarkCache, item_id: &TurnItemI
     });
 }
 
+const CODE_HEADER: f32 = 36.0;
+const PARAGRAPH_BREAK: f32 = 28.0;
+
 fn code_panel(ui: &mut Ui, block: &Block) {
     let text = block.text.strip_suffix('\n').unwrap_or(&block.text);
     let language = block.language.as_deref().unwrap_or("");
-    Frame::new()
-        .fill(theme::CODE)
-        .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(theme::RADIUS)
-        .inner_margin(Margin::same(7))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let id = ui.make_persistent_id("copy");
-                widgets::copy_button(ui, id, 28.0, text, "Copy code", "Code copied");
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add_space(4.0);
-                    widgets::truncated(
-                        ui,
-                        RichText::new(language_label(language))
-                            .font(theme::medium(12.0))
-                            .color(theme::TEXT_MUTED),
-                    );
-                });
+    // Markdown lays blocks out in a wrapping row; the panel stacks its parts.
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        Frame::new()
+            .fill(theme::CODE)
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .corner_radius(theme::RADIUS_LG)
+            .show(ui, |ui| {
+                ui.set_width(width - 2.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                code_header(ui, language, text);
+                let rule = ui.available_rect_before_wrap();
+                ui.painter().hline(
+                    rule.x_range(),
+                    rule.top() + 0.5,
+                    Stroke::new(1.0, theme::BORDER),
+                );
+                Frame::new()
+                    .inner_margin(Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        use egui_extras::syntax_highlighting::{CodeTheme, highlight};
+                        let mut job = highlight(
+                            ui.ctx(),
+                            ui.style(),
+                            &CodeTheme::from_style(ui.style()),
+                            text,
+                            language,
+                        );
+                        job.wrap.max_width = ui.available_width();
+                        ui.add(Label::new(job).wrap().selectable(true));
+                    });
             });
-            ui.separator();
-            Frame::new()
-                .inner_margin(Margin::symmetric(4, 3))
-                .show(ui, |ui| {
-                    use egui_extras::syntax_highlighting::{CodeTheme, highlight};
-                    let mut job = highlight(
-                        ui.ctx(),
-                        ui.style(),
-                        &CodeTheme::from_style(ui.style()),
-                        text,
-                        language,
-                    );
-                    job.wrap.max_width = ui.available_width();
-                    ui.add(Label::new(job).wrap().selectable(true));
-                });
-        });
+        // Matches the paragraph break commonmark inserts before the block.
+        ui.add_space(PARAGRAPH_BREAK);
+    });
+}
+
+fn code_header(ui: &mut Ui, language: &str, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CODE_HEADER), Sense::hover());
+    let inset = (CODE_HEADER - 24.0) / 2.0;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                rect.min + vec2(12.0, 0.0),
+                rect.max - vec2(inset, 0.0),
+            ))
+            .layout(Layout::right_to_left(Align::Center)),
+        |ui| {
+            let id = ui.make_persistent_id("copy");
+            widgets::copy_label_button(ui, id, text, "Copy code", "Code copied");
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                widgets::icon(ui, Icon::Code, widgets::ICON_INLINE, theme::TEXT_FAINT);
+                widgets::truncated(
+                    ui,
+                    RichText::new(language_label(language))
+                        .font(theme::medium(12.0))
+                        .color(theme::TEXT_MUTED),
+                );
+            });
+        },
+    );
 }
 
 fn language_label(language: &str) -> &str {
     match language {
-        "" | "text" | "txt" => "Plain text",
+        "" | "text" | "txt" | "plaintext" => "Text",
         "sh" | "bash" | "zsh" | "shell" => "Shell",
         "rs" | "rust" => "Rust",
         "js" | "javascript" => "JavaScript",
