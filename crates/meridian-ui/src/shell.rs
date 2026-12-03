@@ -1262,43 +1262,53 @@ fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn footer_hint(ui: &mut Ui, cwd: Option<&str>, branch: Option<&str>, busy: bool) {
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.add_space(6.0);
-        let shortcut = if busy {
-            "Enter to queue for the next turn"
-        } else if ui.available_width() < 420.0 {
-            "Enter to send"
-        } else {
-            "Enter to send · Shift+Enter for a new line"
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let hint = |ui: &mut Ui, keys: &str, text: &str| {
+            widgets::keycap(ui, keys);
+            ui.label(
+                RichText::new(text)
+                    .font(theme::body(12.0))
+                    .color(theme::TEXT_FAINT),
+            );
         };
-        ui.label(
-            RichText::new(shortcut)
-                .font(theme::body(11.5))
-                .color(theme::TEXT_MUTED),
-        );
+        if busy {
+            hint(ui, "↵", "to queue for the next turn");
+        } else {
+            hint(ui, "↵", "to send");
+            if ui.available_width() > 460.0 {
+                ui.add_space(6.0);
+                hint(ui, "⇧ ↵", "for a new line");
+            }
+        }
         if let Some(cwd) = cwd {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 5.0;
                 if let Some(branch) = branch {
                     ui.scope(|ui| {
-                        ui.set_max_width(ui.available_width() * 0.45);
+                        ui.set_max_width(ui.available_width() * 0.4);
                         widgets::truncated(
                             ui,
-                            RichText::new(format!("· {branch}"))
-                                .font(theme::mono(11.0))
-                                .color(theme::TEXT_MUTED),
+                            RichText::new(branch)
+                                .font(theme::mono(11.5))
+                                .color(theme::TEXT_FAINT),
                         )
                         .on_hover_text(branch);
                     });
+                    widgets::icon(ui, Icon::Branch, widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+                    ui.add_space(8.0);
                 }
                 widgets::truncated(
                     ui,
                     RichText::new(shorten_home(cwd))
-                        .font(theme::mono(11.0))
-                        .color(theme::TEXT_MUTED),
+                        .font(theme::mono(11.5))
+                        .color(theme::TEXT_FAINT),
                 )
                 .on_hover_text(cwd);
+                widgets::icon(ui, Icon::Folder, widgets::ICON_INDICATOR, theme::TEXT_FAINT);
             });
         }
     });

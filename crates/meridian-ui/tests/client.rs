@@ -1193,13 +1193,13 @@ fn composer_footer_shows_the_branch_for_its_working_directory_only() {
     desktop.click("Git project");
     desktop.click("New thread");
     wait_for_branch(&mut desktop, &root, "footer-project");
-    desktop.window.get_by_label("· footer-project");
+    desktop.window.get_by_label("footer-project");
 
     desktop.open("Isolated thread", &thread_id);
     wait_for_branch(&mut desktop, &worktree, "footer-isolated");
     desktop.window.get_by_label(&worktree);
-    desktop.window.get_by_label("· footer-isolated");
-    assert!(desktop.window.query_by_label("· footer-project").is_none());
+    desktop.window.get_by_label("footer-isolated");
+    assert!(desktop.window.query_by_label("footer-project").is_none());
     assert!(
         desktop
             .window
@@ -1209,12 +1209,7 @@ fn composer_footer_shows_the_branch_for_its_working_directory_only() {
 
     desktop.open("Alpha thread", &alpha);
     desktop.window.get_by_label(&plain);
-    assert!(
-        desktop
-            .window
-            .query_by_label_contains("· footer-")
-            .is_none()
-    );
+    assert!(desktop.window.query_by_label_contains("footer-").is_none());
     drop(desktop);
     runtime.block_on(server.shutdown()).unwrap();
 }

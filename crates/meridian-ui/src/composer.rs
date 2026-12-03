@@ -294,28 +294,27 @@ pub fn show(
         && !steer_key
         && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
 
+    let focus = widgets::ease(ui, id.with("focus-ring"), focused);
     let frame = Frame::new()
-        .fill(theme::RAISED)
+        .fill(theme::SURFACE)
         .stroke(Stroke::new(
             1.0_f32,
-            if focused {
-                theme::ACCENT.gamma_multiply(0.55)
-            } else {
-                theme::BORDER_STRONG
-            },
+            theme::BORDER_STRONG.lerp_to_gamma(theme::TEXT_FAINT, focus * 0.6),
         ))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(theme::RADIUS_XL))
+        // Text and attachments inset by 16; toolbar hit targets by 8, so
+        // their glyphs land on the text's left edge.
         .inner_margin(Margin {
-            left: 14,
-            right: 10,
-            top: if input.compact { 8 } else { 12 },
-            bottom: if input.compact { 6 } else { 10 },
+            left: 8,
+            right: 8,
+            top: if input.compact { 10 } else { 14 },
+            bottom: 8,
         })
         .shadow(egui::epaint::Shadow {
-            offset: [0, 6],
+            offset: [0, 8],
             blur: 24,
             spread: 0,
-            color: egui::Color32::from_black_alpha(60),
+            color: egui::Color32::from_black_alpha(48),
         });
     let mut send_clicked = false;
     let mut steer_clicked = false;
@@ -329,88 +328,81 @@ pub fn show(
                 let response = ui.add(
                     egui::TextEdit::multiline(&mut input.draft.text)
                         .id(id)
-                        .frame(Frame::NONE)
+                        .frame(Frame::NONE.inner_margin(Margin::symmetric(8, 0)))
                         .hint_text(RichText::new(input.hint).color(theme::TEXT_FAINT))
                         .font(theme::body(14.0))
                         .text_color(theme::TEXT_STRONG)
                         .desired_rows(if input.compact { 1 } else { 2 })
                         .desired_width(f32::INFINITY)
-                        .margin(Margin::ZERO)
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                 );
                 if input.request_focus {
                     response.request_focus();
                 }
             });
-        if let Some(index) = show_draft_files(ui, input.draft, input.preview_jobs) {
-            output.preview = Some(Preview::draft(&input.draft.files, index));
-        }
-        if input.draft.preparing_image.is_some() {
-            ui.label(
-                RichText::new("Preparing pasted image…")
-                    .font(theme::body(12.0))
-                    .color(theme::TEXT_MUTED),
-            );
-        }
-        if input.sending {
-            ui.label(
-                RichText::new("Sending…")
-                    .font(theme::body(12.0))
-                    .color(theme::TEXT_MUTED),
-            );
-        }
-        ui.add_space(if input.compact { 4.0 } else { 8.0 });
+        Frame::new()
+            .inner_margin(Margin::symmetric(8, 0))
+            .show(ui, |ui| {
+                if let Some(index) = show_draft_files(ui, input.draft, input.preview_jobs) {
+                    output.preview = Some(Preview::draft(&input.draft.files, index));
+                }
+                for (shown, status) in [
+                    (
+                        input.draft.preparing_image.is_some(),
+                        "Preparing pasted image…",
+                    ),
+                    (input.sending, "Sending…"),
+                ] {
+                    if shown {
+                        ui.label(
+                            RichText::new(status)
+                                .font(theme::body(12.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    }
+                }
+            });
+        ui.add_space(if input.compact { 4.0 } else { 10.0 });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 6.0;
             let empty = input.draft.is_empty();
-            let (bg, fg) = if empty {
-                (theme::SURFACE_HOVER, theme::TEXT_FAINT)
-            } else {
-                (theme::ACCENT, theme::ON_ACCENT)
-            };
+            let ready = !empty && can_submit;
             let (icon, label, hint) = if input.busy {
                 (
-                    Icon::List,
+                    Icon::Queue,
                     "Queue message",
                     "Queue for the next turn (Enter)",
                 )
             } else {
                 (Icon::ArrowUp, "Send", "Send (Enter)")
             };
-            send_clicked = round_button(ui, icon, bg, fg, !empty && can_submit, label)
+            send_clicked = round_button(ui, RoundGlyph::Icon(icon), true, ready, label)
                 .on_hover_text(hint)
                 .clicked();
             if input.can_steer {
                 steer_clicked = round_button(
                     ui,
-                    Icon::ArrowUp,
-                    theme::SURFACE_HOVER,
-                    theme::TEXT_STRONG,
-                    !empty && can_submit,
+                    RoundGlyph::Icon(Icon::Lightning),
+                    false,
+                    ready,
                     "Steer active turn",
                 )
                 .on_hover_text(if cfg!(target_os = "macos") {
-                    "Steer active turn (⌘Enter)"
+                    "Steer the active turn now (⌘Enter)"
                 } else {
-                    "Steer active turn (Ctrl+Enter)"
+                    "Steer the active turn now (Ctrl+Enter)"
                 })
                 .clicked();
             }
             if input.can_stop {
-                output.stop = round_button(
-                    ui,
-                    Icon::Stop,
-                    theme::SURFACE_HOVER,
-                    theme::TEXT_STRONG,
-                    true,
-                    "Stop the agent",
-                )
-                .on_hover_text("Stop the agent")
-                .clicked();
+                output.stop = round_button(ui, RoundGlyph::Stop, false, true, "Stop the agent")
+                    .on_hover_text("Stop the agent")
+                    .clicked();
             }
             ui.with_layout(
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
                 |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     let attach = widgets::icon_button(ui, Icon::Paperclip, 32.0, "Attach files")
                         .on_hover_text(format!(
                             "Choose files or drop them here. {LIMITS}\nPaste an image into the composer with {}.",
@@ -640,60 +632,92 @@ pub fn show_queue(
     attachment_preview
 }
 
+enum RoundGlyph {
+    Icon(Icon),
+    Stop,
+}
+
+/// Circular composer action. The primary one is off-white once it can act.
 fn round_button(
     ui: &mut Ui,
-    icon: Icon,
-    bg: egui::Color32,
-    fg: egui::Color32,
+    glyph: RoundGlyph,
+    primary: bool,
     enabled: bool,
     label: &str,
 ) -> egui::Response {
+    const SIZE: f32 = 32.0;
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.0), sense);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(SIZE), sense);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled() && enabled, label)
     });
-    let fill = if enabled && response.hovered() {
-        if bg == theme::ACCENT {
-            theme::ACCENT_STRONG
-        } else {
-            theme::BORDER_STRONG
-        }
+    let hover = widgets::ease(ui, response.id.with("hover"), enabled && response.hovered());
+    let ready = widgets::ease(ui, response.id.with("ready"), enabled);
+    let (fill, fg) = if primary {
+        (
+            theme::SURFACE_HOVER
+                .lerp_to_gamma(theme::PRIMARY, ready)
+                .lerp_to_gamma(theme::PRIMARY_HOVER, hover),
+            theme::TEXT_FAINT.lerp_to_gamma(theme::ON_PRIMARY, ready),
+        )
     } else {
-        bg
+        (
+            theme::RAISED.lerp_to_gamma(theme::BORDER_STRONG, hover),
+            if enabled {
+                theme::TEXT_STRONG
+            } else {
+                theme::TEXT_FAINT
+            },
+        )
     };
-    ui.painter().circle_filled(rect.center(), 18.0, fill);
-    widgets::paint_icon(
-        ui,
-        egui::Rect::from_center_size(rect.center(), Vec2::splat(widgets::ICON_TOOLBAR)),
-        icon,
-        fg,
-    );
+    ui.painter().circle_filled(rect.center(), SIZE / 2.0, fill);
+    if !primary {
+        ui.painter().circle_stroke(
+            rect.center(),
+            SIZE / 2.0 - 0.5,
+            Stroke::new(1.0, theme::BORDER_STRONG),
+        );
+    }
+    match glyph {
+        RoundGlyph::Icon(icon) => widgets::paint_icon(
+            ui,
+            egui::Rect::from_center_size(rect.center(), Vec2::splat(widgets::ICON_LABEL)),
+            icon,
+            fg,
+        ),
+        RoundGlyph::Stop => {
+            ui.painter().rect_filled(
+                egui::Rect::from_center_size(rect.center(), Vec2::splat(10.0)),
+                CornerRadius::same(2),
+                fg,
+            );
+        }
+    }
     if enabled && response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if response.has_focus() {
-        ui.painter()
-            .circle_stroke(rect.center(), 17.0, Stroke::new(1.0, theme::TEXT_STRONG));
+        ui.painter().circle_stroke(
+            rect.center(),
+            SIZE / 2.0 + 1.5,
+            Stroke::new(1.0, theme::ACCENT),
+        );
     }
     response
 }
 
-/// Borderless picker button: label plus chevron, highlighted on hover.
 fn worktree_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
-    let label = if settings.worktree_isolation {
-        "Worktree on"
-    } else {
-        "Worktree off"
-    };
-    if picker_button(ui, None, label, true).clicked() {
-        output.change = Some(SettingChange::WorktreeIsolation(
-            !settings.worktree_isolation,
-        ));
+    let on = settings.worktree_isolation;
+    let label = if on { "Worktree on" } else { "Worktree off" };
+    if toggle_chip(ui, Icon::Branch, "Worktree", label, on)
+        .on_hover_text("Run in an isolated Git worktree")
+        .clicked()
+    {
+        output.change = Some(SettingChange::WorktreeIsolation(!on));
     }
 }
 
@@ -1202,46 +1226,7 @@ fn mode_picker(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput
 
 fn plan_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
     let on = settings.interaction_mode == InteractionMode::Plan;
-    let galley = ui.painter().layout_no_wrap(
-        "Plan".to_owned(),
-        theme::medium(12.5),
-        if on {
-            theme::ACCENT_STRONG
-        } else {
-            theme::TEXT_MUTED
-        },
-    );
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(galley.size().x + 38.0, 28.0), Sense::click());
-    let fill = if on {
-        theme::ACCENT_WASH
-    } else if response.hovered() {
-        theme::SURFACE_HOVER
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
-    let color = if on {
-        theme::ACCENT_STRONG
-    } else {
-        theme::TEXT_MUTED
-    };
-    widgets::paint_icon(
-        ui,
-        egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 16.0, rect.center().y),
-            Vec2::splat(widgets::ICON_INLINE),
-        ),
-        Icon::List,
-        color,
-    );
-    ui.painter().galley(
-        egui::pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        color,
-    );
-    if response
+    if toggle_chip(ui, Icon::List, "Plan", "Plan", on)
         .on_hover_text("Plan before making changes")
         .clicked()
     {
@@ -1251,4 +1236,51 @@ fn plan_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput
             InteractionMode::Plan
         }));
     }
+}
+
+/// Two-state toolbar control: muted when off, tinted with the accent when on.
+fn toggle_chip(ui: &mut Ui, icon: Icon, text: &str, label: &str, on: bool) -> egui::Response {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), theme::medium(12.5), theme::TEXT_MUTED);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(galley.size().x + widgets::ICON_INLINE + 6.0 + 16.0, 28.0),
+        Sense::click(),
+    );
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), on, label));
+    let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+    let active = widgets::ease(ui, response.id.with("on"), on);
+    let fill = egui::Color32::TRANSPARENT
+        .lerp_to_gamma(theme::SURFACE_HOVER, hover)
+        .lerp_to_gamma(theme::ACCENT_WASH, active);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
+    let color = theme::TEXT_MUTED
+        .lerp_to_gamma(theme::TEXT_STRONG, hover * (1.0 - active))
+        .lerp_to_gamma(theme::ACCENT_STRONG, active);
+    widgets::paint_icon(
+        ui,
+        egui::Rect::from_center_size(
+            egui::pos2(
+                rect.left() + 8.0 + widgets::ICON_INLINE / 2.0,
+                rect.center().y,
+            ),
+            Vec2::splat(widgets::ICON_INLINE),
+        ),
+        icon,
+        color,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + 8.0 + widgets::ICON_INLINE + 6.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
 }
