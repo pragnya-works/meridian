@@ -41,8 +41,8 @@ function useTyped(value: string, active: boolean, duration: number) {
 const runSteps = [600, 800, 800, 1000, 5600] as const;
 const runStates = ['Working', 'Writing the summary', 'Checking the diff'] as const;
 
-export function LiveRunShot({ live, steady = false }: ShotProps & { steady?: boolean }) {
-  const step = useSequence(runSteps, live && !steady);
+export function LiveRunShot({ live }: ShotProps) {
+  const step = useSequence(runSteps, live);
   return (
     <div className="g-panel v-run">
       <p className="g-bubble">Add a request ID to every response.</p>

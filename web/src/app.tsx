@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { AgentsSection } from './components/agents';
 import { BrandMark } from './components/brand';
@@ -124,14 +124,12 @@ function SiteFooter() {
 
 export function App() {
   const [demo, setDemo] = useState<DemoSelection | null>(null);
-  const watchRun = useCallback(() => setDemo({ id: 'run', filter: 'all' }), []);
-
   return (
     <ToastProvider>
       <a className="skip-link" href="#main">Skip to content</a>
       <SiteHeader />
       <main id="main" tabIndex={-1}>
-        <ProductHero onWatch={watchRun} paused={demo !== null} />
+        <ProductHero paused={demo !== null} />
         <FeatureGallery onOpen={setDemo} paused={demo !== null} />
         <AgentsSection />
         <HowItWorks />

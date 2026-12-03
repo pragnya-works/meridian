@@ -8,7 +8,9 @@ npm ci
 npm run dev
 ```
 
-Run `npm run build` to type-check, bundle, and prerender the site. `npm run preview` serves the static build locally. The workspace and feature demos are illustrations, not real agent runs.
+Run `npm run build` to type-check, bundle, and prerender the site. `npm run preview` serves the static build locally. The hero film and feature demos are illustrations, not real agent runs.
+
+The hero film lives in `src/components/product-film.tsx`, and its storyboard is in `src/components/film-script.ts`. Every frame is a function of the film time, so the film loops, pauses and jumps to a chapter like a video. The prerendered page and reduced-motion visitors see each chapter's poster frame instead of the animation.
 
 The landing page and the public setup guide at `/setup/` are prerendered as static HTML. With JavaScript, links between them navigate in place. The guide does not require GitHub access and loads separately from the landing page's demos.
 

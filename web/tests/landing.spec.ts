@@ -32,7 +32,7 @@ for (const width of [320, 390, 490, 492, 540, 640, 720, 721, 768, 810, 899, 900,
     const hero = page.getByRole('region', { name: 'One place for your coding agents.' });
     await expect(title).toHaveText('One place for your coding agents.');
     await expect(hero.getByRole('link', { name: 'Download for macOS' })).toBeInViewport();
-    await expect(hero.locator('.workspace')).toBeInViewport();
+    await expect(hero.locator('.film-window')).toBeInViewport();
     await expect(page.getByRole('banner').getByRole('group', { name: 'Filter feature demos' })).toHaveCount(0);
 
     if (width <= 720) await expect(page.getByRole('button', { name: 'Menu' })).toBeVisible();
@@ -56,20 +56,28 @@ for (const width of [320, 390, 490, 492, 540, 640, 720, 721, 768, 810, 899, 900,
     expect(layout.titleLines).toBe(2);
     expect(layout.titleFont.split(',')[0]).toBe('Newsreader');
     expect(layout.newsreaderLoaded).toBe(true);
-    const workspaceLayout = await hero.locator('.workspace').evaluate((window) => {
+    const filmLayout = await hero.locator('.film-window').evaluate((window) => {
       const frame = window.getBoundingClientRect();
-      const stage = window.parentElement!.getBoundingClientRect();
-      const clips = [...window.querySelectorAll('.workspace-thread-head, .g-bubble, .g-live, .workspace-composer')]
-        .filter((element) => element.getClientRects().length)
-        .some((element) => {
-          const rect = element.getBoundingClientRect();
-          return rect.top < frame.top || rect.bottom > frame.bottom || rect.left < frame.left || rect.right > frame.right;
-        });
-      return { frameError: Math.abs(frame.height - frame.width * 9 / 16), stageError: Math.abs(stage.height - stage.width * 9 / 16), clips };
+      const stage = window.closest('.film-stage')!.getBoundingClientRect();
+      const view = window.closest('.film-view')!.getBoundingClientRect();
+      const rail = window.closest('.film-stage')!.querySelector('.film-rail')!.getBoundingClientRect();
+      const card = window.querySelector('.film-approval')!.getBoundingClientRect();
+      const inside = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5
+        && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+      return {
+        frameError: Math.abs(frame.height - frame.width * 585 / 1040),
+        stageRatio: stage.width / stage.height,
+        railInStage: inside(rail, stage),
+        subjectInView: inside(card, view),
+      };
     });
-    expect(workspaceLayout.frameError).toBeLessThan(0.5);
-    expect(workspaceLayout.stageError).toBeLessThan(0.5);
-    expect(workspaceLayout.clips).toBe(false);
+    // The window keeps its proportions under the camera; the stage is 4:3 on phones.
+    expect(filmLayout.frameError).toBeLessThan(0.5);
+    expect(filmLayout.stageRatio).toBeCloseTo(width < 640 ? 4 / 3 : 16 / 9, 2);
+    expect(filmLayout.railInStage).toBe(true);
+    expect(filmLayout.subjectInView).toBe(true);
+    await expect(hero.getByRole('list', { name: 'Demo chapters' }).getByRole('button')).toHaveCount(6);
+    await expect(hero.getByRole('button', { name: 'Approve what runs' })).toHaveAttribute('aria-current', 'step');
     await page.getByRole('button', { name: 'All demos' }).click();
     await expect(page.locator('#features article')).toHaveCount(10);
     const demoBounds = await page.locator('.shot-media').evaluateAll((cards) =>
@@ -115,7 +123,8 @@ test('the built page shows the hero, workspace, and downloads without JavaScript
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     await page.getByRole('link', { name: 'See the workspace' }).click();
     await expect(page).toHaveURL(/#product-preview$/);
-    await expect(page.locator('#product-preview').getByText('Workspace demo', { exact: false })).toBeInViewport();
+    await expect(page.locator('#product-preview .film-approval')).toBeInViewport();
+    await expect(page.locator('#product-preview').getByRole('button', { name: 'Approve what runs' })).toHaveAttribute('aria-current', 'step');
     await expect(page.getByRole('link', { name: 'Download for macOS' })).toHaveAttribute('href', '/download/macos');
     await expect(page.getByRole('link', { name: 'Download .dmg' })).toHaveAttribute('href', '/download/macos');
     await expect(page.getByText('requires GitHub access', { exact: false })).toBeVisible();
@@ -183,7 +192,8 @@ test('landing page and dialog documentation links stay on-site', async ({ page }
   await expect(page.locator('a[href*="/blob/main/docs/"], a[href*="#supported-agents"]')).toHaveCount(0);
   await expect(page.locator('a[href*="github.com"]')).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Watch a run' }).click();
+  await page.getByRole('button', { name: 'All demos' }).click();
+  await page.getByRole('button', { name: 'Follow a run as it happens' }).click();
   const dialog = page.getByRole('dialog');
   const guide = dialog.getByRole('link', { name: 'Setup guide' });
   await expect(guide).not.toHaveAttribute('title', 'Requires GitHub access');
@@ -199,7 +209,7 @@ test('landing page and dialog documentation links stay on-site', async ({ page }
   await expect(page.getByRole('heading', { name: 'Setup guide' })).toBeInViewport();
 });
 
-test('feature filters and the hero dialog keep separate navigation scopes', async ({ page, browserName }) => {
+test('feature filters and the demo dialog keep separate navigation scopes', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
   await page.keyboard.press(browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
@@ -229,14 +239,6 @@ test('feature filters and the hero dialog keep separate navigation scopes', asyn
   await expect(dialog).toBeHidden();
   await expect(checkout).toBeFocused();
 
-  const watch = page.getByRole('button', { name: 'Watch a run' });
-  await watch.press('Enter');
-  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Follow a run as it happens');
-  await dialog.getByRole('button', { name: 'Next card' }).click();
-  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Answer when the agent asks');
-  await dialog.getByRole('button', { name: 'Close' }).click();
-  await expect(dialog).toBeHidden();
-  await expect(watch).toBeFocused();
   await expect(filters.getByRole('button', { name: 'Git', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
   await filters.getByRole('button', { name: 'All demos' }).click();
@@ -318,7 +320,8 @@ for (const width of [320, 390, 900, 1440]) {
   test(`related demos have spacious, full-width rows at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await page.goto('/');
-    const watch = page.getByRole('button', { name: 'Watch a run' });
+    await page.getByRole('button', { name: 'All demos' }).click();
+    const watch = page.getByRole('button', { name: 'Follow a run as it happens' });
     await watch.click();
     const dialog = page.getByRole('dialog');
     await page.keyboard.press('ArrowRight');
@@ -458,13 +461,21 @@ test('active previews play in view and show a complete example with motion off',
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
   await page.getByRole('link', { name: 'See the workspace' }).click();
-  const workspace = page.locator('.workspace-content');
-  await expect(workspace).toHaveAttribute('data-live', 'true');
-  await expect(workspace.locator('.t-think-text:not(.is-exit)')).toHaveText('Writing the summary');
+  const film = page.locator('#product-preview');
+  const stage = film.locator('.film-stage');
+  await expect(stage).toHaveAttribute('data-live', 'true');
+  const answer = film.getByRole('list', { name: 'Demo chapters' }).getByRole('button', { name: 'Answer its questions' });
+  await answer.click();
+  await expect(answer).toHaveAttribute('aria-current', 'step');
+  await expect(film.locator('.film-question')).toBeVisible();
+  await film.getByRole('button', { name: 'Pause demo' }).click();
+  await expect(stage).toHaveAttribute('data-live', 'false');
+  await film.getByRole('button', { name: 'Play demo' }).click();
+  await expect(stage).toHaveAttribute('data-live', 'true');
 
   const doctor = page.locator('.doctor');
   await doctor.evaluate((terminal) => terminal.scrollIntoView({ block: 'center' }));
-  await expect(workspace).toHaveAttribute('data-live', 'false');
+  await expect(stage).toHaveAttribute('data-live', 'false');
   await expect(doctor.locator('.doc-line.is-hidden').first()).toBeAttached();
   await expect(doctor.locator('.doc-line.is-hidden')).toHaveCount(0);
   await expect(doctor.locator('.doc-line').first()).toContainText('you@studio ~/fieldnotes-api % meridian doctor');
