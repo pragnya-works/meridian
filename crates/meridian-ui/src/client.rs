@@ -43,6 +43,11 @@ pub enum ClientUpdate {
         request_id: RuntimeRequestId,
         result: Result<(), String>,
     },
+    /// The server's answer to an edit of a queued follow-up.
+    QueuedRunEdited {
+        run_id: RunId,
+        result: Result<(), String>,
+    },
     Projects(Vec<Project>),
     ProjectCreationFailed {
         project_id: ProjectId,
@@ -140,6 +145,11 @@ pub enum ClientCommand {
         run_id: RunId,
         target_run_id: RunId,
     },
+    EditQueuedRun {
+        thread_id: ThreadId,
+        run_id: RunId,
+        text: String,
+    },
     ResumeQueue {
         thread_id: ThreadId,
     },
@@ -228,6 +238,7 @@ enum Pending {
     ProjectCreated(ProjectId),
     Submit(MessageId),
     UserInput(RuntimeRequestId),
+    QueueEdit(RunId),
     Ack(&'static str),
 }
 
@@ -531,6 +542,18 @@ where
             } => {
                 self.call("run.steer-queued", json!({ "thread_id": thread_id, "run_id": run_id, "target_run_id": target_run_id }), Pending::Ack("run.steer-queued")).await?;
             }
+            ClientCommand::EditQueuedRun {
+                thread_id,
+                run_id,
+                text,
+            } => {
+                self.call(
+                    "run.edit-queued",
+                    json!({ "thread_id": thread_id, "run_id": run_id, "text": text }),
+                    Pending::QueueEdit(run_id),
+                )
+                .await?;
+            }
             ClientCommand::ResumeQueue { thread_id } => {
                 self.call(
                     "queue.resume",
@@ -601,6 +624,12 @@ where
             (Pending::Submit(message_id), result) => {
                 notifier.send(ClientUpdate::MessageSent {
                     message_id,
+                    result: result.map(|_| ()),
+                });
+            }
+            (Pending::QueueEdit(run_id), result) => {
+                notifier.send(ClientUpdate::QueuedRunEdited {
+                    run_id,
                     result: result.map(|_| ()),
                 });
             }
@@ -688,6 +717,7 @@ impl Pending {
             Self::ProjectCreated(_) => "project.create",
             Self::Submit(_) => "send message",
             Self::UserInput(_) => "answer question",
+            Self::QueueEdit(_) => "edit queued message",
             Self::Ack(method) => method,
         }
     }

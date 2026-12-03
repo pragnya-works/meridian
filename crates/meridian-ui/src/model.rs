@@ -150,7 +150,9 @@ impl AppModel {
                 result: Err(error), ..
             } => self.push_error(error),
             ClientUpdate::MessageSent { result: Ok(()), .. } => {}
-            ClientUpdate::UserInputResolved { .. } | ClientUpdate::WorkspaceBranch { .. } => {}
+            ClientUpdate::UserInputResolved { .. }
+            | ClientUpdate::QueuedRunEdited { .. }
+            | ClientUpdate::WorkspaceBranch { .. } => {}
             ClientUpdate::Projects(projects) => {
                 self.projects = projects;
                 let selection_valid = self

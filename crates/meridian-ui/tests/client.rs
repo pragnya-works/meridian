@@ -824,8 +824,13 @@ impl Desktop {
     }
 
     fn wait(&mut self, reason: &str, until: impl Fn(&AppModel) -> bool) {
+        self.wait_until(reason, |desktop| until(&desktop.window.state().model));
+    }
+
+    /// Applies client updates until the drawn window satisfies `until`.
+    fn wait_until(&mut self, reason: &str, until: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !until(&self.window.state().model) {
+        while !until(self) {
             let update = self
                 .client
                 .updates
@@ -2062,4 +2067,74 @@ fn switching_live_threads_preserves_both_runs_and_stop_targets_only_the_current_
         );
         server.shutdown().await.unwrap();
     });
+}
+
+#[test]
+fn desktop_edits_a_queued_followup_and_the_agent_receives_the_new_text() {
+    use egui::accesskit::Role;
+
+    let LiveDesktop {
+        _data,
+        runtime,
+        server,
+        mut replies,
+        mut desktop,
+        alpha,
+        ..
+    } = live_desktop();
+    desktop.open("Alpha thread", &alpha);
+    desktop.type_message("First prompt");
+    desktop.click("Send");
+    let first = next_run(&runtime, &mut replies);
+    first
+        .steps
+        .send(ReplyStep::Text("First is running"))
+        .unwrap();
+    desktop.wait_for_text("First is running");
+
+    desktop.type_message("Summarize the crates");
+    desktop.window.key_press(egui::Key::Enter);
+    desktop.draw();
+    wait_for_prompt_status(&mut desktop, "Summarize the crates", RunStatus::Queued);
+    desktop.click("Edit queued message “Summarize the crates”");
+    desktop
+        .window
+        .query_all_by_role(Role::MultilineTextInput)
+        .find(|node| node.accesskit_node().is_focused())
+        .expect("the queued message editor has focus")
+        .type_text(" in one line each");
+    desktop.draw();
+    desktop.window.key_press(egui::Key::Enter);
+    desktop.draw();
+    wait_for_prompt_status(
+        &mut desktop,
+        "Summarize the crates in one line each",
+        RunStatus::Queued,
+    );
+    desktop.wait_until("the editor to close after the save", |desktop| {
+        desktop.window.query_by_label("Cancel edit").is_none()
+    });
+    desktop.window.get_by_role_and_label(
+        Role::Button,
+        "Edit queued message “Summarize the crates in one line each”",
+    );
+
+    first.steps.send(ReplyStep::Finish).unwrap();
+    let edited = next_run(&runtime, &mut replies);
+    assert_eq!(edited.prompt, "Summarize the crates in one line each");
+    wait_for_prompt_status(
+        &mut desktop,
+        "Summarize the crates in one line each",
+        RunStatus::Running,
+    );
+    assert!(
+        desktop
+            .window
+            .query_by_label_contains("Edit queued message")
+            .is_none(),
+        "a started message can no longer be edited"
+    );
+    edited.steps.send(ReplyStep::Finish).unwrap();
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
 }

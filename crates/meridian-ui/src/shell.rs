@@ -8,6 +8,7 @@ use crate::composer::{self, ComposerInput, Draft, SettingChange, TurnSettings};
 use crate::custom_models::{self, CustomModelForm, ListAction, SavedModels};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::preview::{Preview, PreviewJobs};
+use crate::queue_edit::QueueEditor;
 use crate::sidebar::{self, ProjectForm, SidebarAction};
 use crate::theme;
 use crate::timeline::{self, TimelineContext};
@@ -57,6 +58,7 @@ pub struct ViewState {
     preview: Option<Preview>,
     pending_messages: HashMap<MessageId, PendingMessage>,
     question_drafts: user_input::Drafts,
+    queue_edit: QueueEditor,
     draft: Option<TurnSettings>,
     toggled: HashSet<String>,
     markdown: CommonMarkCache,
@@ -150,6 +152,7 @@ impl Shell {
             return;
         }
         self.view.question_drafts.observe(&update);
+        self.view.queue_edit.observe(&update);
         match &update {
             ClientUpdate::MessageSent { message_id, result } => {
                 self.settle_message(message_id, result.is_ok());
@@ -252,6 +255,30 @@ impl Shell {
             self.view.add_project = None;
             self.start_draft(Some(id));
         }
+    }
+
+    /// Keeps a queued-message edit in step with the thread. Text the user
+    /// typed for a message that was sent first moves into the composer.
+    fn reconcile_queue_edit(&mut self) {
+        let Some(unsaved) = self
+            .model
+            .thread
+            .as_ref()
+            .and_then(|state| self.view.queue_edit.reconcile(state))
+        else {
+            return;
+        };
+        self.view
+            .composers
+            .entry(ComposerKey::Thread(unsaved.thread_id))
+            .or_default()
+            .restore(Draft::from_text(unsaved.text));
+        self.view.focus_composer = true;
+        let commands = self.model.apply(ClientUpdate::Error(
+            "The queued message was sent before your edit was saved. Your edited text is in the composer."
+                .into(),
+        ));
+        self.outbox.extend(commands);
     }
 
     fn restore_message_draft(&mut self, message: PendingMessage) {
@@ -617,6 +644,7 @@ impl Shell {
                     .map(|project| project.workspace_root.clone());
                 let focus = std::mem::take(&mut self.view.focus_composer);
                 let key = ComposerKey::Thread(thread_id.clone());
+                self.reconcile_queue_edit();
                 let mut draft = self.view.composers.remove(&key).unwrap_or_default();
                 let sending = self.composer_sending(&key);
                 let accept_drop = self.accepts_file_drop() && thread.archived_at.is_none();
@@ -626,6 +654,8 @@ impl Shell {
                             ui,
                             state,
                             active_run.as_ref().filter(|_| can_steer),
+                            &mut self.view.queue_edit,
+                            can_submit,
                             &mut self.outbox,
                         ) {
                             self.view.preview = Some(preview);

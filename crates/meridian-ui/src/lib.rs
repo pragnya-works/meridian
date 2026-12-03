@@ -7,6 +7,7 @@ mod custom_models;
 mod markdown;
 pub mod model;
 pub mod preview;
+mod queue_edit;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;

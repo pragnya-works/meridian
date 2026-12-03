@@ -5,6 +5,7 @@ use crate::attachments::{ImageJobs, ImageResult, ImageSource, SelectedAttachment
 use crate::client::ClientCommand;
 use crate::model::{AppModel, ModelCatalog};
 use crate::preview::{Preview, PreviewJobs};
+use crate::queue_edit::QueueEditor;
 use crate::theme;
 use crate::widgets::{self, Icon};
 use egui::{
@@ -60,6 +61,13 @@ pub struct Draft {
 impl Draft {
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.files.is_empty() && self.preparing_image.is_none()
+    }
+
+    pub(crate) fn from_text(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
     }
 
     pub fn restore(&mut self, draft: Draft) {
@@ -500,10 +508,12 @@ fn show_draft_files(ui: &mut Ui, draft: &mut Draft, jobs: &PreviewJobs) -> Optio
     preview
 }
 
-pub fn show_queue(
+pub(crate) fn show_queue(
     ui: &mut Ui,
     state: &ThreadState,
     steer_target: Option<&RunId>,
+    editor: &mut QueueEditor,
+    connected: bool,
     commands: &mut Vec<ClientCommand>,
 ) -> Option<Preview> {
     let pending = state
@@ -532,6 +542,12 @@ pub fn show_queue(
         .map(|message| (&message.id, message))
         .collect();
     let mut attachment_preview = None;
+    let editing = state
+        .thread
+        .as_ref()
+        .is_some_and(|thread| editor.is_open_in(&thread.id));
+    // The editor needs room for a few lines and its actions.
+    let list_height = if editing { 96.0 + 176.0 } else { 96.0 };
     Frame::new()
         .fill(theme::SURFACE)
         .stroke(Stroke::new(1.0, theme::BORDER))
@@ -545,8 +561,8 @@ pub fn show_queue(
                 ))
                 // The bottom panel only offers last frame's height, so let
                 // the list claim its full height when it starts scrolling.
-                .max_height(96.0)
-                .min_scrolled_height(96.0)
+                .max_height(list_height)
+                .min_scrolled_height(list_height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -559,8 +575,17 @@ pub fn show_queue(
                             continue;
                         };
                         ui.push_id(&run.id, |ui| {
-                            if queued_row(ui, run, message, steer_target, commands) {
-                                attachment_preview = Some(Preview::sent(message, 0));
+                            if editor.is_editing(&run.id) {
+                                editor.show(ui, connected, commands);
+                                return;
+                            }
+                            let editable = connected && !editing && run.status == RunStatus::Queued;
+                            match queued_row(ui, run, message, steer_target, editable, commands) {
+                                Some(RowAction::Preview) => {
+                                    attachment_preview = Some(Preview::sent(message, 0));
+                                }
+                                Some(RowAction::Edit) => editor.open(run, message),
+                                None => {}
                             }
                         });
                     }
@@ -570,15 +595,21 @@ pub fn show_queue(
     attachment_preview
 }
 
+enum RowAction {
+    Preview,
+    Edit,
+}
+
 /// One queued follow-up: its text on the left, its state and actions on
-/// the right. Returns whether the attachment preview was requested.
+/// the right.
 fn queued_row(
     ui: &mut Ui,
     run: &meridian_core::domain::Run,
     message: &meridian_core::domain::Message,
     steer_target: Option<&RunId>,
+    editable: bool,
     commands: &mut Vec<ClientCommand>,
-) -> bool {
+) -> Option<RowAction> {
     let names = message
         .attachments
         .iter()
@@ -594,7 +625,7 @@ fn queued_row(
         format!("{first_line} · {names}")
     };
     let accessible_preview = preview.chars().take(60).collect::<String>();
-    let mut open_preview = false;
+    let mut action = None;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -631,6 +662,21 @@ fn queued_row(
                     target_run_id: target_run_id.clone(),
                 });
             }
+            if run.status == RunStatus::Queued
+                && ui
+                    .add_enabled_ui(editable, |ui| {
+                        widgets::icon_button(
+                            ui,
+                            Icon::Pencil,
+                            24.0,
+                            &format!("Edit queued message “{accessible_preview}”"),
+                        )
+                    })
+                    .inner
+                    .clicked()
+            {
+                action = Some(RowAction::Edit);
+            }
             if !message.attachments.is_empty()
                 && widgets::icon_button(
                     ui,
@@ -640,7 +686,7 @@ fn queued_row(
                 )
                 .clicked()
             {
-                open_preview = true;
+                action = Some(RowAction::Preview);
             }
             ui.add_space(8.0);
             let label = if run.status == RunStatus::Steering {
@@ -666,7 +712,7 @@ fn queued_row(
             });
         },
     );
-    open_preview
+    action
 }
 
 enum RoundGlyph {
