@@ -2,16 +2,16 @@ Meridian landing page: third-party notices
 
 The following components and adaptations are distributed under the MIT License:
 
-Phosphor Icons (bold) — https://phosphoricons.com
+Phosphor Icons (bold): https://phosphoricons.com
 Copyright (c) 2023 Phosphor Icons
 
-Beautiful UI (pixel loader and rolling digits) — https://beautifului.dev
+Beautiful UI (pixel loader and rolling digits): https://beautifului.dev
 Copyright (c) Shane Levine
 
-Border Beam — https://libraries.dev
+Border Beam: https://libraries.dev
 Copyright (c) 2026 Jakub Antalik
 
-AICSS (CodeBlock) — https://www.aicss.dev
+AICSS (CodeBlock): https://www.aicss.dev
 Copyright (c) 2026 AICSS
 
 
@@ -38,7 +38,7 @@ SOFTWARE.
 Transitions adapted from https://transitions.dev under its commercial-use terms.
 Individual transition credits are in the source.
 
-Geist — https://github.com/vercel/geist-font
+Geist: https://github.com/vercel/geist-font
 
 Copyright (c) 2023 Vercel, in collaboration with basement.studio
 
@@ -133,7 +133,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
-Newsreader — https://github.com/productiontype/Newsreader
+Newsreader: https://github.com/productiontype/Newsreader
 
 Copyright 2020 The Newsreader Project Authors (http://github.com/productiontype/Newsreader) Newsreader-Italic[opsz,wght].ttf: Copyright 2020 The Newsreader Project Authors (http://github.com/productiontype/Newsreader)
 

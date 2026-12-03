@@ -96,9 +96,15 @@ for (const width of [320, 390, 490, 492, 540, 640, 720, 721, 768, 810, 899, 900,
   });
 }
 
-test('landing copy avoids decorative AI-style punctuation', async ({ page }) => {
-  await page.goto('/');
-  expect(await page.content()).not.toMatch(/[\u2014\u2013\u2026\u00b7\u2212\u2018\u2019\u201c\u201d]/);
+test('indexable copy avoids decorative AI-style punctuation', async ({ page, request }) => {
+  const punctuation = /[\u2014\u2013\u2026\u00b7\u2212\u2018\u2019\u201c\u201d]/;
+  for (const path of ['/', '/setup/']) {
+    await page.goto(path);
+    expect(await page.content()).not.toMatch(punctuation);
+  }
+  const notices = await request.get('/third-party-notices.txt');
+  expect(notices.ok()).toBe(true);
+  expect(await notices.text()).not.toMatch(punctuation);
 });
 
 test('the built page shows the hero, workspace, and downloads without JavaScript', async ({ browser, baseURL }) => {
@@ -144,6 +150,12 @@ test.describe('public setup guide without JavaScript', () => {
       expect(failedAssets).toEqual([]);
       await expect(page.locator('a[href*="github.com"]')).toHaveCount(0);
 
+      const download = page.getByRole('banner').getByRole('link', { name: 'Download', exact: true });
+      await expect(download).toBeInViewport();
+      await expect(download).toHaveClass('btn btn-primary btn-pill header-download');
+      await expect(download).toHaveAttribute('href', '/download/macos');
+      await expect(download).toHaveAttribute('title', 'Requires GitHub access');
+
       const sections = page.getByRole('navigation', { name: 'On this page' });
       for (const [link, anchor, title] of [
         ['Installation', 'install', 'Install Meridian'],
@@ -154,7 +166,7 @@ test.describe('public setup guide without JavaScript', () => {
         await expect(page).toHaveURL(`/setup/#${anchor}`);
         await expect(page.getByRole('heading', { name: title })).toBeInViewport();
       }
-      await page.getByRole('link', { name: 'Preview download' }).click();
+      await page.getByRole('link', { name: 'Go to the download' }).click();
       await expect(page).toHaveURL('/#download');
       await expect(page.getByRole('heading', { name: 'Get Meridian for macOS.' })).toBeInViewport();
     });

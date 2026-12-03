@@ -22,7 +22,7 @@ function release(id: number, day: string, overrides = {}) {
   };
 }
 
-test('both links download a fresh DMG without JavaScript or a redeploy', async ({ page, baseURL }) => {
+test('download links fetch a fresh DMG without JavaScript or a redeploy', async ({ page, baseURL }) => {
   const lookups: { url: string; authorization: string | null; cache: string | undefined }[] = [];
   const redirects: { status: number; target: string; cache: string | null }[] = [];
   let current = release(3, '03');
@@ -69,9 +69,13 @@ test('both links download a fresh DMG without JavaScript or a redeploy', async (
     const address = server.address();
     if (!address || typeof address === 'string') throw Error('Missing test server address');
     const origin = `http://127.0.0.1:${address.port}`;
-    await page.goto(origin);
-
-    for (const [link, id] of [['Download for macOS', 3], ['Download .dmg', 10]] as const) {
+    for (const [path, link, id] of [
+      ['/', 'Download for macOS', 3],
+      ['/', 'Download .dmg', 10],
+      ['/setup/', 'Download', 11],
+    ] as const) {
+      current = release(id, String(id).padStart(2, '0'));
+      await page.goto(new URL(path, origin).href);
       const [download] = await Promise.all([
         page.waitForEvent('download', { timeout: 8000 }),
         page.getByRole('link', { name: link, exact: true }).click(),
@@ -81,9 +85,8 @@ test('both links download a fresh DMG without JavaScript or a redeploy', async (
       expect(download.url()).toBe(`${origin}${new URL(target).pathname}`);
       expect(download.suggestedFilename()).toBe(filename);
       expect(await download.failure()).toBeNull();
-      current = release(10, '10');
     }
-    expect(lookups).toEqual([1, 2, 1, 2].map((pageNumber) => ({
+    expect(lookups).toEqual([1, 2, 1, 2, 1, 2].map((pageNumber) => ({
       url: `https://api.github.com/repos/shubho0908/meridian/releases?per_page=100&page=${pageNumber}`,
       authorization: `Bearer ${token}`,
       cache: 'no-store',
