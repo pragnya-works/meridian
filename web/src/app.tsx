@@ -5,6 +5,7 @@ import { BrandMark, GitHubMark } from './components/brand';
 import { FaqList } from './components/faq-list';
 import { FeatureGallery, DemoDialog, type DemoSelection } from './components/feed';
 import { HalftoneGlobe } from './components/halftone';
+import { HeaderDownload } from './components/header-download';
 import { HowItWorks } from './components/how-it-works';
 import { Icon } from './components/icons';
 import { ProductHero } from './components/product-hero';
@@ -65,7 +66,7 @@ function SiteHeader() {
         </nav>
         <div className="header-actions">
           <a className="icon-button header-github" href={repositoryUrl} aria-label="Private GitHub repository" title="Private GitHub repository"><GitHubMark size={16} /></a>
-          <a className="btn btn-primary btn-pill header-download" href={macosDownload} title="Requires GitHub access">Download</a>
+          <HeaderDownload />
           <button
             ref={buttonRef}
             type="button"

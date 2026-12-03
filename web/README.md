@@ -10,7 +10,7 @@ npm run dev
 
 Run `npm run build` to type-check, bundle, and prerender the site. `npm run preview` serves the static build locally. The workspace and feature demos are illustrations, not real agent runs.
 
-The public setup guide at `/setup/` is static HTML in `setup/index.html`. It does not embed the private repository documentation or require GitHub access.
+The landing page and the public setup guide at `/setup/` are prerendered as static HTML. With JavaScript, links between them navigate in place. The guide does not require GitHub access and loads separately from the landing page's demos.
 
 ### Downloads on Cloudflare Pages
 
