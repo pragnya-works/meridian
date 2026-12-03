@@ -326,10 +326,10 @@ impl Shell {
             .exact_size(SIDEBAR_WIDTH)
             .resizable(false)
             .frame(Frame::new().fill(theme::SIDEBAR).inner_margin(Margin {
-                left: 10,
-                right: 10,
+                left: 8,
+                right: 8,
                 top: 0,
-                bottom: 10,
+                bottom: 8,
             }))
             .show(ui, |ui| {
                 action = sidebar::show(
@@ -556,9 +556,10 @@ impl Shell {
 
         Panel::bottom("thread-composer")
             .show_separator_line(false)
+            // The column supplies the side gutter, as it does for the transcript.
             .frame(Frame::new().inner_margin(Margin {
-                left: 24,
-                right: 24,
+                left: 0,
+                right: 0,
                 top: 8,
                 bottom: 14,
             }))
@@ -777,28 +778,39 @@ impl Shell {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let menu = widgets::icon_button(ui, Icon::Dots, 28.0, "Thread actions");
                     Popup::menu(&menu)
-                        .width(190.0)
-                        .gap(4.0)
+                        .frame(widgets::menu_frame())
+                        .width(200.0)
+                        .gap(6.0)
                         .align(egui::RectAlign::BOTTOM_END)
                         .show(|ui| {
-                            if ui.button("Rename thread").clicked() {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            if widgets::menu_item(
+                                ui,
+                                Some(Icon::Pencil),
+                                "Rename thread",
+                                theme::TEXT,
+                            )
+                            .clicked()
+                            {
                                 self.view.rename = Some(Rename {
                                     thread_id: thread.id.clone(),
                                     title: thread.title.clone(),
                                     focus: true,
                                 });
+                                ui.close();
                             }
                             let archived = thread.archived_at.is_some();
-                            let label = if archived {
-                                "Unarchive thread"
+                            let (icon, label) = if archived {
+                                (Icon::Undo, "Unarchive thread")
                             } else {
-                                "Archive thread"
+                                (Icon::Archive, "Archive thread")
                             };
-                            if ui.button(label).clicked() {
+                            if widgets::menu_item(ui, Some(icon), label, theme::TEXT).clicked() {
                                 self.outbox.push(ClientCommand::SetArchived {
                                     thread_id: thread.id.clone(),
                                     archived: !archived,
                                 });
+                                ui.close();
                             }
                         });
                     self.header_badges(ui, thread);
@@ -811,17 +823,20 @@ impl Shell {
     }
 
     fn header_badges(&self, ui: &mut Ui, thread: &Thread) {
-        if thread.archived_at.is_some() {
-            widgets::pill(ui, "Archived", theme::WARNING, theme::WARNING_WASH);
-        }
+        let id = &thread.model_selection.provider_instance_id;
         let provider = self
             .model
-            .provider(&thread.model_selection.provider_instance_id)
-            .map_or(
-                thread.model_selection.provider_instance_id.clone(),
-                |provider| provider.display_name.clone(),
-            );
-        widgets::pill(ui, &provider, theme::TEXT_MUTED, theme::SURFACE_HOVER);
+            .provider(id)
+            .map_or(id.as_str(), |provider| provider.display_name.as_str());
+        ui.add_space(4.0);
+        let (mark, response) =
+            ui.allocate_exact_size(egui::Vec2::splat(widgets::ICON_INLINE), Sense::hover());
+        composer::provider_mark(id).paint(ui, mark, theme::TEXT_FAINT);
+        response.on_hover_text(format!("Runs on {provider}"));
+        if thread.archived_at.is_some() {
+            ui.add_space(8.0);
+            widgets::pill(ui, "Archived", theme::TEXT_MUTED, theme::SURFACE_HOVER);
+        }
     }
 
     fn header_title(&mut self, ui: &mut Ui, thread: &Thread) {
@@ -833,7 +848,7 @@ impl Shell {
         {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut rename.title)
-                    .font(theme::semibold(15.0))
+                    .font(theme::medium(14.0))
                     .desired_width(ui.available_width().min(340.0)),
             );
             if rename.focus {
@@ -863,7 +878,7 @@ impl Shell {
                 .add(
                     egui::Label::new(
                         RichText::new(&thread.title)
-                            .font(theme::semibold(15.0))
+                            .font(theme::medium(14.0))
                             .color(theme::TEXT_STRONG),
                     )
                     .truncate()
@@ -939,15 +954,19 @@ impl Shell {
         let focus = std::mem::take(&mut self.view.focus_composer);
         ui.add_space((ui.available_height() * 0.26).max(40.0));
         let output = column(ui, theme::COLUMN_WIDTH, |ui| {
-            ui.label(
-                RichText::new("What should we build?")
-                    .font(theme::semibold(26.0))
-                    .color(theme::TEXT_STRONG),
-            );
-            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("What should we build?")
+                        .font(theme::medium(24.0))
+                        .color(theme::TEXT_STRONG),
+                );
+            });
+            ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 6.0;
-                widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::TEXT_MUTED);
+                widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::TEXT_FAINT);
                 widgets::truncated(
                     ui,
                     RichText::new(&project.title)
@@ -960,11 +979,11 @@ impl Shell {
                     ui,
                     RichText::new(&path)
                         .font(theme::mono(12.0))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::TEXT_FAINT),
                 )
                 .on_hover_text(path);
             });
-            ui.add_space(18.0);
+            ui.add_space(20.0);
             let provider_name = self
                 .model
                 .provider(&settings.provider)
@@ -1087,28 +1106,28 @@ impl Shell {
             "welcome-drag",
         );
         ui.add_space((ui.available_height() * 0.24).max(40.0));
-        column(ui, 500.0, |ui| {
-            widgets::logomark(ui, 44.0);
-            ui.add_space(16.0);
+        column(ui, 520.0, |ui| {
+            widgets::logomark(ui, 40.0);
+            ui.add_space(20.0);
             ui.label(
-                RichText::new("Welcome to Meridian")
-                    .font(theme::semibold(26.0))
+                RichText::new("Run coding agents on your own folders")
+                    .font(theme::medium(24.0))
                     .color(theme::TEXT_STRONG),
             );
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "Run coding agents side by side with durable history, live \
-                         streaming, and approvals in one place. Add a project folder to \
-                         start your first thread.",
+                        "Each thread keeps the conversation, tool calls, diffs and approvals \
+                         from one agent, saved on this machine. Add a project folder to start \
+                         the first one.",
                     )
                     .font(theme::body(14.0))
                     .color(theme::TEXT_MUTED),
                 )
                 .wrap(),
             );
-            ui.add_space(20.0);
+            ui.add_space(24.0);
             if self.view.add_project.is_none()
                 && widgets::button(
                     ui,
@@ -1128,18 +1147,29 @@ impl Shell {
                 .filter(|provider| provider.instance_id != "replay")
                 .collect::<Vec<_>>();
             if !agents.is_empty() {
-                ui.add_space(30.0);
-                widgets::caption(ui, "Agents ready");
-                ui.add_space(4.0);
+                ui.add_space(40.0);
+                widgets::caption(ui, "Agents found on this machine");
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    ui.spacing_mut().item_spacing = vec2(16.0, 8.0);
                     for provider in agents {
-                        widgets::pill(
-                            ui,
-                            &provider.display_name,
-                            theme::TEXT,
-                            theme::SURFACE_HOVER,
-                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (mark, _) = ui.allocate_exact_size(
+                                egui::Vec2::splat(widgets::ICON_LABEL),
+                                Sense::hover(),
+                            );
+                            composer::provider_mark(&provider.instance_id).paint(
+                                ui,
+                                mark,
+                                theme::TEXT_MUTED,
+                            );
+                            ui.label(
+                                RichText::new(&provider.display_name)
+                                    .font(theme::body(13.0))
+                                    .color(theme::TEXT),
+                            );
+                        });
                     }
                 });
             }
@@ -1159,19 +1189,15 @@ impl Shell {
                 for (index, error) in self.model.errors.iter().enumerate() {
                     Frame::new()
                         .fill(theme::RAISED)
-                        .stroke(Stroke::new(1.0_f32, theme::DANGER.gamma_multiply(0.4)))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(12, 10))
-                        .shadow(egui::epaint::Shadow {
-                            offset: [0, 6],
-                            blur: 20,
-                            spread: 0,
-                            color: egui::Color32::from_black_alpha(110),
-                        })
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+                        .inner_margin(Margin::symmetric(14, 12))
+                        .shadow(theme::popup_shadow())
                         .show(ui, |ui| {
                             ui.set_width(340.0);
                             ui.horizontal_top(|ui| {
-                                widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::DANGER);
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                widgets::icon(ui, Icon::Alert, widgets::ICON_LABEL, theme::DANGER);
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                     if widgets::icon_button(ui, Icon::Cross, 20.0, "Dismiss")
                                         .clicked()
@@ -1317,7 +1343,8 @@ fn footer_hint(ui: &mut Ui, cwd: Option<&str>, branch: Option<&str>, busy: bool)
 fn banner(ui: &mut Ui) {
     Frame::new()
         .fill(theme::DANGER_WASH)
-        .inner_margin(Margin::symmetric(16, 8))
+        .stroke(Stroke::new(1.0, theme::DANGER.gamma_multiply(0.25)))
+        .inner_margin(Margin::symmetric(20, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {

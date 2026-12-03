@@ -721,13 +721,13 @@ fn worktree_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOu
     }
 }
 
-enum PickerMark {
+pub(crate) enum PickerMark {
     Glyph(Icon),
     Logo(egui::ImageSource<'static>),
 }
 
 impl PickerMark {
-    fn paint(self, ui: &Ui, rect: egui::Rect, color: egui::Color32) {
+    pub(crate) fn paint(self, ui: &Ui, rect: egui::Rect, color: egui::Color32) {
         match self {
             Self::Glyph(icon) => widgets::paint_icon(ui, rect, icon, color),
             Self::Logo(source) => egui::Image::new(source).paint_at(ui, rect.shrink(1.0)),
@@ -735,7 +735,7 @@ impl PickerMark {
     }
 }
 
-fn provider_mark(id: &str) -> PickerMark {
+pub(crate) fn provider_mark(id: &str) -> PickerMark {
     let source = match id {
         "claude" => egui::include_image!("../assets/providers/claude.svg"),
         "codex" => egui::include_image!("../assets/providers/codex.svg"),
