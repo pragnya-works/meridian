@@ -1,4 +1,4 @@
-//! Small widgets shared by the views. Icons use bundled Lucide vectors.
+//! Small widgets shared by the views. Icons use bundled Phosphor vectors.
 
 use crate::theme;
 use egui::{
@@ -10,6 +10,7 @@ use std::time::Duration;
 pub fn input_bar() -> Frame {
     Frame::new()
         .fill(theme::CODE)
+        .stroke(Stroke::new(1.0, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::symmetric(10, 4))
 }
@@ -28,6 +29,7 @@ pub fn bar_text<'a>(value: &'a mut String, hint: &str) -> TextEdit<'a> {
 pub enum Icon {
     ChevronRight,
     ChevronDown,
+    ChevronLeft,
     Check,
     Copy,
     Cross,
@@ -48,16 +50,23 @@ pub enum Icon {
     Dots,
     Compose,
     Shield,
+    ShieldCheck,
     Question,
     Image,
-    ChevronLeft,
     Download,
+    Branch,
+    Code,
+    Brain,
+    Lightning,
+    Archive,
+    Queue,
+    Undo,
 }
 
-pub(crate) const ICON_INDICATOR: f32 = 14.0;
-pub(crate) const ICON_INLINE: f32 = 16.0;
-pub(crate) const ICON_LABEL: f32 = 18.0;
-pub(crate) const ICON_TOOLBAR: f32 = 20.0;
+pub(crate) const ICON_INDICATOR: f32 = 12.0;
+pub(crate) const ICON_INLINE: f32 = 14.0;
+pub(crate) const ICON_LABEL: f32 = 16.0;
+pub(crate) const ICON_TOOLBAR: f32 = 18.0;
 
 pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
@@ -67,32 +76,40 @@ pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
 
 fn icon_image(icon: Icon) -> egui::Image<'static> {
     egui::Image::new(match icon {
-        Icon::ChevronRight => egui::include_image!("../assets/lucide/chevron-right.svg"),
-        Icon::ChevronDown => egui::include_image!("../assets/lucide/chevron-down.svg"),
-        Icon::Check => egui::include_image!("../assets/lucide/check.svg"),
-        Icon::Copy => egui::include_image!("../assets/lucide/copy.svg"),
-        Icon::Cross => egui::include_image!("../assets/lucide/x.svg"),
-        Icon::Plus => egui::include_image!("../assets/lucide/plus.svg"),
-        Icon::ArrowUp => egui::include_image!("../assets/lucide/arrow-up.svg"),
-        Icon::Stop => egui::include_image!("../assets/lucide/square.svg"),
-        Icon::Terminal => egui::include_image!("../assets/lucide/terminal.svg"),
-        Icon::Pencil => egui::include_image!("../assets/lucide/pencil.svg"),
-        Icon::File => egui::include_image!("../assets/lucide/file-text.svg"),
-        Icon::Paperclip => egui::include_image!("../assets/lucide/paperclip.svg"),
-        Icon::Search => egui::include_image!("../assets/lucide/search.svg"),
-        Icon::Globe => egui::include_image!("../assets/lucide/globe.svg"),
-        Icon::Sliders => egui::include_image!("../assets/lucide/sliders-horizontal.svg"),
-        Icon::Wrench => egui::include_image!("../assets/lucide/wrench.svg"),
-        Icon::List => egui::include_image!("../assets/lucide/list-plus.svg"),
-        Icon::Alert => egui::include_image!("../assets/lucide/triangle-alert.svg"),
-        Icon::Folder => egui::include_image!("../assets/lucide/folder.svg"),
-        Icon::Dots => egui::include_image!("../assets/lucide/ellipsis.svg"),
-        Icon::Compose => egui::include_image!("../assets/lucide/square-pen.svg"),
-        Icon::Shield => egui::include_image!("../assets/lucide/shield.svg"),
-        Icon::Question => egui::include_image!("../assets/lucide/circle-help.svg"),
-        Icon::Image => egui::include_image!("../assets/lucide/image.svg"),
-        Icon::ChevronLeft => egui::include_image!("../assets/lucide/chevron-left.svg"),
-        Icon::Download => egui::include_image!("../assets/lucide/download.svg"),
+        Icon::ChevronRight => egui::include_image!("../assets/phosphor/caret-right.svg"),
+        Icon::ChevronDown => egui::include_image!("../assets/phosphor/caret-down.svg"),
+        Icon::ChevronLeft => egui::include_image!("../assets/phosphor/caret-left.svg"),
+        Icon::Check => egui::include_image!("../assets/phosphor/check.svg"),
+        Icon::Copy => egui::include_image!("../assets/phosphor/copy.svg"),
+        Icon::Cross => egui::include_image!("../assets/phosphor/x.svg"),
+        Icon::Plus => egui::include_image!("../assets/phosphor/plus.svg"),
+        Icon::ArrowUp => egui::include_image!("../assets/phosphor/arrow-up.svg"),
+        Icon::Stop => egui::include_image!("../assets/phosphor/stop.svg"),
+        Icon::Terminal => egui::include_image!("../assets/phosphor/terminal.svg"),
+        Icon::Pencil => egui::include_image!("../assets/phosphor/pencil-simple.svg"),
+        Icon::File => egui::include_image!("../assets/phosphor/file-text.svg"),
+        Icon::Paperclip => egui::include_image!("../assets/phosphor/paperclip.svg"),
+        Icon::Search => egui::include_image!("../assets/phosphor/magnifying-glass.svg"),
+        Icon::Globe => egui::include_image!("../assets/phosphor/globe-simple.svg"),
+        Icon::Sliders => egui::include_image!("../assets/phosphor/sliders-horizontal.svg"),
+        Icon::Wrench => egui::include_image!("../assets/phosphor/wrench.svg"),
+        Icon::List => egui::include_image!("../assets/phosphor/list-checks.svg"),
+        Icon::Alert => egui::include_image!("../assets/phosphor/warning.svg"),
+        Icon::Folder => egui::include_image!("../assets/phosphor/folder-simple.svg"),
+        Icon::Dots => egui::include_image!("../assets/phosphor/dots-three.svg"),
+        Icon::Compose => egui::include_image!("../assets/phosphor/note-pencil.svg"),
+        Icon::Shield => egui::include_image!("../assets/phosphor/shield.svg"),
+        Icon::ShieldCheck => egui::include_image!("../assets/phosphor/shield-check.svg"),
+        Icon::Question => egui::include_image!("../assets/phosphor/question.svg"),
+        Icon::Image => egui::include_image!("../assets/phosphor/image.svg"),
+        Icon::Download => egui::include_image!("../assets/phosphor/download-simple.svg"),
+        Icon::Branch => egui::include_image!("../assets/phosphor/git-branch.svg"),
+        Icon::Code => egui::include_image!("../assets/phosphor/code.svg"),
+        Icon::Brain => egui::include_image!("../assets/phosphor/brain.svg"),
+        Icon::Lightning => egui::include_image!("../assets/phosphor/lightning.svg"),
+        Icon::Archive => egui::include_image!("../assets/phosphor/archive.svg"),
+        Icon::Queue => egui::include_image!("../assets/phosphor/stack-plus.svg"),
+        Icon::Undo => egui::include_image!("../assets/phosphor/arrow-counter-clockwise.svg"),
     })
 }
 
@@ -166,6 +183,28 @@ fn describe_attachment(ui: &Ui, name: &str, response: Response) -> Response {
     response.on_hover_text(format!("Preview {name}"))
 }
 
+/// Eases a hover or toggle state from 0 to 1 so fills fade instead of snapping.
+pub(crate) fn ease(ui: &Ui, id: egui::Id, on: bool) -> f32 {
+    ui.ctx().animate_bool_with_time(id, on, theme::QUICK)
+}
+
+fn hand_on_hover(ui: &Ui, response: &Response) {
+    if response.hovered() && ui.is_enabled() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
+fn focus_ring(ui: &Ui, response: &Response, radius: impl Into<CornerRadius>) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect,
+            radius,
+            Stroke::new(1.0, theme::ACCENT),
+            StrokeKind::Inside,
+        );
+    }
+}
+
 /// Clickable row background with hover feedback, returning the click
 /// response. Content is laid out by `add_contents` inside the row.
 pub fn row<R>(
@@ -178,29 +217,22 @@ pub fn row<R>(
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    let hover = ease(ui, response.id.with("hover"), response.hovered());
     let fill = if selected {
-        theme::SURFACE_HOVER
-    } else if response.hovered() {
-        theme::SURFACE
+        theme::RAISED
     } else {
-        Color32::TRANSPARENT
+        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE, hover)
     };
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
-    if selected {
-        let bar = Rect::from_min_size(rect.left_top() + vec2(0.0, 7.0), vec2(2.0, height - 14.0));
-        ui.painter()
-            .rect_filled(bar, CornerRadius::same(1), theme::ACCENT);
-    }
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
+    focus_ring(ui, &response, theme::RADIUS);
     let inner = ui.scope_builder(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(10.0, 0.0)))
+            .max_rect(rect.shrink2(vec2(8.0, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         add_contents,
     );
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
+    hand_on_hover(ui, &response);
     (response, inner.inner)
 }
 
@@ -218,19 +250,20 @@ pub(crate) fn single_line(
     ui.painter().layout_job(job)
 }
 
-/// Rounded label used for providers, models, and modes.
+/// Quiet tag for states and kinds. Not a full pill: it shares the keycap radius.
 pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
     let galley = single_line(
         ui,
         text,
         theme::medium(11.5),
         fg,
-        ui.available_width().min(152.0) - 14.0,
+        ui.available_width().min(160.0) - 12.0,
     );
     let elided = galley.elided;
-    let size = galley.size() + vec2(14.0, 6.0);
+    let size = vec2(galley.size().x + 12.0, 20.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), bg);
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, fg);
     if elided {
@@ -240,20 +273,132 @@ pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
     }
 }
 
+/// Keyboard shortcut drawn as a small keycap.
+pub fn keycap(ui: &mut Ui, keys: &str) -> Response {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(keys.to_owned(), theme::medium(11.0), theme::TEXT_MUTED);
+    let size = vec2((galley.size().x + 10.0).max(18.0), 18.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    paint_keycap(ui, rect, galley);
+    response
+}
+
+pub(crate) fn paint_keycap(ui: &Ui, rect: Rect, galley: std::sync::Arc<egui::Galley>) {
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(4),
+        theme::SURFACE,
+        Stroke::new(1.0, theme::BORDER_STRONG),
+        StrokeKind::Inside,
+    );
+    ui.painter().hline(
+        rect.x_range().shrink(3.0),
+        rect.bottom() - 1.5,
+        Stroke::new(1.0, theme::BORDER),
+    );
+    ui.painter().galley(
+        rect.center() - galley.size() / 2.0 - vec2(0.0, 0.5),
+        galley,
+        theme::TEXT_MUTED,
+    );
+}
+
 pub fn status_dot(ui: &mut Ui, color: Color32, pulse: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-    let alpha = if pulse {
-        let time = ui.input(|input| input.time) as f32;
-        0.45 + 0.55 * (0.5 + 0.5 * (time * 4.0).sin())
-    } else {
-        1.0
-    };
     if pulse {
-        ui.painter()
-            .circle_filled(rect.center(), 5.0, color.gamma_multiply(alpha * 0.25));
+        let time = ui.input(|input| input.time) as f32;
+        let wave = 0.5 + 0.5 * (time * 2.4).sin();
+        ui.painter().circle_filled(
+            rect.center(),
+            3.0 + 2.0 * wave,
+            color.gamma_multiply(0.22 * (1.0 - wave)),
+        );
     }
+    ui.painter().circle_filled(rect.center(), 3.0, color);
+}
+
+/// Indeterminate progress: a short arc that orbits its own track.
+pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_spinner(ui, rect, color);
+    response
+}
+
+pub(crate) fn paint_spinner(ui: &Ui, rect: Rect, color: Color32) {
+    let time = ui.input(|input| input.time) as f32;
+    let radius = rect.width() / 2.0 - 1.0;
+    let stroke = (rect.width() / 9.0).clamp(1.25, 2.0);
+    ui.painter().circle_stroke(
+        rect.center(),
+        radius,
+        Stroke::new(stroke, color.gamma_multiply(0.2)),
+    );
+    let start = time * 5.0;
+    let points = (0..=20)
+        .map(|step| {
+            let angle = start + step as f32 / 20.0 * std::f32::consts::FRAC_PI_2 * 1.2;
+            rect.center() + radius * vec2(angle.cos(), angle.sin())
+        })
+        .collect();
     ui.painter()
-        .circle_filled(rect.center(), 3.5, color.gamma_multiply(alpha));
+        .add(Shape::line(points, Stroke::new(stroke, color)));
+    ui.ctx().request_repaint();
+}
+
+/// The Meridian mark turning in place: a globe whose meridian sweeps across
+/// it, used while an agent works.
+pub fn turning_globe(ui: &mut Ui, size: f32, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let time = ui.input(|input| input.time) as f32;
+    let center = rect.center();
+    let radius = size * 0.42;
+    let width = (size / 11.0).max(1.25);
+    ui.painter().circle_stroke(
+        center,
+        radius,
+        Stroke::new(width, color.gamma_multiply(0.45)),
+    );
+    for offset in [0.0, std::f32::consts::PI] {
+        let phase = (time * 1.6 + offset).rem_euclid(std::f32::consts::TAU);
+        let x = phase.cos();
+        // Only the meridian on the near side of the globe is drawn bright.
+        let front = phase.sin() > 0.0;
+        ui.painter().add(Shape::ellipse_stroke(
+            center,
+            vec2(radius * x.abs(), radius),
+            Stroke::new(
+                width,
+                if front {
+                    color
+                } else {
+                    color.gamma_multiply(0.25)
+                },
+            ),
+        ));
+    }
+    ui.ctx().request_repaint();
+    response
+}
+
+/// Text with a soft highlight sweeping across it, for live status labels.
+pub fn shimmer_text(ui: &mut Ui, text: &str, font: egui::FontId, base: Color32) -> Response {
+    let time = ui.input(|input| input.time) as f32;
+    let glyphs = text.chars().count() as f32;
+    let span = glyphs + 8.0;
+    let head = (time * 14.0).rem_euclid(span) - 4.0;
+    let mut job = egui::text::LayoutJob::default();
+    for (index, glyph) in text.chars().enumerate() {
+        let lift = (1.0 - (index as f32 - head).abs() / 4.0).max(0.0);
+        let color = base.lerp_to_gamma(theme::TEXT_STRONG, lift * lift);
+        job.append(
+            glyph.encode_utf8(&mut [0; 4]),
+            0.0,
+            egui::TextFormat::simple(font.clone(), color),
+        );
+    }
+    ui.ctx().request_repaint();
+    ui.add(egui::Label::new(job).selectable(false))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -264,14 +409,21 @@ pub enum ButtonKind {
     Danger,
 }
 
+pub(crate) const BUTTON_HEIGHT: f32 = 32.0;
+
 /// Text button with an optional leading icon. Sizes itself to content.
 pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str) -> Response {
     let (fg, bg, hover_bg, border) = match kind {
-        ButtonKind::Primary => (theme::ON_ACCENT, theme::ACCENT, theme::ACCENT_STRONG, None),
+        ButtonKind::Primary => (
+            theme::ON_PRIMARY,
+            theme::PRIMARY,
+            theme::PRIMARY_HOVER,
+            None,
+        ),
         ButtonKind::Secondary => (
             theme::TEXT_STRONG,
+            theme::RAISED,
             theme::SURFACE_HOVER,
-            theme::BORDER,
             Some(theme::BORDER_STRONG),
         ),
         ButtonKind::Ghost => (
@@ -284,90 +436,116 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str)
             theme::DANGER,
             Color32::TRANSPARENT,
             theme::DANGER_WASH,
-            Some(Color32::from_rgb(0x4a, 0x26, 0x2a)),
+            Some(theme::DANGER.gamma_multiply(0.32)),
         ),
     };
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), theme::medium(13.0), fg);
     let icon_width = if leading.is_some() {
-        ICON_LABEL + 6.0
+        ICON_INLINE + 6.0
     } else {
         0.0
     };
-    let size = vec2(galley.size().x + icon_width + 22.0, 30.0);
+    let padding = if leading.is_some() { 10.0 } else { 12.0 };
+    let size = vec2(galley.size().x + icon_width + padding + 12.0, BUTTON_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
-    let fill = if response.hovered() { hover_bg } else { bg };
-    let border = if response.has_focus() {
-        Some(theme::ACCENT_STRONG)
+    let hover = ease(ui, response.id.with("hover"), response.hovered());
+    let fg = if kind == ButtonKind::Ghost {
+        fg.lerp_to_gamma(theme::TEXT_STRONG, hover)
     } else {
-        border
+        fg
     };
+    let radius = CornerRadius::same(theme::RADIUS);
     ui.painter().rect(
         rect,
-        CornerRadius::same(theme::RADIUS),
-        fill,
+        radius,
+        bg.lerp_to_gamma(hover_bg, hover),
         border.map_or(Stroke::NONE, |color| Stroke::new(1.0_f32, color)),
         StrokeKind::Inside,
     );
-    let mut x = rect.left() + 11.0;
+    if kind == ButtonKind::Secondary {
+        // A hairline top highlight gives depth without a glow.
+        ui.painter().hline(
+            rect.x_range().shrink(6.0),
+            rect.top() + 1.5,
+            Stroke::new(1.0, Color32::from_white_alpha(10)),
+        );
+    }
+    focus_ring(ui, &response, radius);
+    let mut x = rect.left() + padding;
     if let Some(leading) = leading {
         let icon_rect = Rect::from_center_size(
-            pos2(x + ICON_LABEL / 2.0, rect.center().y),
-            Vec2::splat(ICON_LABEL),
+            pos2(x + ICON_INLINE / 2.0, rect.center().y),
+            Vec2::splat(ICON_INLINE),
         );
         paint_icon(ui, icon_rect, leading, fg);
         x += icon_width;
     }
     ui.painter()
         .galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, fg);
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
+    hand_on_hover(ui, &response);
     response
+}
+
+fn glyph_size(button: f32) -> f32 {
+    if button < 28.0 {
+        ICON_INLINE
+    } else if button < 36.0 {
+        ICON_LABEL
+    } else {
+        ICON_TOOLBAR
+    }
 }
 
 /// Square icon-only button.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tooltip));
-    if response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            theme::SURFACE_HOVER,
-        );
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.0, theme::ACCENT_STRONG),
-            StrokeKind::Inside,
-        );
-    }
-    let color = if response.hovered() {
-        theme::TEXT_STRONG
+    let hover = ease(ui, response.id.with("hover"), response.hovered());
+    let radius = CornerRadius::same(if size < 28.0 {
+        theme::RADIUS_SM
     } else {
-        theme::TEXT_MUTED
-    };
-    // The paperclip fills its canvas more than the adjacent picker marks.
-    let glyph_size = if icon == Icon::Paperclip || size < 28.0 {
-        ICON_INLINE
-    } else if size >= 36.0 {
-        ICON_TOOLBAR
-    } else {
-        ICON_LABEL
-    };
+        theme::RADIUS
+    });
+    ui.painter().rect_filled(
+        rect,
+        radius,
+        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+    );
+    focus_ring(ui, &response, radius);
+    let glyph = glyph_size(size);
     paint_icon(
         ui,
-        Rect::from_center_size(rect.center(), Vec2::splat(glyph_size)),
+        Rect::from_center_size(rect.center(), Vec2::splat(glyph)),
         icon,
-        color,
+        theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT_STRONG, hover),
     );
+    hand_on_hover(ui, &response);
     response.on_hover_text(tooltip)
+}
+
+/// Whether `id` was copied recently, scheduling the repaint that resets it.
+fn recently_copied(ui: &Ui, id: egui::Id) -> bool {
+    let now = ui.input(|input| input.time);
+    match ui.data(|data| data.get_temp::<f64>(id)) {
+        Some(until) if until > now => {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(until - now));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn copy_on_click(ui: &Ui, id: egui::Id, response: &Response, text: &str) {
+    if response.clicked() {
+        ui.copy_text(text.to_owned());
+        let until = ui.input(|input| input.time) + 1.4;
+        ui.data_mut(|data| data.insert_temp(id, until));
+        ui.ctx().request_repaint();
+    }
 }
 
 pub(crate) fn copy_button(
@@ -378,32 +556,87 @@ pub(crate) fn copy_button(
     label: &str,
     feedback: &str,
 ) -> Response {
-    let now = ui.input(|input| input.time);
-    let copied = ui.data(|data| data.get_temp::<f64>(id));
-    let (icon, tooltip) = match copied.filter(|&until| until > now) {
-        Some(until) => {
-            ui.ctx()
-                .request_repaint_after(Duration::from_secs_f64(until - now));
-            (Icon::Check, feedback)
-        }
-        None => (Icon::Copy, label),
+    let (icon, tooltip) = if recently_copied(ui, id) {
+        (Icon::Check, feedback)
+    } else {
+        (Icon::Copy, label)
     };
     let response = icon_button(ui, icon, size, tooltip);
-    if response.clicked() {
-        ui.copy_text(text.to_owned());
-        ui.data_mut(|data| data.insert_temp(id, now + 1.25));
-        ui.ctx().request_repaint();
-    }
+    copy_on_click(ui, id, &response, text);
     response
 }
 
-/// Uppercase section caption, as used in the sidebar.
+/// Copy control with a visible label, for panels with a header row.
+pub(crate) fn copy_label_button(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &str,
+    label: &str,
+    feedback: &str,
+) -> Response {
+    let copied = recently_copied(ui, id);
+    let (icon, caption, accessible) = if copied {
+        (Icon::Check, "Copied", feedback)
+    } else {
+        (Icon::Copy, "Copy", label)
+    };
+    let galley =
+        ui.painter()
+            .layout_no_wrap(caption.to_owned(), theme::medium(12.0), theme::TEXT_MUTED);
+    // The width fits the longer caption so the button never shifts.
+    let width = ui
+        .painter()
+        .layout_no_wrap("Copied".to_owned(), theme::medium(12.0), theme::TEXT_MUTED)
+        .size()
+        .x
+        + ICON_INLINE
+        + 5.0
+        + 16.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), accessible));
+    let hover = ease(ui, response.id.with("hover"), response.hovered());
+    let radius = CornerRadius::same(theme::RADIUS_SM);
+    ui.painter().rect_filled(
+        rect,
+        radius,
+        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+    );
+    focus_ring(ui, &response, radius);
+    let color = if copied {
+        theme::SUCCESS
+    } else {
+        theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT_STRONG, hover)
+    };
+    let content = ICON_INLINE + 5.0 + galley.size().x;
+    let left = rect.center().x - content / 2.0;
+    paint_icon(
+        ui,
+        Rect::from_center_size(
+            pos2(left + ICON_INLINE / 2.0, rect.center().y),
+            Vec2::splat(ICON_INLINE),
+        ),
+        icon,
+        color,
+    );
+    ui.painter().galley(
+        pos2(
+            left + ICON_INLINE + 5.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    hand_on_hover(ui, &response);
+    copy_on_click(ui, id, &response, text);
+    response
+}
+
+/// Section label in sentence case, as used in the sidebar.
 pub fn caption(ui: &mut Ui, text: &str) {
     ui.label(
-        egui::RichText::new(text.to_uppercase())
-            .font(theme::medium(10.5))
-            .color(theme::TEXT_FAINT)
-            .extra_letter_spacing(0.6),
+        egui::RichText::new(text)
+            .font(theme::medium(12.0))
+            .color(theme::TEXT_FAINT),
     );
 }
 
@@ -423,8 +656,7 @@ pub fn logomark(ui: &mut Ui, size: f32) -> Response {
     let painter = ui.painter();
     let center = rect.center();
     let radius = size * 0.42;
-    let width = (size / 12.0).max(1.4);
-    painter.circle_filled(center, radius, theme::ACCENT_WASH);
+    let width = (size / 11.0).max(1.4);
     painter.circle_stroke(center, radius, Stroke::new(width, theme::ACCENT));
     painter.add(Shape::ellipse_stroke(
         center,
@@ -433,11 +665,60 @@ pub fn logomark(ui: &mut Ui, size: f32) -> Response {
     ));
     painter.circle_filled(
         center + vec2(radius * 0.42, 0.0),
-        width * 1.3,
+        width * 1.25,
         theme::TEXT_STRONG,
     );
     response
 }
+
+/// Floating surface for menus and popovers.
+pub fn menu_frame() -> Frame {
+    Frame::new()
+        .fill(theme::RAISED)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+        .inner_margin(Margin::same(4))
+        .shadow(theme::popup_shadow())
+}
+
+/// One action row in a menu: optional icon and a label.
+pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    let hover = ease(
+        ui,
+        response.id.with("hover"),
+        response.hovered() || response.has_focus(),
+    );
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(theme::RADIUS),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+    );
+    let mut x = rect.left() + 10.0;
+    if let Some(icon) = icon {
+        paint_icon(
+            ui,
+            Rect::from_center_size(
+                pos2(x + ICON_INLINE / 2.0, rect.center().y),
+                Vec2::splat(ICON_INLINE),
+            ),
+            icon,
+            theme::TEXT_MUTED.lerp_to_gamma(color, hover),
+        );
+        x += ICON_INLINE + 10.0;
+    }
+    ui.painter().text(
+        pos2(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(13.0),
+        color,
+    );
+    hand_on_hover(ui, &response);
+    response
+}
+
 /// Formats an age as a compact relative label: "now", "5m", "3h", "2d".
 pub fn relative_time(
     then: chrono::DateTime<chrono::Utc>,
@@ -476,7 +757,7 @@ mod tests {
         egui_extras::install_image_loaders(&ctx);
         let mut target = Rect::NOTHING;
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            target = icon_button(ui, Icon::Paperclip, 36.0, "Attach files").rect;
+            target = icon_button(ui, Icon::Paperclip, 32.0, "Attach files").rect;
         });
         output.textures_delta.clear();
         let glyph = output
@@ -487,7 +768,7 @@ mod tests {
                 _ => None,
             })
             .expect("attachment glyph is painted");
-        assert_eq!(target.size(), Vec2::splat(36.0));
+        assert_eq!(target.size(), Vec2::splat(32.0));
         assert_eq!(glyph.size(), Vec2::splat(16.0));
         assert_eq!(glyph.center(), target.center());
     }
@@ -497,6 +778,7 @@ mod tests {
         let icons = [
             Icon::ChevronRight,
             Icon::ChevronDown,
+            Icon::ChevronLeft,
             Icon::Check,
             Icon::Copy,
             Icon::Cross,
@@ -517,16 +799,23 @@ mod tests {
             Icon::Dots,
             Icon::Compose,
             Icon::Shield,
+            Icon::ShieldCheck,
             Icon::Question,
             Icon::Image,
-            Icon::ChevronLeft,
             Icon::Download,
+            Icon::Branch,
+            Icon::Code,
+            Icon::Brain,
+            Icon::Lightning,
+            Icon::Archive,
+            Icon::Queue,
+            Icon::Undo,
         ];
         for scale in [1.0, 2.0] {
             let ctx = egui::Context::default();
             egui_extras::install_image_loaders(&ctx);
             let mut input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))),
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 200.0))),
                 ..Default::default()
             };
             input
@@ -534,7 +823,7 @@ mod tests {
                 .get_mut(&egui::ViewportId::ROOT)
                 .unwrap()
                 .native_pixels_per_point = Some(scale);
-            let sizes = [14.0, 16.0, 18.0, 20.0];
+            let sizes = [12.0, 14.0, 16.0, 18.0];
             let mut output = ctx.run_ui(input, |ui| {
                 for size in sizes {
                     ui.horizontal(|ui| {

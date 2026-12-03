@@ -411,7 +411,7 @@ pub fn show(
             ui.with_layout(
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
                 |ui| {
-                    let attach = widgets::icon_button(ui, Icon::Paperclip, 36.0, "Attach files")
+                    let attach = widgets::icon_button(ui, Icon::Paperclip, 32.0, "Attach files")
                         .on_hover_text(format!(
                             "Choose files or drop them here. {LIMITS}\nPaste an image into the composer with {}.",
                             if cfg!(target_os = "macos") { "⌘V or ⌘⇧V" } else { "Ctrl+V or Ctrl+Shift+V" },
@@ -845,7 +845,7 @@ fn menu_option_with_mark(
             ui,
             egui::Rect::from_center_size(
                 egui::pos2(rect.left() + 16.0, rect.center().y),
-                Vec2::splat(widgets::ICON_LABEL),
+                Vec2::splat(widgets::ICON_TOOLBAR),
             ),
             theme::TEXT_MUTED,
         );
@@ -897,20 +897,6 @@ fn menu_option_with_mark(
     response.clicked()
 }
 
-fn menu_frame() -> Frame {
-    Frame::new()
-        .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(5))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 8],
-            blur: 24,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(120),
-        })
-}
-
 fn provider_picker(
     ui: &mut Ui,
     model: &AppModel,
@@ -927,7 +913,7 @@ fn provider_picker(
     let screen = ui.ctx().content_rect();
     let room = (response.rect.top() - screen.top()).max(screen.bottom() - response.rect.bottom());
     Popup::menu(&response)
-        .frame(menu_frame())
+        .frame(widgets::menu_frame())
         .width(248.0)
         .gap(6.0)
         .show(|ui| {
@@ -1001,7 +987,7 @@ fn model_menu(
     let screen = ui.ctx().content_rect();
     let room = (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom());
     Popup::menu(button)
-        .frame(menu_frame().inner_margin(Margin::same(8)))
+        .frame(widgets::menu_frame().inner_margin(Margin::same(8)))
         .width(WIDTH)
         .gap(6.0)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -1159,7 +1145,7 @@ fn effort_picker(
         .unwrap_or_else(|| "Reasoning".to_owned());
     let response = picker_button(ui, Some(Icon::Sliders), &label, true);
     Popup::menu(&response)
-        .frame(menu_frame())
+        .frame(widgets::menu_frame())
         .width(300.0)
         .gap(6.0)
         .show(|ui| {
@@ -1201,7 +1187,7 @@ fn mode_picker(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput
         true,
     );
     Popup::menu(&response)
-        .frame(menu_frame())
+        .frame(widgets::menu_frame())
         .width(300.0)
         .gap(6.0)
         .show(|ui| {

@@ -8,39 +8,50 @@ use egui::{
 };
 use std::sync::Arc;
 
-pub const BG: Color32 = Color32::from_rgb(0x0c, 0x0d, 0x10);
-pub const SIDEBAR: Color32 = Color32::from_rgb(0x11, 0x12, 0x16);
-pub const SURFACE: Color32 = Color32::from_rgb(0x16, 0x18, 0x1d);
-pub const SURFACE_HOVER: Color32 = Color32::from_rgb(0x1c, 0x1f, 0x25);
-pub const RAISED: Color32 = Color32::from_rgb(0x1a, 0x1c, 0x22);
-pub const CODE: Color32 = Color32::from_rgb(0x10, 0x11, 0x15);
-pub const BORDER: Color32 = Color32::from_rgb(0x24, 0x27, 0x2e);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x32, 0x36, 0x3f);
+// Graphite ramp. Depth comes from surface steps and hairlines, not shadows.
+pub const SIDEBAR: Color32 = Color32::from_rgb(0x0e, 0x0f, 0x11);
+pub const BG: Color32 = Color32::from_rgb(0x13, 0x14, 0x16);
+pub const CODE: Color32 = Color32::from_rgb(0x0f, 0x10, 0x12);
+pub const SURFACE: Color32 = Color32::from_rgb(0x18, 0x19, 0x1c);
+pub const RAISED: Color32 = Color32::from_rgb(0x1d, 0x1e, 0x21);
+pub const SURFACE_HOVER: Color32 = Color32::from_rgb(0x22, 0x23, 0x26);
+pub const BORDER: Color32 = Color32::from_rgb(0x24, 0x25, 0x29);
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x30, 0x31, 0x36);
 
-pub const TEXT: Color32 = Color32::from_rgb(0xe3, 0xe5, 0xea);
-pub const TEXT_STRONG: Color32 = Color32::from_rgb(0xf6, 0xf7, 0xf9);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x9a, 0x9e, 0xa9);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x63, 0x67, 0x72);
+pub const TEXT_STRONG: Color32 = Color32::from_rgb(0xed, 0xed, 0xef);
+pub const TEXT: Color32 = Color32::from_rgb(0xd4, 0xd5, 0xd9);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x9e, 0x9f, 0xa6);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x78, 0x79, 0x80);
 
-pub const ACCENT: Color32 = Color32::from_rgb(0x8b, 0x93, 0xff);
-pub const ACCENT_STRONG: Color32 = Color32::from_rgb(0xa5, 0xab, 0xff);
-pub const ACCENT_WASH: Color32 = Color32::from_rgb(0x1c, 0x1e, 0x35);
-pub const ON_ACCENT: Color32 = Color32::from_rgb(0x0c, 0x0d, 0x1a);
+/// Primary actions are off-white with dark ink; the accent stays rare.
+pub const PRIMARY: Color32 = TEXT_STRONG;
+pub const PRIMARY_HOVER: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+pub const ON_PRIMARY: Color32 = Color32::from_rgb(0x13, 0x14, 0x16);
+
+// The brand periwinkle from the app icon: focus, selection and live work.
+pub const ACCENT: Color32 = Color32::from_rgb(0x8d, 0x93, 0xf5);
+pub const ACCENT_STRONG: Color32 = Color32::from_rgb(0xb0, 0xb4, 0xfa);
+pub const ACCENT_WASH: Color32 = Color32::from_rgb(0x1e, 0x1f, 0x2e);
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0x10, 0x11, 0x1c);
 
 pub const SUCCESS: Color32 = Color32::from_rgb(0x4c, 0xc3, 0x8a);
-pub const WARNING: Color32 = Color32::from_rgb(0xe8, 0xb4, 0x5a);
-pub const DANGER: Color32 = Color32::from_rgb(0xf0, 0x6e, 0x6e);
-pub const WARNING_WASH: Color32 = Color32::from_rgb(0x1f, 0x1a, 0x11);
-pub const DANGER_WASH: Color32 = Color32::from_rgb(0x22, 0x14, 0x16);
+pub const WARNING: Color32 = Color32::from_rgb(0xe2, 0xaa, 0x53);
+pub const DANGER: Color32 = Color32::from_rgb(0xec, 0x6a, 0x6e);
+pub const WARNING_WASH: Color32 = Color32::from_rgb(0x1e, 0x1a, 0x13);
+pub const DANGER_WASH: Color32 = Color32::from_rgb(0x21, 0x16, 0x18);
 
-pub const DIFF_ADD: Color32 = Color32::from_rgb(0x7d, 0xdc, 0xa4);
-pub const DIFF_ADD_BG: Color32 = Color32::from_rgb(0x11, 0x22, 0x19);
-pub const DIFF_DEL: Color32 = Color32::from_rgb(0xf3, 0x9a, 0x9a);
-pub const DIFF_DEL_BG: Color32 = Color32::from_rgb(0x26, 0x14, 0x16);
+pub const DIFF_ADD: Color32 = Color32::from_rgb(0x6f, 0xd3, 0x9a);
+pub const DIFF_ADD_BG: Color32 = Color32::from_rgb(0x12, 0x21, 0x19);
+pub const DIFF_DEL: Color32 = Color32::from_rgb(0xf0, 0x8f, 0x92);
+pub const DIFF_DEL_BG: Color32 = Color32::from_rgb(0x25, 0x15, 0x17);
 
 pub const RADIUS_SM: u8 = 6;
 pub const RADIUS: u8 = 8;
 pub const RADIUS_LG: u8 = 12;
+pub const RADIUS_XL: u8 = 16;
+
+/// Hover, press and toggle transitions.
+pub const QUICK: f32 = 0.12;
 
 /// Width of the reading column in the timeline and composer.
 pub const COLUMN_WIDTH: f32 = 760.0;
@@ -83,7 +94,7 @@ pub fn install(context: &Context) {
         spacing.item_spacing = egui::vec2(8.0, 6.0);
         spacing.button_padding = egui::vec2(10.0, 5.0);
         spacing.interact_size.y = 28.0;
-        spacing.menu_margin = egui::Margin::same(6);
+        spacing.menu_margin = egui::Margin::same(4);
         spacing.window_margin = egui::Margin::same(10);
         spacing.combo_width = 120.0;
         spacing.scroll = egui::style::ScrollStyle::floating();
@@ -150,27 +161,22 @@ fn visuals() -> Visuals {
     visuals.panel_fill = BG;
     visuals.window_fill = RAISED;
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
-    visuals.window_corner_radius = CornerRadius::same(RADIUS_LG);
-    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_XL);
+    visuals.menu_corner_radius = CornerRadius::same(RADIUS_LG);
     visuals.window_shadow = Shadow {
-        offset: [0, 8],
-        blur: 28,
+        offset: [0, 16],
+        blur: 48,
         spread: 0,
-        color: Color32::from_black_alpha(110),
+        color: Color32::from_black_alpha(120),
     };
-    visuals.popup_shadow = Shadow {
-        offset: [0, 6],
-        blur: 20,
-        spread: 0,
-        color: Color32::from_black_alpha(100),
-    };
+    visuals.popup_shadow = popup_shadow();
     visuals.extreme_bg_color = SURFACE;
     visuals.faint_bg_color = SURFACE;
     visuals.code_bg_color = CODE;
     visuals.hyperlink_color = ACCENT_STRONG;
     visuals.warn_fg_color = WARNING;
     visuals.error_fg_color = DANGER;
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(0x8b, 0x93, 0xff, 0x55);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(0x8d, 0x93, 0xf5, 0x50);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_STRONG);
     visuals.text_cursor.stroke = Stroke::new(1.5_f32, ACCENT_STRONG);
     visuals.striped = false;
@@ -202,7 +208,7 @@ fn visuals() -> Visuals {
 
     widgets.active.bg_fill = RAISED;
     widgets.active.weak_bg_fill = RAISED;
-    widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    widgets.active.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_STRONG);
     widgets.active.corner_radius = radius;
     widgets.active.expansion = 0.0;
@@ -213,4 +219,14 @@ fn visuals() -> Visuals {
     widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_STRONG);
     widgets.open.corner_radius = radius;
     visuals
+}
+
+/// Soft neutral shadow for menus and popovers floating over content.
+pub fn popup_shadow() -> Shadow {
+    Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_black_alpha(96),
+    }
 }

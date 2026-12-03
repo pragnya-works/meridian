@@ -347,7 +347,6 @@ fn custom_model_inputs_use_the_model_search_bar_style_and_submit() {
         assert!(harness.output().shapes.iter().any(|shape| matches!(
             &shape.shape,
             egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::CODE
-                && rect.stroke.is_empty()
                 && rect.corner_radius == egui::CornerRadius::same(meridian_ui::theme::RADIUS)
                 && rect.rect.contains_rect(input_rect)
                 && input_rect.left() - rect.rect.left() >= 9.0
@@ -806,7 +805,6 @@ fn model_menu_keeps_long_labels_inside_the_popup_and_searches_the_full_catalog()
     assert!(harness.output().shapes.iter().any(|shape| matches!(
         &shape.shape,
         egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::CODE
-            && rect.stroke.is_empty()
             && rect.rect.contains_rect(search_rect)
             && search_rect.left() - rect.rect.left() >= 24.0
     )));
