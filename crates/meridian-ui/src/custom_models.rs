@@ -27,13 +27,13 @@ pub(crate) fn show_list(
         let mut action = None;
         match models {
             None => {
-                ui.label("Loading saved models…");
+                ui.label(RichText::new("Loading saved models…").color(theme::TEXT_MUTED));
             }
             Some(Err(error)) => {
                 ui.label(RichText::new(error).color(theme::DANGER));
             }
             Some(Ok(models)) if models.is_empty() => {
-                ui.label("No custom models saved yet.");
+                ui.label(RichText::new("No custom models saved yet.").color(theme::TEXT_MUTED));
             }
             Some(Ok(models)) => {
                 egui::ScrollArea::vertical()
@@ -527,23 +527,33 @@ fn model_modal(id: &str) -> Modal {
         Frame::new()
             .fill(theme::RAISED)
             .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
-            .corner_radius(theme::RADIUS_LG)
-            .inner_margin(egui::Margin::same(20)),
+            .corner_radius(theme::RADIUS_XL)
+            .inner_margin(egui::Margin::same(24))
+            .shadow(context_shadow()),
     )
+}
+
+fn context_shadow() -> egui::epaint::Shadow {
+    egui::epaint::Shadow {
+        offset: [0, 16],
+        blur: 48,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(120),
+    }
 }
 
 fn title(ui: &mut Ui, title: &str, can_close: bool) -> bool {
     ui.horizontal(|ui| {
-        widgets::icon(
-            ui,
-            Icon::Sliders,
-            widgets::ICON_TOOLBAR,
-            theme::ACCENT_STRONG,
+        ui.spacing_mut().item_spacing.x = 10.0;
+        widgets::icon(ui, Icon::Sliders, widgets::ICON_LABEL, theme::TEXT_MUTED);
+        ui.label(
+            RichText::new(title)
+                .font(theme::medium(17.0))
+                .color(theme::TEXT_STRONG),
         );
-        ui.label(RichText::new(title).font(theme::semibold(18.0)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_enabled_ui(can_close, |ui| {
-                widgets::icon_button(ui, Icon::Cross, 26.0, "Close custom model")
+                widgets::icon_button(ui, Icon::Cross, 28.0, "Close custom model")
             })
             .inner
             .clicked()

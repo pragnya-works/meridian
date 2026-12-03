@@ -319,7 +319,7 @@ fn question_heading(ui: &mut Ui, question: &Question) {
     ui.add(
         Label::new(
             RichText::new(&question.prompt)
-                .font(theme::semibold(18.0))
+                .font(theme::medium(17.0))
                 .color(theme::TEXT_STRONG),
         )
         .wrap(),

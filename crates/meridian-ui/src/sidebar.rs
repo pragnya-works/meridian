@@ -411,7 +411,7 @@ fn project_form(
                     widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::ACCENT_STRONG);
                     ui.label(
                         RichText::new("Add a project")
-                            .font(theme::semibold(14.0))
+                            .font(theme::medium(14.0))
                             .color(theme::TEXT_STRONG),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

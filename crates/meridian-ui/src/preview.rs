@@ -475,8 +475,9 @@ impl Preview {
                 Frame::new()
                     .fill(theme::RAISED)
                     .stroke(egui::Stroke::new(1.0, theme::BORDER_STRONG))
-                    .corner_radius(16)
-                    .inner_margin(Margin::same(16)),
+                    .corner_radius(theme::RADIUS_XL)
+                    .inner_margin(Margin::same(16))
+                    .shadow(theme::popup_shadow()),
             )
             .show(context, |ui| {
                 let width = (context.content_rect().width() - 88.0).clamp(280.0, 1040.0);
@@ -488,8 +489,13 @@ impl Preview {
                         ui.vertical(|ui| {
                             ui.set_width(width - 52.0);
                             widgets::caption(ui, "Attachment preview");
-                            widgets::truncated(ui, RichText::new(name).font(theme::semibold(18.0)))
-                                .on_hover_text(name);
+                            widgets::truncated(
+                                ui,
+                                RichText::new(name)
+                                    .font(theme::medium(16.0))
+                                    .color(theme::TEXT_STRONG),
+                            )
+                            .on_hover_text(name);
                         });
                         widgets::icon_button(ui, Icon::Cross, 36.0, "Close preview").clicked()
                     })

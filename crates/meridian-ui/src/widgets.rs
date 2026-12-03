@@ -183,6 +183,9 @@ fn describe_attachment(ui: &Ui, name: &str, response: Response) -> Response {
     response.on_hover_text(format!("Preview {name}"))
 }
 
+/// Looping status animations redraw at about 30fps, not at the display rate.
+const ANIMATION_FRAME: Duration = Duration::from_millis(33);
+
 /// Eases a hover or toggle state from 0 to 1 so fills fade instead of snapping.
 pub(crate) fn ease(ui: &Ui, id: egui::Id, on: bool) -> f32 {
     ui.ctx().animate_bool_with_time(id, on, theme::QUICK)
@@ -343,7 +346,7 @@ pub(crate) fn paint_spinner(ui: &Ui, rect: Rect, color: Color32) {
         .collect();
     ui.painter()
         .add(Shape::line(points, Stroke::new(stroke, color)));
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(ANIMATION_FRAME);
 }
 
 /// The Meridian mark turning in place: a globe whose meridian sweeps across
@@ -377,7 +380,7 @@ pub fn turning_globe(ui: &mut Ui, size: f32, color: Color32) -> Response {
             ),
         ));
     }
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(ANIMATION_FRAME);
     response
 }
 
@@ -397,7 +400,7 @@ pub fn shimmer_text(ui: &mut Ui, text: &str, font: egui::FontId, base: Color32) 
             egui::TextFormat::simple(font.clone(), color),
         );
     }
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(ANIMATION_FRAME);
     ui.add(egui::Label::new(job).selectable(false))
 }
 
