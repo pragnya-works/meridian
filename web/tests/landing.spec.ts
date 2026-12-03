@@ -1,6 +1,21 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 
-for (const width of [320, 390, 540, 768, 900, 901, 1024, 1440, 1920]) {
+async function unexpectedTextFonts(scope: Locator) {
+  return scope.evaluate((root) => {
+    const text = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const unexpected = new Set<string>();
+    for (let node = text.nextNode(); node; node = text.nextNode()) {
+      const parent = node.parentElement;
+      const content = node.textContent?.trim();
+      if (!content || !parent?.getClientRects().length) continue;
+      const family = getComputedStyle(parent).fontFamily.split(',')[0].replace(/["']/g, '').trim();
+      if (family !== 'Geist' && family !== 'Newsreader') unexpected.add(`${family}: ${content.slice(0, 40)}`);
+    }
+    return [...unexpected];
+  });
+}
+
+for (const width of [320, 390, 490, 492, 540, 640, 720, 721, 768, 810, 899, 900, 901, 1024, 1440, 1920]) {
   test(`the landing page fits at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const errors: string[] = [];
@@ -14,85 +29,438 @@ for (const width of [320, 390, 540, 768, 900, 901, 1024, 1440, 1920]) {
     });
     await page.goto('/');
     const title = page.getByRole('heading', { level: 1 });
+    const hero = page.getByRole('region', { name: 'One place for your coding agents.' });
     await expect(title).toHaveText('One place for your coding agents.');
-    await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
-    await expect(page.getByRole('tablist')).toHaveAttribute('aria-orientation', width > 640 ? 'vertical' : 'horizontal');
+    await expect(hero.getByRole('link', { name: 'Download for macOS' })).toBeInViewport();
+    await expect(hero.locator('.workspace')).toBeInViewport();
+    await expect(page.getByRole('banner').getByRole('group', { name: 'Filter feature demos' })).toHaveCount(0);
+
+    if (width <= 720) await expect(page.getByRole('button', { name: 'Menu' })).toBeVisible();
+    else await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
+
     await page.evaluate(() => document.fonts.ready);
-    const layout = await page.locator('h1').evaluate((heading) => {
-      const lines = [heading.firstChild, heading.querySelector('em')?.firstChild].map((node) => {
+    const layout = await title.evaluate((heading) => {
+      const lines = [...heading.childNodes].map((node) => {
         const range = document.createRange();
-        range.selectNodeContents(node!);
+        range.selectNodeContents(node);
         return range.getClientRects().length;
       });
       return {
         documentWidth: document.documentElement.scrollWidth,
-        titleLines: lines.reduce((total, length) => total + length, 0),
-        brokenImages: Array.from(document.images).filter((image) => !image.complete || image.naturalWidth === 0).length,
-        newsreaderLoaded: document.fonts.check('italic 32px Newsreader'),
+        titleLines: lines.reduce((total, count) => total + count, 0),
+        titleFont: getComputedStyle(heading).fontFamily,
+        newsreaderLoaded: [...document.fonts].some((font) => font.family === 'Newsreader' && font.status === 'loaded'),
       };
     });
     expect(layout.documentWidth).toBe(width);
     expect(layout.titleLines).toBe(2);
-    expect(layout.brokenImages).toBe(0);
+    expect(layout.titleFont.split(',')[0]).toBe('Newsreader');
     expect(layout.newsreaderLoaded).toBe(true);
+    const workspaceLayout = await hero.locator('.workspace').evaluate((window) => {
+      const frame = window.getBoundingClientRect();
+      const stage = window.parentElement!.getBoundingClientRect();
+      const clips = [...window.querySelectorAll('.workspace-thread-head, .g-bubble, .g-live, .workspace-composer')]
+        .filter((element) => element.getClientRects().length)
+        .some((element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.top < frame.top || rect.bottom > frame.bottom || rect.left < frame.left || rect.right > frame.right;
+        });
+      return { frameError: Math.abs(frame.height - frame.width * 9 / 16), stageError: Math.abs(stage.height - stage.width * 9 / 16), clips };
+    });
+    expect(workspaceLayout.frameError).toBeLessThan(0.5);
+    expect(workspaceLayout.stageError).toBeLessThan(0.5);
+    expect(workspaceLayout.clips).toBe(false);
+    await page.getByRole('button', { name: 'All demos' }).click();
+    await expect(page.locator('#features article')).toHaveCount(10);
+    const demoBounds = await page.locator('.shot-media').evaluateAll((cards) =>
+      cards.flatMap((card) => {
+        const media = card.getBoundingClientRect();
+        const stage = card.querySelector('.shot-stage > *')!.getBoundingClientRect();
+        return stage.left < media.left - 1 || stage.right > media.right + 1
+          || stage.top < media.top - 1 || stage.bottom > media.bottom + 1
+          ? [card.closest('article')?.querySelector('h3')?.textContent]
+          : [];
+      }),
+    );
+    expect(demoBounds).toEqual([]);
+    const headingFonts = await page.getByRole('heading').evaluateAll((headings) =>
+      headings.flatMap((heading) =>
+        [heading, ...heading.querySelectorAll('button')].map((element) => getComputedStyle(element).fontFamily.split(',')[0]),
+      ),
+    );
+    expect([...new Set(headingFonts)]).toEqual(['Newsreader']);
+    expect(await unexpectedTextFonts(page.locator('body'))).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     expect(errors).toEqual([]);
     expect(failedAssets).toEqual([]);
   });
 }
 
-test('links and the first example work without JavaScript', async ({ browser, baseURL }) => {
+test('landing copy avoids decorative AI-style punctuation', async ({ page }) => {
+  await page.goto('/');
+  expect(await page.content()).not.toMatch(/[\u2014\u2013\u2026\u00b7\u2212\u2018\u2019\u201c\u201d]/);
+});
+
+test('the built page shows the hero, workspace, and downloads without JavaScript', async ({ browser, baseURL }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   try {
     const page = await context.newPage();
     await page.goto(baseURL!);
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-    await page.getByText('File changes', { exact: false }).click();
-    await expect(page.getByText('src/middleware.rs')).toBeVisible();
+    await page.getByRole('link', { name: 'See the workspace' }).click();
+    await expect(page).toHaveURL(/#product-preview$/);
+    await expect(page.locator('#product-preview').getByText('Workspace demo', { exact: false })).toBeInViewport();
     await expect(page.getByRole('link', { name: 'Download for macOS' })).toHaveAttribute('href', '/download/macos');
     await expect(page.getByRole('link', { name: 'Download .dmg' })).toHaveAttribute('href', '/download/macos');
+    await expect(page.getByText('requires GitHub access', { exact: false })).toBeVisible();
+    await expect(page.locator('#download').getByText('Downloads require access to the private GitHub repository.', { exact: false })).toBeVisible();
+    expect(await unexpectedTextFonts(page.locator('body'))).toEqual([]);
   } finally {
     await context.close();
   }
 });
 
-test('keyboard tabs follow the layout and preserve the expanded diff', async ({ page, browserName }) => {
+test.describe('public setup guide without JavaScript', () => {
+  test.use({ javaScriptEnabled: false });
+
+  for (const width of [320, 1440]) {
+    test(`direct links and section navigation work at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const failedAssets: string[] = [];
+      page.on('response', (response) => {
+        if (response.status() >= 400) failedAssets.push(response.url());
+      });
+      const [response, fontResponse] = await Promise.all([
+        page.goto('/setup/#models'),
+        page.waitForResponse((asset) => /\/Newsreader-normal[^/]*\.woff2$/.test(asset.url())),
+      ]);
+      expect(response?.status()).toBe(200);
+      expect(fontResponse.ok()).toBe(true);
+      await expect(page.getByRole('heading', { name: 'Setup guide', level: 1 })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Connect a custom model' })).toBeInViewport();
+      await expect(page.getByText('Download the DMG with a GitHub account that has access to the private Meridian repository.')).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      expect(await unexpectedTextFonts(page.locator('body'))).toEqual([]);
+      expect(failedAssets).toEqual([]);
+      await expect(page.locator('a[href*="github.com"]')).toHaveCount(0);
+
+      const sections = page.getByRole('navigation', { name: 'On this page' });
+      for (const [link, anchor, title] of [
+        ['Installation', 'install', 'Install Meridian'],
+        ['Agent setup', 'agents', 'Set up an agent'],
+        ['Standalone runtime', 'host', 'Run Meridian separately from the app'],
+      ]) {
+        await sections.getByRole('link', { name: link }).click();
+        await expect(page).toHaveURL(`/setup/#${anchor}`);
+        await expect(page.getByRole('heading', { name: title })).toBeInViewport();
+      }
+      await page.getByRole('link', { name: 'Preview download' }).click();
+      await expect(page).toHaveURL('/#download');
+      await expect(page.getByRole('heading', { name: 'Get Meridian for macOS.' })).toBeInViewport();
+    });
+  }
+});
+
+test('landing page and dialog documentation links stay on-site', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Setup guide' })).toHaveAttribute('href', '/setup/');
+  await expect(page.getByRole('navigation', { name: 'Footer navigation' }).getByRole('link', { name: 'Setup guide' })).toHaveAttribute('href', '/setup/');
+  await expect(page.getByRole('link', { name: 'Agent setup guide' })).toHaveAttribute('href', '/setup/#agents');
+  await expect(page.getByRole('link', { name: 'Read how to add a custom model' })).toHaveAttribute('href', '/setup/#models');
+  await expect(page.getByRole('link', { name: 'Standalone runtime setup' })).toHaveAttribute('href', '/setup/#host');
+  await expect(page.locator('a[href*="/blob/main/docs/"], a[href*="#supported-agents"]')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Private GitHub repository', exact: true })).toHaveAttribute('href', 'https://github.com/shubho0908/meridian');
+
+  await page.getByRole('button', { name: 'Watch a run' }).click();
+  const dialog = page.getByRole('dialog');
+  const guide = dialog.getByRole('link', { name: 'Setup guide' });
+  await expect(guide).not.toHaveAttribute('title', 'Requires GitHub access');
+  await guide.click();
+  await expect(page).toHaveURL('/setup/');
+  await expect(page.getByRole('heading', { name: 'Setup guide' })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('link', { name: 'Meridian, home' }).click();
+  await page.getByRole('button', { name: 'Menu' }).click();
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Setup guide' }).click();
+  await expect(page).toHaveURL('/setup/');
+  await expect(page.getByRole('heading', { name: 'Setup guide' })).toBeInViewport();
+});
+
+test('feature filters and the hero dialog keep separate navigation scopes', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
   await page.keyboard.press(browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('main')).toBeFocused();
-  const request = page.getByRole('tab', { name: 'Add request IDs' });
-  const cache = page.getByRole('tab', { name: 'Choose a cache' });
-  await page.getByText('File changes', { exact: false }).click();
-  await expect(page.getByText('src/middleware.rs')).toBeVisible();
-  await request.focus();
-  await page.keyboard.press('ArrowDown');
-  await expect(cache).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByText('Where should the search cache live?')).toBeVisible();
-  await expect(page.getByText('src/middleware.rs')).toBeHidden();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole('tablist')).toHaveAttribute('aria-orientation', 'horizontal');
-  await page.keyboard.press('ArrowLeft');
-  await expect(request).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByText('src/middleware.rs')).toBeVisible();
+
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Features' }).click();
+  await expect(page).toHaveURL(/#features$/);
+  const gallery = page.locator('#features');
+  const filters = gallery.getByRole('group', { name: 'Filter feature demos' });
+  await expect(gallery.getByRole('article')).toHaveCount(3);
+  await expect(filters.getByRole('button', { name: 'Highlights' })).toHaveAttribute('aria-pressed', 'true');
+  await filters.getByRole('button', { name: 'Git', exact: true }).click();
+  await expect(gallery.getByRole('article')).toHaveCount(2);
+  const checkout = gallery.getByRole('button', { name: 'Give a thread its own checkout' });
+  const dialog = page.getByRole('dialog');
+  await checkout.press('Enter');
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Give a thread its own checkout');
+  const recommendations = dialog.getByRole('region', { name: 'More from Meridian' });
+  await expect(recommendations.getByRole('button')).toHaveText(['Review changes after a turn']);
+  await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Review changes after a turn');
+  await expect(recommendations.getByRole('button')).toHaveText(['Give a thread its own checkout']);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(checkout).toBeFocused();
+
+  const watch = page.getByRole('button', { name: 'Watch a run' });
+  await watch.press('Enter');
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Follow a run as it happens');
+  await dialog.getByRole('button', { name: 'Next card' }).click();
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Answer when the agent asks');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(watch).toBeFocused();
+  await expect(filters.getByRole('button', { name: 'Git', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await filters.getByRole('button', { name: 'All demos' }).click();
+  await expect(gallery.getByRole('article')).toHaveCount(10);
+  await filters.getByRole('button', { name: 'Highlights' }).click();
+  await expect(gallery.getByRole('article')).toHaveCount(3);
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
 });
 
-test('mobile navigation and accordion work repeatedly with reduced motion', async ({ page }) => {
+for (const width of [390, 1440]) {
+  test(`animated filter switches leave the sticky header solid at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.goto('/');
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      const heading = document.querySelector('#features-title')!;
+      window.scrollTo(0, window.scrollY + heading.getBoundingClientRect().top - 16);
+    });
+
+    const header = page.getByRole('banner');
+    const filters = page.getByRole('group', { name: 'Filter feature demos' });
+    const cards = page.locator('#features article');
+    const sampleHeader = () => header.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      return {
+        top: bounds.top,
+        coversHeading: document.querySelector('#features-title')!.getBoundingClientRect().top < bounds.bottom,
+        opaque: getComputedStyle(element).backgroundColor === getComputedStyle(document.documentElement).backgroundColor,
+        frontmost: element.contains(document.elementFromPoint(2, bounds.height / 2)),
+        pageSnapshot: document.getAnimations().some((animation) => {
+          const effect = animation.effect;
+          return effect instanceof KeyframeEffect && effect.pseudoElement?.startsWith('::view-transition');
+        }),
+      };
+    });
+    const expectedHeader = { top: 0, coversHeading: true, opaque: true, frontmost: true, pageSnapshot: false };
+
+    // Register before clicking so the test observes an actual animated card entrance.
+    const animatedCard = cards.filter({ has: page.getByRole('button', { name: 'Follow a run as it happens' }) });
+    await page.evaluate(() => {
+      document.querySelector<HTMLElement>('.feature-grid')!.addEventListener('animationstart', (event) => {
+        if (event.animationName === 'shot-enter' && event.target instanceof HTMLElement) {
+          event.target.setAttribute('data-test-entered', '');
+        }
+      });
+    });
+    const all = filters.getByRole('button', { name: 'All demos' });
+    await all.click();
+    await expect(animatedCard).toHaveAttribute('data-test-entered', '');
+    expect(await sampleHeader()).toEqual(expectedHeader);
+
+    for (const [name, count] of [['Runs', 2], ['Highlights', 3], ['All demos', 10], ['Runs', 2]] as const) {
+      const button = filters.getByRole('button', { name, exact: true });
+      await button.press('Space');
+      await expect(button).toBeFocused();
+      await expect(button).toHaveAttribute('aria-pressed', 'true');
+      await expect(filters.locator('[aria-pressed="true"]')).toHaveCount(1);
+      await expect(cards).toHaveCount(count);
+      expect(await sampleHeader()).toEqual(expectedHeader);
+    }
+
+    if (width === 390) {
+      const menu = header.getByRole('button', { name: 'Menu' });
+      await menu.click();
+      await expect(menu).toHaveAttribute('aria-expanded', 'true');
+      await expect(header.getByRole('link', { name: 'Features' })).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeFocused();
+    }
+    await cards.first().getByRole('button', { name: 'Follow a run as it happens' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toBeHidden();
+  });
+}
+
+for (const width of [320, 390, 900, 1440]) {
+  test(`related demos have spacious, full-width rows at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/');
+    const watch = page.getByRole('button', { name: 'Watch a run' });
+    await watch.click();
+    const dialog = page.getByRole('dialog');
+    await page.keyboard.press('ArrowRight');
+    await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Answer when the agent asks');
+
+    const panel = dialog.getByRole('region', { name: 'More from Meridian' });
+    const rows = panel.getByRole('button');
+    await expect(rows).toHaveText([
+      'Give a thread its own checkout',
+      'Approve commands before they run',
+      'Use Meridian from an MCP client',
+      'Queue the next message',
+    ]);
+    await page.evaluate(() => document.fonts.ready);
+    const layout = await panel.evaluate((section) => {
+      const bounds = section.getBoundingClientRect();
+      const buttons = [...section.querySelectorAll('button')];
+      const rects = buttons.map((button) => button.getBoundingClientRect());
+      const partsFit = buttons.every((button, index) => {
+        const row = rects[index];
+        const parts = [...button.children];
+        const [icon, label, arrow] = parts.map((part) => part.getBoundingClientRect());
+        return label.left - icon.right >= 10 && arrow.left - label.right >= 10
+          && parts.every((part) => {
+            const rect = part.getBoundingClientRect();
+            return rect.left >= row.left && rect.right <= row.right
+              && rect.top >= row.top && rect.bottom <= row.bottom
+              && part.scrollWidth <= part.clientWidth + 1 && part.scrollHeight <= part.clientHeight + 1;
+          });
+      });
+      return {
+        heights: rects.map((rect) => rect.height),
+        inOneColumn: rects.every((rect, index) => rect.left === bounds.left && rect.right === bounds.right
+          && (index === 0 || rect.top >= rects[index - 1].bottom)),
+        inViewport: bounds.left >= 0 && bounds.right <= document.documentElement.clientWidth,
+        partsFit,
+      };
+    });
+    expect(Math.min(...layout.heights)).toBeGreaterThanOrEqual(56);
+    expect(layout.inOneColumn).toBe(true);
+    expect(layout.inViewport).toBe(true);
+    expect(layout.partsFit).toBe(true);
+
+    const mcp = panel.getByRole('button', { name: 'Use Meridian from an MCP client' });
+    await mcp.scrollIntoViewIfNeeded();
+    if (width <= 390) await mcp.click();
+    else await mcp.press('Enter');
+    await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Use Meridian from an MCP client');
+    await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
+    expect(await dialog.evaluate((element) => element.scrollTop)).toBe(0);
+    await expect(panel.getByRole('button', { name: 'Use Meridian from an MCP client' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(watch).toBeFocused();
+  });
+}
+
+test('feature demos disclose provider limits and what Meridian actually stores or exposes', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'All demos' }).click();
+  const gallery = page.locator('#features');
+  const dialog = page.getByRole('dialog');
+  const cases = [
+    ['Follow a run as it happens', ['as Codex reports them', 'A limited tail, when reported', 'Saved in SQLite']],
+    ['Approve commands before they run', ['permission requests from the agent', 'Shown when the agent offers it']],
+    ['Give a thread its own checkout', ['committed HEAD', 'agents that support Plan mode']],
+    ['Track the agent\'s plan', ['agents that support Plan mode']],
+    ['Queue the next message', ['Steers a running Codex turn', 'Editable until claimed by the runtime']],
+    ['Use Meridian from an MCP client', ['interrupt runs and edit or resume the queue', 'Eight, including run interruption and queue editing']],
+  ] as const;
+  for (const [title, disclosures] of cases) {
+    await gallery.getByRole('button', { name: title, exact: true }).click();
+    await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    await expect(dialog.getByText('Illustrated demo', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('GitHub access required for downloads.')).toBeVisible();
+    for (const disclosure of disclosures) await expect(dialog).toContainText(disclosure);
+    await expect(dialog.getByRole('link', { name: 'Get Meridian' })).toHaveAttribute('title', 'Requires GitHub access');
+    if (title === 'Use Meridian from an MCP client') {
+      await expect(dialog.getByRole('list', { name: 'MCP tools' }).getByRole('listitem')).toHaveText([
+        'meridian_project_create', 'meridian_thread_create', 'meridian_thread_list', 'meridian_thread_read',
+        'meridian_message_send', 'meridian_run_interrupt', 'meridian_queue_edit', 'meridian_queue_resume',
+      ]);
+    }
+    expect(await unexpectedTextFonts(dialog)).toEqual([]);
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(dialog).toBeHidden();
+  }
+  await expect(page.getByText('Use one runtime per database.', { exact: false })).toBeVisible();
+});
+
+test('mobile navigation, demo, and FAQ work repeatedly with reduced motion', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
-  await page.getByRole('link', { name: 'How it works' }).click();
+
+  const menu = page.getByRole('button', { name: 'Menu' });
+  const navigation = page.getByRole('navigation', { name: 'Main navigation' });
+  await expect(navigation).toBeHidden();
+  await menu.click();
+  await expect(navigation).toBeVisible();
+  await expect(navigation.getByRole('link', { name: 'Features' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeFocused();
+  await expect(navigation).toBeHidden();
+  await menu.click();
+  await navigation.getByRole('link', { name: 'Features' }).click();
+  await expect(page).toHaveURL(/#features$/);
+  await expect(menu).toHaveAttribute('aria-expanded', 'false');
+
+  const media = page.locator('#features article .shot-media').first();
+  await media.scrollIntoViewIfNeeded();
+  const box = (await media.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Approve commands before they run');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Approve commands before they run' })).toBeFocused();
+
+  await menu.click();
+  await navigation.getByRole('link', { name: 'How it works' }).click();
   await expect(page).toHaveURL(/#workflow$/);
   const question = page.getByRole('button', { name: 'Does local-first mean offline?' });
   const answer = page.getByText('No. Meridian runs agent processes', { exact: false });
   for (let repeat = 0; repeat < 3; repeat += 1) {
-    await question.focus();
-    await page.keyboard.press('Space');
+    await question.press('Space');
     await expect(question).toHaveAttribute('aria-expanded', 'true');
     await expect(answer).toBeVisible();
-    await page.keyboard.press('Space');
+    await question.press('Space');
     await expect(question).toHaveAttribute('aria-expanded', 'false');
     await expect(answer).toBeHidden();
   }
+});
+
+test('active previews play in view and show a complete example with motion off', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'See the workspace' }).click();
+  const workspace = page.locator('.workspace-content');
+  await expect(workspace).toHaveAttribute('data-live', 'true');
+  await expect(workspace.locator('.t-think-text:not(.is-exit)')).toHaveText('Writing the summary');
+
+  const doctor = page.locator('.doctor');
+  await doctor.evaluate((terminal) => terminal.scrollIntoView({ block: 'center' }));
+  await expect(workspace).toHaveAttribute('data-live', 'false');
+  await expect(doctor.locator('.doc-line.is-hidden').first()).toBeAttached();
+  await expect(doctor.locator('.doc-line.is-hidden')).toHaveCount(0);
+  await expect(doctor.locator('.doc-prompt')).toContainText('meridian doctor');
+
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await expect(page.locator('#features article')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Models', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(page.locator('.shot-stage')).toHaveAttribute('data-live', 'false');
+  await expect(doctor.locator('.doc-line.is-hidden')).toHaveCount(0);
 });

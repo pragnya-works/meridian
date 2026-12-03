@@ -53,9 +53,8 @@ try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
   const cdp = await page.context().newCDPSession(page);
   await page.goto(url);
-  const cache = page.getByRole('tab', { name: 'Choose a cache' });
-  await cache.click();
-  await page.getByText('Where should the search cache live?').waitFor();
+  await page.getByRole('button', { name: 'Git', exact: true }).click();
+  await page.getByRole('button', { name: 'Give a thread its own checkout' }).waitFor();
   const snapshot = async () => {
     await cdp.send('HeapProfiler.collectGarbage');
     const { usedSize } = await cdp.send('Runtime.getHeapUsage');
@@ -64,15 +63,14 @@ try {
   };
   const count = 120;
   const cycle = () => page.evaluate(async (count) => {
-    const tabs = [...document.querySelectorAll('[role="tab"]')];
-    const faq = document.querySelector('[data-slot="accordion-trigger"]');
+    const filters = [...document.querySelectorAll('#features button[aria-pressed]')];
+    const faq = document.querySelector('#faq button[aria-expanded]');
     for (let index = 0; index < count; index += 1) {
-      const tab = tabs[index % tabs.length];
-      tab.focus();
-      tab.click();
+      const filter = filters[index % filters.length];
+      filter.click();
       faq.click();
       await new Promise((resolve) => requestAnimationFrame(resolve));
-      if (tab.getAttribute('aria-selected') !== 'true' || faq.getAttribute('aria-expanded') !== String(index % 2 === 0)) {
+      if (filter.getAttribute('aria-pressed') !== 'true' || faq.getAttribute('aria-expanded') !== String(index % 2 === 0)) {
         throw new Error(`Interaction ${index + 1} did not update both controls`);
       }
     }
@@ -84,7 +82,7 @@ try {
     await cycle();
     snapshots.push(await snapshot());
   }
-  console.log(`Post-GC memory after each batch of ${count} tab switches and ${count} FAQ toggles:`);
+  console.log(`Post-GC memory after each batch of ${count} filter changes and ${count} FAQ toggles:`);
   console.table(snapshots);
 } finally {
   await browser.close();

@@ -1,6 +1,6 @@
 # Meridian landing page
 
-The landing page uses Vite, React, TypeScript, Tailwind CSS, and shadcn/ui. From the repository root, with Node 22.12 or newer:
+The landing page uses Vite, React, TypeScript, and Tailwind CSS. From the repository root, with Node 22.12 or newer:
 
 ```sh
 cd web
@@ -8,7 +8,9 @@ npm ci
 npm run dev
 ```
 
-Run `npm run build` to type-check, bundle, and prerender the site. `npm run preview` serves the static build locally. The workspace preview uses illustrative threads, not real agent runs.
+Run `npm run build` to type-check, bundle, and prerender the site. `npm run preview` serves the static build locally. The workspace and feature demos are illustrations, not real agent runs.
+
+The public setup guide at `/setup/` is static HTML in `setup/index.html`. It does not embed the private repository documentation or require GitHub access.
 
 ### Downloads on Cloudflare Pages
 
@@ -16,7 +18,7 @@ Connect the Git repository to Cloudflare Pages. Set the project root to `web`, t
 
 In **Settings → Variables and Secrets**, add `MERIDIAN_DOWNLOAD_TOKEN` as a **Secret** for production and for any preview environment that should serve downloads. Use a fine-grained GitHub token scoped to `shubho0908/meridian` with **Contents: Read-only**. Do not use the Codemagic publishing token.
 
-Each click on either download link checks GitHub for the newest published release with an uploaded `Meridian-macOS-universal.dmg`, including prereleases. The Function redirects to the private GitHub asset without caching the result or proxying the file. Visitors still need access to the repository. New releases do not require a site rebuild.
+Each download link checks GitHub for the newest published release with an uploaded `Meridian-macOS-universal.dmg`, including prereleases. The Function redirects to the private GitHub asset without caching the result or proxying the file. Visitors still need access to the repository. New releases do not require a site rebuild.
 
 To test the download route locally, add the read-only token to a gitignored `web/.dev.vars` file, then run the following from `web/`. The Vite dev and preview servers do not run Pages Functions.
 
@@ -25,7 +27,7 @@ npm run build
 npx wrangler@4.170.0 pages dev dist --compatibility-date=2026-01-01
 ```
 
-The display font is [Newsreader](https://github.com/productiontype/Newsreader), served locally as two Latin WOFF2 subsets under its [SIL Open Font License](assets/fonts/Newsreader-OFL.txt). Geist is subsetted from the fonts bundled with Meridian's desktop app under its [SIL Open Font License](assets/fonts/OFL.txt).
+Landing page headings use [Newsreader](https://github.com/productiontype/Newsreader) under the [SIL Open Font License](assets/fonts/Newsreader-OFL.txt). All other text, including the product previews, uses [Geist](https://github.com/vercel/geist-font) under its [SIL Open Font License](assets/fonts/OFL.txt). All fonts are served locally. See [third-party notices](public/third-party-notices.txt) for component and icon credits.
 
 To test the production build in Chromium:
 
