@@ -575,3 +575,121 @@ fn markdown_shapes_bengali_in_mixed_language_messages() {
         .count();
     assert_eq!(painted_glyphs, 1, "ক্ষ should render as a single conjunct");
 }
+
+#[test]
+fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
+    use meridian_core::domain::{TurnItem, TurnItemKind, TurnItemStatus};
+    use meridian_core::ids::TurnItemId;
+
+    let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+    let thread_id = ThreadId::new();
+    let tool = |ordinal, title: &str, payload| TurnItem {
+        id: TurnItemId::new(),
+        thread_id: thread_id.clone(),
+        run_id: None,
+        ordinal,
+        kind: TurnItemKind::ToolCall,
+        status: TurnItemStatus::Completed,
+        title: Some(title.to_owned()),
+        text: Some("ok".to_owned()),
+        payload: Some(payload),
+        created_at: now,
+        updated_at: now,
+    };
+    let state = ThreadState {
+        turn_items: vec![
+            tool(1, "README.md", serde_json::json!({"kind": "read"})),
+            tool(
+                2,
+                "cargo fmt --all",
+                serde_json::json!({"kind": "execute", "exitCode": 0}),
+            ),
+        ],
+        ..ThreadState::default()
+    };
+    let mut toggled = Default::default();
+    let mut markdown = Default::default();
+    let mut commands = Vec::new();
+    let mut styled = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(640.0, 400.0))
+        .build_ui_state(
+            move |ui, state| {
+                if !styled {
+                    meridian_ui::theme::install(ui.ctx());
+                    egui_extras::install_image_loaders(ui.ctx());
+                    styled = true;
+                    ui.ctx().request_discard("installing fonts");
+                    return;
+                }
+                timeline::show(
+                    ui,
+                    state,
+                    &mut TimelineContext {
+                        toggled: &mut toggled,
+                        markdown: &mut markdown,
+                        commands: &mut commands,
+                        preview: &mut None,
+                        preview_jobs: &Default::default(),
+                        now,
+                    },
+                );
+            },
+            state,
+        );
+    let read = harness
+        .get_by_role_and_label(Role::Button, "Read files: README.md")
+        .rect();
+    let run = harness
+        .get_by_role_and_label(Role::Button, "Command: cargo fmt --all")
+        .rect();
+    assert_eq!((read.left(), read.width()), (run.left(), run.width()));
+    let rail = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|entry| match &entry.shape {
+            egui::Shape::LineSegment { points, .. }
+                if points[0].x == points[1].x
+                    && points[0].y > read.center().y
+                    && points[1].y < run.center().y =>
+            {
+                Some(points[0].x)
+            }
+            _ => None,
+        })
+        .expect("a hairline joins the two tool icons");
+    let glyph_centers = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|entry| match &entry.shape {
+            egui::Shape::Rect(rect)
+                if rect.brush.is_some()
+                    && (read.contains_rect(rect.rect) || run.contains_rect(rect.rect)) =>
+            {
+                Some(rect.rect.center().x)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(glyph_centers.len(), 4, "two tool icons and two carets");
+    assert!(glyph_centers.contains(&rail));
+
+    harness
+        .get_by_role_and_label(Role::Button, "Command: cargo fmt --all")
+        .click();
+    harness.run();
+    let exit = harness.get_by_label("Exit code 0").rect();
+    let verb = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|entry| match &entry.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Ran" => Some(text.pos.x),
+            _ => None,
+        })
+        .expect("the command row reads as a verb and its target");
+    assert_eq!(exit.left(), verb);
+    assert!(exit.top() >= run.bottom() + 4.0);
+}

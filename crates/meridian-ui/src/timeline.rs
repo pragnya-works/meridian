@@ -6,7 +6,10 @@ use crate::preview::{Preview, PreviewJobs};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use chrono::{DateTime, Utc};
-use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
+use egui::{
+    Align, CornerRadius, Frame, Label, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2,
+    pos2, vec2,
+};
 use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{
     Checkpoint, CheckpointStatus, Message, PermissionDecision, ProviderRequestKind, Run, RunStatus,
@@ -59,8 +62,11 @@ impl Entry<'_> {
         }
     }
 
-    fn is_tool(&self) -> bool {
-        matches!(self, Self::Item(item) if matches!(item.kind, TurnItemKind::ToolCall | TurnItemKind::CommandOutput))
+    fn on_rail(&self) -> bool {
+        matches!(self, Self::Item(item) if matches!(
+            item.kind,
+            TurnItemKind::ToolCall | TurnItemKind::CommandOutput | TurnItemKind::Reasoning
+        ))
     }
 }
 
@@ -130,24 +136,41 @@ fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
     entries
 }
 
+/// Tool calls, reasoning and live status share one vertical rail: their
+/// icons sit in a single column joined by a hairline, the meridian of a run.
+const RAIL_X: f32 = 12.0;
+const RAIL_TEXT: f32 = 32.0;
+const RAIL_ROW: f32 = 32.0;
+const RAIL_GAP: f32 = 2.0;
+const BLOCK_GAP: f32 = 20.0;
+
 pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
     let entries = entries(state);
-    let mut previous_tool = false;
+    let mut rail = None;
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
-            ui.add_space(if previous_tool && entry.is_tool() {
-                4.0
+            ui.add_space(if rail.is_some() && entry.on_rail() {
+                RAIL_GAP
             } else {
-                16.0
+                BLOCK_GAP
             });
         }
-        previous_tool = entry.is_tool();
-        match entry {
+        let node = match entry {
             Entry::Item(item) => show_item(ui, item, state, cx),
-            Entry::Request(request) => show_request(ui, request, cx),
-            Entry::Outcome(run) => show_outcome(ui, run),
-            Entry::Checkpoint(checkpoint) => show_checkpoint(ui, checkpoint, cx),
-        }
+            Entry::Request(request) => {
+                show_request(ui, request, cx);
+                None
+            }
+            Entry::Outcome(run) => {
+                show_outcome(ui, run);
+                None
+            }
+            Entry::Checkpoint(checkpoint) => {
+                show_checkpoint(ui, checkpoint, cx);
+                None
+            }
+        };
+        rail = connect(ui, rail, node);
     }
     if let Some(run) = state.active_run().filter(|run| {
         run.status != RunStatus::Queued
@@ -157,7 +180,7 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
                 .is_some_and(|thread| thread.queue_paused)
     }) {
         if !entries.is_empty() {
-            ui.add_space(16.0);
+            ui.add_space(if rail.is_some() { RAIL_GAP } else { BLOCK_GAP });
         }
         let waiting = state
             .runtime_requests
@@ -170,13 +193,388 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
         let has_activity = state.turn_items.iter().any(|item| {
             item.run_id.as_ref() == Some(&run.id) && item.kind != TurnItemKind::UserMessage
         });
-        show_working(ui, run, waiting, has_activity, cx.now);
+        let node = show_working(ui, run, waiting, has_activity, cx.now);
+        connect(ui, rail, Some(node));
     }
 }
 
-fn show_item(ui: &mut Ui, item: &TurnItem, state: &ThreadState, cx: &mut TimelineContext<'_>) {
+/// Joins two consecutive rail nodes with a hairline.
+fn connect(ui: &Ui, previous: Option<Rect>, node: Option<Rect>) -> Option<Rect> {
+    if let (Some(previous), Some(node)) = (previous, node) {
+        ui.painter().vline(
+            node.center().x,
+            (previous.bottom() + 5.0)..=(node.top() - 5.0),
+            Stroke::new(1.0, theme::BORDER_STRONG),
+        );
+    }
+    node
+}
+
+/// Allocates one rail row and returns its rect and the icon slot on the rail.
+fn rail_row(ui: &mut Ui, sense: Sense) -> (Rect, Rect, egui::Response) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), RAIL_ROW), sense);
+    let node = Rect::from_center_size(
+        pos2(rect.left() + RAIL_X, rect.center().y),
+        Vec2::splat(widgets::ICON_INLINE),
+    );
+    (rect, node, response)
+}
+
+/// Hover fill and focus ring for an interactive rail row.
+fn rail_hover(ui: &Ui, rect: Rect, response: &egui::Response, active: bool) {
+    let hover = widgets::ease(
+        ui,
+        response.id.with("hover"),
+        active && (response.hovered() || response.has_focus()),
+    );
+    ui.painter().rect_filled(
+        rect,
+        theme::RADIUS,
+        egui::Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE, hover),
+    );
+    if active && response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            theme::RADIUS,
+            Stroke::new(1.0, theme::ACCENT),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if active && response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
+fn caret(open: bool) -> Icon {
+    if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    }
+}
+
+/// Content indented to the rail's text column, below an expanded row.
+fn rail_details<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(4.0);
+    ui.horizontal_top(|ui| {
+        ui.add_space(RAIL_TEXT);
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect {
+    let id = item.id.to_string();
+    let open = cx.is_open(&id, false);
+    let streaming = item.status == TurnItemStatus::Streaming;
+    let has_text = item
+        .text
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty());
+    let label = if streaming {
+        "Thinking".to_owned()
+    } else {
+        let seconds = (item.updated_at - item.created_at).num_seconds();
+        if seconds >= 1 {
+            format!("Thought for {seconds}s")
+        } else {
+            "Thought briefly".to_owned()
+        }
+    };
+    let (rect, node, response) = rail_row(
+        ui,
+        if has_text {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    rail_hover(ui, rect, &response, has_text);
+    widgets::paint_icon(ui, node, Icon::Brain, theme::TEXT_FAINT);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(rect.left() + RAIL_TEXT, rect.top()),
+                rect.max,
+            ))
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if streaming {
+                widgets::shimmer_text(ui, &label, theme::medium(13.0), theme::TEXT_FAINT);
+            } else {
+                ui.label(
+                    RichText::new(&label)
+                        .font(theme::medium(13.0))
+                        .color(theme::TEXT_MUTED),
+                );
+            }
+            if has_text {
+                widgets::icon(ui, caret(open), widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+            }
+        },
+    );
+    if has_text && response.clicked() {
+        cx.toggle(&id);
+    }
+    if open && let Some(text) = item.text.as_deref() {
+        rail_details(ui, |ui| {
+            ui.add(
+                Label::new(
+                    RichText::new(text)
+                        .font(theme::body(13.0))
+                        .color(theme::TEXT_MUTED),
+                )
+                .wrap(),
+            );
+        });
+    }
+    node
+}
+
+struct ToolSummary {
+    verb: Option<&'static str>,
+    target: String,
+    mono: bool,
+}
+
+/// Phrases a tool call as a verb and its target: "Ran cargo test".
+fn tool_summary(item: &TurnItem, kind: &str, title: &str) -> ToolSummary {
+    let live = matches!(item.status, TurnItemStatus::Streaming);
+    let verb = |done, running| Some(if live { running } else { done });
+    let pathlike = !title.contains(char::is_whitespace) && title.contains(['.', '/']);
+    let first = title
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    let phrased = matches!(
+        first.as_str(),
+        "read"
+            | "reading"
+            | "edit"
+            | "editing"
+            | "write"
+            | "writing"
+            | "search"
+            | "searching"
+            | "grep"
+            | "find"
+            | "fetch"
+            | "fetching"
+            | "delete"
+            | "move"
+            | "list"
+            | "view"
+            | "open"
+            | "create"
+            | "update"
+            | "apply"
+            | "glob"
+    );
+    let verb = match kind {
+        "execute" => verb("Ran", "Running"),
+        _ if phrased => None,
+        "read" => verb("Read", "Reading"),
+        "edit" => verb("Edited", "Editing"),
+        "delete" => verb("Deleted", "Deleting"),
+        "move" => verb("Moved", "Moving"),
+        "search" => verb("Searched", "Searching"),
+        "fetch" => verb("Fetched", "Fetching"),
+        _ => None,
+    };
+    ToolSummary {
+        verb,
+        target: title.to_owned(),
+        mono: kind == "execute" || item.kind == TurnItemKind::CommandOutput || pathlike,
+    }
+}
+
+fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect {
+    let id = item.id.to_string();
+    let payload = item.payload.as_ref().unwrap_or(&Value::Null);
+    let kind = payload["kind"].as_str().unwrap_or("other");
+    let title = tool_title(item, kind);
+    let output = item.text.as_deref().filter(|text| !text.trim().is_empty());
+    let command = (kind == "execute" && !title.is_empty()).then_some(title.as_str());
+    let has_diffs = payload["changes"]
+        .as_array()
+        .is_some_and(|changes| !changes.is_empty())
+        || diff_content(payload).any(|block| block["type"] == "diff");
+    let can_expand = command.is_some() || output.is_some() || has_diffs;
+    let open = can_expand && cx.is_open(&id, false);
+    let category = match (kind, &item.kind) {
+        ("execute", _) => "Command",
+        ("edit" | "delete" | "move", _) => "File changes",
+        ("read", _) => "Read files",
+        ("search", _) => "Search",
+        ("fetch", _) => "Fetch",
+        (_, TurnItemKind::CommandOutput) => "Command output",
+        _ => "Tool call",
+    };
+    let status = match item.status {
+        TurnItemStatus::Pending => Some(("Queued", theme::TEXT_FAINT)),
+        TurnItemStatus::Failed => Some(("Failed", theme::DANGER)),
+        TurnItemStatus::Cancelled => Some(("Skipped", theme::TEXT_FAINT)),
+        TurnItemStatus::Streaming | TurnItemStatus::Completed => None,
+    };
+
+    let (rect, node, response) = rail_row(
+        ui,
+        if can_expand {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if can_expand {
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                ui.is_enabled(),
+                format!("{category}: {title}"),
+            )
+        });
+    }
+    rail_hover(ui, rect, &response, can_expand);
+    match item.status {
+        TurnItemStatus::Streaming => widgets::paint_spinner(ui, node.shrink(0.5), theme::ACCENT),
+        TurnItemStatus::Failed => widgets::paint_icon(ui, node, tool_icon(kind), theme::DANGER),
+        _ => widgets::paint_icon(ui, node, tool_icon(kind), theme::TEXT_FAINT),
+    }
+    let meta = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(vec2(10.0, 0.0)))
+                .layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if can_expand {
+                    widgets::icon(ui, caret(open), widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+                }
+                if let Some((label, color)) = status {
+                    ui.label(RichText::new(label).font(theme::medium(12.0)).color(color));
+                }
+                if let Some(millis) = payload["durationMs"].as_i64() {
+                    ui.label(
+                        RichText::new(widgets::duration_label(millis))
+                            .font(theme::mono(11.5))
+                            .color(theme::TEXT_FAINT),
+                    );
+                }
+            },
+        )
+        .response
+        .rect;
+    let summary = tool_summary(item, kind, &title);
+    let mut x = rect.left() + RAIL_TEXT;
+    let right = meta.left() - 12.0;
+    let painter = ui.painter().with_clip_rect(rect);
+    if let Some(verb) = summary.verb {
+        let galley = widgets::single_line(
+            ui,
+            verb,
+            theme::medium(13.0),
+            theme::TEXT_MUTED,
+            (right - x).max(0.0),
+        );
+        let width = galley.size().x;
+        painter.galley(
+            pos2(x, rect.center().y - galley.size().y / 2.0),
+            galley,
+            theme::TEXT_MUTED,
+        );
+        x += width + 6.0;
+    }
+    let font = if summary.mono {
+        theme::mono(12.5)
+    } else {
+        theme::body(13.0)
+    };
+    let galley = widgets::single_line(ui, &summary.target, font, theme::TEXT, (right - x).max(0.0));
+    // The details repeat the command only when the row had to cut it short.
+    let command = command.filter(|_| galley.elided);
+    painter.galley(
+        pos2(x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        theme::TEXT,
+    );
+    let response = response.on_hover_text(&title);
+    if can_expand && response.clicked() {
+        cx.toggle(&id);
+    }
+    if open {
+        rail_details(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            if kind == "execute" {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if let Some(code) = payload["exitCode"].as_i64() {
+                        ui.label(
+                            RichText::new(format!("Exit code {code}"))
+                                .font(theme::mono(11.5))
+                                .color(if code == 0 {
+                                    theme::TEXT_FAINT
+                                } else {
+                                    theme::DANGER
+                                }),
+                        );
+                    }
+                    if let Some(cwd) = payload["cwd"].as_str() {
+                        widgets::truncated(
+                            ui,
+                            RichText::new(cwd)
+                                .font(theme::mono(11.5))
+                                .color(theme::TEXT_FAINT),
+                        )
+                        .on_hover_text(cwd);
+                    }
+                });
+            }
+            if let Some(command) = command {
+                code_block(ui, &format!("{id}:command"), command, 100.0, false);
+            }
+            if has_diffs {
+                for diff in file_diffs(payload) {
+                    diff_view(ui, &diff, MAX_DIFF_LINES);
+                }
+            }
+            if let Some(output) = output {
+                ui.label(
+                    RichText::new("Output")
+                        .font(theme::medium(12.0))
+                        .color(theme::TEXT_FAINT),
+                );
+                code_block(
+                    ui,
+                    &id,
+                    output,
+                    220.0,
+                    item.status == TurnItemStatus::Streaming,
+                );
+            }
+        });
+    }
+    node
+}
+
+fn show_item(
+    ui: &mut Ui,
+    item: &TurnItem,
+    state: &ThreadState,
+    cx: &mut TimelineContext<'_>,
+) -> Option<Rect> {
     let text = item.text.as_deref().unwrap_or("");
     match item.kind {
+        TurnItemKind::Reasoning => return Some(reasoning(ui, item, cx)),
+        TurnItemKind::ToolCall | TurnItemKind::CommandOutput => {
+            return Some(tool_call(ui, item, cx));
+        }
         TurnItemKind::UserMessage => {
             let message = item
                 .payload
@@ -214,8 +612,6 @@ fn show_item(ui: &mut Ui, item: &TurnItem, state: &ThreadState, cx: &mut Timelin
                 });
             }
         }
-        TurnItemKind::Reasoning => reasoning(ui, item, cx),
-        TurnItemKind::ToolCall | TurnItemKind::CommandOutput => tool_call(ui, item, cx),
         TurnItemKind::Plan => plan(ui, item),
         TurnItemKind::ProposedPlan => card(ui, theme::SURFACE, theme::BORDER, |ui| {
             header(ui, Icon::List, theme::ACCENT, "Proposed plan");
@@ -242,6 +638,7 @@ fn show_item(ui: &mut Ui, item: &TurnItem, state: &ThreadState, cx: &mut Timelin
             notice(ui, item.title.as_deref().unwrap_or(text));
         }
     }
+    None
 }
 
 fn copy_message(ui: &mut Ui, item: &TurnItem, text: &str, label: &str) -> egui::Response {
@@ -372,271 +769,6 @@ fn user_message(
     .inner
 }
 
-fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
-    let id = item.id.to_string();
-    let open = cx.is_open(&id, false);
-    let streaming = item.status == TurnItemStatus::Streaming;
-    let label = if streaming {
-        "Thinking".to_owned()
-    } else {
-        let seconds = (item.updated_at - item.created_at).num_seconds();
-        if seconds >= 1 {
-            format!("Thought for {seconds}s")
-        } else {
-            "Thought briefly".to_owned()
-        }
-    };
-    let response = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let color = if streaming {
-                shimmer(ui, theme::TEXT_MUTED)
-            } else {
-                theme::TEXT_FAINT
-            };
-            ui.label(RichText::new(label).font(theme::medium(12.5)).color(color));
-            widgets::icon(
-                ui,
-                if open {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                },
-                widgets::ICON_INDICATOR,
-                theme::TEXT_MUTED,
-            );
-        })
-        .response
-        .interact(Sense::click());
-    if response.clicked() {
-        cx.toggle(&id);
-    }
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if open && let Some(text) = item.text.as_deref() {
-        ui.add_space(4.0);
-        let inner = Frame::new()
-            .inner_margin(Margin {
-                left: 14,
-                right: 0,
-                top: 2,
-                bottom: 2,
-            })
-            .show(ui, |ui| {
-                ui.add(
-                    Label::new(
-                        RichText::new(text)
-                            .font(theme::body(13.0))
-                            .color(theme::TEXT_MUTED),
-                    )
-                    .wrap(),
-                );
-            });
-        let rect = inner.response.rect;
-        ui.painter().line_segment(
-            [
-                rect.left_top() + vec2(4.0, 0.0),
-                rect.left_bottom() + vec2(4.0, 0.0),
-            ],
-            Stroke::new(1.0_f32, theme::BORDER_STRONG),
-        );
-    }
-}
-
-/// Pulsing color for things that are still in progress.
-fn shimmer(ui: &Ui, color: egui::Color32) -> egui::Color32 {
-    let time = ui.input(|input| input.time) as f32;
-    color.gamma_multiply(0.55 + 0.45 * (0.5 + 0.5 * (time * 3.0).sin()))
-}
-
-fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {
-    let id = item.id.to_string();
-    let payload = item.payload.as_ref().unwrap_or(&Value::Null);
-    let kind = payload["kind"].as_str().unwrap_or("other");
-    let title = tool_title(item, kind);
-    let output = item.text.as_deref().filter(|text| !text.trim().is_empty());
-    let command = (kind == "execute" && !title.is_empty()).then_some(title.as_str());
-    let has_diffs = payload["changes"]
-        .as_array()
-        .is_some_and(|changes| !changes.is_empty())
-        || diff_content(payload).any(|block| block["type"] == "diff");
-    let can_expand = command.is_some() || output.is_some() || has_diffs;
-    let open = can_expand && cx.is_open(&id, false);
-
-    let (status, color) = match item.status {
-        TurnItemStatus::Pending => ("Queued", theme::TEXT_MUTED),
-        TurnItemStatus::Streaming => ("Running", theme::ACCENT_STRONG),
-        TurnItemStatus::Completed => ("Done", theme::SUCCESS),
-        TurnItemStatus::Failed => ("Failed", theme::DANGER),
-        TurnItemStatus::Cancelled => ("Skipped", theme::TEXT_MUTED),
-    };
-    let category = match (kind, &item.kind) {
-        ("execute", _) => "Command",
-        ("edit" | "delete" | "move", _) => "File changes",
-        ("read", _) => "Read files",
-        ("search", _) => "Search",
-        ("fetch", _) => "Fetch",
-        (_, TurnItemKind::CommandOutput) => "Command output",
-        _ => "Tool call",
-    };
-    let border = match item.status {
-        TurnItemStatus::Failed | TurnItemStatus::Streaming => color.gamma_multiply(0.42),
-        _ if open => theme::BORDER_STRONG,
-        _ => theme::BORDER,
-    };
-    Frame::new()
-        .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(theme::RADIUS))
-        .show(ui, |ui| {
-            let width = ui.available_width();
-            let sense = if can_expand {
-                Sense::click()
-            } else {
-                Sense::hover()
-            };
-            let (rect, response) = ui.allocate_exact_size(vec2(width, 52.0), sense);
-            if can_expand {
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        ui.is_enabled(),
-                        format!("{category}: {title}"),
-                    )
-                });
-                if response.hovered() || response.has_focus() {
-                    ui.painter()
-                        .rect_filled(rect, theme::RADIUS, theme::SURFACE_HOVER);
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-            }
-            let tile = egui::Rect::from_center_size(
-                egui::pos2(rect.left() + 25.0, rect.center().y),
-                vec2(28.0, 28.0),
-            );
-            ui.painter()
-                .rect_filled(tile, theme::RADIUS_SM, theme::RAISED);
-            widgets::paint_icon(
-                ui,
-                egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(widgets::ICON_LABEL)),
-                tool_icon(kind),
-                theme::TEXT_MUTED,
-            );
-            let header = egui::Rect::from_min_max(
-                rect.left_top() + vec2(48.0, 7.0),
-                rect.right_top() + vec2(-12.0, 24.0),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(header)
-                    .layout(Layout::right_to_left(Align::Center)),
-                |ui| {
-                    ui.set_clip_rect(ui.clip_rect().intersect(header));
-                    if can_expand {
-                        widgets::icon(
-                            ui,
-                            if open {
-                                Icon::ChevronDown
-                            } else {
-                                Icon::ChevronRight
-                            },
-                            widgets::ICON_INDICATOR,
-                            theme::TEXT_MUTED,
-                        );
-                    }
-                    ui.label(RichText::new(status).font(theme::medium(11.5)).color(color));
-                    if item.status == TurnItemStatus::Streaming {
-                        ui.add(egui::Spinner::new().size(10.0).color(color));
-                    }
-                    if let Some(millis) = payload["durationMs"].as_i64() {
-                        ui.label(
-                            RichText::new(widgets::duration_label(millis))
-                                .font(theme::mono(11.0))
-                                .color(theme::TEXT_MUTED),
-                        );
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        widgets::truncated(
-                            ui,
-                            RichText::new(category)
-                                .font(theme::medium(12.0))
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                },
-            );
-            let font = if command.is_some() {
-                theme::mono(12.5)
-            } else {
-                theme::medium(13.0)
-            };
-            let galley = widgets::single_line(ui, &title, font, theme::TEXT_STRONG, header.width());
-            let text_pos = egui::pos2(header.left(), rect.top() + 36.0 - galley.size().y / 2.0);
-            ui.painter()
-                .with_clip_rect(rect)
-                .galley(text_pos, galley, theme::TEXT_STRONG);
-            ui.advance_cursor_after_rect(rect);
-            let response = response.on_hover_text(&title);
-            if can_expand && response.clicked() {
-                cx.toggle(&id);
-            }
-            if open {
-                ui.painter().hline(
-                    rect.x_range(),
-                    rect.bottom(),
-                    Stroke::new(1.0_f32, theme::BORDER),
-                );
-                Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
-                    if let Some(command) = command {
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(code) = payload["exitCode"].as_i64() {
-                                ui.label(
-                                    RichText::new(format!("Exit code {code}"))
-                                        .font(theme::mono(11.5))
-                                        .color(if code == 0 {
-                                            theme::TEXT_MUTED
-                                        } else {
-                                            theme::DANGER
-                                        }),
-                                );
-                            }
-                            if let Some(cwd) = payload["cwd"].as_str() {
-                                widgets::truncated(
-                                    ui,
-                                    RichText::new(cwd)
-                                        .font(theme::mono(11.5))
-                                        .color(theme::TEXT_MUTED),
-                                )
-                                .on_hover_text(cwd);
-                            }
-                        });
-                        code_block(ui, &format!("{id}:command"), command, 100.0, false);
-                    }
-                    if has_diffs {
-                        for diff in file_diffs(payload) {
-                            diff_view(ui, &diff, MAX_DIFF_LINES);
-                        }
-                    }
-                    if let Some(output) = output {
-                        ui.label(
-                            RichText::new("Output")
-                                .font(theme::medium(12.0))
-                                .color(theme::TEXT_MUTED),
-                        );
-                        code_block(
-                            ui,
-                            &id,
-                            output,
-                            220.0,
-                            item.status == TurnItemStatus::Streaming,
-                        );
-                    }
-                });
-            }
-        });
-}
-
 fn tool_title(item: &TurnItem, kind: &str) -> String {
     let title = item.title.as_deref().unwrap_or("Tool call");
     if kind == "execute" {
@@ -660,8 +792,9 @@ fn tool_icon(kind: &str) -> Icon {
 fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32, follow_tail: bool) {
     Frame::new()
         .fill(theme::CODE)
-        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-        .inner_margin(Margin::symmetric(10, 8))
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::ScrollArea::vertical()
@@ -807,8 +940,7 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
                             6.5,
                             Stroke::new(1.5_f32, theme::ACCENT),
                         );
-                        ui.painter()
-                            .circle_filled(center, 3.0, shimmer(ui, theme::ACCENT));
+                        ui.painter().circle_filled(center, 3.0, theme::ACCENT);
                     }
                     _ => {
                         ui.painter().circle_stroke(
@@ -1112,42 +1244,50 @@ fn show_working(
     waiting: Option<&ProviderRequestKind>,
     has_activity: bool,
     now: DateTime<Utc>,
-) {
+) -> Rect {
     let elapsed = (now - run.created_at).num_milliseconds();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if let Some(kind) = waiting {
-            let (text, color) = if *kind == ProviderRequestKind::UserInput {
-                ("Waiting for your answer", theme::TEXT_MUTED)
+    let (rect, node, _) = rail_row(ui, Sense::hover());
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(rect.left() + RAIL_TEXT, rect.top()),
+                rect.max,
+            ))
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if let Some(kind) = waiting {
+                let (text, color) = if *kind == ProviderRequestKind::UserInput {
+                    ("Waiting for your answer", theme::TEXT_MUTED)
+                } else {
+                    ("Waiting for your approval", theme::WARNING)
+                };
+                let dot = ui.painter();
+                dot.circle_filled(node.center(), 3.5, color);
+                ui.label(RichText::new(text).font(theme::medium(13.0)).color(color));
             } else {
-                ("Waiting for your approval", theme::WARNING)
-            };
-            widgets::status_dot(ui, color, *kind != ProviderRequestKind::UserInput);
-            ui.label(RichText::new(text).font(theme::medium(13.0)).color(color));
-        } else {
-            ui.add(egui::Spinner::new().size(13.0).color(theme::ACCENT));
-            let label = match run.status {
-                RunStatus::Interrupting => "Stopping",
-                RunStatus::Queued => "Waiting to start",
-                RunStatus::Steering => "Delivering follow-up",
-                _ if run.started_at.is_none() => "Starting agent",
-                _ if !has_activity => "Waiting for agent response",
-                _ => "Working",
-            };
-            ui.label(
-                RichText::new(label)
-                    .font(theme::medium(13.0))
-                    .color(shimmer(ui, theme::TEXT_MUTED)),
-            );
-        }
-        if waiting != Some(&ProviderRequestKind::UserInput) {
-            ui.label(
-                RichText::new(format_elapsed(elapsed))
-                    .font(theme::mono(11.5))
-                    .color(theme::TEXT_FAINT),
-            );
-        }
-    });
+                let mut globe = ui.new_child(egui::UiBuilder::new().max_rect(node.expand(1.0)));
+                widgets::turning_globe(&mut globe, node.width() + 2.0, theme::ACCENT);
+                let label = match run.status {
+                    RunStatus::Interrupting => "Stopping",
+                    RunStatus::Queued => "Waiting to start",
+                    RunStatus::Steering => "Delivering follow-up",
+                    _ if run.started_at.is_none() => "Starting agent",
+                    _ if !has_activity => "Waiting for agent response",
+                    _ => "Working",
+                };
+                widgets::shimmer_text(ui, label, theme::medium(13.0), theme::TEXT_MUTED);
+            }
+            if waiting != Some(&ProviderRequestKind::UserInput) {
+                ui.label(
+                    RichText::new(format_elapsed(elapsed))
+                        .font(theme::mono(11.5))
+                        .color(theme::TEXT_FAINT),
+                );
+            }
+        },
+    );
+    node
 }
 
 fn format_elapsed(millis: i64) -> String {
