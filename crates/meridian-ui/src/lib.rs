@@ -4,6 +4,7 @@ pub mod attachments;
 pub mod client;
 pub mod composer;
 mod custom_models;
+mod markdown;
 pub mod model;
 pub mod preview;
 pub mod shell;

@@ -13,6 +13,7 @@ eframe.workspace = true
 egui.workspace = true
 egui_extras = { version = "0.37", features = ["svg"] }
 egui_commonmark.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 futures-util.workspace = true
 meridian-core = { path = "../meridian-core" }

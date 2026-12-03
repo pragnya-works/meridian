@@ -7,16 +7,14 @@ use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use chrono::{DateTime, Utc};
 use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{
     Checkpoint, CheckpointStatus, Message, PermissionDecision, ProviderRequestKind, Run, RunStatus,
     RuntimeRequest, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
-use meridian_core::ids::TurnItemId;
 use meridian_core::user_input::InputStatus;
 use serde_json::Value;
 use std::collections::HashSet;
-use std::time::Duration;
 
 const MAX_DIFF_LINES: usize = 400;
 const APPROVAL_DIFF_LINES: usize = 40;
@@ -191,18 +189,21 @@ fn show_item(ui: &mut Ui, item: &TurnItem, state: &ThreadState, cx: &mut Timelin
                         .iter()
                         .find(|message| message.id.as_str() == id)
                 });
-            if let Some(preview) = user_message(ui, text, message, cx.preview_jobs) {
-                *cx.preview = Some(preview);
-            }
-            if !text.is_empty() {
-                copy_message(ui, item, text, "Copy message");
-            }
+            ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                if let Some(preview) = user_message(ui, text, message, cx.preview_jobs) {
+                    *cx.preview = Some(preview);
+                }
+                if !text.is_empty() {
+                    copy_message(ui, item, text, "Copy message");
+                }
+            });
         }
         TurnItemKind::AssistantMessage => {
             if text.is_empty() && item.status == TurnItemStatus::Streaming {
                 ui.label(RichText::new("…").color(theme::TEXT_MUTED));
             } else {
-                show_markdown(ui, cx.markdown, &item.id, text);
+                crate::markdown::show(ui, cx.markdown, &item.id, text);
             }
             if !text.is_empty() {
                 ui.horizontal(|ui| {
@@ -219,7 +220,7 @@ fn show_item(ui: &mut Ui, item: &TurnItem, state: &ThreadState, cx: &mut Timelin
         TurnItemKind::ProposedPlan => card(ui, theme::SURFACE, theme::BORDER, |ui| {
             header(ui, Icon::List, theme::ACCENT, "Proposed plan");
             ui.add_space(6.0);
-            show_markdown(ui, cx.markdown, &item.id, text);
+            crate::markdown::show(ui, cx.markdown, &item.id, text);
             if !text.is_empty() {
                 copy_message(ui, item, text, "Copy plan");
             }
@@ -244,25 +245,8 @@ fn show_item(ui: &mut Ui, item: &TurnItem, state: &ThreadState, cx: &mut Timelin
 }
 
 fn copy_message(ui: &mut Ui, item: &TurnItem, text: &str, label: &str) -> egui::Response {
-    const FEEDBACK_SECONDS: f64 = 1.25;
-    let id = egui::Id::unique((&item.id, "copied"));
-    let now = ui.input(|input| input.time);
-    let copied = ui.data(|data| data.get_temp::<f64>(id));
-    let (icon, tooltip) = match copied.filter(|&until| until > now) {
-        Some(until) => {
-            ui.ctx()
-                .request_repaint_after(Duration::from_secs_f64(until - now));
-            (Icon::Check, "Copied")
-        }
-        None => (Icon::Copy, label),
-    };
-    let response = widgets::icon_button(ui, icon, 24.0, tooltip);
-    if response.clicked() {
-        ui.ctx().copy_text(text.to_owned());
-        ui.data_mut(|data| data.insert_temp(id, now + FEEDBACK_SECONDS));
-        ui.ctx().request_repaint();
-    }
-    response
+    let id = ui.make_persistent_id((&item.id, "copied"));
+    widgets::copy_button(ui, id, 24.0, text, label, "Copied")
 }
 
 #[derive(Clone, Copy)]
@@ -327,52 +311,65 @@ fn turn_average(state: &ThreadState, item: &TurnItem, text: &str) -> Option<f64>
         .then(|| tiktoken_rs::o200k_base_singleton().count_ordinary(text) as f64 / seconds)
 }
 
-fn show_markdown(ui: &mut Ui, cache: &mut CommonMarkCache, item_id: &TurnItemId, text: &str) {
-    // CommonMark numbers tables from zero in each document. Scope their widget
-    // IDs to the item so layout and scroll state stay separate as text streams.
-    ui.push_id(("markdown", item_id), |ui| {
-        // CommonMark aligns markers to a body line and centers item text
-        // inside a horizontal row sized by interact_size.
-        ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
-        CommonMarkViewer::new().show(ui, cache, text);
-    });
-}
-
 fn user_message(
     ui: &mut Ui,
     text: &str,
     message: Option<&Message>,
     jobs: &PreviewJobs,
 ) -> Option<Preview> {
-    let max_width = (ui.available_width() * 0.82).min(620.0);
-    Frame::new()
+    let max_width = ((ui.available_width() * 0.78).min(620.0) - 30.0).max(0.0);
+    let message = message.filter(|message| !message.attachments.is_empty());
+    let galley = (!text.is_empty()).then(|| {
+        ui.painter().layout(
+            text.to_owned(),
+            theme::body(14.0),
+            theme::TEXT_STRONG,
+            max_width,
+        )
+    });
+    let width = if message.is_some() {
+        max_width
+    } else if let Some(galley) = &galley {
+        galley.size().x
+    } else {
+        return None;
+    };
+    let frame = Frame::new()
         .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .stroke(Stroke::new(1.0, theme::BORDER))
         .corner_radius(CornerRadius {
             nw: 14,
             ne: 14,
-            sw: 4,
-            se: 14,
+            sw: 14,
+            se: 4,
         })
-        .inner_margin(Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_max_width(max_width);
-            if !text.is_empty() {
-                ui.add(Label::new(RichText::new(text).color(theme::TEXT_STRONG)).wrap());
-            }
-            let mut preview = None;
-            if let Some(message) = message.filter(|message| !message.attachments.is_empty()) {
-                widgets::attachment_row(ui, |ui| {
-                    for index in 0..message.attachments.len() {
-                        if jobs.sent_button(ui, message, index).clicked() {
-                            preview = Some(Preview::sent(message, index));
-                        }
+        .inner_margin(Margin::symmetric(14, 10));
+    ui.allocate_ui_with_layout(
+        vec2(width + frame.total_margin().sum().x, 0.0),
+        Layout::top_down(Align::Min),
+        |ui| {
+            frame
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    if let Some(galley) = galley {
+                        ui.add(Label::new(galley));
                     }
-                });
-            }
-            preview
-        })
-        .inner
+                    let mut preview = None;
+                    if let Some(message) = message {
+                        widgets::attachment_row(ui, |ui| {
+                            for index in 0..message.attachments.len() {
+                                if jobs.sent_button(ui, message, index).clicked() {
+                                    preview = Some(Preview::sent(message, index));
+                                }
+                            }
+                        });
+                    }
+                    preview
+                })
+                .inner
+        },
+    )
+    .inner
 }
 
 fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) {

@@ -5,6 +5,7 @@ use egui::{
     Align2, Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Role, Sense, Shape,
     Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetText, pos2, vec2,
 };
+use std::time::Duration;
 
 pub fn input_bar() -> Frame {
     Frame::new()
@@ -367,6 +368,33 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, tooltip: &str) -> Respons
         color,
     );
     response.on_hover_text(tooltip)
+}
+
+pub(crate) fn copy_button(
+    ui: &mut Ui,
+    id: egui::Id,
+    size: f32,
+    text: &str,
+    label: &str,
+    feedback: &str,
+) -> Response {
+    let now = ui.input(|input| input.time);
+    let copied = ui.data(|data| data.get_temp::<f64>(id));
+    let (icon, tooltip) = match copied.filter(|&until| until > now) {
+        Some(until) => {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(until - now));
+            (Icon::Check, feedback)
+        }
+        None => (Icon::Copy, label),
+    };
+    let response = icon_button(ui, icon, size, tooltip);
+    if response.clicked() {
+        ui.copy_text(text.to_owned());
+        ui.data_mut(|data| data.insert_temp(id, now + 1.25));
+        ui.ctx().request_repaint();
+    }
+    response
 }
 
 /// Uppercase section caption, as used in the sidebar.

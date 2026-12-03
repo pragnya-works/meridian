@@ -33,7 +33,7 @@ fn message_actions_copy_source_text_and_show_rates_only_when_complete() {
     let user = "Preserve my line breaks.\nবাংলা";
     let first = "Hello";
     let streaming = "Hello **world**";
-    let completed = "Hello **world**\n\n```rust\nfn main() {}\n```";
+    let completed = "Hello **world**\n\n```sh\ncargo test --workspace\n```";
     let payload = |text: &str, elapsed_ms| {
         Some(serde_json::json!({ "stream_timing": AssistantStreamTiming {
             first_chunk_bytes: first.len(),
@@ -132,6 +132,40 @@ fn message_actions_copy_source_text_and_show_rates_only_when_complete() {
             .query_all_by_role_and_label(Role::Button, "Copied")
             .count(),
         2
+    );
+    let copy_code = harness.get_by_role_and_label(Role::Button, "Copy code");
+    let code_button = copy_code.rect();
+    assert_eq!(code_button.size(), egui::vec2(28.0, 28.0));
+    let card = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|entry| match &entry.shape {
+            egui::Shape::Rect(rect)
+                if rect.fill == meridian_ui::theme::CODE
+                    && rect.rect.contains_rect(code_button) =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .expect("copy stays inside the code card");
+    assert!((card.right() - code_button.right() - (code_button.top() - card.top())).abs() <= 1.0);
+    copy_code.click();
+    harness.step();
+    assert!(
+        harness
+            .output()
+            .platform_output
+            .commands
+            .contains(&OutputCommand::CopyText("cargo test --workspace".into()))
+    );
+    harness.step();
+    assert_eq!(
+        harness
+            .get_by_role_and_label(Role::Button, "Code copied")
+            .rect(),
+        code_button
     );
 
     let batched = "Hello world";
@@ -270,7 +304,7 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
 }
 
 #[test]
-fn user_messages_stay_left_aligned_in_the_transcript() {
+fn user_messages_anchor_to_the_right_and_keep_left_aligned_text() {
     use egui::epaint::Shape;
     use meridian_core::domain::{TurnItem, TurnItemKind, TurnItemStatus};
     use meridian_core::ids::TurnItemId;
@@ -302,6 +336,8 @@ fn user_messages_stay_left_aligned_in_the_transcript() {
     let mut toggled = Default::default();
     let mut markdown = Default::default();
     let mut commands = Vec::new();
+    let edge = std::cell::Cell::new(0.0);
+    let edge_ref = &edge;
     let harness = Harness::builder()
         .with_size(egui::vec2(540.0, 180.0))
         .build_ui(move |ui| {
@@ -311,6 +347,7 @@ fn user_messages_stay_left_aligned_in_the_transcript() {
                 ui.ctx().request_discard("installing fonts");
                 return;
             }
+            edge_ref.set(ui.available_rect_before_wrap().right());
             timeline::show(
                 ui,
                 &state,
@@ -355,10 +392,8 @@ fn user_messages_stay_left_aligned_in_the_transcript() {
         .expect("the assistant message text renders");
 
     assert!(
-        (bubble.left() - assistant.pos.x).abs() <= 1.0,
-        "user bubble should align with assistant content, got bubble x={} and assistant x={}",
-        bubble.left(),
-        assistant.pos.x
+        (bubble.right() - edge.get()).abs() <= 1.0 && bubble.left() > assistant.pos.x,
+        "user bubble should end at the right edge, got {bubble:?}"
     );
     assert!(
         (text.pos.x - (bubble.left() + 14.0)).abs() <= 1.0,
@@ -368,10 +403,8 @@ fn user_messages_stay_left_aligned_in_the_transcript() {
     );
     let copy = harness.get_by_role_and_label(Role::Button, "Copy message");
     assert!(
-        (copy.rect().left() - bubble.left()).abs() <= 1.0,
-        "copy action should align with the user bubble, got button x={} and bubble x={}",
-        copy.rect().left(),
-        bubble.left()
+        (copy.rect().right() - bubble.right()).abs() <= 1.0,
+        "copy action should align with the right edge of the user bubble"
     );
 }
 

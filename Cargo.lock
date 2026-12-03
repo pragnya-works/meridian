@@ -2577,6 +2577,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quick-look-thumbnailing",
  "png 0.18.1",
+ "pulldown-cmark",
  "reqwest",
  "rfd",
  "serde",
