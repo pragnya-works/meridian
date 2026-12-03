@@ -40,6 +40,7 @@ workflows:
         script: |
           set -euo pipefail
           unset MERIDIAN_RELEASE_TOKEN GH_TOKEN GITHUB_TOKEN
+          bash scripts/package-macos.sh --check-inputs
           export PATH="$HOME/.cargo/bin:$PATH"
           if ! command -v rustup >/dev/null; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install rustup

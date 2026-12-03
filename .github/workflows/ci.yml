@@ -10,6 +10,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Check DMG packaging inputs
+        run: bash scripts/package-macos.sh --check-inputs
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

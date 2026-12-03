@@ -62,7 +62,14 @@ plutil -lint "$plist"
 build=$(plutil -extract CFBundleVersion raw "$plist")
 [[ "$build" =~ ^[1-9][0-9]{0,3}\.[0-9]{1,2}\.[0-9]{1,2}$ ]]
 version=$(plutil -extract CFBundleShortVersionString raw "$plist")
-[[ -s "$app/Contents/Resources/$(plutil -extract CFBundleIconFile raw "$plist")" ]]
+resources="$app/Contents/Resources"
+assets="$root/crates/meridian-ui/assets"
+[[ -s "$resources/$(plutil -extract CFBundleIconFile raw "$plist")" ]]
+cmp "$root/LICENSE" "$resources/LICENSE"
+cmp "$assets/phosphor/LICENSE" "$resources/Phosphor-LICENSE.txt"
+cmp "$assets/fonts/OFL.txt" "$resources/Geist-OFL.txt"
+cmp "$assets/fonts/NotoSansBengali-OFL.txt" "$resources/NotoSansBengali-OFL.txt"
+echo "Installed app contains the project, icon, and font licenses."
 binary="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$plist")"
 lipo "$binary" -verify_arch arm64 x86_64
 codesign --verify --strict --all-architectures --verbose=2 "$app"

@@ -2,11 +2,40 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+assets=crates/meridian-ui/assets
+app_icon="$assets/app-icon.png"
+background_svg=scripts/macos-dmg/background.svg
+licenses=(
+    LICENSE:LICENSE
+    "$assets/phosphor/LICENSE:Phosphor-LICENSE.txt"
+    "$assets/fonts/OFL.txt:Geist-OFL.txt"
+    "$assets/fonts/NotoSansBengali-OFL.txt:NotoSansBengali-OFL.txt"
+)
+
+check_inputs() {
+    local license input inputs
+    inputs=("$app_icon" "$background_svg" scripts/macos-dmg/{layout.py,requirements.txt})
+    for license in "${licenses[@]}"; do
+        inputs+=("${license%%:*}")
+    done
+    for input in "${inputs[@]}"; do
+        if [[ ! -f "$input" || ! -r "$input" || ! -s "$input" ]]; then
+            printf 'Missing, unreadable, or empty macOS packaging input: %s\n' "$input" >&2
+            return 1
+        fi
+    done
+}
+
+if [[ $# -eq 1 && $1 == --check-inputs ]]; then
+    check_inputs
+    exit 0
+fi
 build=${1:-0}
 if [[ ! "$build" =~ ^(0|[1-9][0-9]{0,6})$ ]] || (( $# > 1 )); then
-    echo "Usage: bash scripts/package-macos.sh [build-number]" >&2
+    echo "Usage: bash scripts/package-macos.sh [build-number | --check-inputs]" >&2
     exit 1
 fi
+check_inputs
 # Apple limits the second and third CFBundleVersion components to two digits each.
 bundle_version="$((1 + build / 10000)).$((build / 100 % 100)).$((build % 100))"
 package_id=$(cargo pkgid --locked -p meridian-cli)
@@ -59,15 +88,14 @@ for size in 16 32 128 256 512; do
         suffix=
         if (( scale == 2 )); then suffix=@2x; fi
         pixels=$((size * scale))
-        sips -z "$pixels" "$pixels" crates/meridian-ui/assets/app-icon.png \
+        sips -z "$pixels" "$pixels" "$app_icon" \
             --out "$iconset/icon_${size}x${size}${suffix}.png" > /dev/null
     done
 done
 iconutil -c icns "$iconset" -o "$contents/Resources/Meridian.icns"
-cp LICENSE "$contents/Resources/LICENSE"
-cp crates/meridian-ui/assets/lucide/LICENSE "$contents/Resources/Lucide-LICENSE.txt"
-cp crates/meridian-ui/assets/fonts/OFL.txt "$contents/Resources/Geist-OFL.txt"
-cp crates/meridian-ui/assets/fonts/NotoSansBengali-OFL.txt "$contents/Resources/"
+for license in "${licenses[@]}"; do
+    cp "${license%%:*}" "$contents/Resources/${license#*:}"
+done
 
 sign=(--sign -)
 if [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
@@ -79,7 +107,7 @@ fi
 codesign --force --options runtime "${sign[@]}" "$app"
 
 dmg=Meridian-macOS-universal.dmg
-sips -s format png scripts/macos-dmg/background.svg --out "$tmp/background@2x.png" > /dev/null
+sips -s format png "$background_svg" --out "$tmp/background@2x.png" > /dev/null
 sips -z 280 560 "$tmp/background@2x.png" --out "$tmp/background.png" > /dev/null
 "$python" -m dmgbuild -s scripts/macos-dmg/layout.py \
     -D "app=$app" -D "background=$tmp/background.png" Meridian "$tmp/$dmg"
