@@ -27,7 +27,7 @@ npm run build
 npx wrangler@4.170.0 pages dev dist --compatibility-date=2026-01-01
 ```
 
-Landing page headings use [Newsreader](https://github.com/productiontype/Newsreader) under the [SIL Open Font License](assets/fonts/Newsreader-OFL.txt). All other text, including the product previews, uses [Geist](https://github.com/vercel/geist-font) under its [SIL Open Font License](assets/fonts/OFL.txt). All fonts are served locally. See [third-party notices](public/third-party-notices.txt) for component and icon credits.
+Landing page headings use [Newsreader](https://github.com/productiontype/Newsreader) under the [SIL Open Font License](assets/fonts/Newsreader-OFL.txt). All other text, including the product previews, uses [Geist](https://github.com/vercel/geist-font), with Geist Mono for code and terminal output, under its [SIL Open Font License](assets/fonts/OFL.txt). The Geist Mono file is a Latin subset of the desktop app's `GeistMono-Regular.ttf`. All fonts are served locally. See [third-party notices](public/third-party-notices.txt) for component and icon credits.
 
 To test the production build in Chromium:
 

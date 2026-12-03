@@ -9,7 +9,7 @@ async function unexpectedTextFonts(scope: Locator) {
       const content = node.textContent?.trim();
       if (!content || !parent?.getClientRects().length) continue;
       const family = getComputedStyle(parent).fontFamily.split(',')[0].replace(/["']/g, '').trim();
-      if (family !== 'Geist' && family !== 'Newsreader') unexpected.add(`${family}: ${content.slice(0, 40)}`);
+      if (!['Geist', 'Geist Mono', 'Newsreader'].includes(family)) unexpected.add(`${family}: ${content.slice(0, 40)}`);
     }
     return [...unexpected];
   });
@@ -467,7 +467,7 @@ test('active previews play in view and show a complete example with motion off',
   await expect(workspace).toHaveAttribute('data-live', 'false');
   await expect(doctor.locator('.doc-line.is-hidden').first()).toBeAttached();
   await expect(doctor.locator('.doc-line.is-hidden')).toHaveCount(0);
-  await expect(doctor.locator('.doc-prompt')).toContainText('meridian doctor');
+  await expect(doctor.locator('.doc-line').first()).toContainText('you@studio ~/fieldnotes-api % meridian doctor');
 
   await page.getByRole('button', { name: 'Models', exact: true }).click();
   await expect(page.locator('#features article')).toHaveCount(1);

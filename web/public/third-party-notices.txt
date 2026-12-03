@@ -38,7 +38,7 @@ SOFTWARE.
 Transitions adapted from https://transitions.dev under its commercial-use terms.
 Individual transition credits are in the source.
 
-Geist: https://github.com/vercel/geist-font
+Geist and Geist Mono: https://github.com/vercel/geist-font
 
 Copyright (c) 2023 Vercel, in collaboration with basement.studio
 

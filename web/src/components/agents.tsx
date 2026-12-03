@@ -14,12 +14,16 @@ function protocolLabel(agent: Agent) {
   return agent.id === 'claude' ? 'Claude Agent ACP bridge' : 'Agent Client Protocol';
 }
 
-/** Fields shown in the example `meridian doctor` output. */
+/**
+ * Rows exactly as `meridian doctor` prints them in crates/meridian-cli:
+ * `  [{mark}] {id:<10} {name:<14} {protocol:<16} {status}`.
+ */
 const doctorRows = agents.map((agent) => {
   const ok = installed.has(agent.id);
   const directory = agent.id === 'factory-droid' ? '/Users/you/.local/bin' : '/opt/homebrew/bin';
   const status = ok ? `found ${directory}/${agent.bin}` : `not installed; ${agent.hint}`;
-  return { id: agent.id, name: agent.name, protocol: agent.protocol, ok, status };
+  const columns = `${agent.id.padEnd(10)} ${agent.name.padEnd(14)} ${agent.protocol.padEnd(16)} `;
+  return { id: agent.id, ok, columns, status };
 });
 
 const preamble = [
@@ -30,11 +34,23 @@ const preamble = [
 ];
 const totalRows = preamble.length + doctorRows.length;
 
+/** Keystroke times with a little human unevenness, the same on every visit. */
+const keystrokes = Array.from(command, (_, index) => 70 + ((index * 37) % 50) + (command[index - 1] === ' ' ? 90 : 0));
+
+function Prompt() {
+  return (
+    <span className="doc-ps">
+      <span className="doc-user">you@studio</span> <span className="doc-path">~/fieldnotes-api</span> <span className="doc-sign">%</span>{' '}
+    </span>
+  );
+}
+
 function Doctor({ highlight }: { highlight: string | null }) {
   const ref = useRef<HTMLDivElement>(null);
   const live = useLive(ref);
   const [typed, setTyped] = useState(command.length);
   const [shown, setShown] = useState(totalRows);
+  const [done, setDone] = useState(true);
   const played = useRef(false);
 
   useEffect(() => {
@@ -42,45 +58,46 @@ function Doctor({ highlight }: { highlight: string | null }) {
     played.current = true;
     setTyped(0);
     setShown(0);
+    setDone(false);
     const timers: number[] = [];
-    let at = 200;
-    for (let count = 1; count <= command.length; count += 1) timers.push(window.setTimeout(() => setTyped(count), (at += 55)));
-    at += 260;
-    for (let count = 1; count <= totalRows; count += 1) timers.push(window.setTimeout(() => setShown(count), (at += 65)));
+    const at = (delay: number, run: () => void) => timers.push(window.setTimeout(run, delay));
+    let clock = 500;
+    keystrokes.forEach((pause, index) => at((clock += pause), () => setTyped(index + 1)));
+    // Return, then the CLI prints its header in one burst and the agent rows as it checks each one.
+    clock += 420;
+    at(clock, () => setShown(preamble.length));
+    clock += 160;
+    for (let count = preamble.length + 1; count <= totalRows; count += 1) at((clock += 34), () => setShown(count));
+    at(clock + 180, () => setDone(true));
     return () => {
       timers.forEach((timer) => window.clearTimeout(timer));
       setTyped(command.length);
       setShown(totalRows);
+      setDone(true);
     };
   }, [live]);
 
-  const typing = typed < command.length || (shown === 0 && live);
+  const typing = typed < command.length;
+  const waiting = !typing && shown === 0;
   return (
     <div ref={ref} className="doctor">
       <div className="doctor-bar">
-        <span className="doctor-dots" aria-hidden="true"><i /><i /><i /></span>
-        <span>Example: meridian doctor</span>
+        <span className="doctor-lights" aria-hidden="true"><i /><i /><i /></span>
+        <span className="doctor-title"><strong>zsh</strong>~/fieldnotes-api</span>
+        <span className="doctor-tag">Example</span>
       </div>
-      <pre className="doctor-body" aria-label="Example output of meridian doctor">
-        <span className="doc-line doc-prompt">
-          <span className="doc-ps">~/fieldnotes-api %</span> {command.slice(0, typed)}
-          {typing && <i className="doc-caret" />}
-        </span>
+      <pre className="doctor-body" tabIndex={0} aria-label="Example output of meridian doctor">
+        <span className="doc-line"><Prompt />{command.slice(0, typed)}{(typing || waiting) && <i className="doc-cursor" data-blink={waiting} />}</span>
         {preamble.map((line, index) => (
-          <span key={line} className={cn('doc-line', index > 0 && 'doc-muted', index >= shown && 'is-hidden')}>{line}</span>
+          <span key={line} className={cn('doc-line', index >= shown && 'is-hidden')}>{line}</span>
         ))}
         {doctorRows.map((row, index) => (
-          <span
-            key={row.id}
-            className={cn('doc-line doc-entry', preamble.length + index >= shown && 'is-hidden', row.id === highlight && 'is-hot')}
-          >
-            <span className={row.ok ? 'doc-ok' : 'doc-miss'}>[{row.ok ? 'ok' : '--'}]</span>
-            <span>{row.id}</span>
-            <span>{row.name}</span>
-            <span>{row.protocol}</span>
-            <span className="doc-status">{row.status}</span>
+          <span key={row.id} className={cn('doc-line', preamble.length + index >= shown && 'is-hidden', row.id === highlight && 'is-hot')}>
+            {'  '}<span className={row.ok ? 'doc-ok' : 'doc-miss'}>[{row.ok ? 'ok' : '--'}]</span>{' '}{row.columns}
+            <span className={row.ok ? undefined : 'doc-miss'}>{row.status}</span>
           </span>
         ))}
+        <span className={cn('doc-line', !done && 'is-hidden')}><Prompt /><i className="doc-cursor" data-blink /></span>
       </pre>
     </div>
   );
