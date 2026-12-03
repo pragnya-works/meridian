@@ -105,8 +105,6 @@ main:focus { outline: none; }
   box-shadow: inset 0 1px 0 #fff, 0 0 0 1px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 .btn-light:hover { background: linear-gradient(180deg, #ffffff 0%, #f1f1f3 100%); }
-.btn-dark-outline { color: #d4d5d9; background: rgba(255, 255, 255, 0.04); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); }
-.btn-dark-outline:hover { background: rgba(255, 255, 255, 0.08); color: #f2f2f3; }
 
 .round-button, .icon-button {
   display: inline-grid;
@@ -142,7 +140,6 @@ main:focus { outline: none; }
 .brand-name { font-weight: 600; }
 .header-actions { display: flex; align-items: center; justify-self: end; gap: 8px; }
 .header-actions .icon-button { width: 36px; height: 36px; border-radius: 999px; }
-.header-github { background: transparent; box-shadow: none; }
 .primary-nav { display: flex; align-items: center; gap: 2px; }
 .primary-nav a { padding: 8px 10px; border-radius: 8px; font-size: 13.5px; font-weight: 500; color: var(--muted); white-space: nowrap; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
 .primary-nav a:hover { background: var(--chip); color: var(--ink); }
@@ -971,10 +968,8 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 .site-footer { margin-top: 88px; border-top: 1px solid var(--line); }
 .footer-inner { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding-block: 24px 40px; font-size: 13px; color: var(--muted); }
 .footer-inner .brand { font-size: 14px; color: var(--ink); }
-.site-footer nav { display: flex; gap: 16px; }
-.site-footer nav a:hover, .footer-contact a:hover { color: var(--ink); }
-.footer-contact { margin-left: auto; }
-.footer-contact a { display: inline-flex; align-items: center; gap: 3px; color: var(--ink-2); }
+.site-footer nav { display: flex; gap: 16px; margin-left: auto; }
+.site-footer nav a:hover { color: var(--ink); }
 
 .toast-dock { position: fixed; bottom: 28px; left: 50%; z-index: 60; transform: translateX(-50%); pointer-events: none; }
 .toast { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px 0 12px; border-radius: 999px; background: #18191c; color: #f2f2f3; font-size: 13px; white-space: nowrap; box-shadow: 0 0 0 1px #0e0f11, 0 12px 28px rgba(17, 18, 20, 0.24); }
@@ -1087,14 +1082,13 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
   .agent-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .band { padding-top: 64px; }
   .band-head { flex-direction: column; align-items: flex-start; gap: 12px; }
-  .footer-contact { margin-left: 0; }
   .shot-dialog-stage { padding: 12px; }
   .shot-dialog-stage > * { zoom: 1; }
 }
 
 @media (max-width: 419px) {
   .agent-grid { grid-template-columns: minmax(0, 1fr); }
-  .header-github, .caption-detail { display: none; }
+  .caption-detail { display: none; }
   .hero-actions .btn { padding-inline: 11px; }
   .hero-agents ul { display: grid; grid-template-columns: repeat(2, max-content); text-align: left; }
 }

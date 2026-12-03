@@ -181,7 +181,7 @@ test('landing page and dialog documentation links stay on-site', async ({ page }
   await expect(page.getByRole('link', { name: 'Read how to add a custom model' })).toHaveAttribute('href', '/setup/#models');
   await expect(page.getByRole('link', { name: 'Standalone runtime setup' })).toHaveAttribute('href', '/setup/#host');
   await expect(page.locator('a[href*="/blob/main/docs/"], a[href*="#supported-agents"]')).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Private GitHub repository', exact: true })).toHaveAttribute('href', 'https://github.com/shubho0908/meridian');
+  await expect(page.locator('a[href*="github.com"]')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Watch a run' }).click();
   const dialog = page.getByRole('dialog');

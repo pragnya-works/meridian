@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { AgentsSection } from './components/agents';
-import { BrandMark, GitHubMark } from './components/brand';
+import { BrandMark } from './components/brand';
 import { FaqList } from './components/faq-list';
 import { FeatureGallery, DemoDialog, type DemoSelection } from './components/feed';
 import { HalftoneGlobe } from './components/halftone';
@@ -10,7 +10,7 @@ import { HowItWorks } from './components/how-it-works';
 import { Icon } from './components/icons';
 import { ProductHero } from './components/product-hero';
 import { ToastProvider } from './components/toast';
-import { issuesUrl, licenseUrl, macosDownload, repositoryUrl, setupGuideUrl } from './links';
+import { macosDownload, setupGuideUrl } from './links';
 
 const DevAgentation = import.meta.env.DEV
   ? lazy(async () => {
@@ -65,7 +65,6 @@ function SiteHeader() {
           ))}
         </nav>
         <div className="header-actions">
-          <a className="icon-button header-github" href={repositoryUrl} aria-label="Private GitHub repository" title="Private GitHub repository"><GitHubMark size={16} /></a>
           <HeaderDownload />
           <button
             ref={buttonRef}
@@ -96,7 +95,6 @@ function Download() {
             <p>The preview runs on Apple silicon and Intel Macs with macOS 13 or later. Open the DMG, then drag Meridian into Applications.</p>
             <div className="download-actions">
               <a className="btn btn-light" href={macosDownload}><Icon name="download-simple" size={14} />Download .dmg</a>
-              <a className="btn btn-dark-outline" href={repositoryUrl}><GitHubMark size={14} />Private GitHub repo</a>
             </div>
             <p className="download-note">Downloads require access to the private GitHub repository. Preview builds aren't notarized by Apple.</p>
           </div>
@@ -118,10 +116,7 @@ function SiteFooter() {
         <p>A local-first workspace for coding agents.</p>
         <nav aria-label="Footer navigation">
           <a href={setupGuideUrl}>Setup guide</a>
-          <a href={repositoryUrl}>Private GitHub repo</a>
-          <a href={licenseUrl} title="Requires GitHub access">MIT license</a>
         </nav>
-        <p className="footer-contact">Questions? <a href={issuesUrl} title="Requires GitHub access">Open an issue<Icon name="arrow-up" size={10} className="icon-ne" /></a></p>
       </div>
     </footer>
   );
