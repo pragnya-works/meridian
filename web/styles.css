@@ -191,13 +191,7 @@ main:focus { outline: none; }
 /* ---------- Product film ---------- */
 
 /* The window is laid out once at 1040 by 585 and a camera scales it into the stage. */
-.film-view {
-  position: relative;
-  min-height: 0;
-  overflow: hidden;
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 14px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 14px), transparent);
-}
+.film-view { position: relative; min-height: 0; overflow: hidden; }
 .film-world {
   --film-fit: 0.86;
   position: absolute;
@@ -443,7 +437,19 @@ li[data-on="true"] .film-check path { stroke-dashoffset: 0; }
 .film-cursor svg { display: block; }
 .film-ripple { position: absolute; top: -15px; left: -15px; z-index: 19; width: 30px; height: 30px; border: 2px solid rgba(176, 180, 250, 0.95); border-radius: 50%; background: rgba(141, 147, 245, 0.2); opacity: 0; pointer-events: none; }
 
-.film-rail { container: film-rail / inline-size; display: flex; align-items: center; gap: 14px; height: 54px; padding: 0 20px 2px 14px; }
+/* The bar is its own surface, so the picture ends on a clean edge instead of fading into it. */
+.film-rail {
+  container: film-rail / inline-size;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 54px;
+  padding: 0 20px 0 14px;
+  border-top: 1px solid rgba(17, 18, 20, 0.09);
+  background: #f8f7f4;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
 .film-play { display: grid; flex: none; place-items: center; width: 30px; height: 30px; border-radius: 999px; background: #fff; color: var(--ink); box-shadow: 0 0 0 1px rgba(17, 18, 20, 0.1), 0 1px 3px rgba(17, 18, 20, 0.1); transition: transform 150ms var(--ease), background-color 150ms var(--ease); }
 .film-play:hover { background: var(--soft); }
 .film-play:active { transform: scale(0.94); }
