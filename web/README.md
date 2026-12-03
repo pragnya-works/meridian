@@ -12,6 +12,8 @@ Run `npm run build` to type-check, bundle, and prerender the site. `npm run prev
 
 The hero film lives in `src/components/product-film.tsx`, and its storyboard is in `src/components/film-script.ts`. Every frame is a function of the film time, so the film loops, pauses and jumps to a chapter like a video. The prerendered page and reduced-motion visitors see each chapter's poster frame instead of the animation.
 
+The social card at `public/og.jpg` is rendered from the built site: the prerendered app window, brand and headline, in the site's own fonts. After changing the hero or the film's poster frame, run `npm run build && npm run og`, then rebuild. The card's address and size are declared in the `og:` and `twitter:` tags of `index.html` and `setup/index.html`.
+
 The landing page and the public setup guide at `/setup/` are prerendered as static HTML. With JavaScript, links between them navigate in place. The guide does not require GitHub access and loads separately from the landing page's demos.
 
 ### Downloads on Cloudflare Pages
