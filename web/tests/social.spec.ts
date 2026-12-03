@@ -11,6 +11,8 @@ function jpegSize(bytes: Buffer) {
   throw new Error('No JPEG frame header');
 }
 
+const pngSize = (bytes: Buffer) => ({ width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) });
+
 for (const path of ['/', '/setup/']) {
   test(`${path} shares a large card with the social image`, async ({ page, request }) => {
     await page.goto(path);
@@ -32,5 +34,27 @@ for (const path of ['/', '/setup/']) {
     const bytes = await response.body();
     expect(bytes.length).toBeLessThan(600_000);
     expect(jpegSize(bytes)).toEqual({ width: Number(await meta('og:image:width')), height: Number(await meta('og:image:height')) });
+
+    const touch = await request.get((await page.locator('link[rel="apple-touch-icon"]').getAttribute('href'))!);
+    expect(touch.headers()['content-type']).toBe('image/png');
+    expect(pngSize(await touch.body())).toEqual({ width: 180, height: 180 });
   });
 }
+
+test('crawlers find both pages in the sitemap', async ({ request }) => {
+  const robots = await request.get('/robots.txt');
+  expect(robots.headers()['content-type']).toContain('text/plain');
+  expect(await robots.text()).toContain(`Sitemap: ${site}/sitemap.xml`);
+
+  const sitemap = await request.get('/sitemap.xml');
+  expect(sitemap.headers()['content-type']).toContain('xml');
+  const locations = [...(await sitemap.text()).matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, loc]) => loc);
+  expect(locations).toEqual([`${site}/`, `${site}/setup/`]);
+});
+
+test('the landing page describes Meridian as a macOS app in structured data', async ({ page }) => {
+  await page.goto('/');
+  const data = JSON.parse((await page.locator('script[type="application/ld+json"]').textContent())!);
+  expect(data).toMatchObject({ '@type': 'SoftwareApplication', name: 'Meridian', url: `${site}/`, image: `${site}/og.jpg` });
+  expect(data.operatingSystem).toContain('macOS');
+});

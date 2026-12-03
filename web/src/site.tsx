@@ -8,10 +8,36 @@ import '../styles.css';
 type Landing = typeof import('./app').App;
 type View = { page: 'landing'; Landing: Landing } | { page: 'setup' };
 
-const titles = {
-  landing: 'Meridian workspace for coding agents',
-  setup: 'Meridian setup guide',
+const origin = 'https://meridian.shubhojeet.me';
+
+/** Each page's head as served in its HTML, so in-place navigation leaves the same tags. */
+const heads = {
+  landing: {
+    path: '/',
+    title: 'Meridian workspace for coding agents',
+    description: 'Meridian is a local-first workspace for coding agents. Run Codex, Claude Code, OpenCode, and more in persistent threads on the machine that holds your code.',
+    social: 'Run coding agents side by side and pick up threads later. Private macOS preview, GitHub access required.',
+  },
+  setup: {
+    path: setupGuideUrl,
+    title: 'Meridian setup guide',
+    description: 'Install the Meridian macOS preview, set up a coding agent, or connect a custom model.',
+    social: 'Install the Meridian macOS preview, set up a coding agent, or connect a custom model.',
+  },
 };
+
+function applyHead(page: View['page']) {
+  const { path, title, description, social } = heads[page];
+  const set = (selector: string, value: string, attribute = 'content') => document.head.querySelector(selector)?.setAttribute(attribute, value);
+  document.title = title;
+  set('link[rel="canonical"]', origin + path, 'href');
+  set('meta[name="description"]', description);
+  set('meta[property="og:url"]', origin + path);
+  set('meta[property="og:title"]', title);
+  set('meta[name="twitter:title"]', title);
+  set('meta[property="og:description"]', social);
+  set('meta[name="twitter:description"]', social);
+}
 
 function pageFor(path: string): View['page'] | undefined {
   if (path === '/') return 'landing';
@@ -53,7 +79,7 @@ function Site({ initial }: { initial: View }) {
 
     function show(next: View) {
       current = next.page;
-      document.title = titles[current];
+      applyHead(current);
       // Commit the route before scrolling or letting the browser restore history.
       flushSync(() => setView(next));
     }

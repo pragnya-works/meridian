@@ -1,4 +1,26 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+
+const shareTags = (page: Page) => page.evaluate(() => ({
+  title: document.title,
+  tags: [...document.head.querySelectorAll('link[rel="canonical"], meta[name="description"], meta[property^="og:"], meta[name^="twitter:"]')]
+    .map((tag) => `${tag.getAttribute('rel') ?? tag.getAttribute('name') ?? tag.getAttribute('property')}=${tag.getAttribute('href') ?? tag.getAttribute('content')}`)
+    .sort(),
+}));
+
+test('in-place navigation leaves the head each page serves', async ({ page }) => {
+  await page.goto('/setup/');
+  const setup = await shareTags(page);
+  await page.goto('/');
+  const landing = await shareTags(page);
+  expect(setup).not.toEqual(landing);
+
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Setup guide' }).click();
+  await expect(page).toHaveURL('/setup/');
+  expect(await shareTags(page)).toEqual(setup);
+  await page.getByRole('link', { name: 'Meridian, home' }).click();
+  await expect(page).toHaveURL('/');
+  expect(await shareTags(page)).toEqual(landing);
+});
 
 test('setup guide navigation makes no document request and restores history', async ({ page }) => {
   await page.goto('/#agents');
