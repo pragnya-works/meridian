@@ -978,6 +978,22 @@ impl Runtime {
         .await
     }
 
+    /// Replaces the text of a follow-up that is still waiting in the queue.
+    pub async fn edit_queued_run(
+        &self,
+        thread_id: ThreadId,
+        run_id: RunId,
+        text: String,
+    ) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::RunEditQueued {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id,
+            text,
+        })
+        .await
+    }
+
     pub fn permission_broker(&self) -> &PermissionBroker {
         &self.permissions
     }
@@ -1225,6 +1241,7 @@ async fn execute_effect(
                 if !provider.descriptor().capabilities.steer {
                     return Ok(());
                 }
+                // Edits change text only, so the attachments read here stay valid.
                 let attachments = attachment_cache.materialize(&store, message).await;
                 // If nothing could be sent, let the regular queue retry preparation.
                 let Ok(attachments) = attachments else {
@@ -1246,8 +1263,17 @@ async fn execute_effect(
                     )) => return Ok(()),
                     result => result?,
                 }
+                // The run left the queue when steering started; any edit
+                // committed before that point is the text the agent gets.
+                let message = store
+                    .load_thread(thread_id.clone())
+                    .await?
+                    .messages
+                    .into_iter()
+                    .find(|message| message.id == message_id)
+                    .ok_or(RuntimeError::MessageMissing)?;
                 match provider
-                    .steer_turn(&thread_id, &target_run_id, message, &attachments)
+                    .steer_turn(&thread_id, &target_run_id, &message, &attachments)
                     .await
                 {
                     Ok(SteerDelivery::Accepted) => SteerOutcome::Delivered,
@@ -1312,11 +1338,14 @@ async fn execute_effect(
                 result => result?,
             }
             run.status = RunStatus::Preparing;
-            let prompt = state
+            // Queued prompts stay editable until the run leaves the queue, so
+            // read the text that was final when preparation was committed.
+            let prompt = store
+                .load_thread(thread_id.clone())
+                .await?
                 .messages
-                .iter()
+                .into_iter()
                 .find(|message| message.id == message_id)
-                .cloned()
                 .ok_or(RuntimeError::MessageMissing)?;
             let project = store
                 .get_project(thread.project_id.clone())

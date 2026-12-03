@@ -253,3 +253,53 @@ async fn store_serves_a_single_threaded_runtime_from_its_own_thread() {
     let (a, b) = tokio::join!(store.list_threads(), store.list_projects());
     assert!(a.unwrap().is_empty() && b.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn retried_sends_stay_duplicates_after_a_queued_edit() {
+    let store = Store::open_in_memory().await.unwrap();
+    let thread_id = ThreadId::new();
+    let create = create_command(thread_id.clone());
+    let decision = Orchestrator::decide(&ThreadState::default(), &create, now()).unwrap();
+    let receipt = store.append_command(create, decision).await.unwrap();
+    let state = store.load_thread(thread_id.clone()).await.unwrap();
+    let message_id = state.messages[0].id.clone();
+    let edit = OrchestrationCommand::RunEditQueued {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        run_id: state.runs[0].id.clone(),
+        text: "write durable state twice".to_owned(),
+    };
+    let decision = Orchestrator::decide(&state, &edit, now()).unwrap();
+    store.append_command(edit, decision).await.unwrap();
+    assert_eq!(
+        store.load_thread(thread_id.clone()).await.unwrap().messages[0].text,
+        "write durable state twice"
+    );
+
+    let retried = store
+        .submitted_message(
+            thread_id.clone(),
+            message_id.clone(),
+            "write durable state".to_owned(),
+            vec![],
+        )
+        .await
+        .unwrap()
+        .expect("the original send is recognised");
+    assert!(retried.duplicate);
+    assert_eq!(
+        (retried.first_sequence, retried.last_sequence),
+        (receipt.first_sequence, receipt.last_sequence)
+    );
+    assert!(matches!(
+        store
+            .submitted_message(
+                thread_id,
+                message_id,
+                "write durable state twice".to_owned(),
+                vec![],
+            )
+            .await,
+        Err(meridian_store::StoreError::MessageIdConflict)
+    ));
+}

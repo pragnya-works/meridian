@@ -119,6 +119,14 @@ pub enum OrchestrationCommand {
         run_id: RunId,
         target_run_id: RunId,
     },
+    /// Replaces the text of a follow-up that is still waiting in the queue.
+    /// Attachments stay as they were sent.
+    RunEditQueued {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        text: String,
+    },
     QueueResume {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -253,6 +261,7 @@ impl OrchestrationCommand {
             | Self::RunInterrupt { command_id, .. }
             | Self::RunCancelQueued { command_id, .. }
             | Self::RunSteerQueued { command_id, .. }
+            | Self::RunEditQueued { command_id, .. }
             | Self::QueueResume { command_id, .. }
             | Self::ProviderTurnPreparing { command_id, .. }
             | Self::ProviderSteerStarted { command_id, .. }
@@ -279,6 +288,7 @@ impl OrchestrationCommand {
             | Self::RunInterrupt { thread_id, .. }
             | Self::RunCancelQueued { thread_id, .. }
             | Self::RunSteerQueued { thread_id, .. }
+            | Self::RunEditQueued { thread_id, .. }
             | Self::QueueResume { thread_id, .. }
             | Self::ProviderTurnPreparing { thread_id, .. }
             | Self::ProviderSteerStarted { thread_id, .. }
@@ -308,6 +318,7 @@ impl OrchestrationCommand {
             Self::RunInterrupt { .. } => "run.interrupt",
             Self::RunCancelQueued { .. } => "run.cancel-queued",
             Self::RunSteerQueued { .. } => "run.steer-queued",
+            Self::RunEditQueued { .. } => "run.edit-queued",
             Self::QueueResume { .. } => "queue.resume",
             Self::ProviderTurnPreparing { .. } => "provider.turn-preparing",
             Self::ProviderSteerStarted { .. } => "provider.steer-started",
@@ -834,6 +845,12 @@ impl Orchestrator {
                     }],
                 })
             }
+            OrchestrationCommand::RunEditQueued {
+                thread_id,
+                run_id,
+                text,
+                ..
+            } => edit_queued_run(state, thread_id, run_id, text, now),
             OrchestrationCommand::ProviderTurnPreparing {
                 thread_id, run_id, ..
             } => {
@@ -1453,6 +1470,63 @@ fn settle_steer(
         item_status,
         now,
     ))
+}
+
+/// A queued follow-up can change until a worker claims it. Once the run
+/// leaves `Queued` the provider may already have the prompt, so the edit is
+/// refused rather than silently diverging from what the agent received.
+fn edit_queued_run(
+    state: &ThreadState,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+    text: &str,
+    now: DateTime<Utc>,
+) -> Result<CommandDecision, CommandRejection> {
+    if existing_thread(state, thread_id)?.archived_at.is_some() {
+        return Err(CommandRejection::ThreadArchived);
+    }
+    let run = find_run(state, thread_id, run_id)?;
+    match run.status {
+        RunStatus::Queued => {}
+        RunStatus::Steering => return Err(CommandRejection::SteerInFlight),
+        status if status.is_terminal() => return Err(CommandRejection::RunAlreadyTerminal),
+        _ => return Err(CommandRejection::RunNotQueued),
+    }
+    let mut message = run
+        .trigger_message_id
+        .as_ref()
+        .and_then(|id| state.messages.iter().find(|message| message.id == *id))
+        .cloned()
+        .ok_or(CommandRejection::RunMissing)?;
+    if text.trim().is_empty() && message.attachments.is_empty() {
+        return Err(CommandRejection::EmptyMessage);
+    }
+    if message.text == text {
+        return Ok(CommandDecision::default());
+    }
+    message.text = text.to_owned();
+    message.updated_at = now;
+    let mut events = vec![DomainEvent::new(
+        thread_id.clone(),
+        Some(run_id.clone()),
+        now,
+        DomainEventKind::MessageUpdated { message },
+    )];
+    if let Some(item) = user_item(state, run_id) {
+        let mut item = item.clone();
+        item.text = Some(text.to_owned());
+        item.updated_at = now;
+        events.push(DomainEvent::new(
+            thread_id.clone(),
+            Some(run_id.clone()),
+            now,
+            DomainEventKind::TurnItemUpdated { item },
+        ));
+    }
+    Ok(CommandDecision {
+        events,
+        effects: vec![],
+    })
 }
 
 fn cancel_queued_run(state: &ThreadState, run: &Run, now: DateTime<Utc>) -> CommandDecision {

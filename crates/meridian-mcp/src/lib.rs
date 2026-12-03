@@ -116,6 +116,7 @@ impl McpServer {
             "meridian_message_send" => self.message_send(arguments).await,
             "meridian_run_interrupt" => self.run_interrupt(arguments).await,
             "meridian_queue_resume" => self.queue_resume(arguments).await,
+            "meridian_queue_edit" => self.queue_edit(arguments).await,
             _ => Err(format!("unknown tool: {name}")),
         };
         match result {
@@ -294,6 +295,23 @@ impl McpServer {
         Ok(json!({ "accepted": true }))
     }
 
+    async fn queue_edit(&self, arguments: Value) -> Result<Value, String> {
+        let thread_id = ThreadId::parse(required_string(&arguments, "threadId")?)
+            .map_err(|error| error.to_string())?;
+        let run_id = meridian_core::ids::RunId::parse(required_string(&arguments, "runId")?)
+            .map_err(|error| error.to_string())?;
+        let text = arguments
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or("missing required string argument `text`")?
+            .to_owned();
+        self.runtime
+            .edit_queued_run(thread_id, run_id, text)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(json!({ "accepted": true }))
+    }
+
     async fn queue_resume(&self, arguments: Value) -> Result<Value, String> {
         let thread_id = ThreadId::parse(required_string(&arguments, "threadId")?)
             .map_err(|error| error.to_string())?;
@@ -393,6 +411,19 @@ fn tool_definitions() -> Value {
                     "runId": { "type": "string" }
                 },
                 "required": ["threadId", "runId"]
+            }
+        },
+        {
+            "name": "meridian_queue_edit",
+            "description": "Replace the text of a queued message before it is sent to the agent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "threadId": { "type": "string" },
+                    "runId": { "type": "string" },
+                    "text": { "type": "string" }
+                },
+                "required": ["threadId", "runId", "text"]
             }
         },
         {

@@ -80,6 +80,14 @@ async fn stdio_mcp_server_creates_threads_and_waits_for_replay_completion() {
             .iter()
             .any(|tool| tool["name"] == "meridian_message_send")
     );
+    assert!(
+        tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "meridian_queue_edit"
+                && tool["inputSchema"]["required"] == json!(["threadId", "runId", "text"]))
+    );
 
     let project = call(
         &mut writer,

@@ -158,6 +158,13 @@ pub struct SteerQueuedRunInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditQueuedRunInput {
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionResolveInput {
     pub thread_id: ThreadId,
     pub request_id: RuntimeRequestId,
@@ -659,6 +666,18 @@ async fn dispatch_request(
                 serde_json::from_value(params).map_err(WireError::invalid_params)?;
             let accepted = runtime
                 .steer_queued_run(input.thread_id, input.run_id, input.target_run_id)
+                .await
+                .map_err(WireError::internal)?;
+            serde_json::to_value(accepted).map_err(|error| WireError {
+                code: -32603,
+                message: error.to_string(),
+            })
+        }
+        "run.edit-queued" => {
+            let input: EditQueuedRunInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let accepted = runtime
+                .edit_queued_run(input.thread_id, input.run_id, input.text)
                 .await
                 .map_err(WireError::internal)?;
             serde_json::to_value(accepted).map_err(|error| WireError {

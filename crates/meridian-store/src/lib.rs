@@ -632,36 +632,55 @@ fn submitted_message(
     text: &str,
     attachments: &[Attachment],
 ) -> StoreResult<Option<AppendOutcome>> {
-    let previous = connection.query_row(
-        "SELECT message.thread_id,message.text,message.role,receipt.first_sequence,receipt.last_sequence,message.payload_json
-           FROM projection_messages message
-           LEFT JOIN projection_runs run ON run.trigger_message_id=message.message_id
-           LEFT JOIN events event ON event.run_id=run.run_id AND event.event_type='message.updated'
-           LEFT JOIN command_receipts receipt ON receipt.command_id=event.command_id
-          WHERE message.message_id=?1 ORDER BY event.sequence LIMIT 1",
-        params![message_id.as_str()],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, Option<i64>>(4)?, row.get::<_, String>(5)?)),
-    ).optional()?;
-    match previous {
-        None => Ok(None),
-        Some((
-            thread,
-            previous_text,
-            role,
-            Some(first_sequence),
-            Some(last_sequence),
-            full_json,
-        )) if thread == thread_id.as_str() && previous_text == text && role == "\"user\"" => {
-            if serde_json::from_str::<Message>(&full_json)?.attachments != attachments {
-                return Err(StoreError::MessageIdConflict);
-            }
+    // Compare against the message as first submitted: a queued follow-up may
+    // have been edited since, and a retried send must still be a duplicate.
+    let previous = connection
+        .query_row(
+            "SELECT message.thread_id,message.role,receipt.first_sequence,receipt.last_sequence,
+                    COALESCE(event.payload_json,message.payload_json),event.payload_json IS NOT NULL
+               FROM projection_messages message
+               LEFT JOIN projection_runs run ON run.trigger_message_id=message.message_id
+               LEFT JOIN events event ON event.run_id=run.run_id AND event.event_type='message.updated'
+               LEFT JOIN command_receipts receipt ON receipt.command_id=event.command_id
+              WHERE message.message_id=?1 ORDER BY event.sequence LIMIT 1",
+            params![message_id.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, bool>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((thread, role, first_sequence, last_sequence, json, from_event)) = previous else {
+        return Ok(None);
+    };
+    let original = if from_event {
+        match serde_json::from_str::<DomainEvent>(&json)?.kind {
+            DomainEventKind::MessageUpdated { message } => message,
+            _ => return Err(StoreError::MessageIdConflict),
+        }
+    } else {
+        serde_json::from_str::<Message>(&json)?
+    };
+    match (first_sequence, last_sequence) {
+        (Some(first_sequence), Some(last_sequence))
+            if thread == thread_id.as_str()
+                && role == "\"user\""
+                && original.text == text
+                && original.attachments == attachments =>
+        {
             Ok(Some(AppendOutcome {
                 duplicate: true,
                 first_sequence,
                 last_sequence,
             }))
         }
-        Some(_) => Err(StoreError::MessageIdConflict),
+        _ => Err(StoreError::MessageIdConflict),
     }
 }
 
