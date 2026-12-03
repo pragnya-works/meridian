@@ -1,0 +1,820 @@
+//! The pickers under the composer and the menus they open: agent, model,
+//! reasoning effort, access mode, and the plan and worktree toggles.
+
+use crate::composer::{ComposerOutput, SettingChange, TurnSettings};
+use crate::effort;
+use crate::model::{AppModel, ModelCatalog};
+use crate::theme;
+use crate::widgets::{self, Icon};
+use egui::{
+    Color32, CornerRadius, Frame, Margin, Popup, PopupCloseBehavior, Rect, Response, RichText,
+    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+use meridian_core::domain::{InteractionMode, RuntimeMode};
+
+/// Widest a picker label grows before it is cut short.
+const LABEL_WIDTH: f32 = 132.0;
+const TRIGGER_HEIGHT: f32 = 28.0;
+
+pub(crate) const MODES: [(RuntimeMode, &str, &str); 4] = [
+    (
+        RuntimeMode::ApprovalRequired,
+        "Ask first",
+        "Approve every command and file change",
+    ),
+    (
+        RuntimeMode::AutoAcceptEdits,
+        "Accept edits",
+        "Edit files freely, ask before commands",
+    ),
+    (
+        RuntimeMode::Auto,
+        "Auto",
+        "Work inside the workspace, ask beyond it",
+    ),
+    (
+        RuntimeMode::FullAccess,
+        "Full access",
+        "No prompts; the agent can run anything",
+    ),
+];
+
+pub fn mode_label(mode: &RuntimeMode) -> &'static str {
+    MODES
+        .iter()
+        .find(|(candidate, ..)| candidate == mode)
+        .map_or("Full access", |(_, label, _)| label)
+}
+
+fn mode_icon(mode: &RuntimeMode) -> Icon {
+    match mode {
+        RuntimeMode::ApprovalRequired => Icon::ShieldCheck,
+        RuntimeMode::AutoAcceptEdits => Icon::Pencil,
+        RuntimeMode::Auto => Icon::Shield,
+        RuntimeMode::FullAccess => Icon::Lightning,
+    }
+}
+
+pub(crate) enum PickerMark {
+    Glyph(Icon),
+    Logo(egui::ImageSource<'static>),
+}
+
+impl PickerMark {
+    pub(crate) fn paint(self, ui: &Ui, rect: Rect, color: Color32) {
+        match self {
+            Self::Glyph(icon) => widgets::paint_icon(ui, rect, icon, color),
+            Self::Logo(source) => egui::Image::new(source).paint_at(ui, rect.shrink(1.0)),
+        }
+    }
+}
+
+pub(crate) fn provider_mark(id: &str) -> PickerMark {
+    let source = match id {
+        "claude" => egui::include_image!("../assets/providers/claude.svg"),
+        "codex" => egui::include_image!("../assets/providers/codex.svg"),
+        "opencode" => egui::include_image!("../assets/providers/opencode.svg"),
+        "kiro" => egui::include_image!("../assets/providers/kiro.svg"),
+        "devin" => egui::include_image!("../assets/providers/devin.svg"),
+        "factory-droid" => egui::include_image!("../assets/providers/factory-droid.svg"),
+        "qwen" => egui::include_image!("../assets/providers/qwen.svg"),
+        "kilo" => egui::include_image!("../assets/providers/kilo.svg"),
+        "goose" => egui::include_image!("../assets/providers/goose.svg"),
+        "auggie" => egui::include_image!("../assets/providers/auggie.svg"),
+        _ => return PickerMark::Glyph(Icon::Terminal),
+    };
+    PickerMark::Logo(source)
+}
+
+/// What sits in front of a picker's label.
+enum Leading {
+    None,
+    Mark(PickerMark),
+    /// A small bar meter: `filled` of four bars lit.
+    Meter(usize),
+}
+
+impl Leading {
+    fn width(&self) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::Mark(_) | Self::Meter(_) => widgets::ICON_INLINE + 6.0,
+        }
+    }
+
+    fn paint(self, ui: &Ui, rect: Rect, color: Color32) {
+        match self {
+            Self::None => {}
+            Self::Mark(mark) => mark.paint(ui, rect, color),
+            Self::Meter(filled) => paint_meter(ui, rect, filled, color),
+        }
+    }
+}
+
+/// Four ascending bars, like a signal meter, for how hard the model thinks.
+fn paint_meter(ui: &Ui, rect: Rect, filled: usize, color: Color32) {
+    let painter = ui.painter();
+    let bottom = rect.bottom() - 1.5;
+    for bar in 0..4 {
+        let height = 3.5 + bar as f32 * 3.0;
+        let x = rect.left() + 1.5 + bar as f32 * 3.25;
+        let bar_rect = Rect::from_min_max(pos2(x, bottom - height), pos2(x + 2.0, bottom));
+        let fill = if bar < filled {
+            color
+        } else {
+            theme::BORDER_STRONG
+        };
+        painter.rect_filled(bar_rect, CornerRadius::same(1), fill);
+    }
+}
+
+pub(crate) fn popover_id(button: &Response) -> egui::Id {
+    Popup::default_response_id(button)
+}
+
+/// A menu anchored to a picker. It fades in through egui's area fade and
+/// rises a few points toward its button while it does.
+pub(crate) fn popover<'a>(button: &Response) -> Popup<'a> {
+    let id = popover_id(button);
+    let open = Popup::is_id_open(&button.ctx, id);
+    let rise = button
+        .ctx
+        .animate_bool_with_time(id.with("rise"), open, 0.18);
+    let rise = 1.0 - (1.0 - rise).powi(3);
+    Popup::menu(button)
+        .frame(widgets::menu_frame())
+        .gap(6.0 + 6.0 * (1.0 - rise))
+}
+
+/// Borderless toolbar picker: a leading mark, its label and a chevron that
+/// turns over while the menu is open.
+fn trigger(ui: &mut Ui, leading: Leading, label: &str, enabled: bool) -> Response {
+    let base = if enabled {
+        theme::TEXT_MUTED
+    } else {
+        theme::TEXT_FAINT
+    };
+    let galley = widgets::single_line(ui, label, theme::medium(12.5), base, LABEL_WIDTH);
+    let elided = galley.elided;
+    const PADDING: f32 = 8.0;
+    const GAP: f32 = 6.0;
+    let trailing = if enabled {
+        GAP + widgets::ICON_INDICATOR
+    } else {
+        0.0
+    };
+    let width = galley.size().x + leading.width() + PADDING * 2.0 + trailing;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, TRIGGER_HEIGHT), sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled() && enabled, label)
+    });
+    let open = enabled && Popup::is_id_open(ui.ctx(), popover_id(&response));
+    let hover = widgets::ease(ui, response.id.with("hover"), enabled && response.hovered());
+    let turned = widgets::ease(ui, response.id.with("open"), open);
+    let lit = hover.max(turned);
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(theme::RADIUS),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, lit),
+    );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(theme::RADIUS),
+            Stroke::new(1.0, theme::ACCENT),
+            StrokeKind::Inside,
+        );
+    }
+    let color = base.lerp_to_gamma(theme::TEXT_STRONG, lit);
+    let mut x = rect.left() + PADDING;
+    let leading_width = leading.width();
+    leading.paint(
+        ui,
+        Rect::from_min_size(
+            pos2(x, rect.center().y - widgets::ICON_INLINE / 2.0),
+            Vec2::splat(widgets::ICON_INLINE),
+        ),
+        color,
+    );
+    x += leading_width;
+    let text_size = galley.size();
+    ui.painter()
+        .galley(pos2(x, rect.center().y - text_size.y / 2.0), galley, color);
+    if enabled {
+        let chevron = Rect::from_center_size(
+            pos2(
+                rect.right() - PADDING - widgets::ICON_INDICATOR / 2.0,
+                rect.center().y,
+            ),
+            Vec2::splat(widgets::ICON_INDICATOR),
+        );
+        widgets::icon_image(Icon::ChevronDown)
+            .tint(color)
+            .rotate(std::f32::consts::PI * turned, Vec2::splat(0.5))
+            .paint_at(ui, chevron);
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+    if elided {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
+}
+
+/// One choice in a picker menu.
+pub(crate) struct Choice<'a> {
+    pub selected: bool,
+    pub title: &'a str,
+    pub detail: Option<&'a str>,
+    pub mark: Option<(PickerMark, Color32)>,
+    /// Part of the title to emphasise, such as a search match.
+    pub highlight: Option<&'a str>,
+}
+
+impl<'a> Choice<'a> {
+    pub fn new(selected: bool, title: &'a str) -> Self {
+        Self {
+            selected,
+            title,
+            detail: None,
+            mark: None,
+            highlight: None,
+        }
+    }
+}
+
+pub(crate) const CHOICE_HEIGHT: f32 = 32.0;
+const CHOICE_DETAIL_HEIGHT: f32 = 48.0;
+
+/// Draws one menu row: an optional mark, the title over its description,
+/// and a check on the right when it is the current choice.
+pub(crate) fn choice(ui: &mut Ui, choice: Choice<'_>) -> bool {
+    let height = if choice.detail.is_some() {
+        CHOICE_DETAIL_HEIGHT
+    } else {
+        CHOICE_HEIGHT
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            choice.selected,
+            choice.title,
+        )
+    });
+    let hover = widgets::ease(
+        ui,
+        response.id.with("hover"),
+        response.hovered() || response.has_focus(),
+    );
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(theme::RADIUS),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+    );
+    let painter = ui.painter().with_clip_rect(rect);
+    let mut text_x = rect.left() + 10.0;
+    let Choice {
+        selected,
+        title,
+        detail,
+        mark,
+        highlight,
+    } = choice;
+    if let Some((mark, color)) = mark {
+        mark.paint(
+            ui,
+            Rect::from_center_size(
+                pos2(rect.left() + 10.0 + 8.0, rect.center().y),
+                Vec2::splat(widgets::ICON_TOOLBAR),
+            ),
+            color,
+        );
+        text_x += 16.0 + 10.0;
+    }
+    let check_width = 12.0 + widgets::ICON_INLINE + 8.0;
+    let text_width = (rect.right() - text_x - check_width).max(0.0);
+    let title_color = if selected {
+        theme::TEXT_STRONG
+    } else {
+        theme::TEXT.lerp_to_gamma(theme::TEXT_STRONG, hover)
+    };
+    let galley = title_galley(ui, title, highlight, title_color, text_width);
+    let mut elided = galley.elided;
+    let title_y = if detail.is_some() {
+        rect.top() + 9.0
+    } else {
+        rect.center().y - galley.size().y / 2.0
+    };
+    painter.galley(pos2(text_x, title_y), galley, title_color);
+    if let Some(detail) = detail {
+        let galley =
+            widgets::single_line(ui, detail, theme::body(12.0), theme::TEXT_FAINT, text_width);
+        elided |= galley.elided;
+        painter.galley(
+            pos2(text_x, rect.bottom() - 9.0 - galley.size().y),
+            galley,
+            theme::TEXT_FAINT,
+        );
+    }
+    if selected {
+        widgets::paint_icon(
+            ui,
+            Rect::from_center_size(
+                pos2(
+                    rect.right() - 12.0 - widgets::ICON_INLINE / 2.0,
+                    rect.center().y,
+                ),
+                Vec2::splat(widgets::ICON_INLINE),
+            ),
+            Icon::Check,
+            theme::ACCENT_STRONG,
+        );
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if elided {
+        response.clone().on_hover_text(match detail {
+            Some(detail) => format!("{title}\n{detail}"),
+            None => title.to_owned(),
+        });
+    }
+    response.clicked()
+}
+
+fn title_galley(
+    ui: &Ui,
+    title: &str,
+    highlight: Option<&str>,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let font = theme::medium(13.0);
+    let span = highlight.and_then(|needle| find_ignoring_case(title, needle));
+    let Some((start, end)) = span else {
+        return widgets::single_line(ui, title, font, color, width);
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let plain = egui::TextFormat::simple(font.clone(), color);
+    let mut matched = egui::TextFormat::simple(font, theme::ACCENT_STRONG);
+    matched.underline = Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.6));
+    job.append(&title[..start], 0.0, plain.clone());
+    job.append(&title[start..end], 0.0, matched);
+    job.append(&title[end..], 0.0, plain);
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    ui.painter().layout_job(job)
+}
+
+/// Byte range of the first case-insensitive match of `needle` in `text`.
+fn find_ignoring_case(text: &str, needle: &str) -> Option<(usize, usize)> {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let length = needle.chars().count();
+    text.char_indices().find_map(|(start, _)| {
+        let rest = &text[start..];
+        let end = rest
+            .char_indices()
+            .nth(length)
+            .map_or(rest.len(), |(index, _)| index);
+        (rest[..end].to_lowercase() == needle).then_some((start, start + end))
+    })
+}
+
+/// A quiet label above a group of menu choices.
+fn menu_heading(ui: &mut Ui, text: &str) {
+    Frame::new()
+        .inner_margin(Margin {
+            left: 10,
+            right: 10,
+            top: 6,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .font(theme::medium(11.5))
+                    .color(theme::TEXT_FAINT),
+            );
+        });
+}
+
+/// Room for a menu above or below its button, whichever is larger.
+fn menu_room(ui: &Ui, button: &Response) -> f32 {
+    let screen = ui.ctx().content_rect();
+    (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom())
+}
+
+pub(crate) fn provider(
+    ui: &mut Ui,
+    model: &AppModel,
+    settings: &TurnSettings,
+    output: &mut ComposerOutput,
+) {
+    let label = model
+        .provider(&settings.provider)
+        .map_or(settings.provider.as_str(), |provider| {
+            provider.display_name.as_str()
+        });
+    let response = trigger(
+        ui,
+        Leading::Mark(provider_mark(&settings.provider)),
+        label,
+        true,
+    );
+    let room = menu_room(ui, &response);
+    popover(&response).width(264.0).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        menu_heading(ui, "Agent");
+        egui::ScrollArea::vertical()
+            .max_height((room - 52.0).clamp(72.0, 336.0))
+            .show(ui, |ui| {
+                for provider in &model.providers {
+                    let selected = provider.instance_id == settings.provider;
+                    if choice(
+                        ui,
+                        Choice {
+                            detail: Some(&provider.driver),
+                            mark: Some((provider_mark(&provider.instance_id), theme::TEXT_MUTED)),
+                            ..Choice::new(selected, &provider.display_name)
+                        },
+                    ) && !selected
+                    {
+                        output.change = Some(SettingChange::Provider(provider.instance_id.clone()));
+                    }
+                }
+            });
+    });
+}
+
+pub(crate) fn model(
+    ui: &mut Ui,
+    model: &AppModel,
+    settings: &TurnSettings,
+    output: &mut ComposerOutput,
+) {
+    match model.models(&settings.provider) {
+        Some(ModelCatalog::Ready(models)) if models.iter().any(|option| !option.id.is_empty()) => {
+            let label = settings
+                .model
+                .as_ref()
+                .map(|id| {
+                    models
+                        .iter()
+                        .find(|option| &option.id == id)
+                        .map_or(id.as_str(), |option| option.name.as_str())
+                })
+                .unwrap_or("Default model");
+            let response = trigger(ui, Leading::None, label, true);
+            model_menu(ui, &response, models, settings.model.as_deref(), output);
+        }
+        Some(ModelCatalog::Loading) => {
+            trigger(ui, Leading::None, "Loading models…", false);
+        }
+        Some(ModelCatalog::Failed(error)) => {
+            trigger(ui, Leading::None, "Default model", false).on_hover_text(error);
+        }
+        _ => {}
+    }
+}
+
+fn model_menu(
+    ui: &Ui,
+    button: &Response,
+    models: &[meridian_provider::ModelOption],
+    selected: Option<&str>,
+    output: &mut ComposerOutput,
+) {
+    let query_id = button.id.with("model-search");
+    let mut query = if button.clicked() {
+        String::new()
+    } else {
+        ui.data_mut(|data| data.get_temp::<String>(query_id))
+            .unwrap_or_default()
+    };
+    const WIDTH: f32 = 320.0;
+    let room = menu_room(ui, button);
+    popover(button)
+        .frame(widgets::menu_frame().inner_margin(Margin::same(6)))
+        .width(WIDTH)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(WIDTH);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let changed = model_search(ui, &mut query, button.clicked());
+            ui.add_space(6.0);
+            let needle = query.trim().to_lowercase();
+            let matches = models
+                .iter()
+                .filter(|model| {
+                    !model.id.is_empty()
+                        && (needle.is_empty()
+                            || model.name.to_lowercase().contains(&needle)
+                            || model.id.to_lowercase().contains(&needle))
+                })
+                .collect::<Vec<_>>();
+            if needle.is_empty()
+                && choice(
+                    ui,
+                    Choice {
+                        detail: Some("Whatever the agent picks"),
+                        ..Choice::new(selected.is_none(), "Default model")
+                    },
+                )
+            {
+                output.change = Some(SettingChange::Model(None));
+                ui.close();
+            }
+            if matches.is_empty() {
+                no_matches(ui);
+            } else {
+                if needle.is_empty() {
+                    menu_heading(ui, "Models");
+                } else {
+                    menu_heading(
+                        ui,
+                        &match matches.len() {
+                            1 => "1 match".to_owned(),
+                            count => format!("{count} matches"),
+                        },
+                    );
+                }
+                let budget = (room - 160.0).clamp(64.0, 320.0);
+                let list_height = (budget / CHOICE_HEIGHT).floor() * CHOICE_HEIGHT;
+                let mut list = egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .max_height(list_height.max(CHOICE_HEIGHT));
+                if button.clicked() || changed {
+                    list = list.vertical_scroll_offset(0.0);
+                }
+                list.show_rows(ui, CHOICE_HEIGHT, matches.len(), |ui, rows| {
+                    for model in &matches[rows] {
+                        if choice(
+                            ui,
+                            Choice {
+                                highlight: Some(&needle),
+                                ..Choice::new(selected == Some(model.id.as_str()), &model.name)
+                            },
+                        ) {
+                            output.change = Some(SettingChange::Model(Some(model.id.clone())));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.data_mut(|data| data.insert_temp(query_id, query));
+        });
+}
+
+fn no_matches(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover());
+    widgets::paint_icon(
+        ui,
+        Rect::from_center_size(rect.center() - vec2(0.0, 12.0), Vec2::splat(18.0)),
+        Icon::Search,
+        theme::TEXT_FAINT,
+    );
+    ui.put(
+        Rect::from_center_size(rect.center() + vec2(0.0, 14.0), vec2(rect.width(), 20.0)),
+        egui::Label::new(
+            RichText::new("No matching models")
+                .font(theme::body(13.0))
+                .color(theme::TEXT_MUTED),
+        ),
+    );
+}
+
+fn model_search(ui: &mut Ui, query: &mut String, autofocus: bool) -> bool {
+    widgets::input_bar()
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                const CLEAR_SIZE: f32 = 24.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let id = ui.make_persistent_id("model-search");
+                let focused = autofocus || ui.memory(|memory| memory.has_focus(id));
+                widgets::icon(
+                    ui,
+                    Icon::Search,
+                    widgets::ICON_INLINE,
+                    if focused {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_FAINT
+                    },
+                );
+                let clear_space = if query.is_empty() {
+                    0.0
+                } else {
+                    CLEAR_SIZE + ui.spacing().item_spacing.x
+                };
+                let search = ui.add(
+                    widgets::bar_text(query, "Search models")
+                        .id(id)
+                        .desired_width((ui.available_width() - clear_space).max(0.0)),
+                );
+                let cleared = clear_space > 0.0
+                    && widgets::icon_button(ui, Icon::Cross, CLEAR_SIZE, "Clear search").clicked();
+                if cleared {
+                    query.clear();
+                }
+                if autofocus || cleared {
+                    search.request_focus();
+                }
+                search.changed() || cleared
+            })
+            .inner
+        })
+        .inner
+}
+
+pub(crate) fn effort(
+    ui: &mut Ui,
+    model: &AppModel,
+    settings: &TurnSettings,
+    output: &mut ComposerOutput,
+) {
+    let Some(ModelCatalog::Ready(models)) = model.models(&settings.provider) else {
+        return;
+    };
+    let active_model = match settings.model.as_deref() {
+        Some(selected) => models.iter().find(|option| option.id == selected),
+        None => models.iter().find(|option| option.is_default),
+    };
+    let Some(mut active_model) = active_model else {
+        return;
+    };
+    if active_model.reasoning_discovery_pending {
+        match model.selected_model_options(&settings.provider, &active_model.id) {
+            Some(ModelCatalog::Ready(models)) => {
+                let Some(selected) = models.iter().find(|option| option.id == active_model.id)
+                else {
+                    return;
+                };
+                active_model = selected;
+            }
+            Some(ModelCatalog::Failed(error)) => {
+                trigger(ui, Leading::Meter(0), "Reasoning unavailable", false).on_hover_text(error);
+                return;
+            }
+            _ => {
+                trigger(ui, Leading::Meter(0), "Loading reasoning…", false);
+                return;
+            }
+        }
+    }
+    let levels = effort::levels(active_model);
+    if levels.is_empty() {
+        return;
+    }
+    let choice = effort::Selection::new(&levels, active_model, settings.effort.as_deref());
+    let label = choice
+        .explicit
+        .map_or("Reasoning", |index| levels[index].label);
+    let shown = choice.shown();
+    let filled = ((shown + 1) * 4).div_ceil(levels.len()).clamp(1, 4);
+    let response = trigger(ui, Leading::Meter(filled), label, true);
+    popover(&response)
+        .width(effort::POPOVER_WIDTH)
+        .frame(widgets::menu_frame().inner_margin(Margin::same(0)))
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if let Some(change) = effort::popover(ui, &levels, &choice) {
+                output.change = Some(SettingChange::Effort(change));
+            }
+        });
+}
+
+pub(crate) fn access(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
+    let response = trigger(
+        ui,
+        Leading::Mark(PickerMark::Glyph(mode_icon(&settings.runtime_mode))),
+        mode_label(&settings.runtime_mode),
+        true,
+    );
+    popover(&response).width(328.0).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        menu_heading(ui, "Access");
+        for (mode, title, detail) in MODES {
+            let selected = mode == settings.runtime_mode;
+            let tint = if mode == RuntimeMode::FullAccess {
+                theme::WARNING
+            } else {
+                theme::TEXT_MUTED
+            };
+            if choice(
+                ui,
+                Choice {
+                    detail: Some(detail),
+                    mark: Some((PickerMark::Glyph(mode_icon(&mode)), tint)),
+                    ..Choice::new(selected, title)
+                },
+            ) && !selected
+            {
+                output.change = Some(SettingChange::RuntimeMode(mode));
+            }
+        }
+    });
+}
+
+pub(crate) fn plan_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
+    let on = settings.interaction_mode == InteractionMode::Plan;
+    if toggle_chip(ui, Icon::List, "Plan", "Plan", on)
+        .on_hover_text("Plan before making changes")
+        .clicked()
+    {
+        output.change = Some(SettingChange::InteractionMode(if on {
+            InteractionMode::Default
+        } else {
+            InteractionMode::Plan
+        }));
+    }
+}
+
+pub(crate) fn worktree_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
+    let on = settings.worktree_isolation;
+    let label = if on { "Worktree on" } else { "Worktree off" };
+    if toggle_chip(ui, Icon::Branch, "Worktree", label, on)
+        .on_hover_text("Run in an isolated Git worktree")
+        .clicked()
+    {
+        output.change = Some(SettingChange::WorktreeIsolation(!on));
+    }
+}
+
+/// Two-state toolbar control: muted when off, tinted with the accent when on.
+fn toggle_chip(ui: &mut Ui, icon: Icon, text: &str, label: &str, on: bool) -> Response {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), theme::medium(12.5), theme::TEXT_MUTED);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(
+            galley.size().x + widgets::ICON_INLINE + 6.0 + 16.0,
+            TRIGGER_HEIGHT,
+        ),
+        Sense::click(),
+    );
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), on, label));
+    let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+    let active = widgets::ease(ui, response.id.with("on"), on);
+    let fill = Color32::TRANSPARENT
+        .lerp_to_gamma(theme::SURFACE_HOVER, hover)
+        .lerp_to_gamma(theme::ACCENT_WASH, active);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
+    let color = theme::TEXT_MUTED
+        .lerp_to_gamma(theme::TEXT_STRONG, hover * (1.0 - active))
+        .lerp_to_gamma(theme::ACCENT_STRONG, active);
+    widgets::paint_icon(
+        ui,
+        Rect::from_center_size(
+            pos2(
+                rect.left() + 8.0 + widgets::ICON_INLINE / 2.0,
+                rect.center().y,
+            ),
+            Vec2::splat(widgets::ICON_INLINE),
+        ),
+        icon,
+        color,
+    );
+    ui.painter().galley(
+        pos2(
+            rect.left() + 8.0 + widgets::ICON_INLINE + 6.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_ignoring_case;
+
+    #[test]
+    fn matches_ignore_case_and_keep_byte_ranges_on_the_original_text() {
+        let title = "Claude Sonnet 4.5";
+        assert_eq!(find_ignoring_case(title, "sonnet"), Some((7, 13)));
+        assert_eq!(&title[7..13], "Sonnet");
+        assert_eq!(find_ignoring_case("Café Model", "é m"), Some((3, 7)));
+        assert_eq!(find_ignoring_case(title, "  "), None);
+        assert_eq!(find_ignoring_case(title, "opus"), None);
+    }
+}

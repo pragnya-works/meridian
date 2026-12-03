@@ -74,7 +74,7 @@ pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
     response
 }
 
-fn icon_image(icon: Icon) -> egui::Image<'static> {
+pub(crate) fn icon_image(icon: Icon) -> egui::Image<'static> {
     egui::Image::new(match icon {
         Icon::ChevronRight => egui::include_image!("../assets/phosphor/caret-right.svg"),
         Icon::ChevronDown => egui::include_image!("../assets/phosphor/caret-down.svg"),

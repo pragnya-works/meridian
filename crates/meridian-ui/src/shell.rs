@@ -7,6 +7,7 @@ use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::{self, ComposerInput, Draft, SettingChange, TurnSettings};
 use crate::custom_models::{self, CustomModelForm, ListAction, SavedModels};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
+use crate::pickers;
 use crate::preview::{Preview, PreviewJobs};
 use crate::queue_edit::QueueEditor;
 use crate::sidebar::{self, ProjectForm, SidebarAction};
@@ -17,7 +18,7 @@ use crate::widgets::{self, ButtonKind, Icon};
 use chrono::{DateTime, Utc};
 use egui::{
     Align, CentralPanel, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Panel,
-    Popup, RichText, Sense, Stroke, Ui, ViewportCommand, vec2,
+    RichText, Sense, Stroke, Ui, ViewportCommand, vec2,
 };
 use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeMode, Thread};
@@ -810,10 +811,8 @@ impl Shell {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let menu = widgets::icon_button(ui, Icon::Dots, 28.0, "Thread actions");
-                    Popup::menu(&menu)
-                        .frame(widgets::menu_frame())
+                    pickers::popover(&menu)
                         .width(200.0)
-                        .gap(6.0)
                         .align(egui::RectAlign::BOTTOM_END)
                         .show(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
@@ -864,7 +863,7 @@ impl Shell {
         ui.add_space(4.0);
         let (mark, response) =
             ui.allocate_exact_size(egui::Vec2::splat(widgets::ICON_INLINE), Sense::hover());
-        composer::provider_mark(id).paint(ui, mark, theme::TEXT_FAINT);
+        pickers::provider_mark(id).paint(ui, mark, theme::TEXT_FAINT);
         response.on_hover_text(format!("Runs on {provider}"));
         if thread.archived_at.is_some() {
             ui.add_space(8.0);
@@ -1192,7 +1191,7 @@ impl Shell {
                                 egui::Vec2::splat(widgets::ICON_LABEL),
                                 Sense::hover(),
                             );
-                            composer::provider_mark(&provider.instance_id).paint(
+                            pickers::provider_mark(&provider.instance_id).paint(
                                 ui,
                                 mark,
                                 theme::TEXT_MUTED,
