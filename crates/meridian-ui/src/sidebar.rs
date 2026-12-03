@@ -408,7 +408,7 @@ fn project_form(
         .show(ui, |ui| {
             let close = ui
                 .horizontal(|ui| {
-                    widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::ACCENT_STRONG);
+                    widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::TEXT_MUTED);
                     ui.label(
                         RichText::new("Add a project")
                             .font(theme::medium(14.0))

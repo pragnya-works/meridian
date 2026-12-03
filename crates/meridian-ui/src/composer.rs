@@ -532,104 +532,141 @@ pub fn show_queue(
         .map(|message| (&message.id, message))
         .collect();
     let mut attachment_preview = None;
-    egui::ScrollArea::vertical()
-        .id_salt((
-            "follow-up-queue",
-            state.thread.as_ref().map(|thread| &thread.id),
-        ))
-        .max_height(108.0)
-        .min_scrolled_height(108.0)
-        .auto_shrink([false, true])
+    Frame::new()
+        .fill(theme::SURFACE)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+        .inner_margin(Margin::symmetric(4, 4))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for run in pending {
-                let Some(message) = run
-                    .trigger_message_id
-                    .as_ref()
-                    .and_then(|id| messages.get(id))
-                else {
-                    continue;
-                };
-                let names = message
-                    .attachments
-                    .iter()
-                    .map(|file| file.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let first_line = message.text.lines().next().unwrap_or_default();
-                let preview = if names.is_empty() {
-                    first_line.to_owned()
-                } else if first_line.is_empty() {
-                    names
-                } else {
-                    format!("{first_line} · {names}")
-                };
-                let accessible_preview = preview.chars().take(60).collect::<String>();
-                ui.push_id(&run.id, |ui| {
-                    ui.horizontal(|ui| {
-                        let label = if run.status == RunStatus::Steering {
-                            "Steering…"
-                        } else {
-                            "Queued"
+            egui::ScrollArea::vertical()
+                .id_salt((
+                    "follow-up-queue",
+                    state.thread.as_ref().map(|thread| &thread.id),
+                ))
+                // The bottom panel only offers last frame's height, so let
+                // the list claim its full height when it starts scrolling.
+                .max_height(96.0)
+                .min_scrolled_height(96.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for run in pending {
+                        let Some(message) = run
+                            .trigger_message_id
+                            .as_ref()
+                            .and_then(|id| messages.get(id))
+                        else {
+                            continue;
                         };
-                        ui.label(
-                            RichText::new(label)
-                                .font(theme::medium(12.0))
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if run.status == RunStatus::Queued {
-                                let button = widgets::icon_button(
-                                    ui,
-                                    Icon::Cross,
-                                    24.0,
-                                    &format!("Cancel queued message “{accessible_preview}”"),
-                                );
-                                if button.clicked() {
-                                    commands.push(ClientCommand::CancelQueuedRun {
-                                        thread_id: run.thread_id.clone(),
-                                        run_id: run.id.clone(),
-                                    });
-                                }
-                            }
-                            if let Some(target_run_id) =
-                                steer_target.filter(|_| run.status == RunStatus::Queued)
-                                && widgets::icon_button(
-                                    ui,
-                                    Icon::ArrowUp,
-                                    24.0,
-                                    &format!("Steer queued message “{accessible_preview}”"),
-                                )
-                                .clicked()
-                            {
-                                commands.push(ClientCommand::SteerQueuedRun {
-                                    thread_id: run.thread_id.clone(),
-                                    run_id: run.id.clone(),
-                                    target_run_id: target_run_id.clone(),
-                                });
-                            }
-                            if !message.attachments.is_empty()
-                                && widgets::icon_button(
-                                    ui,
-                                    Icon::Paperclip,
-                                    32.0,
-                                    &format!("Preview attachments for “{accessible_preview}”"),
-                                )
-                                .clicked()
-                            {
+                        ui.push_id(&run.id, |ui| {
+                            if queued_row(ui, run, message, steer_target, commands) {
                                 attachment_preview = Some(Preview::sent(message, 0));
                             }
-                            widgets::truncated(
-                                ui,
-                                RichText::new(&preview).color(theme::TEXT_STRONG),
-                            );
                         });
+                    }
+                });
+        });
+    ui.add_space(8.0);
+    attachment_preview
+}
+
+/// One queued follow-up: its text on the left, its state and actions on
+/// the right. Returns whether the attachment preview was requested.
+fn queued_row(
+    ui: &mut Ui,
+    run: &meridian_core::domain::Run,
+    message: &meridian_core::domain::Message,
+    steer_target: Option<&RunId>,
+    commands: &mut Vec<ClientCommand>,
+) -> bool {
+    let names = message
+        .attachments
+        .iter()
+        .map(|file| file.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let first_line = message.text.lines().next().unwrap_or_default();
+    let preview = if names.is_empty() {
+        first_line.to_owned()
+    } else if first_line.is_empty() {
+        names
+    } else {
+        format!("{first_line} · {names}")
+    };
+    let accessible_preview = preview.chars().take(60).collect::<String>();
+    let mut open_preview = false;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(12.0, 0.0)))
+            .layout(Layout::right_to_left(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if run.status == RunStatus::Queued {
+                let button = widgets::icon_button(
+                    ui,
+                    Icon::Cross,
+                    24.0,
+                    &format!("Cancel queued message “{accessible_preview}”"),
+                );
+                if button.clicked() {
+                    commands.push(ClientCommand::CancelQueuedRun {
+                        thread_id: run.thread_id.clone(),
+                        run_id: run.id.clone(),
                     });
+                }
+            }
+            if let Some(target_run_id) = steer_target.filter(|_| run.status == RunStatus::Queued)
+                && widgets::icon_button(
+                    ui,
+                    Icon::Lightning,
+                    24.0,
+                    &format!("Steer queued message “{accessible_preview}”"),
+                )
+                .clicked()
+            {
+                commands.push(ClientCommand::SteerQueuedRun {
+                    thread_id: run.thread_id.clone(),
+                    run_id: run.id.clone(),
+                    target_run_id: target_run_id.clone(),
                 });
             }
-        });
-    ui.add_space(6.0);
-    attachment_preview
+            if !message.attachments.is_empty()
+                && widgets::icon_button(
+                    ui,
+                    Icon::Paperclip,
+                    24.0,
+                    &format!("Preview attachments for “{accessible_preview}”"),
+                )
+                .clicked()
+            {
+                open_preview = true;
+            }
+            ui.add_space(8.0);
+            let label = if run.status == RunStatus::Steering {
+                "Steering…"
+            } else {
+                "Queued"
+            };
+            ui.label(
+                RichText::new(label)
+                    .font(theme::body(12.0))
+                    .color(theme::TEXT_FAINT),
+            );
+            ui.add_space(12.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                widgets::icon(ui, Icon::Queue, widgets::ICON_INLINE, theme::TEXT_FAINT);
+                widgets::truncated(
+                    ui,
+                    RichText::new(&preview)
+                        .font(theme::body(13.0))
+                        .color(theme::TEXT),
+                );
+            });
+        },
+    );
+    open_preview
 }
 
 enum RoundGlyph {
