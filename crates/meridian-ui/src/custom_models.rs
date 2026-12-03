@@ -340,18 +340,22 @@ impl CustomModelForm {
                             ui.spacing_mut().item_spacing.y = 4.0;
                             label(ui, "API compatibility");
                             let previous_protocol = self.input.protocol;
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(
-                                    &mut self.input.protocol,
-                                    ModelProtocol::OpenAi,
-                                    "OpenAI compatible",
-                                );
-                                ui.selectable_value(
-                                    &mut self.input.protocol,
-                                    ModelProtocol::Anthropic,
-                                    "Anthropic compatible",
-                                );
-                            });
+                            const PROTOCOLS: [(ModelProtocol, &str); 2] = [
+                                (ModelProtocol::OpenAi, "OpenAI compatible"),
+                                (ModelProtocol::Anthropic, "Anthropic compatible"),
+                            ];
+                            let current = PROTOCOLS
+                                .iter()
+                                .position(|(protocol, _)| *protocol == self.input.protocol)
+                                .unwrap_or(0);
+                            if let Some(index) = widgets::segmented(
+                                ui,
+                                ui.make_persistent_id("api-compatibility"),
+                                &PROTOCOLS.map(|(_, label)| label),
+                                current,
+                            ) {
+                                self.input.protocol = PROTOCOLS[index].0;
+                            }
                             ui.add_space(3.0);
                             let name = field(
                                 ui,
