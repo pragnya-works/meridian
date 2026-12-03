@@ -61,6 +61,8 @@ struct Document {
     markdown: String,
     marker: String,
     blocks: Vec<Block>,
+    /// Whether each block is directly followed by another block.
+    adjacent: Vec<bool>,
 }
 
 type DocumentCache = egui::cache::FrameCache<Option<Arc<Document>>, CodeBlocks>;
@@ -84,8 +86,14 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
         let mut code = None;
         let mut table: Option<TableBuilder> = None;
         let mut cursor = 0;
+        let mut adjacent = Vec::new();
         let mut replace = |start: usize, end: usize, block: Block, blocks: &mut Vec<Block>| {
-            markdown.push_str(&source[cursor..start]);
+            let between = &source[cursor..start];
+            if let Some(previous) = adjacent.last_mut() {
+                *previous = between.trim().is_empty();
+            }
+            adjacent.push(false);
+            markdown.push_str(between);
             write!(markdown, "{marker}{}-->", blocks.len()).unwrap();
             if source[..end].ends_with('\n') {
                 markdown.push('\n');
@@ -183,6 +191,7 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
             markdown,
             marker,
             blocks,
+            adjacent,
         }))
     }
 }
@@ -205,11 +214,12 @@ pub(crate) fn show(ui: &mut Ui, cache: &mut CommonMarkCache, item_id: &TurnItemI
                     .and_then(|index| index.parse::<usize>().ok());
                 if let Some((index, block)) = index.and_then(|i| Some((i, document.blocks.get(i)?)))
                 {
+                    let adjacent = document.adjacent[index];
                     ui.push_id(("code-block", index), |ui| match block {
                         Block::Code { language, text } => {
-                            code_panel(ui, language.as_deref().unwrap_or(""), text);
+                            code_panel(ui, language.as_deref().unwrap_or(""), text, adjacent);
                         }
-                        Block::Table(table) => table_panel(ui, table),
+                        Block::Table(table) => table_panel(ui, table, adjacent),
                     });
                 } else {
                     ui.label(html);
@@ -225,9 +235,8 @@ pub(crate) fn show(ui: &mut Ui, cache: &mut CommonMarkCache, item_id: &TurnItemI
 }
 
 const CODE_HEADER: f32 = 36.0;
-const PARAGRAPH_BREAK: f32 = 28.0;
 
-fn code_panel(ui: &mut Ui, language: &str, text: &str) {
+fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool) {
     let text = text.strip_suffix('\n').unwrap_or(text);
     // Markdown lays blocks out in a wrapping row; the panel stacks its parts.
     let width = ui.available_width();
@@ -261,8 +270,7 @@ fn code_panel(ui: &mut Ui, language: &str, text: &str) {
                         ui.add(Label::new(job).wrap().selectable(true));
                     });
             });
-        // Matches the paragraph break commonmark inserts before the block.
-        ui.add_space(PARAGRAPH_BREAK);
+        block_break(ui, adjacent);
     });
 }
 
@@ -293,12 +301,20 @@ fn code_header(ui: &mut Ui, language: &str, text: &str) {
     );
 }
 
+/// Space after a code block or table, matching the gap commonmark leaves
+/// between a paragraph and the block that follows it. Commonmark already
+/// adds most of a line before a following block, and only a few points
+/// before a following paragraph.
+fn block_break(ui: &mut Ui, adjacent: bool) {
+    ui.add_space(if adjacent { 12.0 } else { 30.0 });
+}
+
 const CELL_X: f32 = 12.0;
 const CELL_Y: f32 = 8.0;
 
 /// Tables keep their columns unwrapped and scroll sideways when wide, with
 /// a quiet header row and hairlines between rows.
-fn table_panel(ui: &mut Ui, table: &Table) {
+fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool) {
     let width = ui.available_width();
     let columns = table
         .header
@@ -367,7 +383,7 @@ fn table_panel(ui: &mut Ui, table: &Table) {
                         }
                     });
             });
-        ui.add_space(PARAGRAPH_BREAK);
+        block_break(ui, adjacent);
     });
 }
 

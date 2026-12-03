@@ -506,7 +506,7 @@ impl Shell {
                 self.welcome(ui);
             } else {
                 ui.centered_and_justified(|ui| {
-                    ui.add(egui::Spinner::new().size(18.0).color(theme::TEXT_FAINT));
+                    widgets::spinner(ui, 18.0, theme::TEXT_FAINT);
                 });
             }
         } else {
@@ -723,7 +723,7 @@ impl Shell {
         CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
             let Some(state) = self.model.thread.as_ref() else {
                 ui.centered_and_justified(|ui| {
-                    ui.add(egui::Spinner::new().size(18.0).color(theme::TEXT_FAINT));
+                    widgets::spinner(ui, 18.0, theme::TEXT_FAINT);
                 });
                 return;
             };

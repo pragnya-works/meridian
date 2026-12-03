@@ -166,7 +166,7 @@ impl Drafts {
                             ui.spacing_mut().item_spacing.x = 7.0;
                             ui.set_min_height(30.0);
                             ui.add_space(7.0);
-                            ui.add(egui::Spinner::new().size(12.0).color(theme::TEXT_MUTED));
+                            widgets::spinner(ui, 12.0, theme::TEXT_MUTED);
                             ui.label(
                                 RichText::new("Sending response…")
                                     .font(theme::body(12.5))
