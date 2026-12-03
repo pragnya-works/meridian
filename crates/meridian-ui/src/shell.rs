@@ -757,6 +757,9 @@ impl Shell {
                     });
                     ui.add_space(transcript_padding);
                 });
+            let viewport = ui.max_rect();
+            fade(ui, viewport.with_max_y(viewport.top() + 16.0), true);
+            fade(ui, viewport.with_min_y(viewport.bottom() - 24.0), false);
         });
     }
 
@@ -1268,6 +1271,24 @@ fn update_for(thread: &Thread, change: SettingChange) -> UpdateThreadInput {
         SettingChange::InteractionMode(mode) => update.interaction_mode = Some(mode),
     }
     update
+}
+
+/// Fades the transcript into the background at an edge of its viewport.
+fn fade(ui: &Ui, rect: egui::Rect, top: bool) {
+    let clear = egui::Color32::TRANSPARENT;
+    let (upper, lower) = if top {
+        (theme::BG, clear)
+    } else {
+        (clear, theme::BG)
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), upper);
+    mesh.colored_vertex(rect.right_top(), upper);
+    mesh.colored_vertex(rect.left_bottom(), lower);
+    mesh.colored_vertex(rect.right_bottom(), lower);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    ui.painter().add(mesh);
 }
 
 /// Lays out content in a centered column at most `max_width` wide, keeping

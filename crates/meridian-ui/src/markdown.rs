@@ -361,6 +361,10 @@ fn table_panel(ui: &mut Ui, table: &Table) {
                                 );
                             }
                         }
+                        if total > ui.available_width() + 1.0 {
+                            // Room for the sideways scroll bar below the last row.
+                            ui.add_space(10.0);
+                        }
                     });
             });
         ui.add_space(PARAGRAPH_BREAK);

@@ -99,7 +99,11 @@ pub fn install(context: &Context) {
         spacing.combo_width = 120.0;
         spacing.scroll = egui::style::ScrollStyle::floating();
         spacing.scroll.floating_width = 6.0;
+        spacing.scroll.bar_width = 8.0;
         spacing.scroll.bar_inner_margin = 2.0;
+        // Handles take the text color, so keep them translucent.
+        spacing.scroll.active_handle_opacity = 0.28;
+        spacing.scroll.interact_handle_opacity = 0.5;
         style.visuals = visuals();
         style.interaction.selectable_labels = false;
         style.url_in_tooltip = false;
