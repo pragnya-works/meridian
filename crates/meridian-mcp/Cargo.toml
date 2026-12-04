@@ -16,6 +16,7 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 meridian-provider = { path = "../meridian-provider" }
 meridian-store = { path = "../meridian-store" }
 futures-util.workspace = true

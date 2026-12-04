@@ -1,7 +1,7 @@
 //! Model Context Protocol server for orchestrating Meridian threads.
 
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode};
-use meridian_core::ids::{MessageId, ProjectId, ThreadId};
+use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
 use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime};
 use serde_json::{Value, json};
@@ -114,6 +114,8 @@ impl McpServer {
             "meridian_thread_list" => self.thread_list().await,
             "meridian_thread_read" => self.thread_read(arguments).await,
             "meridian_message_send" => self.message_send(arguments).await,
+            "meridian_message_steer" => self.message_steer(arguments).await,
+            "meridian_queue_steer" => self.queue_steer(arguments).await,
             "meridian_run_interrupt" => self.run_interrupt(arguments).await,
             "meridian_queue_resume" => self.queue_resume(arguments).await,
             "meridian_queue_edit" => self.queue_edit(arguments).await,
@@ -283,10 +285,45 @@ impl McpServer {
         }))
     }
 
+    async fn message_steer(&self, arguments: Value) -> Result<Value, String> {
+        let thread_id = ThreadId::parse(required_string(&arguments, "threadId")?)
+            .map_err(|error| error.to_string())?;
+        let run_id = RunId::parse(required_string(&arguments, "runId")?)
+            .map_err(|error| error.to_string())?;
+        let text = required_string(&arguments, "text")?;
+        let message_id = MessageId::new();
+        self.runtime
+            .steer_message(
+                DispatchMessageInput {
+                    thread_id: thread_id.clone(),
+                    message_id: message_id.clone(),
+                    text,
+                },
+                run_id,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(json!({ "threadId": thread_id, "messageId": message_id, "accepted": true }))
+    }
+
+    async fn queue_steer(&self, arguments: Value) -> Result<Value, String> {
+        let thread_id = ThreadId::parse(required_string(&arguments, "threadId")?)
+            .map_err(|error| error.to_string())?;
+        let run_id = RunId::parse(required_string(&arguments, "runId")?)
+            .map_err(|error| error.to_string())?;
+        let target_run_id = RunId::parse(required_string(&arguments, "targetRunId")?)
+            .map_err(|error| error.to_string())?;
+        self.runtime
+            .steer_queued_run(thread_id, run_id, target_run_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(json!({ "accepted": true }))
+    }
+
     async fn run_interrupt(&self, arguments: Value) -> Result<Value, String> {
         let thread_id = ThreadId::parse(required_string(&arguments, "threadId")?)
             .map_err(|error| error.to_string())?;
-        let run_id = meridian_core::ids::RunId::parse(required_string(&arguments, "runId")?)
+        let run_id = RunId::parse(required_string(&arguments, "runId")?)
             .map_err(|error| error.to_string())?;
         self.runtime
             .interrupt_run(thread_id, run_id)
@@ -298,7 +335,7 @@ impl McpServer {
     async fn queue_edit(&self, arguments: Value) -> Result<Value, String> {
         let thread_id = ThreadId::parse(required_string(&arguments, "threadId")?)
             .map_err(|error| error.to_string())?;
-        let run_id = meridian_core::ids::RunId::parse(required_string(&arguments, "runId")?)
+        let run_id = RunId::parse(required_string(&arguments, "runId")?)
             .map_err(|error| error.to_string())?;
         let text = arguments
             .get("text")
@@ -399,6 +436,32 @@ fn tool_definitions() -> Value {
                     "timeoutMs": { "type": "number", "maximum": 45000 }
                 },
                 "required": ["threadId", "text"]
+            }
+        },
+        {
+            "name": "meridian_message_steer",
+            "description": "Send a user message into a running turn so the agent changes course without starting over. If the agent cannot take it now, the message is queued as the next turn.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "threadId": { "type": "string" },
+                    "runId": { "type": "string", "description": "The running turn to steer" },
+                    "text": { "type": "string" }
+                },
+                "required": ["threadId", "runId", "text"]
+            }
+        },
+        {
+            "name": "meridian_queue_steer",
+            "description": "Send a queued message into the running turn now instead of waiting for it to finish.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "threadId": { "type": "string" },
+                    "runId": { "type": "string", "description": "The queued message's run" },
+                    "targetRunId": { "type": "string", "description": "The running turn to steer" }
+                },
+                "required": ["threadId", "runId", "targetRunId"]
             }
         },
         {
