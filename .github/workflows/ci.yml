@@ -3,7 +3,29 @@ name: ci
 on:
   push:
     branches: [main]
+    paths: &rust-inputs
+      - Cargo.toml
+      - Cargo.lock
+      - LICENSE
+      - 'rust-toolchain*'
+      - '.cargo/**'
+      - rustfmt.toml
+      - .rustfmt.toml
+      - clippy.toml
+      - .clippy.toml
+      - 'crates/**'
+      - scripts/package-macos.sh
+      - 'scripts/macos-dmg/**'
+      - .github/workflows/ci.yml
+      # The Codemagic publisher waits for this workflow's run on the same
+      # commit, so every path in codemagic.yaml's changeset must start it too.
+      - codemagic.yaml
+      - scripts/publish-macos-preview.sh
+      - tests/macos-dmg.sh
+      - '!**/*.md'
   pull_request:
+    paths: *rust-inputs
+  workflow_dispatch:
 
 jobs:
   rust:
