@@ -250,6 +250,95 @@ async fn attachment_rpc_rejects_bad_batches_and_commits_a_full_batch_once() {
     }).await.expect("attachment RPC deadline");
 }
 
+#[tokio::test]
+async fn workspace_file_reads_text_inside_the_workspace_and_rejects_escapes() {
+    timeout(Duration::from_secs(20), async {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir(workspace.path().join("src")).unwrap();
+        std::fs::write(workspace.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(workspace.path().join("blob.bin"), [0_u8, 159, 146, 150]).unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let runtime = Runtime::new(store, ProviderRegistry::default())
+            .await
+            .unwrap();
+        let project_id = ProjectId::new();
+        let thread_id = ThreadId::new();
+        runtime
+            .create_project(CreateProjectInput {
+                project_id: project_id.clone(),
+                title: "Files".into(),
+                workspace_root: workspace.path().display().to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .create_thread(CreateThreadInput {
+                project_id,
+                thread_id: thread_id.clone(),
+                title: "Read files".into(),
+                model_selection: selection(),
+                runtime_mode: RuntimeMode::FullAccess,
+                interaction_mode: InteractionMode::Default,
+                branch: None,
+                worktree_path: None,
+                worktree_isolation: false,
+                initial_message: None,
+            })
+            .await
+            .unwrap();
+        let server = serve(
+            runtime.clone(),
+            TransportConfig {
+                bind_addr: "127.0.0.1:0".parse().unwrap(),
+                auth_token: None,
+            },
+        )
+        .await
+        .unwrap();
+        let (mut socket, _) = connect_async(format!("ws://{}/ws", server.local_addr()))
+            .await
+            .unwrap();
+        let read = async |socket: &mut TestSocket, path: &str| {
+            socket
+                .send(Message::Text(
+                    json!({
+                        "id": "read", "method": "workspace.file",
+                        "params": {"thread_id": thread_id, "path": path},
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            loop {
+                if let ServerEnvelope::Response { id, result, error } = read_envelope(socket).await
+                    && id == "read"
+                {
+                    break (result, error);
+                }
+            }
+        };
+        let (result, error) = read(&mut socket, "src/main.rs").await;
+        assert_eq!(error, None);
+        assert_eq!(
+            result,
+            Some(json!({"kind": "text", "contents": "fn main() {}\n", "truncated": false}))
+        );
+        let (result, error) = read(&mut socket, "blob.bin").await;
+        assert_eq!(error, None);
+        assert_eq!(result, Some(json!({"kind": "not_text"})));
+        for path in ["../escape.txt", "/etc/passwd", "missing.rs"] {
+            let (result, error) = read(&mut socket, path).await;
+            assert!(result.is_none(), "{path}");
+            assert!(error.is_some(), "{path}");
+        }
+        socket.close(None).await.unwrap();
+        server.shutdown().await.unwrap();
+    })
+    .await
+    .expect("workspace.file deadline");
+}
+
 async fn read_envelope(socket: &mut TestSocket) -> ServerEnvelope {
     loop {
         let message = socket

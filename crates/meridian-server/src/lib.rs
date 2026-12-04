@@ -4,6 +4,7 @@ pub mod attachments;
 pub mod checkpoint;
 pub mod custom_models;
 pub mod transport;
+pub mod workspace_files;
 pub mod worktree;
 
 use async_trait::async_trait;
@@ -192,6 +193,8 @@ pub enum RuntimeError {
     CustomModel(String),
     #[error("{0}")]
     Attachment(String),
+    #[error("{0}")]
+    WorkspaceFile(String),
 }
 
 pub type RuntimeResult<T> = Result<T, RuntimeError>;
