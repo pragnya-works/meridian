@@ -1,3 +1,4 @@
+use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeMode, ThreadState};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
@@ -257,6 +258,8 @@ async fn workspace_file_reads_text_inside_the_workspace_and_rejects_escapes() {
         std::fs::create_dir(workspace.path().join("src")).unwrap();
         std::fs::write(workspace.path().join("src/main.rs"), "fn main() {}\n").unwrap();
         std::fs::write(workspace.path().join("blob.bin"), [0_u8, 159, 146, 150]).unwrap();
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+        std::fs::write(workspace.path().join("shot.png"), png).unwrap();
         let store = Store::open_in_memory().await.unwrap();
         let runtime = Runtime::new(store, ProviderRegistry::default())
             .await
@@ -327,7 +330,19 @@ async fn workspace_file_reads_text_inside_the_workspace_and_rejects_escapes() {
         let (result, error) = read(&mut socket, "blob.bin").await;
         assert_eq!(error, None);
         assert_eq!(result, Some(json!({"kind": "not_text"})));
-        for path in ["../escape.txt", "/etc/passwd", "missing.rs"] {
+        let (result, error) = read(&mut socket, "shot.png").await;
+        assert_eq!(error, None);
+        assert_eq!(
+            result,
+            Some(
+                json!({"kind": "image", "media_type": "image/png", "size": png.len(),
+                "data": base64::engine::general_purpose::STANDARD.encode(png)})
+            )
+        );
+        // The thread never used this file, so its absolute path is refused.
+        let (_, error) = read(&mut socket, "/etc/passwd").await;
+        assert!(error.unwrap().message.contains("this thread used"));
+        for path in ["../escape.txt", "missing.rs"] {
             let (result, error) = read(&mut socket, path).await;
             assert!(result.is_none(), "{path}");
             assert!(error.is_some(), "{path}");

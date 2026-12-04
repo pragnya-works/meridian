@@ -268,7 +268,7 @@ fn inspect(
     Visual::Details("No inline preview is available for this file format.")
 }
 
-fn decode_image(
+pub(crate) fn decode_image(
     bytes: &[u8],
     format: image::ImageFormat,
     max_side: u32,
@@ -804,7 +804,7 @@ pub(crate) fn tile_detail(name: &str, size: Option<usize>) -> String {
 }
 
 /// Binary units, matching how the attachment limits are stated.
-fn byte_size(bytes: usize) -> String {
+pub(crate) fn byte_size(bytes: usize) -> String {
     match bytes {
         1 => return "1 byte".to_owned(),
         0..1024 => return format!("{bytes} bytes"),

@@ -1,5 +1,6 @@
 //! Read-only file inspector: a right-side panel that shows workspace files
-//! and the changes a thread made to them.
+//! and the changes a thread made to them. Code shows in a source canvas,
+//! Markdown as a rendered preview or its raw source, and images as images.
 
 mod changes;
 mod code;
@@ -8,14 +9,16 @@ mod view;
 pub use changes::FileSelection;
 pub(crate) use changes::{file_link, tool_paths};
 
-use crate::client::{ClientCommand, ClientUpdate};
+use crate::client::{ClientCommand, ClientUpdate, DecodedImage, LoadedFile};
 use changes::{Changes, workspace_label};
-use egui::{Context, Ui};
+use egui::{ColorImage, Context, TextureHandle, Ui};
+use egui_commonmark::CommonMarkCache;
 use meridian_core::orchestration::DomainEventKind;
 use meridian_core::{domain::ThreadState, ids::ThreadId};
 use meridian_server::workspace_files::WorkspaceFile;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
 #[derive(Default)]
@@ -24,6 +27,7 @@ pub(crate) struct Inspector {
     file: Option<Selected>,
     changes: Changes,
     dirty: bool,
+    markdown: CommonMarkCache,
     pub local_editor: bool,
 }
 
@@ -33,6 +37,8 @@ pub(crate) struct Selected {
     pub line: Option<usize>,
     pub reveal_line: bool,
     pub mode: Mode,
+    /// Markdown shows its source instead of the rendered preview.
+    pub raw: bool,
     pub content: Content,
     pub editor: Option<Receiver<Result<(), String>>>,
     pub editor_error: Option<String>,
@@ -55,14 +61,98 @@ pub(crate) enum Content {
         columns: usize,
         truncated: bool,
     },
+    Image(Image),
     Unavailable(&'static str),
     Error(String),
 }
 
-impl From<Result<WorkspaceFile, String>> for Content {
-    fn from(result: Result<WorkspaceFile, String>) -> Self {
+pub(crate) struct Image {
+    pub media_type: String,
+    pub size: u64,
+    pub state: ImageState,
+}
+
+pub(crate) enum ImageState {
+    /// Decoded pixels waiting for the UI thread to upload them.
+    Decoded(Arc<ColorImage>, [u32; 2]),
+    Ready(TextureHandle, [u32; 2]),
+    Failed(&'static str),
+}
+
+/// Image textures are capped at this many pixels per side.
+const MAX_IMAGE_SIDE: u32 = 4096;
+
+/// Turns the server's answer into what the inspector shows, decoding image
+/// bytes. Call it off the UI thread: decoding a large image takes a while.
+pub(crate) fn load(file: WorkspaceFile) -> LoadedFile {
+    match file {
+        WorkspaceFile::Text {
+            contents,
+            truncated,
+        } => LoadedFile::Text {
+            contents,
+            truncated,
+        },
+        WorkspaceFile::Image {
+            media_type,
+            data,
+            size,
+        } => {
+            use base64::Engine;
+            const INVALID: &str = "The image data could not be read.";
+            let image = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|_| INVALID)
+                .and_then(|bytes| {
+                    let format = image::guess_format(&bytes).map_err(|_| INVALID)?;
+                    crate::preview::decode_image(&bytes, format, MAX_IMAGE_SIDE)
+                })
+                .map(|(pixels, size)| DecodedImage {
+                    pixels: Arc::new(pixels),
+                    size,
+                });
+            LoadedFile::Image {
+                media_type,
+                size,
+                image,
+            }
+        }
+        WorkspaceFile::NotText => {
+            LoadedFile::Unavailable("This file isn’t text or an image Meridian can preview.")
+        }
+        WorkspaceFile::TooLarge => LoadedFile::Unavailable(
+            "This file is over the preview limit: 2 MiB for text, 10 MiB for images.",
+        ),
+    }
+}
+
+/// Uploads decoded pixels once the inspector shows the image.
+fn settle_image(ctx: &Context, path: &str, image: &mut Image) {
+    if let ImageState::Decoded(pixels, size) = &image.state {
+        let texture = ctx.load_texture(
+            format!("inspector:{path}"),
+            Arc::unwrap_or_clone(pixels.clone()),
+            egui::TextureOptions::LINEAR,
+        );
+        image.state = ImageState::Ready(texture, *size);
+    }
+}
+
+pub(crate) fn is_markdown(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["md", "markdown", "mdx", "mdown", "mkd", "mkdn"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+impl From<Result<LoadedFile, String>> for Content {
+    fn from(result: Result<LoadedFile, String>) -> Self {
         match result {
-            Ok(WorkspaceFile::Text {
+            Ok(LoadedFile::Text {
                 contents,
                 truncated,
             }) => {
@@ -91,10 +181,19 @@ impl From<Result<WorkspaceFile, String>> for Content {
                     truncated,
                 }
             }
-            Ok(WorkspaceFile::NotText) => Self::Unavailable("This is not a UTF-8 text file."),
-            Ok(WorkspaceFile::TooLarge) => {
-                Self::Unavailable("This file exceeds the 2 MiB preview limit.")
-            }
+            Ok(LoadedFile::Image {
+                media_type,
+                size,
+                image,
+            }) => Self::Image(Image {
+                media_type,
+                size,
+                state: match image {
+                    Ok(decoded) => ImageState::Decoded(decoded.pixels, decoded.size),
+                    Err(message) => ImageState::Failed(message),
+                },
+            }),
+            Ok(LoadedFile::Unavailable(message)) => Self::Unavailable(message),
             Err(message) => Self::Error(message),
         }
     }
@@ -153,6 +252,8 @@ impl Inspector {
             line,
             source: source.clone(),
             reveal_line: line.is_some(),
+            // A link to a line wants the source it points into.
+            raw: line.is_some(),
             mode: mode.unwrap_or(if source.is_some() {
                 Mode::Changes
             } else {
@@ -244,7 +345,10 @@ impl Inspector {
             match file.mode {
                 Mode::Changes => view::diff(ui, file, revisions),
                 Mode::File => {
-                    let reload = view::contents(ui, file);
+                    if let Content::Image(image) = &mut file.content {
+                        settle_image(ui.ctx(), &file.path, image);
+                    }
+                    let reload = view::contents(ui, file, &mut self.markdown);
                     if reload || matches!(file.content, Content::Idle) {
                         if connected {
                             file.content = Content::Loading;

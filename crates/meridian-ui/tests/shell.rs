@@ -247,6 +247,93 @@ fn tool_output_scrollbar_sits_on_the_card_edge_for_narrow_text() {
 }
 
 #[test]
+fn inspector_renders_markdown_with_a_raw_view_and_shows_images() {
+    use meridian_ui::client::{DecodedImage, LoadedFile};
+
+    let (mut shell, _, thread) = shell_with_thread("Inspect files");
+    let read = |ordinal, path: &str| TurnItem {
+        kind: TurnItemKind::ToolCall,
+        title: Some(format!("Read {path}")),
+        payload: Some(serde_json::json!({"kind": "read", "locations": [{"path": path}]})),
+        ..markdown_item(&thread, ordinal, "")
+    };
+    shell.model.thread.as_mut().unwrap().turn_items = vec![
+        read(1, "docs/RELEASE.md"),
+        read(2, "/tmp/meridian-snap/crop-2.png"),
+    ];
+    let mut harness = harness(shell);
+    harness.run();
+    let open = |harness: &mut Harness<'_, Shell>, path: &str, file: LoadedFile| {
+        harness
+            .get_by_role_and_label(Role::Button, &format!("View file: {path}"))
+            .click();
+        harness.run();
+        let commands = harness.state_mut().take_commands();
+        assert!(
+            commands.iter().any(|command| matches!(command,
+                ClientCommand::LoadWorkspaceFile { path: requested, .. } if requested == path)),
+            "{commands:?}"
+        );
+        harness.state_mut().apply(ClientUpdate::WorkspaceFile {
+            thread_id: thread.id.clone(),
+            path: path.to_owned(),
+            result: Ok(file),
+        });
+        harness.run();
+    };
+
+    open(
+        &mut harness,
+        "docs/RELEASE.md",
+        LoadedFile::Text {
+            contents: "# Release notes\n\nShipped **today**.\n".into(),
+            truncated: false,
+        },
+    );
+    // Markdown opens rendered: the heading text, without its marker.
+    harness.get_by_label("Release notes");
+    assert!(harness.query_by_label("# Release notes").is_none());
+    harness.get_by_role_and_label(Role::Button, "Raw").click();
+    harness.run();
+    harness.get_by_label("# Release notes");
+    harness.get_by_label_contains("4 lines");
+    harness
+        .get_by_role_and_label(Role::Button, "Preview")
+        .click();
+    harness.run();
+    harness.get_by_label("Release notes");
+    harness.get_by_label("Close file viewer").click();
+    harness.run();
+
+    open(
+        &mut harness,
+        "/tmp/meridian-snap/crop-2.png",
+        LoadedFile::Image {
+            media_type: "image/png".into(),
+            size: 2048,
+            image: Ok(DecodedImage {
+                pixels: std::sync::Arc::new(egui::ColorImage::new(
+                    [40, 20],
+                    vec![egui::Color32::RED; 800],
+                )),
+                size: [40, 20],
+            }),
+        },
+    );
+    harness.get_by_label_contains("PNG · 40 × 20 · 2.0 KiB");
+    let image = harness.get_by_label("crop-2.png").rect();
+    assert_eq!(
+        image.size(),
+        egui::vec2(40.0, 20.0),
+        "natural size when it fits"
+    );
+    assert!(
+        harness.query_by_label("Raw").is_none(),
+        "only Markdown has a raw view"
+    );
+}
+
+#[test]
 fn markdown_tables_scroll_independently_as_the_timeline_changes() {
     let (mut shell, _, thread) = shell_with_thread("Wide Markdown tables");
     let wide_table = |name| {

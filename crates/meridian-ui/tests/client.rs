@@ -2346,6 +2346,92 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
 }
 
 #[test]
+fn file_inspector_previews_markdown_and_images_inside_and_outside_the_workspace() {
+    use egui::accesskit::Role;
+    use serde_json::json;
+
+    let LiveDesktop {
+        _data,
+        runtime,
+        server,
+        mut desktop,
+        alpha,
+        mut replies,
+        ..
+    } = live_desktop();
+    std::fs::write(
+        _data.path().join("RELEASE.md"),
+        "# Release notes\n\n- Faster **sidebar**\n",
+    )
+    .unwrap();
+    // Agents often save screenshots outside the project, as in /tmp.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let image_path = elsewhere.path().join("crop-2.png");
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(6, 4, image::Rgba([40, 120, 220, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    std::fs::write(&image_path, png.into_inner()).unwrap();
+    let image_path = image_path.to_str().unwrap().to_owned();
+
+    desktop.open("Alpha thread", &alpha);
+    desktop.type_message("Write the release notes and take a screenshot");
+    desktop.click("Send");
+    let turn = next_run(&runtime, &mut replies);
+    turn.steps
+        .send(ReplyStep::Tool(
+            "RELEASE.md",
+            json!({"kind":"read","locations":[{"path":"RELEASE.md"}]}),
+        ))
+        .unwrap();
+    turn.steps
+        .send(ReplyStep::Tool(
+            "crop-2.png",
+            json!({"kind":"read","locations":[{"path": image_path}]}),
+        ))
+        .unwrap();
+    turn.steps.send(ReplyStep::Text("Done.")).unwrap();
+    turn.steps.send(ReplyStep::Finish).unwrap();
+    desktop.wait("both reads", |model| {
+        model.thread.as_ref().is_some_and(|state| {
+            final_reply(state) == Some("Done.")
+                && state
+                    .turn_items
+                    .iter()
+                    .filter(|item| item.kind == TurnItemKind::ToolCall)
+                    .count()
+                    == 2
+        })
+    });
+    desktop.window.set_size(egui::vec2(1280.0, 820.0));
+    desktop.draw();
+
+    desktop.click("View file: RELEASE.md");
+    desktop.wait_until("the rendered Markdown", |desktop| {
+        desktop.window.query_by_label("Release notes").is_some()
+    });
+    desktop.click("Raw");
+    desktop.window.get_by_label("# Release notes");
+    desktop.click("Close file viewer");
+
+    desktop.click(&format!("View file: {image_path}"));
+    desktop.wait_until("the decoded image", |desktop| {
+        desktop
+            .window
+            .query_by_label_contains("PNG · 6 × 4")
+            .is_some()
+    });
+    let image = desktop
+        .window
+        .get_by_role_and_label(Role::Image, "crop-2.png")
+        .rect();
+    assert!(image.width() > 0.0 && image.height() > 0.0, "{image:?}");
+    assert!(desktop.window.query_by_label("Can’t load file").is_none());
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[test]
 fn context_meter_follows_live_usage_reports_and_stays_with_its_thread() {
     use egui::accesskit::Role;
 

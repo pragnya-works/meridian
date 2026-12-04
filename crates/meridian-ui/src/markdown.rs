@@ -2,7 +2,6 @@ use crate::theme;
 use crate::widgets::{self, Icon};
 use egui::{Align, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use meridian_core::ids::TurnItemId;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -196,9 +195,14 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
     }
 }
 
-pub(crate) fn show(ui: &mut Ui, cache: &mut CommonMarkCache, item_id: &TurnItemId, source: &str) {
+pub(crate) fn show(
+    ui: &mut Ui,
+    cache: &mut CommonMarkCache,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    source: &str,
+) {
     // Blocks are numbered from zero in each document.
-    ui.push_id(("markdown", item_id), |ui| {
+    ui.push_id(("markdown", id), |ui| {
         ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
         // Inline code reads as a raised chip.
         ui.style_mut().visuals.code_bg_color = theme::SURFACE_HOVER;

@@ -3,13 +3,14 @@
 //! text column, and trailing controls share one right edge.
 
 use super::changes::{Changes, Revision, Tally};
-use super::{Content, Mode, Selected, code, launch, settle_editor};
+use super::{Content, ImageState, Mode, Selected, code, is_markdown, launch, settle_editor};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
     Align, Color32, Frame, Label, Layout, Margin, Rect, Response, RichText, Role, ScrollArea,
     Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
+use egui_commonmark::CommonMarkCache;
 use std::path::Path;
 
 const INSET: f32 = 16.0;
@@ -114,9 +115,10 @@ pub(super) fn tabs(ui: &mut Ui, file: &mut Selected) {
     });
 }
 
-/// The 32pt meta bar for file contents. Returns true to reload.
-pub(super) fn contents(ui: &mut Ui, file: &mut Selected) -> bool {
-    let count = match &file.content {
+/// The 32pt meta bar for file contents, then the contents themselves.
+/// Returns true to reload.
+pub(super) fn contents(ui: &mut Ui, file: &mut Selected, markdown: &mut CommonMarkCache) -> bool {
+    let summary = match &file.content {
         Content::Text {
             lines, truncated, ..
         } => {
@@ -132,10 +134,27 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected) -> bool {
             };
             format!("{count} · Read-only")
         }
+        Content::Image(image) => {
+            let kind = image
+                .media_type
+                .strip_prefix("image/")
+                .unwrap_or(&image.media_type)
+                .trim_start_matches("x-")
+                .trim_start_matches("vnd.microsoft.")
+                .to_uppercase();
+            let size = crate::preview::byte_size(image.size as usize);
+            match &image.state {
+                ImageState::Ready(_, [width, height]) => {
+                    format!("{kind} · {width} × {height} · {size} · Read-only")
+                }
+                _ => format!("{kind} · {size} · Read-only"),
+            }
+        }
         _ => "Source preview · Read-only".into(),
     };
+    let markdown_text = matches!(file.content, Content::Text { .. }) && is_markdown(&file.path);
     let reload = band(ui, META, theme::SURFACE, true, |ui| {
-        ui.add(Label::new(quiet(count)).truncate());
+        ui.add(Label::new(quiet(summary)).truncate());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let available = !matches!(file.content, Content::Idle | Content::Loading);
@@ -160,6 +179,19 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected) -> bool {
                     "Copied",
                 );
             });
+            if markdown_text {
+                ui.add_space(4.0);
+                let id = ui.scope_id().with((&file.path, "markdown-view"));
+                if let Some(picked) = widgets::segmented_sized(
+                    ui,
+                    id,
+                    &["Preview", "Raw"],
+                    usize::from(file.raw),
+                    24.0,
+                ) {
+                    file.raw = picked == 1;
+                }
+            }
             reload
         })
         .inner
@@ -174,6 +206,27 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected) -> bool {
             status(ui, Some(Icon::File), "Preview unavailable", message);
         }
         Content::Error(message) => status(ui, Some(Icon::Alert), "Can’t load file", message),
+        Content::Image(image) => match &image.state {
+            ImageState::Ready(texture, size) => image_view(ui, &file.path, texture, *size),
+            ImageState::Failed(message) => {
+                status(ui, Some(Icon::Alert), "Can’t preview image", message);
+            }
+            // Uploaded before the view draws; nothing to show yet.
+            ImageState::Decoded(..) => status(ui, None, "Loading file…", ""),
+        },
+        Content::Text { text, .. } if markdown_text && !file.raw && !text.trim().is_empty() => {
+            ScrollArea::vertical()
+                .id_salt((&file.path, "markdown-preview"))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin::same(INSET as i8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            crate::markdown::show(ui, markdown, ("inspector", &file.path), text);
+                        });
+                });
+        }
         Content::Text {
             text,
             lines,
@@ -188,6 +241,38 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected) -> bool {
         }
     }
     false
+}
+
+/// The image at its natural size on screen, scaled down to fit the panel
+/// width, centered on the code canvas.
+fn image_view(ui: &mut Ui, path: &str, texture: &egui::TextureHandle, [width, height]: [u32; 2]) {
+    let rect = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(rect, 0, theme::CODE);
+    ScrollArea::both()
+        .id_salt((path, "image"))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin::same(INSET as i8))
+                .show(ui, |ui| {
+                    let natural = vec2(width as f32, height as f32) / ui.ctx().pixels_per_point();
+                    let scale = (ui.available_width() / natural.x).min(1.0);
+                    ui.vertical_centered(|ui| {
+                        let (name, _) = path_parts(path);
+                        let response = ui.add(
+                            egui::Image::new(texture)
+                                .fit_to_exact_size(natural * scale)
+                                .alt_text(name),
+                        );
+                        ui.painter().rect_stroke(
+                            response.rect,
+                            0,
+                            Stroke::new(1.0, theme::BORDER),
+                            StrokeKind::Outside,
+                        );
+                    });
+                });
+        });
 }
 
 pub(super) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[Revision]) {

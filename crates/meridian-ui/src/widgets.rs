@@ -1100,7 +1100,17 @@ pub(crate) fn paint_logomark(ui: &Ui, rect: Rect) {
 /// A row of mutually exclusive options. The highlight slides to the chosen
 /// one instead of jumping. Returns the index the user picked, if any.
 pub fn segmented(ui: &mut Ui, id: egui::Id, options: &[&str], selected: usize) -> Option<usize> {
-    const HEIGHT: f32 = 32.0;
+    segmented_sized(ui, id, options, selected, 32.0)
+}
+
+/// A segmented control `height` tall, for bars shorter than a row.
+pub(crate) fn segmented_sized(
+    ui: &mut Ui,
+    id: egui::Id,
+    options: &[&str],
+    selected: usize,
+    height: f32,
+) -> Option<usize> {
     const INSET: f32 = 3.0;
     let galleys = options
         .iter()
@@ -1114,7 +1124,7 @@ pub fn segmented(ui: &mut Ui, id: egui::Id, options: &[&str], selected: usize) -
         .map(|galley| galley.size().x + 28.0)
         .fold(0.0, f32::max);
     let (rect, _) = ui.allocate_exact_size(
-        vec2(segment * options.len() as f32 + INSET * 2.0, HEIGHT),
+        vec2(segment * options.len() as f32 + INSET * 2.0, height),
         Sense::hover(),
     );
     ui.painter().rect(
@@ -1130,7 +1140,7 @@ pub fn segmented(ui: &mut Ui, id: egui::Id, options: &[&str], selected: usize) -
                 rect.left() + INSET + segment * index as f32,
                 rect.top() + INSET,
             ),
-            vec2(segment, HEIGHT - INSET * 2.0),
+            vec2(segment, height - INSET * 2.0),
         )
     };
     let x = ui

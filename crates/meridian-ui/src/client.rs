@@ -32,6 +32,29 @@ use tokio_tungstenite::tungstenite::Message;
 /// instead of polling.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// A workspace file as the inspector shows it. Images arrive decoded, so
+/// the UI thread only uploads them.
+#[derive(Clone, Debug)]
+pub enum LoadedFile {
+    Text {
+        contents: String,
+        truncated: bool,
+    },
+    Image {
+        media_type: String,
+        size: u64,
+        image: Result<DecodedImage, &'static str>,
+    },
+    Unavailable(&'static str),
+}
+
+#[derive(Clone, Debug)]
+pub struct DecodedImage {
+    pub pixels: Arc<egui::ColorImage>,
+    /// The original size; `pixels` may be scaled down.
+    pub size: [u32; 2],
+}
+
 #[derive(Clone, Debug)]
 pub enum ClientUpdate {
     Connected,
@@ -77,7 +100,7 @@ pub enum ClientUpdate {
     WorkspaceFile {
         thread_id: ThreadId,
         path: String,
-        result: Result<WorkspaceFile, String>,
+        result: Result<LoadedFile, String>,
     },
     Events(Vec<StoredEvent>),
     /// The server dropped events for this connection; cached state is stale.
@@ -218,6 +241,7 @@ impl Drop for UiClient {
     }
 }
 
+#[derive(Clone)]
 struct Notifier {
     updates: std_mpsc::Sender<ClientUpdate>,
     waker: Waker,
@@ -685,10 +709,16 @@ where
                 });
             }
             (Pending::WorkspaceFile(thread_id, path), result) => {
-                notifier.send(ClientUpdate::WorkspaceFile {
-                    thread_id,
-                    path,
-                    result: result.and_then(decode),
+                let notifier = notifier.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = result
+                        .and_then(decode::<WorkspaceFile>)
+                        .map(crate::file_inspector::load);
+                    notifier.send(ClientUpdate::WorkspaceFile {
+                        thread_id,
+                        path,
+                        result,
+                    });
                 });
             }
             (pending, Err(message)) => {
