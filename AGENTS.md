@@ -6,11 +6,15 @@ Run these before committing:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
 When a feature crosses process, network, persistence, or UI boundaries, add an end-to-end test under `tests/` or crate-level integration coverage that drives the real boundary. Do not use sleeps or polling loops in tests. Wait on explicit events, channels, or state queries with a bounded deadline.
+
+## Toolchain
+
+`rust-toolchain.toml` pins the exact Rust release that local builds, GitHub CI and the Codemagic DMG all use, so a new stable compiler or clippy lint cannot break `main` by itself. Upgrade on purpose in one commit: change `channel` there, raise `rust-version` in `Cargo.toml` and the version in `README.md` to match, fix what the new clippy reports, and run the checks above.
 
 ## Architecture rules
 

@@ -48,7 +48,11 @@ workflows:
             export PATH="$rustup_prefix/bin:$PATH"
           fi
 
-          toolchain=1.95.0
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          if [ -z "$toolchain" ]; then
+            echo "rust-toolchain.toml must pin an exact channel." >&2
+            exit 1
+          fi
           rustup toolchain install "$toolchain" --profile minimal \
             --target aarch64-apple-darwin,x86_64-apple-darwin
           rustup run "$toolchain" cargo build --release --locked -p meridian-cli \
