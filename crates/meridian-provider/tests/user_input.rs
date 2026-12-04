@@ -89,6 +89,7 @@ fn request(questions: Arc<Questions>, prompt: &str) -> ProviderTurnRequest {
             updated_at: now,
             archived_at: None,
             settled_at: None,
+            context_usage: None,
         },
         run: Run {
             id: run_id.clone(),

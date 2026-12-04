@@ -92,6 +92,7 @@ fn request(spec: &Spec<'_>, thread_id: ThreadId, handler: Arc<Recorded>) -> Prov
             archived_at: None,
             queue_paused: false,
             settled_at: None,
+            context_usage: None,
         },
         run: Run {
             id: run_id.clone(),

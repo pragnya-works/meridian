@@ -1,5 +1,5 @@
 use crate::domain::{
-    AssistantStreamTiming, Attachment, Checkpoint, CheckpointFile, CheckpointStatus,
+    AssistantStreamTiming, Attachment, Checkpoint, CheckpointFile, CheckpointStatus, ContextUsage,
     InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision,
     ProviderRequestKind, Run, RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
     TurnItem, TurnItemKind, TurnItemStatus,
@@ -220,6 +220,15 @@ pub enum OrchestrationCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// A provider's report of the thread's context window use. Reports from a
+    /// provider the thread no longer uses are ignored.
+    ProviderContextUsage {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        provider_instance_id: String,
+        usage: ContextUsage,
+    },
     CheckpointCaptured {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -274,6 +283,7 @@ impl OrchestrationCommand {
             | Self::ProviderUserInputClosed { command_id, .. }
             | Self::ProviderTurnItemUpdate { command_id, .. }
             | Self::ProviderTurnFinished { command_id, .. }
+            | Self::ProviderContextUsage { command_id, .. }
             | Self::CheckpointCaptured { command_id, .. } => command_id,
         }
     }
@@ -301,6 +311,7 @@ impl OrchestrationCommand {
             | Self::ProviderUserInputClosed { thread_id, .. }
             | Self::ProviderTurnItemUpdate { thread_id, .. }
             | Self::ProviderTurnFinished { thread_id, .. }
+            | Self::ProviderContextUsage { thread_id, .. }
             | Self::CheckpointCaptured { thread_id, .. } => thread_id,
         }
     }
@@ -331,6 +342,7 @@ impl OrchestrationCommand {
             Self::ProviderUserInputClosed { .. } => "provider.user-input-closed",
             Self::ProviderTurnItemUpdate { .. } => "provider.turn-item-update",
             Self::ProviderTurnFinished { .. } => "provider.turn-finished",
+            Self::ProviderContextUsage { .. } => "provider.context-usage",
             Self::CheckpointCaptured { .. } => "checkpoint.captured",
         }
     }
@@ -573,6 +585,7 @@ impl Orchestrator {
                     updated_at: now,
                     archived_at: None,
                     settled_at: None,
+                    context_usage: None,
                 };
                 let mut decision = CommandDecision::default();
                 decision.events.push(DomainEvent::new(
@@ -636,6 +649,8 @@ impl Orchestrator {
                                 .provider_instance_id
                                 .clone(),
                         });
+                        // The next provider starts its own session.
+                        thread.context_usage = None;
                     }
                     thread.model_selection = selection.clone();
                 }
@@ -1287,6 +1302,34 @@ impl Orchestrator {
                 }
 
                 Ok(decision)
+            }
+            OrchestrationCommand::ProviderContextUsage {
+                thread_id,
+                run_id,
+                provider_instance_id,
+                usage,
+                ..
+            } => {
+                find_run(state, thread_id, run_id)?;
+                let current = existing_thread(state, thread_id)?;
+                if current.model_selection.provider_instance_id != *provider_instance_id
+                    || current.context_usage == Some(*usage)
+                {
+                    return Ok(CommandDecision::default());
+                }
+                // Usage is not activity: `updated_at` stays so the thread
+                // keeps its place in recency-ordered lists.
+                let mut thread = current.clone();
+                thread.context_usage = Some(*usage);
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        None,
+                        now,
+                        DomainEventKind::ThreadUpdated { thread },
+                    )],
+                    effects: vec![],
+                })
             }
             OrchestrationCommand::CheckpointCaptured {
                 thread_id,

@@ -149,6 +149,7 @@ fn smoke_request(prompt: &str) -> ProviderTurnRequest {
             archived_at: None,
             queue_paused: false,
             settled_at: None,
+            context_usage: None,
         },
         run: Run {
             id: run_id.clone(),

@@ -51,6 +51,7 @@ fn thread(project_id: &ProjectId, title: &str, provider: &str) -> Thread {
         archived_at: None,
         queue_paused: false,
         settled_at: None,
+        context_usage: None,
     }
 }
 

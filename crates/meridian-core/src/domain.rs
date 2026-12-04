@@ -83,6 +83,35 @@ pub struct Thread {
     pub archived_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<DateTime<Utc>>,
+    /// The provider's latest report of how full the conversation's context
+    /// window is. Cleared when the thread moves to another provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<ContextUsage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    /// Tokens the conversation occupies in the model's context window.
+    pub used_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_tokens: Option<u64>,
+}
+
+impl ContextUsage {
+    /// A zero window is how providers say they do not know it.
+    pub fn new(used_tokens: u64, window_tokens: Option<u64>) -> Self {
+        Self {
+            used_tokens,
+            window_tokens: window_tokens.filter(|window| *window > 0),
+        }
+    }
+
+    /// Share of the window in use, capped at 1. Providers can briefly report
+    /// more than the window, for example right before they compact.
+    pub fn fraction(&self) -> Option<f64> {
+        let window = self.window_tokens.filter(|window| *window > 0)?;
+        Some((self.used_tokens as f64 / window as f64).min(1.0))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
