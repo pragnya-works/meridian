@@ -1429,7 +1429,8 @@ async fn execute_effect(
                 )
                 .await;
             }
-            let provider = providers.get(&thread.model_selection.provider_instance_id)?;
+            let provider_instance_id = thread.model_selection.provider_instance_id.clone();
+            let provider = providers.get(&provider_instance_id)?;
             let attachments = attachment_cache
                 .materialize(&store, &prompt)
                 .await
@@ -1461,7 +1462,7 @@ async fn execute_effect(
                     };
                     let (event, next) = coalesce(event, &mut provider_rx);
                     carry = next;
-                    let Some(command) = provider_event_command(event) else {
+                    let Some(command) = provider_event_command(event, &provider_instance_id) else {
                         continue;
                     };
                     let terminal =
@@ -1512,6 +1513,7 @@ fn coalesce(
         let size = match &event {
             ProviderEvent::AssistantDelta { text, .. } => text.len(),
             ProviderEvent::TurnItemUpdate { text, .. } => text.as_ref().map_or(0, String::len),
+            ProviderEvent::ContextUsage { .. } => 0,
             _ => return (event, None),
         };
         if size >= MAX_MERGED_BYTES {
@@ -1576,12 +1578,19 @@ fn coalesce(
                     *append_text = false;
                 }
             }
+            (
+                ProviderEvent::ContextUsage { usage, .. },
+                ProviderEvent::ContextUsage { usage: latest, .. },
+            ) => *usage = latest,
             (_, next) => return (event, Some(next)),
         }
     }
 }
 
-fn provider_event_command(event: ProviderEvent) -> Option<OrchestrationCommand> {
+fn provider_event_command(
+    event: ProviderEvent,
+    provider_instance_id: &str,
+) -> Option<OrchestrationCommand> {
     match event {
         ProviderEvent::TurnStarted { thread_id, run_id } => {
             Some(OrchestrationCommand::ProviderTurnStarted {
@@ -1652,6 +1661,17 @@ fn provider_event_command(event: ProviderEvent) -> Option<OrchestrationCommand> 
             thread_id,
             request_id,
             status,
+        }),
+        ProviderEvent::ContextUsage {
+            thread_id,
+            run_id,
+            usage,
+        } => Some(OrchestrationCommand::ProviderContextUsage {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id,
+            provider_instance_id: provider_instance_id.to_owned(),
+            usage,
         }),
         ProviderEvent::TurnFinished {
             thread_id,
@@ -1764,6 +1784,24 @@ mod tests {
             merged,
             ProviderEvent::TurnItemUpdate { ref text, append_text: false, .. } if text.as_deref() == Some("base")
         ));
+    }
+
+    #[test]
+    fn queued_usage_reports_collapse_to_the_latest() {
+        use meridian_core::domain::ContextUsage;
+
+        let usage = |used| ProviderEvent::ContextUsage {
+            thread_id: ThreadId::parse("thr_test").unwrap(),
+            run_id: RunId::parse("run_test").unwrap(),
+            usage: ContextUsage::new(used, Some(100)),
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        tx.try_send(usage(2)).unwrap();
+        tx.try_send(usage(3)).unwrap();
+        tx.try_send(delta(&MessageId::new(), "x")).unwrap();
+        let (merged, next) = coalesce(usage(1), &mut rx);
+        assert_eq!(merged, usage(3));
+        assert!(matches!(next, Some(ProviderEvent::AssistantDelta { .. })));
     }
 
     #[test]

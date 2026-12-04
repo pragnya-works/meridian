@@ -10,8 +10,8 @@ use meridian_acp::{
     AcpClient, AcpClientEvent, AcpError, AcpEvents, JsonRpcError, StderrTail, spawn_process,
 };
 use meridian_core::domain::{
-    InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind,
-    TurnItemStatus,
+    ContextUsage, InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode,
+    TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -345,6 +345,14 @@ fn spawn_pump(client: AcpClient, mut events: AcpEvents, routes: Routes) {
             }
         }
     });
+}
+
+/// Codex sizes the context by its latest model request; `total` sums every
+/// request in the thread and would overstate it.
+fn codex_context_usage(usage: &Value) -> Option<ContextUsage> {
+    let used = usage.pointer("/last/totalTokens")?.as_u64()?;
+    let window = usage.get("modelContextWindow").and_then(Value::as_u64);
+    Some(ContextUsage::new(used, window))
 }
 
 fn codex_thread_id(params: &Value) -> Option<&str> {
@@ -904,6 +912,16 @@ impl CodexTurn {
                 .await?;
             }
             "turn/plan/updated" => self.on_plan(&params).await?,
+            "thread/tokenUsage/updated" => {
+                if let Some(usage) = codex_context_usage(&params["tokenUsage"]) {
+                    self.emit(ProviderEvent::ContextUsage {
+                        thread_id: self.thread_id.clone(),
+                        run_id: self.run_id.clone(),
+                        usage,
+                    })
+                    .await?;
+                }
+            }
             "error" => {
                 if params.get("willRetry").and_then(Value::as_bool) != Some(true)
                     && let Some(message) = params.pointer("/error/message").and_then(Value::as_str)

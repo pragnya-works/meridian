@@ -7,8 +7,8 @@ mod user_input;
 
 use async_trait::async_trait;
 use meridian_core::domain::{
-    AssistantStreamTiming, Attachment, Message, PermissionDecision, ProviderRequestKind, Run,
-    RuntimeMode, Thread, TurnItemKind, TurnItemStatus,
+    AssistantStreamTiming, Attachment, ContextUsage, Message, PermissionDecision,
+    ProviderRequestKind, Run, RuntimeMode, Thread, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -176,6 +176,13 @@ pub enum ProviderEvent {
         thread_id: ThreadId,
         request_id: RuntimeRequestId,
         status: InputStatus,
+    },
+    /// The conversation's current context window use. Each report replaces
+    /// the previous one.
+    ContextUsage {
+        thread_id: ThreadId,
+        run_id: RunId,
+        usage: ContextUsage,
     },
     TurnFinished {
         thread_id: ThreadId,

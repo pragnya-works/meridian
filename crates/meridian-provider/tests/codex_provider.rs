@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 use chrono::Utc;
 use meridian_core::domain::{
-    InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision,
-    ProviderRequestKind, Run, RunStatus, RuntimeMode, Thread, TurnItemKind, TurnItemStatus,
+    ContextUsage, InteractionMode, Message, MessageRole, MessageStatus, ModelSelection,
+    PermissionDecision, ProviderRequestKind, Run, RunStatus, RuntimeMode, Thread, TurnItemKind,
+    TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -259,6 +260,19 @@ async fn turn_streams_message_reasoning_plan_and_command() {
     assert_eq!(commands[1].0, TurnItemStatus::Completed);
     assert_eq!(commands[1].1.as_deref(), Some("ls"));
     assert_eq!(commands[1].2.as_deref(), Some("Cargo.toml\n"));
+
+    let usage = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::ContextUsage { usage, .. } => Some(*usage),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        usage,
+        [ContextUsage::new(30_000, Some(258_400))],
+        "the latest request sizes the context, not the thread total"
+    );
 }
 
 #[tokio::test]

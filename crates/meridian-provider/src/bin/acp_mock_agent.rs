@@ -101,10 +101,15 @@ impl Agent {
             response.push_str(&format!(" [effort={effort}]"));
         }
         let split = response.len().div_ceil(2);
-        for chunk in [&response[..split], &response[split..]] {
-            if !chunk.is_empty() {
-                text_chunk(chunk);
-            }
+        text_chunk(&response[..split]);
+        // Usage lands mid-message, as agents report it after each model call.
+        update(
+            json!({"sessionUpdate":"usage_update","used":53_000,"size":200_000,
+            "cost":{"amount":0.12,"currency":"USD"}}),
+        );
+        update(json!({"sessionUpdate":"usage_update","size":200_000}));
+        if split < response.len() {
+            text_chunk(&response[split..]);
         }
         finish(&self.prompt_id, "end_turn");
     }

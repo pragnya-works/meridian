@@ -130,6 +130,21 @@ impl Turn {
             "item/agentMessage/delta",
             json!({ "threadId": "thr-other", "turnId": "turn-x", "itemId": "m", "delta": "LEAK" }),
         );
+        let breakdown = |total: u64| {
+            json!({ "totalTokens": total, "inputTokens": total, "cachedInputTokens": 0,
+                    "outputTokens": 0, "reasoningOutputTokens": 0 })
+        };
+        notify(
+            "thread/tokenUsage/updated",
+            self.params(json!({ "tokenUsage": {
+                "total": breakdown(90_000), "last": breakdown(30_000), "modelContextWindow": 258_400
+            }})),
+        );
+        // A count Codex cannot have meant is dropped, not shown as zero.
+        notify(
+            "thread/tokenUsage/updated",
+            self.params(json!({ "tokenUsage": { "total": {}, "last": { "totalTokens": -1 } } })),
+        );
         self.message("msg-1", &format!("codex mock: {prompt}{}", self.suffix));
         self.completed("completed", Value::Null);
     }

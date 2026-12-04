@@ -15,8 +15,8 @@ use meridian_acp::{
     JsonRpcError, StderrTail, spawn_process,
 };
 use meridian_core::domain::{
-    InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind,
-    TurnItemStatus,
+    ContextUsage, InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode,
+    TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -1264,6 +1264,18 @@ impl TurnState {
                 self.session.settings.lock().await.discovery.reasoning =
                     ReasoningControl::from_config(&update["configOptions"]);
                 Ok(())
+            }
+            Some("usage_update") => {
+                let Some(used) = update.get("used").and_then(Value::as_u64) else {
+                    return Ok(());
+                };
+                let size = update.get("size").and_then(Value::as_u64);
+                self.emit(ProviderEvent::ContextUsage {
+                    thread_id: self.thread_id.clone(),
+                    run_id: self.run_id.clone(),
+                    usage: ContextUsage::new(used, size),
+                })
+                .await
             }
             Some("agent_message_chunk") => {
                 let Some(text) =

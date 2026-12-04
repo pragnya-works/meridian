@@ -295,6 +295,35 @@ async fn acp_turn_streams_text_and_completes_on_stop_reason() {
 }
 
 #[tokio::test]
+async fn usage_updates_report_context_without_splitting_the_reply() {
+    let events = run_turn(&provider(), TurnSpec::new("measure context")).await;
+    let usage = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::ContextUsage { usage, .. } => Some(*usage),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        usage,
+        [meridian_core::domain::ContextUsage::new(
+            53_000,
+            Some(200_000)
+        )],
+        "an update without `used` is ignored"
+    );
+    let messages = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::AssistantDelta { message_id, .. } => Some(message_id),
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(messages.len(), 1, "usage is not timeline content");
+    assert_eq!(assistant_text(&events), "acp mock: measure context");
+}
+
+#[tokio::test]
 async fn tool_call_updates_merge_into_one_item_with_original_title() {
     let events = run_turn(&provider(), TurnSpec::new("hello tools")).await;
     let tools = events
