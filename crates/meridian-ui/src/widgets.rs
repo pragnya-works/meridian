@@ -1,6 +1,7 @@
 //! Small widgets shared by the views. Icons use bundled Phosphor vectors.
 
 use crate::theme;
+use egui::emath::GuiRounding;
 use egui::{
     Align2, Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Role, Sense, Shape,
     Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetText, pos2, vec2,
@@ -61,6 +62,7 @@ pub enum Icon {
     Archive,
     Queue,
     Undo,
+    Command,
 }
 
 pub(crate) const ICON_INDICATOR: f32 = 12.0;
@@ -110,6 +112,7 @@ pub(crate) fn icon_image(icon: Icon) -> egui::Image<'static> {
         Icon::Archive => egui::include_image!("../assets/phosphor/archive.svg"),
         Icon::Queue => egui::include_image!("../assets/phosphor/stack-plus.svg"),
         Icon::Undo => egui::include_image!("../assets/phosphor/arrow-counter-clockwise.svg"),
+        Icon::Command => egui::include_image!("../assets/phosphor/command.svg"),
     })
 }
 
@@ -548,18 +551,18 @@ pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
     }
 }
 
-/// Keyboard shortcut drawn as a small keycap.
+/// Keyboard shortcut drawn as a small keycap, such as "⌘N" or "⇧ ↵".
 pub fn keycap(ui: &mut Ui, keys: &str) -> Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(keys.to_owned(), theme::medium(11.0), theme::TEXT_MUTED);
-    let size = vec2((galley.size().x + 10.0).max(18.0), 18.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    paint_keycap(ui, rect, galley);
+    let (rect, response) = ui.allocate_exact_size(keycap_size(ui, keys), Sense::hover());
+    paint_keycap(ui, rect, keys);
     response
 }
 
-pub(crate) fn paint_keycap(ui: &Ui, rect: Rect, galley: std::sync::Arc<egui::Galley>) {
+pub(crate) fn keycap_size(ui: &Ui, keys: &str) -> Vec2 {
+    vec2((key_parts(ui, keys).1 + 10.0).max(18.0).ceil(), 18.0)
+}
+
+pub(crate) fn paint_keycap(ui: &Ui, rect: Rect, keys: &str) {
     ui.painter().rect(
         rect,
         CornerRadius::same(4),
@@ -572,11 +575,85 @@ pub(crate) fn paint_keycap(ui: &Ui, rect: Rect, galley: std::sync::Arc<egui::Gal
         rect.bottom() - 1.5,
         Stroke::new(1.0, theme::BORDER),
     );
-    ui.painter().galley(
-        rect.center() - galley.size() / 2.0 - vec2(0.0, 0.5),
-        galley,
-        theme::TEXT_MUTED,
-    );
+    let (parts, width) = key_parts(ui, keys);
+    let ppp = ui.pixels_per_point();
+    let y = rect.center().y - 0.5;
+    let mut x = rect.center().x - width / 2.0;
+    for part in parts {
+        match part {
+            KeyPart::Command => {
+                // Centered on the caps, which sit half a point below the line box.
+                let min = pos2(x, y + 0.5 - COMMAND_GLYPH / 2.0).round_to_pixels(ppp);
+                paint_icon(
+                    ui,
+                    Rect::from_min_size(min, Vec2::splat(COMMAND_GLYPH)),
+                    Icon::Command,
+                    theme::TEXT_MUTED,
+                );
+                x += COMMAND_GLYPH + COMMAND_GAP;
+            }
+            KeyPart::Text(galley) => {
+                let advance = galley.size().x;
+                ui.painter().galley(
+                    pos2(x, y - galley.size().y / 2.0),
+                    galley,
+                    theme::TEXT_MUTED,
+                );
+                x += advance;
+            }
+        }
+    }
+}
+
+/// Geist has no ⌘, and the fallback font's glyph fills its whole em box so
+/// it touches the next key. The command key is drawn as the Phosphor glyph
+/// instead; at this size its ink matches the cap height of the keycap text.
+const COMMAND_GLYPH: f32 = 11.0;
+/// The glyph's own margin plus the next letter's side bearing already leave
+/// about 2pt of ink gap, so the boxes overlap slightly.
+const COMMAND_GAP: f32 = -0.5;
+
+enum KeyPart {
+    Command,
+    Text(std::sync::Arc<egui::Galley>),
+}
+
+fn key_parts(ui: &Ui, keys: &str) -> (Vec<KeyPart>, f32) {
+    let mut parts = vec![];
+    let mut width = 0.0;
+    for (index, text) in keys.split('⌘').enumerate() {
+        if index > 0 {
+            parts.push(KeyPart::Command);
+            width += COMMAND_GLYPH;
+        }
+        if !text.is_empty() {
+            if index > 0 {
+                width += COMMAND_GAP;
+            }
+            let galley = ui.painter().layout_no_wrap(
+                text.to_owned(),
+                theme::medium(11.0),
+                theme::TEXT_MUTED,
+            );
+            width += galley.size().x;
+            parts.push(KeyPart::Text(galley));
+        }
+    }
+    (parts, width)
+}
+
+/// Hover text that ends in keycaps, for controls with a shortcut.
+pub(crate) fn shortcut_tooltip(ui: &mut Ui, text: &str, shortcuts: &[&str]) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(text);
+        for (index, keys) in shortcuts.iter().enumerate() {
+            if index > 0 {
+                ui.label("or");
+            }
+            keycap(ui, keys);
+        }
+    });
 }
 
 /// A 3pt status dot centered on `center`, optionally with a slow halo.
@@ -780,18 +857,18 @@ fn glyph_size(button: f32) -> f32 {
 
 /// Square icon-only button.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, tooltip: &str) -> Response {
-    icon_button_with(ui, icon, size, false, tooltip, tooltip)
+    icon_button_with(ui, icon, size, false, tooltip, Some(tooltip))
 }
 
 /// Icon button with its own accessible label, lit while `on` so it can act
-/// as a view toggle.
+/// as a view toggle. Pass no tooltip when the caller adds a richer one.
 pub(crate) fn icon_button_with(
     ui: &mut Ui,
     icon: Icon,
     size: f32,
     on: bool,
     label: &str,
-    tooltip: &str,
+    tooltip: Option<&str>,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
@@ -815,7 +892,10 @@ pub(crate) fn icon_button_with(
         theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT_STRONG, hover),
     );
     hand_on_hover(ui, &response);
-    response.on_hover_text(tooltip)
+    match tooltip {
+        Some(tooltip) => response.on_hover_text(tooltip),
+        None => response,
+    }
 }
 
 /// Whether `id` was copied recently, scheduling the repaint that resets it.
@@ -1150,6 +1230,43 @@ mod tests {
     }
 
     #[test]
+    fn keycaps_draw_the_command_key_as_a_glyph_beside_its_letter() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut cap = Rect::NOTHING;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::theme::install(ui.ctx());
+            cap = keycap(ui, "⌘N").rect;
+        });
+        output.textures_delta.clear();
+        let glyph = output
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the command key is painted as an icon");
+        let letter = output
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Text(text) => Some(text),
+                _ => None,
+            })
+            .expect("the letter is painted as text");
+        assert_eq!(
+            letter.galley.job.text, "N",
+            "⌘ must not fall back to a font"
+        );
+        assert_eq!(glyph.size(), Vec2::splat(COMMAND_GLYPH));
+        assert!(cap.contains_rect(glyph) && cap.contains(letter.pos));
+        assert!(letter.pos.x >= glyph.right() + COMMAND_GAP - 0.01);
+        let content = letter.pos.x + letter.galley.size().x - glyph.left();
+        assert!((cap.center().x - (glyph.left() + content / 2.0)).abs() <= 0.5);
+    }
+
+    #[test]
     fn icons_rasterize_at_the_painted_size_without_clipping() {
         let icons = [
             Icon::ChevronRight,
@@ -1186,6 +1303,7 @@ mod tests {
             Icon::Archive,
             Icon::Queue,
             Icon::Undo,
+            Icon::Command,
         ];
         for scale in [1.0, 2.0] {
             let ctx = egui::Context::default();

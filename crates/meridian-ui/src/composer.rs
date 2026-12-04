@@ -375,10 +375,13 @@ pub fn show(
                     ready,
                     "Steer active turn",
                 )
-                .on_hover_text(if cfg!(target_os = "macos") {
-                    "Steer the active turn now (⌘Enter)"
-                } else {
-                    "Steer the active turn now (Ctrl+Enter)"
+                .on_hover_ui(|ui| {
+                    let keys = if cfg!(target_os = "macos") {
+                        "⌘↵"
+                    } else {
+                        "Ctrl ↵"
+                    };
+                    widgets::shortcut_tooltip(ui, "Steer the active turn now", &[keys]);
                 })
                 .clicked();
             }
@@ -391,11 +394,23 @@ pub fn show(
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    let attach = widgets::icon_button(ui, Icon::Paperclip, 32.0, "Attach files")
-                        .on_hover_text(format!(
-                            "Choose files or drop them here. {LIMITS}\nPaste an image into the composer with {}.",
-                            if cfg!(target_os = "macos") { "⌘V or ⌘⇧V" } else { "Ctrl+V or Ctrl+Shift+V" },
-                        ));
+                    let attach = widgets::icon_button_with(
+                        ui,
+                        Icon::Paperclip,
+                        32.0,
+                        false,
+                        "Attach files",
+                        None,
+                    )
+                    .on_hover_ui(|ui| {
+                        ui.label(format!("Choose files or drop them here. {LIMITS}"));
+                        let keys = if cfg!(target_os = "macos") {
+                            ["⌘V", "⌘⇧V"]
+                        } else {
+                            ["Ctrl V", "Ctrl ⇧ V"]
+                        };
+                        widgets::shortcut_tooltip(ui, "Paste an image with", &keys);
+                    });
                     if attach.clicked() {
                         let paths = (input.pick_files)();
                         if !paths.is_empty() {
@@ -413,7 +428,12 @@ pub fn show(
                     if plan_capable {
                         pickers::plan_toggle(ui, input.settings, &mut output);
                     }
-                    pickers::worktree_toggle(ui, input.settings, input.worktree_prepared, &mut output);
+                    pickers::worktree_toggle(
+                        ui,
+                        input.settings,
+                        input.worktree_prepared,
+                        &mut output,
+                    );
                 },
             );
         });

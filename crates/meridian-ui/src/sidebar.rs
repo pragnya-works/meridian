@@ -442,7 +442,7 @@ fn trailing_button(
     if !enabled {
         child.disable();
     }
-    widgets::icon_button_with(&mut child, icon, ACTION, on, label, tooltip)
+    widgets::icon_button_with(&mut child, icon, ACTION, on, label, Some(tooltip))
 }
 
 fn new_thread_button(ui: &mut Ui) -> egui::Response {
@@ -492,12 +492,8 @@ fn new_thread_button(ui: &mut Ui) -> egui::Response {
         theme::medium(13.0),
         theme::TEXT_STRONG,
     );
-    let keys = ui.painter().layout_no_wrap(
-        shortcut_label().to_owned(),
-        theme::medium(11.0),
-        theme::TEXT_MUTED,
-    );
-    let size = vec2((keys.size().x + 10.0).max(18.0), 18.0);
+    let keys = shortcut_label();
+    let size = widgets::keycap_size(ui, keys);
     let cap = Rect::from_min_size(
         pos2(
             rect.right() - ROW_INSET - size.x,
