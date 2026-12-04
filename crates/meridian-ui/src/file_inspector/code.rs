@@ -160,6 +160,18 @@ fn canvas<'a>(
             let row = row_at(i);
             let top = rect.top() + i as f32 * ROW;
             let row_rect = Rect::from_min_size(pos2(rect.left(), top), vec2(width, ROW));
+            // Rows are painted, so each visible one also gets a node in the
+            // accessibility tree; tests and screen readers otherwise see an
+            // empty canvas.
+            if !row.text.trim().is_empty() {
+                ui.allocate_rect(row_rect, Sense::hover()).widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Label,
+                        true,
+                        row.text.trim_start().to_owned(),
+                    )
+                });
+            }
             let (text_color, fill, _) = row.tint.colors();
             if fill != theme::CODE {
                 painter.rect_filled(row_rect, 0.0, fill);

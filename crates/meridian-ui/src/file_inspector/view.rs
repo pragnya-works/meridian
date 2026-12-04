@@ -45,7 +45,7 @@ pub(super) fn header(
                 pos2(rect.left() + INSET + 14.0, rect.center().y),
                 Icon::ChevronLeft,
                 28.0,
-                "Changed files",
+                "Back to changed files",
             )
             .clicked()
             {
@@ -125,13 +125,14 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected) -> bool {
                 (1, _) => "1 line".into(),
                 (len, _) => format!("{len} lines"),
             };
-            if *truncated {
+            let count = if *truncated {
                 format!("{count} · truncated")
             } else {
                 count
-            }
+            };
+            format!("{count} · Read-only")
         }
-        _ => "Source preview".into(),
+        _ => "Source preview · Read-only".into(),
     };
     let reload = band(ui, META, theme::SURFACE, true, |ui| {
         ui.add(Label::new(quiet(count)).truncate());

@@ -331,6 +331,7 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
 
 enum ReplyStep {
     Text(&'static str),
+    Tool(&'static str, serde_json::Value),
     Steered(String),
     Finish,
     Interrupt,
@@ -405,6 +406,21 @@ impl ProviderDriver for NavigationProvider {
         let status = loop {
             let text = match receiver.recv().await {
                 Some(ReplyStep::Text(text)) => text.to_owned(),
+                Some(ReplyStep::Tool(title, payload)) => {
+                    send(ProviderEvent::TurnItemUpdate {
+                        thread_id: thread_id.clone(),
+                        run_id: run_id.clone(),
+                        item_id: meridian_core::ids::TurnItemId::new(),
+                        kind: TurnItemKind::ToolCall,
+                        status: meridian_core::domain::TurnItemStatus::Completed,
+                        title: Some(title.into()),
+                        text: None,
+                        payload: Some(payload),
+                        append_text: false,
+                    })
+                    .await?;
+                    continue;
+                }
                 Some(ReplyStep::Steered(text)) => format!(" | steered with {text}"),
                 Some(ReplyStep::Finish) => break TerminalRunStatus::Completed,
                 Some(ReplyStep::Interrupt) => break TerminalRunStatus::Interrupted,
@@ -2163,6 +2179,158 @@ fn desktop_edits_a_queued_followup_and_the_agent_receives_the_new_text() {
         "a started message can no longer be edited"
     );
     edited.steps.send(ReplyStep::Finish).unwrap();
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() {
+    use egui::accesskit::Role;
+    use serde_json::json;
+
+    let LiveDesktop {
+        _data,
+        runtime,
+        server,
+        mut desktop,
+        alpha,
+        beta,
+        mut replies,
+        ..
+    } = live_desktop_with_shell(Shell::default().with_local_editor(true), |_| {});
+    let path = _data.path().join("notes.txt");
+    let contents = format!(
+        "current file body\nsecond line\n{}final file line\n",
+        "\n".repeat(137)
+    );
+    std::fs::write(&path, &contents).unwrap();
+    desktop.open("Alpha thread", &alpha);
+    desktop.type_message("Inspect and summarize the workspace");
+    desktop.click("Send");
+    let turn = next_run(&runtime, &mut replies);
+    for (title, payload) in [
+        (
+            "notes.txt",
+            json!({"kind":"read","locations":[{"path":"notes.txt","line":0}]}),
+        ),
+        (
+            "Edit notes.txt",
+            json!({"kind":"edit","changes":[{"path":"notes.txt","diff":"@@ -1 +1 @@\n-before\n+after\n"}]}),
+        ),
+        (
+            "Edit another.txt",
+            json!({"kind":"edit","changes":[{"path":"another.txt","diff":"@@ -1 +1 @@\n-old\n+new\n"}]}),
+        ),
+    ] {
+        turn.steps.send(ReplyStep::Tool(title, payload)).unwrap();
+    }
+    let reply = "Open [the final line](notes.txt#L140) for context.";
+    turn.steps.send(ReplyStep::Text(reply)).unwrap();
+    turn.steps.send(ReplyStep::Finish).unwrap();
+    desktop.wait("tool calls and final reply", |model| {
+        model.thread.as_ref().is_some_and(|state| {
+            state
+                .turn_items
+                .iter()
+                .filter(|item| item.kind == TurnItemKind::ToolCall)
+                .count()
+                == 3
+                && final_reply(state) == Some(reply)
+                && state
+                    .runs
+                    .iter()
+                    .any(|run| run.status == RunStatus::Completed)
+        })
+    });
+    desktop.window.set_size(egui::vec2(1280.0, 820.0));
+    desktop.draw();
+    desktop.click("View file: notes.txt");
+    desktop.wait_until("the inspector opens", |desktop| {
+        desktop.window.query_by_label("Close file viewer").is_some()
+    });
+    desktop.wait_until("the current file contents", |desktop| {
+        desktop.window.query_by_label("current file body").is_some()
+    });
+    assert!(
+        desktop
+            .window
+            .query_by_label_contains("Read-only")
+            .is_some(),
+        "the file view must say it is read-only"
+    );
+    let first = desktop.window.get_by_label("current file body").rect();
+    let second = desktop.window.get_by_label("second line").rect();
+    assert_eq!(
+        second.top() - first.top(),
+        20.0,
+        "virtual and painted row pitch must match"
+    );
+    desktop
+        .window
+        .get_by_role_and_label(Role::Button, "Open in IDE");
+    assert_eq!(
+        desktop
+            .window
+            .get_all_by_role(Role::MultilineTextInput)
+            .count(),
+        1
+    );
+    desktop.click("Close file viewer");
+
+    desktop.click("File changes: Edit notes.txt");
+    desktop.click("View diff: notes.txt");
+    desktop.window.get_by_label("after");
+    desktop.click("Back to changed files");
+    desktop.window.get_by_label("2 files in this thread");
+    desktop.click("another.txt");
+    desktop.window.get_by_label("new");
+    desktop.window.set_size(egui::vec2(860.0, 560.0));
+    desktop.draw();
+    for label in ["Open in IDE", "Close file viewer", "Send"] {
+        let rect = desktop.window.get_by_label(label).rect();
+        assert!(
+            rect.left() >= 0.0 && rect.right() <= 860.0,
+            "{label}: {rect:?}"
+        );
+    }
+    let workspace_path = desktop
+        .window
+        .output()
+        .shapes
+        .iter()
+        .find_map(|entry| {
+            let egui::Shape::Text(shape) = &entry.shape else {
+                return None;
+            };
+            (shape.galley.job.text == _data.path().to_str().unwrap())
+                .then(|| shape.visual_bounding_rect())
+        })
+        .expect("composer footer workspace path");
+    assert!(
+        workspace_path.left() >= 0.0 && workspace_path.right() <= 860.0,
+        "composer footer workspace path must stay in bounds: {workspace_path:?}"
+    );
+    desktop.click("Close file viewer");
+    desktop.window.set_size(egui::vec2(1280.0, 820.0));
+    desktop.draw();
+    desktop.window.get_by_label("the final line").scroll_to_me();
+    desktop.draw();
+    desktop.window.get_by_label("the final line").click();
+    desktop.draw();
+    desktop.window.get_by_label("Close file viewer");
+    desktop.wait_until("the file opened from the reply", |desktop| {
+        desktop
+            .window
+            .query_by_label("final file line")
+            .is_some_and(|node| {
+                let rect = node.rect();
+                rect.top() > 0.0 && rect.bottom() <= 820.0
+            })
+    });
+    desktop.open("Beta thread", &beta);
+    assert!(desktop.window.query_by_label("Close file viewer").is_none());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
     drop(desktop);
     runtime.block_on(server.shutdown()).unwrap();
 }
