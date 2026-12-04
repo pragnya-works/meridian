@@ -162,6 +162,60 @@ async fn v1_prompt_streams_updates_and_permission_while_prompt_is_pending() {
 }
 
 #[tokio::test]
+async fn ordered_prompt_cannot_finish_before_the_event_consumer_takes_the_last_update() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    timeout(Duration::from_secs(5), async {
+        let (client, mut events, agent_reader, mut agent_writer) = acp_pair();
+        let prompt = client
+            .start_ordered_prompt("session", json!([]))
+            .await
+            .unwrap();
+        let fence = client.start_request("test/fence", json!({})).await.unwrap();
+        let mut lines = BufReader::new(agent_reader).lines();
+        let prompt_request: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let fence_request: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        write_json(
+            &mut agent_writer,
+            json!({"method":"session/update","params":{"text":"final reply"}}),
+        )
+        .await;
+        write_json(
+            &mut agent_writer,
+            json!({"id":prompt_request["id"],"result":{"stopReason":"end_turn"}}),
+        )
+        .await;
+        write_json(
+            &mut agent_writer,
+            json!({"id":fence_request["id"],"result":{}}),
+        )
+        .await;
+
+        // The reader has already parsed both replies. Only the event pump is behind.
+        fence.response().await.unwrap();
+        let response = prompt.response();
+        tokio::pin!(response);
+        poll_fn(|cx| {
+            assert!(response.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert!(matches!(events.try_recv().unwrap(),
+            AcpClientEvent::Notification { params, .. } if params["text"] == "final reply"));
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        assert_eq!(response.await.unwrap()["stopReason"], "end_turn");
+    })
+    .await
+    .expect("ordered prompt timed out");
+}
+
+#[tokio::test]
 async fn initialize_rejects_unsupported_protocol_version() {
     let (client, _events, agent_reader, mut agent_writer) = acp_pair();
     tokio::spawn(async move {

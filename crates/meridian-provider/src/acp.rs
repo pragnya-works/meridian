@@ -820,7 +820,7 @@ impl ProviderDriver for AcpProvider {
         }
         let prompt = session
             .client
-            .start_prompt(&session.session_id, Value::Array(prompt))
+            .start_ordered_prompt(&session.session_id, Value::Array(prompt))
             .await
             .map_err(|error| {
                 if native_image_bytes != 0 {
@@ -847,8 +847,7 @@ impl ProviderDriver for AcpProvider {
                 answer = turn.input.next() => turn.input.finish(&session.client, answer).await?,
             }
         };
-        // The reader queues every update before resolving the prompt
-        // response, so draining here observes the complete turn.
+        // The pump has forwarded every update that preceded the response.
         while let Ok(event) = turn_rx.try_recv() {
             turn.handle(event).await?;
         }

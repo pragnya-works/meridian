@@ -24,8 +24,50 @@ const STDERR_TAIL_BYTES: usize = 16 * 1024;
 /// Receiver for agent-initiated traffic. It is unbounded and has exactly one
 /// consumer so agent requests are never dropped under load; a dropped
 /// `session/request_permission` would leave the agent blocked forever.
-pub type AcpEvents = mpsc::UnboundedReceiver<AcpClientEvent>;
-type EventSender = mpsc::UnboundedSender<AcpClientEvent>;
+pub struct AcpEvents(mpsc::UnboundedReceiver<Incoming>);
+type EventSender = mpsc::UnboundedSender<Incoming>;
+
+type Response = Result<Value, JsonRpcError>;
+type Reply = oneshot::Sender<Response>;
+
+enum Incoming {
+    Event(AcpClientEvent),
+    OrderedResponse(Reply, Response),
+}
+
+impl Incoming {
+    fn event(self) -> Option<AcpClientEvent> {
+        match self {
+            Self::Event(event) => Some(event),
+            Self::OrderedResponse(reply, response) => {
+                let _ = reply.send(response);
+                None
+            }
+        }
+    }
+}
+
+impl AcpEvents {
+    pub async fn recv(&mut self) -> Option<AcpClientEvent> {
+        loop {
+            if let Some(event) = self.0.recv().await?.event() {
+                return Some(event);
+            }
+        }
+    }
+
+    pub fn try_recv(&mut self) -> Result<AcpClientEvent, mpsc::error::TryRecvError> {
+        loop {
+            if let Some(event) = self.0.try_recv()?.event() {
+                return Ok(event);
+            }
+        }
+    }
+}
+
+fn send_event(events: &EventSender, event: AcpClientEvent) {
+    let _ = events.send(Incoming::Event(event));
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,9 +165,14 @@ enum OutgoingMessage {
 }
 
 struct SharedState {
-    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, JsonRpcError>>>>,
+    pending: Mutex<HashMap<String, PendingReply>>,
     next_id: AtomicU64,
     close_reason: Mutex<Option<String>>,
+}
+
+struct PendingReply {
+    reply: Reply,
+    ordered: bool,
 }
 
 impl SharedState {
@@ -136,7 +183,7 @@ impl SharedState {
         }
         *close_reason = Some(reason.clone());
         let mut pending = self.pending.lock().expect("ACP pending mutex poisoned");
-        for (_, reply) in pending.drain() {
+        for (_, PendingReply { reply, .. }) in pending.drain() {
             let _ = reply.send(Err(JsonRpcError {
                 code: -32000,
                 message: reason.clone(),
@@ -164,7 +211,7 @@ pub struct AcpClient {
 pub struct PendingRequest {
     shared: Arc<SharedState>,
     key: String,
-    reply: oneshot::Receiver<Result<Value, JsonRpcError>>,
+    reply: oneshot::Receiver<Response>,
 }
 
 impl PendingRequest {
@@ -209,7 +256,7 @@ impl AcpClient {
             events.clone(),
         ));
         tokio::spawn(read_loop(reader, shared.clone(), events));
-        (Self { outgoing, shared }, events_rx)
+        (Self { outgoing, shared }, AcpEvents(events_rx))
     }
 
     pub fn close_reason(&self) -> Option<String> {
@@ -226,6 +273,15 @@ impl AcpClient {
         method: impl Into<String>,
         params: Value,
     ) -> AcpResult<PendingRequest> {
+        self.enqueue_request(method.into(), params, false).await
+    }
+
+    async fn enqueue_request(
+        &self,
+        method: String,
+        params: Value,
+        ordered: bool,
+    ) -> AcpResult<PendingRequest> {
         if let Some(reason) = self.shared.close_reason() {
             return Err(AcpError::TransportClosed(reason));
         }
@@ -236,7 +292,7 @@ impl AcpClient {
             .pending
             .lock()
             .expect("ACP pending mutex poisoned")
-            .insert(key.clone(), reply);
+            .insert(key.clone(), PendingReply { reply, ordered });
         let pending = PendingRequest {
             shared: self.shared.clone(),
             key,
@@ -244,11 +300,7 @@ impl AcpClient {
         };
         if self
             .outgoing
-            .send(OutgoingMessage::Request {
-                id,
-                method: method.into(),
-                params,
-            })
+            .send(OutgoingMessage::Request { id, method, params })
             .await
             .is_err()
         {
@@ -389,9 +441,29 @@ impl AcpClient {
     }
 
     pub async fn start_prompt(&self, session_id: &str, prompt: Value) -> AcpResult<PendingRequest> {
-        self.start_request(
-            "session/prompt",
+        self.enqueue_prompt(session_id, prompt, false).await
+    }
+
+    /// The response becomes ready once the event consumer has taken all
+    /// preceding agent updates. The consumer must keep reading during the prompt.
+    pub async fn start_ordered_prompt(
+        &self,
+        session_id: &str,
+        prompt: Value,
+    ) -> AcpResult<PendingRequest> {
+        self.enqueue_prompt(session_id, prompt, true).await
+    }
+
+    async fn enqueue_prompt(
+        &self,
+        session_id: &str,
+        prompt: Value,
+        ordered: bool,
+    ) -> AcpResult<PendingRequest> {
+        self.enqueue_request(
+            "session/prompt".into(),
             serde_json::json!({ "sessionId": session_id, "prompt": prompt }),
+            ordered,
         )
         .await
     }
@@ -481,9 +553,12 @@ async fn write_loop<W>(
         let mut line = match serde_json::to_vec(&value) {
             Ok(line) => line,
             Err(error) => {
-                let _ = events.send(AcpClientEvent::Malformed {
-                    error: error.to_string(),
-                });
+                send_event(
+                    &events,
+                    AcpClientEvent::Malformed {
+                        error: error.to_string(),
+                    },
+                );
                 continue;
             }
         };
@@ -491,7 +566,7 @@ async fn write_loop<W>(
         if writer.write_all(&line).await.is_err() || writer.flush().await.is_err() {
             let reason = "writer closed".to_owned();
             if shared.close(reason.clone()) {
-                let _ = events.send(AcpClientEvent::Closed { reason });
+                send_event(&events, AcpClientEvent::Closed { reason });
             }
             break;
         }
@@ -529,9 +604,12 @@ where
         }
     };
     if shared.close(close_reason.clone()) {
-        let _ = events.send(AcpClientEvent::Closed {
-            reason: close_reason,
-        });
+        send_event(
+            &events,
+            AcpClientEvent::Closed {
+                reason: close_reason,
+            },
+        );
     }
 }
 
@@ -539,9 +617,12 @@ fn process_line(line: &[u8], shared: &Arc<SharedState>, events: &EventSender) {
     let line = match std::str::from_utf8(line) {
         Ok(line) => line.trim(),
         Err(error) => {
-            let _ = events.send(AcpClientEvent::Malformed {
-                error: format!("invalid utf-8: {error}"),
-            });
+            send_event(
+                events,
+                AcpClientEvent::Malformed {
+                    error: format!("invalid utf-8: {error}"),
+                },
+            );
             return;
         }
     };
@@ -551,9 +632,12 @@ fn process_line(line: &[u8], shared: &Arc<SharedState>, events: &EventSender) {
     let value = match serde_json::from_str::<Value>(line) {
         Ok(value) => value,
         Err(error) => {
-            let _ = events.send(AcpClientEvent::Malformed {
-                error: error.to_string(),
-            });
+            send_event(
+                events,
+                AcpClientEvent::Malformed {
+                    error: error.to_string(),
+                },
+            );
             return;
         }
     };
@@ -561,17 +645,23 @@ fn process_line(line: &[u8], shared: &Arc<SharedState>, events: &EventSender) {
     if let Some(method) = value.get("method").and_then(Value::as_str) {
         let params = value.get("params").cloned().unwrap_or(Value::Null);
         if let Some(id) = value.get("id").cloned() {
-            let _ = events.send(AcpClientEvent::Request {
-                id,
-                method: method.to_owned(),
-                params,
-            });
+            send_event(
+                events,
+                AcpClientEvent::Request {
+                    id,
+                    method: method.to_owned(),
+                    params,
+                },
+            );
         } else {
-            let _ = events.send(AcpClientEvent::Notification {
-                method: method.to_owned(),
-                params,
-                received_at: Instant::now(),
-            });
+            send_event(
+                events,
+                AcpClientEvent::Notification {
+                    method: method.to_owned(),
+                    params,
+                    received_at: Instant::now(),
+                },
+            );
         }
         return;
     }
@@ -583,17 +673,22 @@ fn process_line(line: &[u8], shared: &Arc<SharedState>, events: &EventSender) {
             .lock()
             .expect("ACP pending mutex poisoned")
             .remove(&key);
-        if let Some(reply) = reply {
-            if let Some(error) = value.get("error") {
+        if let Some(PendingReply { reply, ordered }) = reply {
+            let response = if let Some(error) = value.get("error") {
                 let error =
                     serde_json::from_value::<JsonRpcError>(error.clone()).unwrap_or(JsonRpcError {
                         code: -32000,
                         message: "unparseable JSON-RPC error".to_owned(),
                         data: Some(error.clone()),
                     });
-                let _ = reply.send(Err(error));
+                Err(error)
             } else {
-                let _ = reply.send(Ok(value.get("result").cloned().unwrap_or(Value::Null)));
+                Ok(value.get("result").cloned().unwrap_or(Value::Null))
+            };
+            if ordered {
+                let _ = events.send(Incoming::OrderedResponse(reply, response));
+            } else {
+                let _ = reply.send(response);
             }
         }
     }
