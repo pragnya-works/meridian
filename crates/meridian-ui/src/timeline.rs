@@ -826,6 +826,7 @@ fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32, follow_tail: b
             ui.set_width(ui.available_width());
             egui::ScrollArea::vertical()
                 .id_salt(("code", id))
+                .auto_shrink([false, true])
                 .max_height(max_height)
                 .stick_to_bottom(follow_tail)
                 .show(ui, |ui| {

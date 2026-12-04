@@ -203,6 +203,49 @@ fn a_settled_thought_reads_as_thought_while_the_next_one_streams() {
 }
 
 #[test]
+fn tool_output_scrollbar_sits_on_the_card_edge_for_narrow_text() {
+    let (mut shell, _, thread) = shell_with_thread("Narrow output");
+    // Hard-wrapped output, like a commit message, is far narrower than the card.
+    let output = "Every row now shares a glyph column and one trailing edge.\n".repeat(30);
+    shell.model.thread.as_mut().unwrap().turn_items = vec![TurnItem {
+        kind: TurnItemKind::ToolCall,
+        title: Some("git log -1".to_owned()),
+        payload: Some(serde_json::json!({"kind": "execute", "exitCode": 0})),
+        ..markdown_item(&thread, 1, output)
+    }];
+    let mut harness = harness(shell);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Command: git log -1")
+        .click();
+    harness.run();
+
+    let rects = || {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|entry| match &entry.shape {
+                Shape::Rect(rect) => Some(rect.clone()),
+                _ => None,
+            })
+    };
+    let card = rects()
+        .find(|rect| rect.fill == meridian_ui::theme::CODE)
+        .expect("output card")
+        .rect;
+    let bar = rects()
+        .map(|rect| rect.rect)
+        .filter(|rect| card.contains_rect(*rect) && rect.width() <= 12.0 && rect.height() > 12.0)
+        .max_by(|a, b| a.right().total_cmp(&b.right()))
+        .expect("scrollbar");
+    assert!(
+        card.right() - bar.right() <= 16.0,
+        "scrollbar at {bar:?} should hug the card edge {card:?}"
+    );
+}
+
+#[test]
 fn markdown_tables_scroll_independently_as_the_timeline_changes() {
     let (mut shell, _, thread) = shell_with_thread("Wide Markdown tables");
     let wide_table = |name| {
