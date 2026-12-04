@@ -28,7 +28,7 @@ impl Runtime {
     /// Reads one file inside the workspace the thread runs in. The path is
     /// relative to the workspace root and must not escape it.
     pub async fn workspace_file(&self, input: WorkspaceFileInput) -> RuntimeResult<WorkspaceFile> {
-        let Some(root) = self.local_file_path(input.thread_id).await? else {
+        let Some(root) = self.thread_workspace(input.thread_id).await? else {
             return Err(RuntimeError::WorkspaceFile("thread is missing".to_owned()));
         };
         let path = resolve_inside(&root, &input.path)?;
@@ -37,7 +37,7 @@ impl Runtime {
 
     /// Resolves the directory the thread works in: its managed worktree when
     /// it has one, else the project's workspace root.
-    pub async fn local_file_path(&self, thread_id: ThreadId) -> RuntimeResult<Option<PathBuf>> {
+    async fn thread_workspace(&self, thread_id: ThreadId) -> RuntimeResult<Option<PathBuf>> {
         let Some(thread) = self.store.get_thread(thread_id).await? else {
             return Ok(None);
         };

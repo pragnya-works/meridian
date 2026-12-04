@@ -61,6 +61,7 @@ fn message_actions_copy_source_text_and_show_rates_only_when_complete() {
     let mut toggled = Default::default();
     let mut markdown = Default::default();
     let mut commands = Vec::new();
+    let mut file_selection = None;
     let mut styled = false;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(540.0, 620.0))
@@ -82,6 +83,7 @@ fn message_actions_copy_source_text_and_show_rates_only_when_complete() {
                         commands: &mut commands,
                         preview: &mut None,
                         preview_jobs: &Default::default(),
+                        file_selection: &mut file_selection,
                         now,
                     },
                 );
@@ -241,6 +243,7 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
     let mut toggled = Default::default();
     let mut markdown = Default::default();
     let mut commands = Vec::new();
+    let mut file_selection = None;
     let mut styled = false;
     let mut harness = Harness::builder()
         .with_wait_for_pending_images(false)
@@ -263,6 +266,7 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
                             commands: &mut commands,
                             preview: &mut None,
                             preview_jobs: &Default::default(),
+                            file_selection: &mut file_selection,
                             now,
                         },
                     );
@@ -336,6 +340,7 @@ fn user_messages_anchor_to_the_right_and_keep_left_aligned_text() {
     let mut toggled = Default::default();
     let mut markdown = Default::default();
     let mut commands = Vec::new();
+    let mut file_selection = None;
     let edge = std::cell::Cell::new(0.0);
     let edge_ref = &edge;
     let harness = Harness::builder()
@@ -357,6 +362,7 @@ fn user_messages_anchor_to_the_right_and_keep_left_aligned_text() {
                     commands: &mut commands,
                     preview: &mut None,
                     preview_jobs: &Default::default(),
+                    file_selection: &mut file_selection,
                     now,
                 },
             );
@@ -438,6 +444,7 @@ fn markdown_list_markers_align_with_the_first_line_at_both_display_scales() {
         let mut toggled = Default::default();
         let mut markdown = Default::default();
         let mut commands = Vec::new();
+        let mut file_selection = None;
         let harness = Harness::builder()
             .with_size(egui::vec2(280.0, 260.0))
             .with_pixels_per_point(scale)
@@ -457,6 +464,7 @@ fn markdown_list_markers_align_with_the_first_line_at_both_display_scales() {
                         commands: &mut commands,
                         preview: &mut None,
                         preview_jobs: &Default::default(),
+                        file_selection: &mut file_selection,
                         now,
                     },
                 );
@@ -533,6 +541,7 @@ fn markdown_shapes_bengali_in_mixed_language_messages() {
     let mut toggled = Default::default();
     let mut markdown = Default::default();
     let mut commands = Vec::new();
+    let mut file_selection = None;
     let harness = Harness::builder()
         .with_size(egui::vec2(540.0, 160.0))
         .with_pixels_per_point(2.0)
@@ -555,6 +564,7 @@ fn markdown_shapes_bengali_in_mixed_language_messages() {
                     commands: &mut commands,
                     preview: &mut None,
                     preview_jobs: &Default::default(),
+                    file_selection: &mut file_selection,
                     now,
                 },
             );
@@ -610,6 +620,7 @@ fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
     let mut toggled = Default::default();
     let mut markdown = Default::default();
     let mut commands = Vec::new();
+    let mut file_selection = None;
     let mut styled = false;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(640.0, 400.0))
@@ -631,6 +642,7 @@ fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
                         commands: &mut commands,
                         preview: &mut None,
                         preview_jobs: &Default::default(),
+                        file_selection: &mut file_selection,
                         now,
                     },
                 );

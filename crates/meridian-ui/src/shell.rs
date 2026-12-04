@@ -6,6 +6,7 @@ use crate::attachments::{ImageJobs, SelectedAttachment};
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::{self, ComposerInput, Draft, SettingChange, TurnSettings};
 use crate::custom_models::{self, CustomModelForm, ListAction, SavedModels};
+use crate::file_inspector::{self, Inspector};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::pickers;
 use crate::preview::{Preview, PreviewJobs};
@@ -69,6 +70,7 @@ pub struct ViewState {
     custom_model: Option<CustomModelDialog>,
     pub(crate) show_archived: bool,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
+    pub(crate) inspector: Inspector,
 }
 
 struct BranchStatus {
@@ -144,7 +146,15 @@ impl Shell {
         self
     }
 
+    /// Offers "Open in IDE" in the file inspector. Off in tests so no editor
+    /// launch escapes the harness.
+    pub fn with_local_editor(mut self, on: bool) -> Self {
+        self.view.inspector.local_editor = on;
+        self
+    }
+
     pub fn apply(&mut self, update: ClientUpdate) {
+        self.view.inspector.observe(&update);
         if let ClientUpdate::WorkspaceBranch { cwd, branch } = update {
             if let Some(status) = self.view.branches.get_mut(&cwd) {
                 status.name = branch;
@@ -409,6 +419,42 @@ impl Shell {
             context.request_repaint();
         }
         self.toasts(&context);
+
+        // File links in replies open in the inspector instead of a browser;
+        // web links pass through untouched.
+        let mut file_link = None;
+        context.output_mut(|output| {
+            output.commands.retain(|command| {
+                if let egui::OutputCommand::OpenUrl(open) = command
+                    && let Some(selection) = file_inspector::file_link(&open.url)
+                    && file_link.is_none()
+                {
+                    file_link = Some(selection);
+                    return false;
+                }
+                true
+            });
+        });
+        if let Some(selection) = file_link
+            && let Some(thread_id) = self.model.selected_thread.clone()
+        {
+            let root = self.thread_summary(&thread_id).and_then(|thread| {
+                thread.worktree_path.clone().or_else(|| {
+                    self.model
+                        .project(&thread.project_id)
+                        .map(|project| project.workspace_root.clone())
+                })
+            });
+            self.view.inspector.open(
+                &thread_id,
+                root.as_deref().map(std::path::Path::new),
+                selection,
+            );
+            context.request_repaint();
+        }
+        self.view
+            .inspector
+            .follow_thread(self.model.selected_thread.as_ref());
 
         let animating = self.model.thread.as_ref().is_some_and(|state| {
             state.active_run().is_some_and(|run| {
@@ -748,6 +794,36 @@ impl Shell {
                 }
             });
 
+        let root = summary.and_then(|thread| {
+            thread.worktree_path.clone().or_else(|| {
+                self.model
+                    .project(&thread.project_id)
+                    .map(|project| project.workspace_root.clone())
+            })
+        });
+        if self.view.inspector.is_open(thread_id) {
+            // The panel stretches by dragging its left edge, up to half the
+            // window; widths stay on whole points so hairlines do not blur.
+            let screen = ui.ctx().content_rect().width();
+            let max = (screen * 0.5).round().max(280.0);
+            let default = (screen * 0.42).round().clamp(280.0, max.min(560.0));
+            Panel::right("file-inspector")
+                .resizable(true)
+                .default_size(default)
+                .size_range(280.0..=max)
+                .frame(Frame::new().fill(theme::BG))
+                .show(ui, |ui| {
+                    let connected = self.model.connection == ConnectionState::Connected;
+                    self.view.inspector.show(
+                        ui,
+                        self.model.thread.as_ref(),
+                        root.as_deref().map(std::path::Path::new),
+                        connected,
+                        &mut self.outbox,
+                    );
+                });
+        }
+
         CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
             let Some(state) = self.model.thread.as_ref() else {
                 ui.centered_and_justified(|ui| {
@@ -766,6 +842,7 @@ impl Shell {
                 return;
             }
             let transcript_padding = if compact_composer { 10.0 } else { 24.0 };
+            let mut file_selection = None;
             egui::ScrollArea::vertical()
                 .id_salt(("timeline", thread_id.to_string()))
                 .stick_to_bottom(true)
@@ -779,6 +856,7 @@ impl Shell {
                             commands: &mut self.outbox,
                             preview: &mut self.view.preview,
                             preview_jobs: &self.preview_jobs,
+                            file_selection: &mut file_selection,
                             now,
                         };
                         timeline::show(ui, state, &mut cx);
@@ -788,6 +866,14 @@ impl Shell {
             let viewport = ui.max_rect();
             fade(ui, viewport.with_max_y(viewport.top() + 16.0), true);
             fade(ui, viewport.with_min_y(viewport.bottom() - 24.0), false);
+            if let Some(selection) = file_selection {
+                self.view.inspector.open(
+                    thread_id,
+                    root.as_deref().map(std::path::Path::new),
+                    selection,
+                );
+                ui.ctx().request_repaint();
+            }
         });
     }
 
@@ -808,6 +894,23 @@ impl Shell {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let menu = widgets::icon_button(ui, Icon::Dots, 28.0, "Thread actions");
+                    let files_open = self.view.inspector.is_open(&thread.id);
+                    let files = widgets::icon_button_with(
+                        ui,
+                        Icon::File,
+                        28.0,
+                        files_open,
+                        "Changed files",
+                        Some("Changed files"),
+                    );
+                    if files.clicked() {
+                        if files_open {
+                            self.view.inspector.close();
+                        } else {
+                            self.view.inspector.open_changes(&thread.id);
+                        }
+                        ui.ctx().request_repaint();
+                    }
                     pickers::popover(&menu)
                         .width(200.0)
                         .align(egui::RectAlign::BOTTOM_END)

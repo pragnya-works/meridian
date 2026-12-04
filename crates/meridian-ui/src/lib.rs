@@ -5,6 +5,7 @@ pub mod client;
 pub mod composer;
 mod custom_models;
 mod effort;
+pub mod file_inspector;
 mod markdown;
 pub mod model;
 mod pickers;
@@ -60,6 +61,7 @@ pub fn run(server: ServerConnection) -> eframe::Result<()> {
                 Arc::new(move || context.request_repaint()),
             );
             let shell = Shell::default()
+                .with_local_editor(true)
                 .with_attachment_server(&server.url, server.auth_token)
                 .with_top_inset(if cfg!(target_os = "macos") { 28.0 } else { 0.0 })
                 .with_folder_picker(Box::new(|| {

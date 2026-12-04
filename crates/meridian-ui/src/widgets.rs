@@ -3,8 +3,8 @@
 use crate::theme;
 use egui::emath::GuiRounding;
 use egui::{
-    Align2, Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Role, Sense, Shape,
-    Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetText, pos2, vec2,
+    Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Response, RichText, Role, Sense,
+    Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetText, pos2, vec2,
 };
 use std::time::Duration;
 
@@ -896,6 +896,45 @@ pub(crate) fn icon_button_with(
         Some(tooltip) => response.on_hover_text(tooltip),
         None => response,
     }
+}
+
+/// An icon button at a fixed center position, for chrome that paints its
+/// own layout instead of flowing with egui's.
+pub(crate) fn icon_button_at(
+    ui: &mut Ui,
+    center: Pos2,
+    icon: Icon,
+    size: f32,
+    label: &str,
+) -> Response {
+    let rect = Rect::from_center_size(center, Vec2::splat(size));
+    let response = ui.interact(
+        rect,
+        ui.scope_id()
+            .with((label, center.x as i32, center.y as i32)),
+        Sense::click(),
+    );
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    let hover = ease(ui, response.id.with("hover"), response.hovered());
+    let radius = CornerRadius::same(if size < 28.0 {
+        theme::RADIUS_SM
+    } else {
+        theme::RADIUS
+    });
+    ui.painter().rect_filled(
+        rect,
+        radius,
+        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+    );
+    focus_ring(ui, &response, radius);
+    paint_icon(
+        ui,
+        Rect::from_center_size(center, Vec2::splat(glyph_size(size))),
+        icon,
+        theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT_STRONG, hover),
+    );
+    hand_on_hover(ui, &response);
+    response.on_hover_text(label)
 }
 
 /// Whether `id` was copied recently, scheduling the repaint that resets it.

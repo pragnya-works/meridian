@@ -2,6 +2,7 @@
 //! run outcomes, ordered as they happened.
 
 use crate::client::ClientCommand;
+use crate::file_inspector::{FileSelection, tool_paths};
 use crate::preview::{Preview, PreviewJobs};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
@@ -30,6 +31,8 @@ pub struct TimelineContext<'a> {
     pub commands: &'a mut Vec<ClientCommand>,
     pub preview: &'a mut Option<Preview>,
     pub preview_jobs: &'a PreviewJobs,
+    /// Set when a row or link asks the file inspector to open a file.
+    pub file_selection: &'a mut Option<FileSelection>,
     pub now: DateTime<Utc>,
 }
 
@@ -424,9 +427,15 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
         TurnItemStatus::Streaming | TurnItemStatus::Completed => None,
     };
 
+    // A read that names one file opens it in the inspector; there is nothing
+    // to expand inline that the file view does not show better.
+    let read_target = (kind == "read")
+        .then(|| tool_paths(payload))
+        .and_then(|paths| (paths.len() == 1).then(|| paths.into_iter().next().unwrap()));
+    let clickable = can_expand || read_target.is_some();
     let (rect, node, response) = rail_row(
         ui,
-        if can_expand {
+        if clickable {
             Sense::click()
         } else {
             Sense::hover()
@@ -438,6 +447,14 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
                 egui::Role::Button,
                 ui.is_enabled(),
                 format!("{category}: {title}"),
+            )
+        });
+    } else if let Some((path, _)) = &read_target {
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                ui.is_enabled(),
+                format!("View file: {path}"),
             )
         });
     }
@@ -505,8 +522,12 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
         theme::TEXT,
     );
     let response = response.on_hover_text(&title);
-    if can_expand && response.clicked() {
-        cx.toggle(&id);
+    if response.clicked() {
+        if let Some((path, line)) = read_target {
+            *cx.file_selection = Some(FileSelection::file(&path, line));
+        } else if can_expand {
+            cx.toggle(&id);
+        }
     }
     if open {
         rail_details(ui, |ui| {
@@ -541,7 +562,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
             }
             if has_diffs {
                 for diff in file_diffs(payload) {
-                    diff_view(ui, &diff, MAX_DIFF_LINES);
+                    diff_view(ui, &diff, MAX_DIFF_LINES, Some(&id), cx.file_selection);
                 }
             }
             if let Some(output) = output {
@@ -820,12 +841,48 @@ fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32, follow_tail: b
         });
 }
 
-fn diff_view(ui: &mut Ui, diff: &FileDiff, max_lines: usize) {
+fn diff_view(
+    ui: &mut Ui,
+    diff: &FileDiff,
+    max_lines: usize,
+    source: Option<&str>,
+    file_selection: &mut Option<FileSelection>,
+) {
     let (added, removed) = diff_stats(std::slice::from_ref(diff));
     diff_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        let sense = if source.is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), sense);
+        if let Some(source) = source {
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    ui.is_enabled(),
+                    format!("View diff: {}", diff.path),
+                )
+            });
+            if response.clicked() {
+                *file_selection = Some(FileSelection::diff(&diff.path, source));
+            }
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius {
+                        nw: theme::RADIUS,
+                        ne: theme::RADIUS,
+                        sw: 0,
+                        se: 0,
+                    },
+                    theme::SURFACE_HOVER.gamma_multiply(0.4),
+                );
+            }
+        }
         file_heading(
             ui,
             rect.shrink2(vec2(12.0, 0.0)),
@@ -912,6 +969,7 @@ fn diff_lines(ui: &mut Ui, lines: &[DiffLine], max_lines: usize) {
             DiffLineKind::Add => (theme::DIFF_ADD, theme::DIFF_ADD_BG, "+"),
             DiffLineKind::Remove => (theme::DIFF_DEL, theme::DIFF_DEL_BG, "−"),
             DiffLineKind::Hunk => (theme::TEXT_FAINT, theme::CODE, ""),
+            DiffLineKind::Note => (theme::TEXT_FAINT, theme::CODE, ""),
             DiffLineKind::Context => (theme::TEXT_MUTED, theme::CODE, " "),
         };
         // Reserve the background slot so the label can stay selectable text.
@@ -1259,7 +1317,7 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
         let diffs = file_diffs(payload);
         for diff in &diffs {
             ui.add_space(8.0);
-            diff_view(ui, diff, APPROVAL_DIFF_LINES);
+            diff_view(ui, diff, APPROVAL_DIFF_LINES, None, cx.file_selection);
         }
         ui.add_space(14.0);
         ui.horizontal_wrapped(|ui| {
@@ -1464,6 +1522,7 @@ pub enum DiffLineKind {
     Remove,
     Context,
     Hunk,
+    Note,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,0 +1,650 @@
+//! The inspector's chrome: one header aligned with the thread header, a tab
+//! bar, and one meta bar. Icons share one inset column, labels share one
+//! text column, and trailing controls share one right edge.
+
+use super::changes::{Changes, Revision, Tally};
+use super::{Content, Mode, Selected, code, launch, settle_editor};
+use crate::theme;
+use crate::widgets::{self, ButtonKind, Icon};
+use egui::{
+    Align, Color32, Frame, Label, Layout, Margin, Rect, Response, RichText, Role, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+};
+use std::path::Path;
+
+const INSET: f32 = 16.0;
+const HEADER: f32 = 52.0;
+const TABS: f32 = 40.0;
+const META: f32 = 32.0;
+const ROW: f32 = 32.0;
+/// Icons sit INSET in; text starts on this shared column.
+const TEXT_COLUMN: f32 = 44.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeaderAction {
+    None,
+    Close,
+    Back,
+}
+
+/// Paints the 52pt header, aligned with the thread header so their hairlines
+/// read as one continuous line.
+pub(super) fn header(
+    ui: &mut Ui,
+    file: Option<&mut Selected>,
+    root: Option<&Path>,
+) -> HeaderAction {
+    let mut action = HeaderAction::None;
+    band(ui, HEADER, theme::BG, true, |ui| {
+        let rect = ui.max_rect();
+        if let Some(file) = &file {
+            // File mode: back arrow, then the file name and its folder as one
+            // centered block.
+            if widgets::icon_button_at(
+                ui,
+                pos2(rect.left() + INSET + 14.0, rect.center().y),
+                Icon::ChevronLeft,
+                28.0,
+                "Changed files",
+            )
+            .clicked()
+            {
+                action = HeaderAction::Back;
+            }
+            let (name, parent) = path_parts(&file.path);
+            title_block(
+                ui,
+                pos2(rect.left() + TEXT_COLUMN + 8.0, rect.center().y),
+                name,
+                parent,
+                &file.path,
+                rect.right() - 170.0,
+            );
+        } else {
+            widgets::paint_icon(
+                ui,
+                Rect::from_center_size(
+                    pos2(rect.left() + INSET + 8.0, rect.center().y),
+                    vec2(16.0, 16.0),
+                ),
+                Icon::File,
+                theme::TEXT_MUTED,
+            );
+            title_block(
+                ui,
+                pos2(rect.left() + TEXT_COLUMN, rect.center().y),
+                "Changed files",
+                "Read-only",
+                "",
+                rect.right() - 120.0,
+            );
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if widgets::icon_button(ui, Icon::Cross, 32.0, "Close file viewer").clicked() {
+                action = HeaderAction::Close;
+            }
+            if let Some(file) = file {
+                editor_button(ui, file, root);
+            }
+        });
+    });
+    action
+}
+
+/// The tab bar sits directly under the header.
+pub(super) fn tabs(ui: &mut Ui, file: &mut Selected) {
+    band(ui, TABS, theme::BG, true, |ui| {
+        let rect = ui.max_rect();
+        let x = rect.left() + TEXT_COLUMN - 12.0;
+        let mut rest = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_max(
+                    pos2(x, rect.top()),
+                    rect.max - vec2(INSET, 0.0),
+                ))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        rest.spacing_mut().item_spacing.x = 4.0;
+        for (mode, label) in [(Mode::File, "File"), (Mode::Changes, "Changes")] {
+            if tab(&mut rest, file.mode == mode, label).clicked() {
+                file.mode = mode;
+            }
+        }
+    });
+}
+
+/// The 32pt meta bar for file contents. Returns true to reload.
+pub(super) fn contents(ui: &mut Ui, file: &mut Selected) -> bool {
+    let count = match &file.content {
+        Content::Text {
+            lines, truncated, ..
+        } => {
+            let count = match (lines.len(), file.line) {
+                (len, Some(n)) if n <= len => format!("Line {n} of {len}"),
+                (1, _) => "1 line".into(),
+                (len, _) => format!("{len} lines"),
+            };
+            if *truncated {
+                format!("{count} · truncated")
+            } else {
+                count
+            }
+        }
+        _ => "Source preview".into(),
+    };
+    let reload = band(ui, META, theme::SURFACE, true, |ui| {
+        ui.add(Label::new(quiet(count)).truncate());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let available = !matches!(file.content, Content::Idle | Content::Loading);
+            let reload = ui
+                .add_enabled_ui(available, |ui| {
+                    widgets::icon_button(ui, Icon::Undo, 28.0, "Reload file")
+                })
+                .inner
+                .clicked();
+            let contents = if let Content::Text { text, .. } = &file.content {
+                Some(text.as_str())
+            } else {
+                None
+            };
+            ui.add_enabled_ui(contents.is_some(), |ui| {
+                widgets::copy_button(
+                    ui,
+                    ui.scope_id().with((&file.path, "copy-source")),
+                    28.0,
+                    contents.unwrap_or_default(),
+                    "Copy file contents",
+                    "Copied",
+                );
+            });
+            reload
+        })
+        .inner
+    });
+    if reload {
+        return true;
+    }
+
+    match &file.content {
+        Content::Idle | Content::Loading => status(ui, None, "Loading file…", ""),
+        Content::Unavailable(message) => {
+            status(ui, Some(Icon::File), "Preview unavailable", message);
+        }
+        Content::Error(message) => status(ui, Some(Icon::Alert), "Can’t load file", message),
+        Content::Text {
+            text,
+            lines,
+            columns,
+            ..
+        } if !lines.is_empty() => {
+            let reveal = std::mem::take(&mut file.reveal_line);
+            code::source(ui, &file.path, text, lines, *columns, file.line, reveal);
+        }
+        Content::Text { .. } => {
+            status(ui, Some(Icon::File), "Empty file", "This file has no text.")
+        }
+    }
+    false
+}
+
+pub(super) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[Revision]) {
+    let Some(mut index) = revisions.len().checked_sub(1) else {
+        status(
+            ui,
+            Some(Icon::Branch),
+            "No captured changes",
+            "Meridian hasn’t recorded a change to this file in this thread.",
+        );
+        return;
+    };
+    if let Some(source) = &file.source
+        && let Some(selected) = revisions
+            .iter()
+            .position(|revision| &revision.source == source)
+    {
+        index = selected;
+    }
+    let initial = index;
+    band(ui, META, theme::SURFACE, true, |ui| {
+        let revision = &revisions[index];
+        if revisions.len() == 1 {
+            ui.add(Label::new(quiet(revision_label(revision, index))).truncate());
+        } else {
+            revision_picker(ui, revisions, &mut index);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let stats = changes_label(revisions[index].tally);
+            ui.add(Label::new(stats).truncate());
+        });
+    });
+    let revision = &revisions[index];
+    if index != initial {
+        file.source = Some(revision.source.clone());
+    }
+    if revision.rows.is_empty() {
+        status(
+            ui,
+            Some(Icon::Branch),
+            "No text diff",
+            "Meridian recorded this change without a text patch.",
+        );
+    } else {
+        code::patch(ui, &file.path, revision);
+    }
+}
+
+/// A quiet picker for captured revisions: the current revision with a caret,
+/// opening a small menu numbered like "Tool call 2 · Dec 4, 12:00".
+fn revision_picker(ui: &mut Ui, revisions: &[Revision], index: &mut usize) {
+    let label = format!(
+        "{} · {}/{}",
+        revisions[*index].label,
+        *index + 1,
+        revisions.len()
+    );
+    let galley = widgets::single_line(ui, &label, theme::medium(12.0), theme::TEXT_MUTED, 190.0);
+    let width = galley.size().x + 12.0 + widgets::ICON_INDICATOR + 16.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+    response
+        .widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), "Captured revisions"));
+    let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+    ui.painter().rect_filled(
+        rect,
+        theme::RADIUS_SM,
+        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+    );
+    ui.painter().galley(
+        pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        theme::TEXT_MUTED,
+    );
+    widgets::paint_icon(
+        ui,
+        Rect::from_center_size(
+            pos2(
+                rect.right() - 8.0 - widgets::ICON_INDICATOR / 2.0,
+                rect.center().y,
+            ),
+            vec2(widgets::ICON_INDICATOR, widgets::ICON_INDICATOR),
+        ),
+        Icon::ChevronDown,
+        theme::TEXT_FAINT,
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    egui::Popup::menu(&response)
+        .frame(widgets::menu_frame())
+        .show(|ui| {
+            ui.set_min_width(190.0);
+            for (i, revision) in revisions.iter().enumerate().rev() {
+                let label = revision_label(revision, i);
+                if widgets::menu_item(ui, None, &label, theme::TEXT).clicked() {
+                    *index = i;
+                    ui.close();
+                }
+            }
+        });
+}
+
+pub(super) fn changed_files(ui: &mut Ui, changes: &Changes) -> Option<String> {
+    if changes.is_empty() {
+        status(
+            ui,
+            Some(Icon::Branch),
+            "No captured changes",
+            "Files will appear here when Meridian records changes in this thread.",
+        );
+        return None;
+    }
+    band(ui, META, theme::SURFACE, true, |ui| {
+        ui.add(
+            Label::new(quiet(match changes.len() {
+                1 => "1 file in this thread".into(),
+                count => format!("{count} files in this thread"),
+            }))
+            .truncate(),
+        );
+    });
+    let mut selection = None;
+    ScrollArea::vertical()
+        .id_salt("changed-files")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (path, revisions) in changes {
+                let Some(latest) = revisions.last() else {
+                    continue;
+                };
+                if changed_file(ui, path, latest).clicked() {
+                    selection = Some(path.clone());
+                }
+            }
+        });
+    selection
+}
+
+/// One 32pt row: file icon on the shared inset column, name on the shared
+/// text column with its folder trailing faintly, counts on the right edge.
+fn changed_file(ui: &mut Ui, path: &str, latest: &Revision) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), path));
+    let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+    if hover > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            0,
+            Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover * 0.6),
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            theme::RADIUS_SM,
+            Stroke::new(1.0, theme::ACCENT),
+            StrokeKind::Inside,
+        );
+    }
+    let painter = ui.painter().with_clip_rect(rect);
+    widgets::paint_icon(
+        ui,
+        Rect::from_center_size(
+            pos2(rect.left() + INSET + 8.0, rect.center().y),
+            vec2(15.0, 15.0),
+        ),
+        Icon::File,
+        theme::TEXT_FAINT,
+    );
+    let right = rect.right() - INSET;
+    let stats = changes_label(latest.tally);
+    let stats_galley = ui.fonts_mut(|fonts| fonts.layout_job(stats.clone()));
+    let stats_width = stats_galley.size().x;
+    if stats_width > 0.0 {
+        painter.galley(
+            pos2(
+                right - stats_width,
+                rect.center().y - stats_galley.size().y / 2.0,
+            ),
+            stats_galley,
+            theme::TEXT_MUTED,
+        );
+    }
+    let (name, parent) = path_parts(path);
+    let x = rect.left() + TEXT_COLUMN;
+    let name_galley = widgets::single_line(
+        ui,
+        name,
+        theme::medium(13.0),
+        theme::TEXT,
+        (right - stats_width - 12.0 - x).max(0.0),
+    );
+    let name_width = name_galley.size().x;
+    painter.galley(
+        pos2(x, rect.center().y - name_galley.size().y / 2.0),
+        name_galley,
+        theme::TEXT,
+    );
+    if parent != "Workspace root" && !parent.is_empty() {
+        let folder_x = x + name_width + 6.0;
+        let folder_galley = widgets::single_line(
+            ui,
+            parent,
+            theme::body(12.0),
+            theme::TEXT_FAINT,
+            (right - stats_width - 12.0 - folder_x).max(0.0),
+        );
+        painter.galley(
+            pos2(folder_x, rect.center().y - folder_galley.size().y / 2.0),
+            folder_galley,
+            theme::TEXT_FAINT,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(path)
+}
+
+fn band<R>(
+    ui: &mut Ui,
+    height: f32,
+    fill: Color32,
+    separator: bool,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().rect_filled(rect, 0, fill);
+    if separator {
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(rect.left(), rect.bottom() - 1.0), rect.max),
+            0,
+            theme::BORDER,
+        );
+    }
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(INSET, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row.set_clip_rect(row.clip_rect().intersect(rect));
+    contents(&mut row)
+}
+
+fn tab(ui: &mut Ui, selected: bool, label: &str) -> Response {
+    let width = if label == "File" { 48.0 } else { 76.0 };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, TABS), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), selected, label));
+    let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+    let pill = rect.shrink2(vec2(0.0, 5.0));
+    ui.painter().rect_filled(
+        pill,
+        theme::RADIUS_SM,
+        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+    );
+    if selected {
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                pos2(rect.left() + 8.0, rect.bottom() - 2.0),
+                pos2(rect.right() - 8.0, rect.bottom()),
+            ),
+            0,
+            theme::ACCENT,
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            pill,
+            theme::RADIUS_SM,
+            Stroke::new(1.0, theme::ACCENT),
+            StrokeKind::Inside,
+        );
+    }
+    let color = if selected {
+        theme::TEXT_STRONG
+    } else {
+        theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT_STRONG, hover)
+    };
+    widgets::centered_text(ui, rect, label, theme::medium(13.0), color);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Title and subtitle painted as one vertically centered block, so the pair
+/// sits on the header's center line regardless of the buttons beside it.
+fn title_block(
+    ui: &Ui,
+    center: egui::Pos2,
+    title: &str,
+    subtitle: &str,
+    hover: &str,
+    max_right: f32,
+) {
+    let width = (max_right - center.x).max(0.0);
+    let painter = ui.painter();
+    let title_galley =
+        widgets::single_line(ui, title, theme::semibold(13.5), theme::TEXT_STRONG, width);
+    let sub_galley =
+        widgets::single_line(ui, subtitle, theme::body(11.5), theme::TEXT_FAINT, width);
+    let total = title_galley.size().y + 1.0 + sub_galley.size().y;
+    let mut y = center.y - total / 2.0;
+    let title_height = title_galley.size().y;
+    painter.galley(pos2(center.x, y), title_galley, theme::TEXT_STRONG);
+    y += title_height + 1.0;
+    if !subtitle.is_empty() {
+        painter.galley(pos2(center.x, y), sub_galley, theme::TEXT_FAINT);
+    }
+    if !hover.is_empty() {
+        ui.interact(
+            Rect::from_min_size(
+                pos2(center.x, center.y - total / 2.0),
+                vec2(width.min(240.0), total),
+            ),
+            ui.scope_id().with(("title", title)),
+            Sense::hover(),
+        )
+        .on_hover_text(hover);
+    }
+}
+
+fn path_parts(path: &str) -> (&str, &str) {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let location = if !parent.is_empty() {
+        parent
+    } else if path.starts_with('/') {
+        "/"
+    } else {
+        "Workspace root"
+    };
+    (name, location)
+}
+
+fn quiet(text: impl Into<String>) -> RichText {
+    RichText::new(text)
+        .font(theme::body(12.0))
+        .color(theme::TEXT_MUTED)
+}
+
+fn revision_label(revision: &Revision, index: usize) -> String {
+    format!(
+        "{} {} · {}",
+        revision.label,
+        index + 1,
+        revision.at.format("%b %d, %H:%M")
+    )
+}
+
+fn changes_label(tally: Tally) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font = theme::mono(11.5);
+    if tally.added > 0 {
+        job.append(
+            &format!("+{}", tally.added),
+            0.0,
+            egui::TextFormat::simple(font.clone(), theme::DIFF_ADD),
+        );
+    }
+    if tally.removed > 0 {
+        job.append(
+            &format!("−{}", tally.removed),
+            if tally.added > 0 { 8.0 } else { 0.0 },
+            egui::TextFormat::simple(font, theme::DIFF_DEL),
+        );
+    }
+    job
+}
+
+fn status(ui: &mut Ui, icon: Option<Icon>, title: &str, detail: &str) {
+    ScrollArea::vertical().show(ui, |ui| {
+        Frame::new()
+            .inner_margin(Margin::same(INSET as i8))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add_space(32.0);
+                    if let Some(icon) = icon {
+                        file_well(ui, icon);
+                    } else {
+                        widgets::spinner(ui, 24.0, theme::ACCENT);
+                    }
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(title)
+                            .font(theme::semibold(14.0))
+                            .color(theme::TEXT_STRONG),
+                    );
+                    if !detail.is_empty() {
+                        ui.add_space(4.0);
+                        ui.add_sized(
+                            [ui.available_width().min(280.0), 0.0],
+                            Label::new(quiet(detail)).halign(Align::Center).wrap(),
+                        );
+                    }
+                });
+            });
+    });
+}
+
+fn file_well(ui: &mut Ui, icon: Icon) {
+    let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+    ui.painter().rect(
+        rect,
+        theme::RADIUS,
+        theme::SURFACE,
+        Stroke::new(1.0, theme::BORDER_STRONG),
+        StrokeKind::Inside,
+    );
+    widgets::paint_icon(
+        ui,
+        Rect::from_center_size(rect.center(), vec2(18.0, 18.0)),
+        icon,
+        theme::TEXT_MUTED,
+    );
+}
+
+fn editor_button(ui: &mut Ui, file: &mut Selected, root: Option<&Path>) {
+    settle_editor(file);
+    // At narrow widths the button collapses to its icon so the file name in
+    // the header keeps its room.
+    let narrow = ui.available_width() < 240.0;
+    let response = ui
+        .add_enabled_ui(root.is_some() && file.editor.is_none(), |ui| {
+            if narrow {
+                widgets::icon_button(ui, Icon::Code, 32.0, "Open in IDE")
+            } else {
+                widgets::button(ui, ButtonKind::Secondary, Some(Icon::Code), "Open in IDE")
+            }
+        })
+        .inner;
+    if root.is_none() {
+        response.on_disabled_hover_text("Open in IDE is available for locally hosted workspaces.");
+    } else if response.clicked()
+        && let Some(root) = root
+    {
+        file.editor_error = None;
+        file.editor = Some(launch(
+            ui.ctx(),
+            root.to_owned(),
+            file.path.clone(),
+            file.line,
+        ));
+    }
+}
+
+/// The editor error banner sits between the header and the tabs.
+pub(super) fn editor_error(ui: &mut Ui, file: &Selected) {
+    if let Some(error) = &file.editor_error {
+        Frame::new()
+            .fill(theme::DANGER_WASH)
+            .inner_margin(Margin::symmetric(INSET as i8, 8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("Couldn’t open in IDE. {error}"))
+                            .font(theme::body(12.0))
+                            .color(theme::DANGER),
+                    )
+                    .wrap(),
+                );
+            });
+    }
+}
