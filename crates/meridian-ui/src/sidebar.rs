@@ -1,14 +1,18 @@
 //! Left navigation: projects, their threads with live status, and the
 //! connection footer.
+//!
+//! Every row shares one grid: a glyph column at the row inset, labels past
+//! it, and trailing text and actions that end on the same right edge.
 
 use crate::client::ClientCommand;
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::shell::ViewState;
 use crate::theme;
-use crate::widgets::{self, ButtonKind, Icon};
+use crate::widgets::{self, ButtonKind, Icon, ROW_INSET};
 use chrono::{DateTime, Utc};
 use egui::{
-    Align, CornerRadius, Frame, Key, Layout, Margin, Modifiers, RichText, Sense, Stroke, Ui, vec2,
+    Align, Align2, CornerRadius, Frame, Key, Layout, Margin, Modifiers, Rect, RichText, Sense,
+    Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use meridian_core::ids::ProjectId;
 
@@ -37,6 +41,18 @@ impl Default for ProjectForm {
     }
 }
 
+const ROW: f32 = 32.0;
+const GLYPH: f32 = widgets::ICON_INLINE;
+const GLYPH_GAP: f32 = 8.0;
+/// Where labels start, measured from a row's outer edge.
+const LABEL_X: f32 = ROW_INSET + GLYPH + GLYPH_GAP;
+const BRAND: f32 = 28.0;
+const CAPTION: f32 = 24.0;
+const ACTION: f32 = 24.0;
+const ACTION_GAP: f32 = 4.0;
+const GROUP_GAP: f32 = 8.0;
+const FOOTER_GAP: f32 = 8.0;
+
 pub fn show(
     ui: &mut Ui,
     model: &mut AppModel,
@@ -46,44 +62,73 @@ pub fn show(
     top_inset: f32,
 ) -> Option<SidebarAction> {
     let mut action = None;
-    crate::shell::drag_region(ui, top_inset.max(14.0));
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let bleed = ui.clip_rect().x_range();
 
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.spacing_mut().item_spacing.x = 8.0;
-        widgets::logomark(ui, 18.0);
-        ui.label(
-            RichText::new("Meridian")
-                .font(theme::medium(15.0))
-                .color(theme::TEXT_STRONG),
-        );
-    });
-    ui.add_space(16.0);
-
+    let top = crate::shell::drag_region(ui, top_inset.max(8.0) + 4.0 + BRAND);
+    brand(
+        ui,
+        Rect::from_x_y_ranges(top.x_range(), top.bottom() - BRAND..=top.bottom()),
+    );
+    ui.add_space(8.0);
     if new_thread_button(ui).clicked() {
         action = Some(SidebarAction::NewThread(model.selected_project.clone()));
     }
-    ui.add_space(24.0);
+    ui.add_space(20.0);
 
-    let add = ui
-        .horizontal(|ui| {
-            ui.set_height(24.0);
-            ui.add_space(8.0);
-            widgets::caption(ui, "Projects");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_enabled_ui(view.add_project.is_none(), |ui| {
-                    widgets::icon_button(ui, Icon::Plus, 24.0, "Add")
-                        .on_hover_text("Add a project folder")
-                })
-                .inner
-            })
-            .inner
-        })
-        .inner;
-    ui.add_space(4.0);
+    let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), CAPTION), Sense::hover());
+    ui.painter().text(
+        pos2(header.left() + ROW_INSET, header.center().y),
+        Align2::LEFT_CENTER,
+        "Projects",
+        theme::medium(12.0),
+        theme::TEXT_FAINT,
+    );
+    let edge = header.right() - ROW_INSET;
+    let add = trailing_button(
+        ui,
+        edge,
+        header.center().y,
+        0,
+        view.add_project.is_none(),
+        Icon::Plus,
+        false,
+        "Add",
+        "Add a project folder",
+    );
     if add.clicked() {
         view.add_project = Some(ProjectForm::default());
     }
+    let archived = model
+        .threads
+        .iter()
+        .filter(|thread| thread.archived_at.is_some())
+        .count();
+    if archived > 0 {
+        let (label, tooltip) = if view.show_archived {
+            ("Hide archived threads", "Hide archived threads".to_owned())
+        } else {
+            (
+                "Show archived threads",
+                format!("Show archived ({archived})"),
+            )
+        };
+        let toggle = trailing_button(
+            ui,
+            edge,
+            header.center().y,
+            1,
+            true,
+            Icon::Archive,
+            view.show_archived,
+            label,
+            &tooltip,
+        );
+        if toggle.clicked() {
+            view.show_archived = !view.show_archived;
+        }
+    }
+    ui.add_space(4.0);
 
     if let Some(form) = &mut view.add_project {
         let (close, form_action) = project_form(ui, form, &model.connection);
@@ -96,28 +141,28 @@ pub fn show(
         ui.add_space(8.0);
     }
 
-    let footer_height = 84.0;
-    let list_height = (ui.available_height() - footer_height).max(0.0);
-    egui::ScrollArea::vertical()
+    let connected = model.connection == ConnectionState::Connected;
+    let footer = FOOTER_GAP + ROW * if connected { 1.0 } else { 2.0 };
+    // The list reaches into the panel's right margin so its floating
+    // scrollbar sits in that gutter instead of over the timestamps.
+    let content = ui.available_rect_before_wrap();
+    let height = (content.height() - footer).max(0.0);
+    let area = Rect::from_min_max(content.min, pos2(bleed.max, content.top() + height));
+    ui.advance_cursor_after_rect(Rect::from_min_size(
+        content.min,
+        vec2(content.width(), height),
+    ));
+    let mut list_ui = ui.new_child(UiBuilder::new().max_rect(area));
+    let list = egui::ScrollArea::vertical()
         .id_salt("sidebar-list")
-        .max_height(list_height)
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let projects = model.projects.clone();
-            if projects.is_empty()
-                && view.add_project.is_none()
-                && model.connection == ConnectionState::Connected
-            {
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("No projects yet")
-                            .font(theme::body(13.0))
-                            .color(theme::TEXT_FAINT),
-                    );
-                });
+        .show(&mut list_ui, |ui| {
+            ui.set_max_width(content.width());
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if model.projects.is_empty() && view.add_project.is_none() && connected {
+                note(ui, ROW_INSET, "No projects yet");
             }
+            let projects = model.projects.clone();
             for project in projects {
                 let collapsed = view.collapsed_projects.contains(&project.id);
                 let threads = model
@@ -129,38 +174,67 @@ pub fn show(
                     .collect::<Vec<_>>();
                 let selected_project = model.selected_project.as_ref() == Some(&project.id)
                     && model.selected_thread.is_none();
-                let (response, _) = widgets::row(ui, selected_project, ROW, &project.title, |ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let caret = if collapsed {
-                        Icon::ChevronRight
-                    } else {
-                        Icon::ChevronDown
-                    };
-                    widgets::icon(ui, caret, widgets::ICON_INDICATOR, theme::TEXT_FAINT);
-                    ui.add_space(GLYPH_GAP);
-                    widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::TEXT_MUTED);
-                    ui.add_space(GLYPH_GAP);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !threads.is_empty() {
-                            ui.label(
-                                RichText::new(threads.len().to_string())
-                                    .font(theme::mono(11.5))
-                                    .color(theme::TEXT_FAINT),
-                            );
-                        }
-                        ui.add_space(8.0);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            widgets::truncated(
+                let (response, new_thread) =
+                    widgets::row(ui, selected_project, ROW, &project.title, |ui, hovered| {
+                        let slot = leading_slot(ui);
+                        if hovered {
+                            let caret = if collapsed {
+                                Icon::ChevronRight
+                            } else {
+                                Icon::ChevronDown
+                            };
+                            widgets::paint_icon(
                                 ui,
-                                RichText::new(&project.title)
-                                    .font(theme::medium(13.0))
-                                    .color(theme::TEXT),
+                                Rect::from_center_size(
+                                    slot.center(),
+                                    Vec2::splat(widgets::ICON_INDICATOR),
+                                ),
+                                caret,
+                                theme::TEXT_MUTED,
                             );
+                        } else {
+                            widgets::paint_icon(ui, slot, Icon::Folder, theme::TEXT_MUTED);
+                        }
+                        let row = ui.max_rect();
+                        let new_thread = hovered.then(|| {
+                            trailing_button(
+                                ui,
+                                row.right(),
+                                row.center().y,
+                                0,
+                                true,
+                                Icon::Compose,
+                                false,
+                                &format!("New thread in {}", project.title),
+                                "New thread in this project",
+                            )
                         });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if hovered {
+                                ui.add_space(ACTION / 2.0 + GLYPH / 2.0);
+                            } else if collapsed && !threads.is_empty() {
+                                trailing_text(ui, &threads.len().to_string());
+                            }
+                            ui.add_space(8.0);
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let color = if selected_project || hovered {
+                                    theme::TEXT_STRONG
+                                } else {
+                                    theme::TEXT
+                                };
+                                widgets::truncated(
+                                    ui,
+                                    RichText::new(&project.title)
+                                        .font(theme::medium(13.0))
+                                        .color(color),
+                                );
+                            });
+                        });
+                        new_thread
                     });
-                });
-                let response = response.on_hover_text(&project.workspace_root);
-                if response.clicked() {
+                if new_thread.is_some_and(|button| button.clicked()) {
+                    action = Some(SidebarAction::NewThread(Some(project.id.clone())));
+                } else if response.clicked() {
                     if (model.selected_project.as_ref() == Some(&project.id) || collapsed)
                         && !view.collapsed_projects.remove(&project.id)
                     {
@@ -168,166 +242,208 @@ pub fn show(
                     }
                     model.select_project(project.id.clone());
                 }
-                if collapsed {
-                    ui.add_space(4.0);
-                    continue;
-                }
-                for thread in &threads {
-                    let selected = model.selected_thread.as_ref() == Some(&thread.id);
-                    let status = model.thread_status(&thread.id);
-                    let (response, _) = widgets::row(ui, selected, ROW, &thread.title, |ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        // The status dot sits in the folder column so titles
-                        // align with the project name above them.
-                        ui.add_space(widgets::ICON_INDICATOR + GLYPH_GAP);
-                        let (slot, _) = ui.allocate_exact_size(
-                            egui::Vec2::splat(widgets::ICON_INLINE),
-                            Sense::hover(),
-                        );
-                        let mut dot = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(egui::Rect::from_center_size(
-                                    slot.center(),
-                                    egui::Vec2::splat(8.0),
-                                ))
-                                .layout(Layout::left_to_right(Align::Center)),
-                        );
-                        match status {
-                            ThreadStatus::Working if thread.queue_paused => {
-                                widgets::status_dot(&mut dot, theme::WARNING, false);
-                            }
-                            ThreadStatus::Working => {
-                                widgets::status_dot(&mut dot, theme::ACCENT, true)
-                            }
-                            ThreadStatus::NeedsApproval => {
-                                widgets::status_dot(&mut dot, theme::WARNING, true)
-                            }
-                            ThreadStatus::NeedsInput => {
-                                widgets::status_dot(&mut dot, theme::ACCENT_STRONG, false)
-                            }
-                            ThreadStatus::Idle => {}
-                        }
-                        ui.add_space(GLYPH_GAP);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(widgets::relative_time(thread.updated_at, now))
-                                    .font(theme::mono(11.5))
-                                    .color(theme::TEXT_FAINT),
-                            );
-                            ui.add_space(8.0);
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                let color = if selected {
-                                    theme::TEXT_STRONG
-                                } else if thread.archived_at.is_some() {
-                                    theme::TEXT_FAINT
-                                } else {
-                                    theme::TEXT_MUTED
-                                };
-                                widgets::truncated(
-                                    ui,
-                                    RichText::new(&thread.title)
-                                        .font(theme::body(13.0))
-                                        .color(color),
-                                );
+                if !collapsed {
+                    for thread in &threads {
+                        let selected = model.selected_thread.as_ref() == Some(&thread.id);
+                        let status = model.thread_status(&thread.id);
+                        let archived = thread.archived_at.is_some();
+                        let (response, _) =
+                            widgets::row(ui, selected, ROW, &thread.title, |ui, hovered| {
+                                let slot = leading_slot(ui);
+                                match status {
+                                    ThreadStatus::Working if thread.queue_paused => {
+                                        widgets::paint_status_dot(
+                                            ui,
+                                            slot.center(),
+                                            theme::WARNING,
+                                            false,
+                                        );
+                                    }
+                                    ThreadStatus::Working => widgets::paint_spinner(
+                                        ui,
+                                        Rect::from_center_size(slot.center(), Vec2::splat(10.0)),
+                                        theme::ACCENT,
+                                    ),
+                                    ThreadStatus::NeedsApproval => widgets::paint_status_dot(
+                                        ui,
+                                        slot.center(),
+                                        theme::WARNING,
+                                        true,
+                                    ),
+                                    ThreadStatus::NeedsInput => widgets::paint_status_dot(
+                                        ui,
+                                        slot.center(),
+                                        theme::ACCENT_STRONG,
+                                        false,
+                                    ),
+                                    ThreadStatus::Idle if archived => widgets::paint_icon(
+                                        ui,
+                                        Rect::from_center_size(
+                                            slot.center(),
+                                            Vec2::splat(widgets::ICON_INDICATOR),
+                                        ),
+                                        Icon::Archive,
+                                        theme::TEXT_FAINT,
+                                    ),
+                                    ThreadStatus::Idle => {}
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    trailing_text(
+                                        ui,
+                                        &widgets::relative_time(thread.updated_at, now),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        let color = if selected {
+                                            theme::TEXT_STRONG
+                                        } else if archived {
+                                            theme::TEXT_FAINT
+                                        } else if hovered {
+                                            theme::TEXT
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        };
+                                        widgets::truncated(
+                                            ui,
+                                            RichText::new(&thread.title)
+                                                .font(theme::body(13.0))
+                                                .color(color),
+                                        );
+                                    });
+                                });
                             });
-                        });
-                    });
-                    if response.clicked() {
-                        commands.extend(model.select_thread(thread.id.clone()));
+                        if response.clicked() {
+                            commands.extend(model.select_thread(thread.id.clone()));
+                        }
+                    }
+                    if threads.is_empty() {
+                        note(ui, LABEL_X, "No threads yet");
                     }
                 }
-                if threads.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.set_height(ROW);
-                        ui.add_space(THREAD_INDENT);
-                        ui.label(
-                            RichText::new("No threads yet")
-                                .font(theme::body(12.5))
-                                .color(theme::TEXT_FAINT),
-                        );
-                    });
-                }
-                ui.add_space(8.0);
+                ui.add_space(GROUP_GAP);
             }
         });
+    // Hairlines appear only when the list actually runs under its neighbours.
+    let viewport = list.inner_rect;
+    let stroke = Stroke::new(1.0, theme::BORDER);
+    if list.state.clamped_offset().y > 0.5 {
+        ui.painter().hline(bleed, viewport.top() - 0.5, stroke);
+    }
+    if list.state.clamped_offset().y + viewport.height() < list.content_size.y - 0.5 {
+        ui.painter().hline(bleed, viewport.bottom() + 0.5, stroke);
+    }
 
-    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-        ui.horizontal(|ui| {
-            ui.set_height(24.0);
-            ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (color, label) = match model.connection {
-                ConnectionState::Connected => (theme::SUCCESS, "Connected"),
-                ConnectionState::Connecting => (theme::WARNING, "Connecting…"),
-                ConnectionState::Disconnected => (theme::DANGER, "Disconnected"),
-            };
-            widgets::status_dot(ui, color, false);
-            ui.label(
-                RichText::new(label)
-                    .font(theme::body(12.0))
-                    .color(theme::TEXT_FAINT),
+    ui.add_space(FOOTER_GAP);
+    if !connected {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+        let slot = Rect::from_min_size(
+            pos2(rect.left() + ROW_INSET, rect.center().y - GLYPH / 2.0),
+            Vec2::splat(GLYPH),
+        );
+        let label = if model.connection == ConnectionState::Connecting {
+            widgets::paint_spinner(
+                ui,
+                Rect::from_center_size(slot.center(), Vec2::splat(10.0)),
+                theme::TEXT_FAINT,
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(8.0);
-                let archived = model
-                    .threads
-                    .iter()
-                    .filter(|thread| thread.archived_at.is_some())
-                    .count();
-                if archived > 0 {
-                    let label = if view.show_archived {
-                        "Hide archived".to_owned()
-                    } else {
-                        format!("Archived ({archived})")
-                    };
-                    let response = ui.add(
-                        egui::Label::new(
-                            RichText::new(label)
-                                .font(theme::body(12.0))
-                                .color(theme::TEXT_FAINT),
-                        )
-                        .sense(Sense::click()),
-                    );
-                    if response.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if response.clicked() {
-                        view.show_archived = !view.show_archived;
-                    }
-                }
-            });
-        });
-        ui.add_space(4.0);
-        let (response, _) = widgets::row(ui, false, ROW, "Custom models", |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(widgets::ICON_INDICATOR + GLYPH_GAP);
-            widgets::icon(ui, Icon::Sliders, widgets::ICON_INLINE, theme::TEXT_MUTED);
-            ui.add_space(GLYPH_GAP);
-            ui.label(
-                RichText::new("Custom models")
-                    .font(theme::body(13.0))
-                    .color(theme::TEXT_MUTED),
-            );
-        });
-        if response.clicked() {
-            action = Some(SidebarAction::CustomModels);
-        }
-        let rule = ui.available_rect_before_wrap();
-        ui.add_space(8.0);
-        ui.painter().hline(
-            rule.x_range(),
-            rule.bottom() - 4.0,
-            Stroke::new(1.0, theme::BORDER),
+            "Connecting…"
+        } else {
+            widgets::paint_status_dot(ui, slot.center(), theme::DANGER, false);
+            "Disconnected"
+        };
+        ui.painter().text(
+            pos2(rect.left() + LABEL_X, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            theme::body(13.0),
+            theme::TEXT_MUTED,
+        );
+    }
+    let (response, _) = widgets::row(ui, false, ROW, "Custom models", |ui, hovered| {
+        let slot = leading_slot(ui);
+        let color = if hovered {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        };
+        widgets::paint_icon(ui, slot, Icon::Sliders, color);
+        ui.label(
+            RichText::new("Custom models")
+                .font(theme::body(13.0))
+                .color(color),
         );
     });
+    if response.clicked() {
+        action = Some(SidebarAction::CustomModels);
+    }
     action
 }
 
-const ROW: f32 = 32.0;
-const GLYPH_GAP: f32 = 8.0;
-/// Where thread titles start: past the caret and folder columns.
-const THREAD_INDENT: f32 =
-    8.0 + widgets::ICON_INDICATOR + GLYPH_GAP + widgets::ICON_INLINE + GLYPH_GAP;
+fn brand(ui: &Ui, rect: Rect) {
+    let mark = Rect::from_center_size(
+        pos2(rect.left() + ROW_INSET + GLYPH / 2.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    widgets::paint_logomark(ui, mark);
+    ui.painter().text(
+        pos2(rect.left() + LABEL_X, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Meridian",
+        theme::medium(14.0),
+        theme::TEXT_STRONG,
+    );
+}
+
+/// Reserves the glyph column of a row and returns it for painting.
+fn leading_slot(ui: &mut Ui) -> Rect {
+    let (slot, _) = ui.allocate_exact_size(Vec2::splat(GLYPH), Sense::hover());
+    ui.add_space(GLYPH_GAP);
+    slot
+}
+
+fn trailing_text(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .font(theme::body(12.0))
+            .color(theme::TEXT_FAINT),
+    );
+}
+
+/// Quiet line in the label column, for empty lists.
+fn note(ui: &mut Ui, x: f32, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + x, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        theme::body(13.0),
+        theme::TEXT_FAINT,
+    );
+}
+
+/// An icon button whose glyph ends on `edge`, the trailing text edge of a
+/// row. `slot` counts buttons leftward from that edge. The button floats
+/// over the row so it never moves the surrounding layout.
+#[allow(clippy::too_many_arguments)]
+fn trailing_button(
+    ui: &mut Ui,
+    edge: f32,
+    y: f32,
+    slot: usize,
+    enabled: bool,
+    icon: Icon,
+    on: bool,
+    label: &str,
+    tooltip: &str,
+) -> egui::Response {
+    let center = pos2(edge - GLYPH / 2.0 - slot as f32 * (ACTION + ACTION_GAP), y);
+    let mut child = ui
+        .new_child(UiBuilder::new().max_rect(Rect::from_center_size(center, Vec2::splat(ACTION))));
+    if !enabled {
+        child.disable();
+    }
+    widgets::icon_button_with(&mut child, icon, ACTION, on, label, tooltip)
+}
 
 fn new_thread_button(ui: &mut Ui) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
@@ -335,34 +451,43 @@ fn new_thread_button(ui: &mut Ui) -> egui::Response {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "New thread")
     });
     let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+    let radius = CornerRadius::same(theme::RADIUS);
     ui.painter().rect(
         rect,
-        CornerRadius::same(theme::RADIUS),
+        radius,
         theme::SURFACE.lerp_to_gamma(theme::RAISED, hover),
-        Stroke::new(1.0_f32, theme::BORDER),
+        Stroke::new(
+            1.0,
+            theme::BORDER.lerp_to_gamma(theme::BORDER_STRONG, hover),
+        ),
         egui::StrokeKind::Inside,
+    );
+    // The same top highlight as secondary buttons: depth without a glow.
+    ui.painter().hline(
+        rect.x_range().shrink(6.0),
+        rect.top() + 1.5,
+        Stroke::new(1.0, egui::Color32::from_white_alpha(8)),
     );
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(theme::RADIUS),
+            radius,
             Stroke::new(1.0, theme::ACCENT),
             egui::StrokeKind::Inside,
         );
     }
-    let icon_x = rect.left() + 8.0 + widgets::ICON_INDICATOR + GLYPH_GAP;
     widgets::paint_icon(
         ui,
-        egui::Rect::from_min_size(
-            egui::pos2(icon_x, rect.center().y - widgets::ICON_INLINE / 2.0),
-            egui::Vec2::splat(widgets::ICON_INLINE),
+        Rect::from_min_size(
+            pos2(rect.left() + ROW_INSET, rect.center().y - GLYPH / 2.0),
+            Vec2::splat(GLYPH),
         ),
         Icon::Compose,
-        theme::TEXT,
+        theme::TEXT_STRONG,
     );
     ui.painter().text(
-        egui::pos2(icon_x + widgets::ICON_INLINE + GLYPH_GAP, rect.center().y),
-        egui::Align2::LEFT_CENTER,
+        pos2(rect.left() + LABEL_X, rect.center().y),
+        Align2::LEFT_CENTER,
         "New thread",
         theme::medium(13.0),
         theme::TEXT_STRONG,
@@ -372,12 +497,13 @@ fn new_thread_button(ui: &mut Ui) -> egui::Response {
         theme::medium(11.0),
         theme::TEXT_MUTED,
     );
-    let cap = egui::Rect::from_min_size(
-        egui::pos2(
-            rect.right() - 8.0 - (keys.size().x + 10.0).max(18.0),
-            rect.center().y - 9.0,
+    let size = vec2((keys.size().x + 10.0).max(18.0), 18.0);
+    let cap = Rect::from_min_size(
+        pos2(
+            rect.right() - ROW_INSET - size.x,
+            rect.center().y - size.y / 2.0,
         ),
-        vec2((keys.size().x + 10.0).max(18.0), 18.0),
+        size,
     );
     widgets::paint_keycap(ui, cap, keys);
     if response.hovered() {
@@ -406,38 +532,44 @@ fn project_form(
         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
-            let close = ui
-                .horizontal(|ui| {
-                    widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::TEXT_MUTED);
-                    ui.label(
-                        RichText::new("Add a project")
-                            .font(theme::medium(14.0))
-                            .color(theme::TEXT_STRONG),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled_ui(!pending, |ui| {
-                            widgets::icon_button(ui, Icon::Cross, 24.0, "Close add project")
-                        })
-                        .inner
-                        .clicked()
-                    })
-                    .inner
-                })
-                .inner;
-            ui.add_space(2.0);
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let (title, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), ACTION), Sense::hover());
+            ui.painter().text(
+                pos2(title.left(), title.center().y),
+                Align2::LEFT_CENTER,
+                "Add a project",
+                theme::medium(13.0),
+                theme::TEXT_STRONG,
+            );
+            let close = trailing_button(
+                ui,
+                title.right(),
+                title.center().y,
+                0,
+                !pending,
+                Icon::Cross,
+                false,
+                "Close add project",
+                "Close",
+            )
+            .clicked();
+            ui.add_space(12.0);
             let label = ui.label(
                 RichText::new("Folder path")
                     .font(theme::medium(12.0))
-                    .color(theme::TEXT),
+                    .color(theme::TEXT_MUTED),
             );
+            ui.add_space(6.0);
             let path = ui
                 .add_enabled(
                     !pending,
                     egui::TextEdit::singleline(&mut form.path)
-                        .hint_text(RichText::new("/path/to/project").color(theme::TEXT_MUTED))
+                        .hint_text(RichText::new("/path/to/project").color(theme::TEXT_FAINT))
                         .font(theme::mono(12.0))
                         .background_color(theme::CODE)
-                        .margin(Margin::symmetric(9, 7))
+                        .margin(Margin::symmetric(10, 8))
                         .desired_width(f32::INFINITY)
                         .return_key(None),
                 )
@@ -456,41 +588,45 @@ fn project_form(
             } else if !connected {
                 ("Connect to Meridian to add a project.", theme::TEXT_MUTED)
             } else {
-                ("Browse for a folder or paste its path.", theme::TEXT_MUTED)
+                ("Browse for a folder or paste its path.", theme::TEXT_FAINT)
             };
+            ui.add_space(8.0);
             ui.add(
-                egui::Label::new(RichText::new(message).font(theme::body(11.5)).color(color))
+                egui::Label::new(RichText::new(message).font(theme::body(12.0)).color(color))
                     .wrap(),
             );
-            ui.add_space(3.0);
+            ui.add_space(12.0);
             let can_submit = connected && !pending && !form.path.trim().is_empty();
             let enter = can_submit
                 && path.has_focus()
                 && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
-            let action = ui
-                .horizontal(|ui| {
-                    let browse = ui
-                        .add_enabled_ui(!pending, |ui| {
-                            widgets::button(ui, ButtonKind::Secondary, None, "Browse…")
-                        })
-                        .inner;
-                    let submit = ui
-                        .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_enabled_ui(can_submit, |ui| {
+            let (submit, browse) = ui
+                .allocate_ui_with_layout(
+                    vec2(ui.available_width(), widgets::BUTTON_HEIGHT),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        let submit = ui
+                            .add_enabled_ui(can_submit, |ui| {
                                 widgets::button(ui, ButtonKind::Primary, None, "Add project")
                             })
-                            .inner
-                        })
-                        .inner;
-                    if submit.clicked() || enter {
-                        Some(SidebarAction::AddProject)
-                    } else if browse.clicked() {
-                        Some(SidebarAction::BrowseForProject)
-                    } else {
-                        None
-                    }
-                })
+                            .inner;
+                        ui.add_space(8.0);
+                        let browse = ui
+                            .add_enabled_ui(!pending, |ui| {
+                                widgets::button(ui, ButtonKind::Secondary, None, "Browse…")
+                            })
+                            .inner;
+                        (submit, browse)
+                    },
+                )
                 .inner;
+            let action = if submit.clicked() || enter {
+                Some(SidebarAction::AddProject)
+            } else if browse.clicked() {
+                Some(SidebarAction::BrowseForProject)
+            } else {
+                None
+            };
             (close, action)
         })
         .inner

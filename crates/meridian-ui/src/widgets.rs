@@ -466,35 +466,50 @@ fn focus_ring(ui: &Ui, response: &Response, radius: impl Into<CornerRadius>) {
 }
 
 /// Clickable row background with hover feedback, returning the click
-/// response. Content is laid out by `add_contents` inside the row.
+/// response. Content is laid out by `add_contents` inside the row, which
+/// learns whether the pointer is over the row, including over its children.
 pub fn row<R>(
     ui: &mut Ui,
     selected: bool,
     height: f32,
     label: &str,
-    add_contents: impl FnOnce(&mut Ui) -> R,
+    add_contents: impl FnOnce(&mut Ui, bool) -> R,
 ) -> (Response, R) {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
-    let hover = ease(ui, response.id.with("hover"), response.hovered());
+    let hovered = ui.is_enabled() && ui.rect_contains_pointer(rect);
+    let hover = ease(ui, response.id.with("hover"), hovered);
     let fill = if selected {
-        theme::RAISED
+        theme::SURFACE_HOVER
     } else {
         Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE, hover)
     };
+    // Rows sit flush on the grid; the plate leaves a hairline between them.
+    let plate = rect.shrink2(vec2(0.0, 1.0));
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
-    focus_ring(ui, &response, theme::RADIUS);
+        .rect_filled(plate, CornerRadius::same(theme::RADIUS), fill);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            plate,
+            CornerRadius::same(theme::RADIUS),
+            Stroke::new(1.0, theme::ACCENT),
+            StrokeKind::Inside,
+        );
+    }
     let inner = ui.scope_builder(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+            .max_rect(rect.shrink2(vec2(ROW_INSET, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        add_contents,
+        |ui| add_contents(ui, hovered),
     );
     hand_on_hover(ui, &response);
     (response, inner.inner)
 }
+
+/// Horizontal padding inside a [`row`], shared by its leading glyph and its
+/// trailing text.
+pub(crate) const ROW_INSET: f32 = 8.0;
 
 pub(crate) fn single_line(
     ui: &Ui,
@@ -564,18 +579,18 @@ pub(crate) fn paint_keycap(ui: &Ui, rect: Rect, galley: std::sync::Arc<egui::Gal
     );
 }
 
-pub fn status_dot(ui: &mut Ui, color: Color32, pulse: bool) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+/// A 3pt status dot centered on `center`, optionally with a slow halo.
+pub(crate) fn paint_status_dot(ui: &Ui, center: egui::Pos2, color: Color32, pulse: bool) {
     if pulse {
         let time = ui.input(|input| input.time) as f32;
         let wave = 0.5 + 0.5 * (time * 2.4).sin();
         ui.painter().circle_filled(
-            rect.center(),
+            center,
             3.0 + 2.0 * wave,
             color.gamma_multiply(0.22 * (1.0 - wave)),
         );
     }
-    ui.painter().circle_filled(rect.center(), 3.0, color);
+    ui.painter().circle_filled(center, 3.0, color);
 }
 
 /// Indeterminate progress: a short arc that orbits its own track.
@@ -761,9 +776,22 @@ fn glyph_size(button: f32) -> f32 {
 
 /// Square icon-only button.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, tooltip: &str) -> Response {
+    icon_button_with(ui, icon, size, false, tooltip, tooltip)
+}
+
+/// Icon button with its own accessible label, lit while `on` so it can act
+/// as a view toggle.
+pub(crate) fn icon_button_with(
+    ui: &mut Ui,
+    icon: Icon,
+    size: f32,
+    on: bool,
+    label: &str,
+    tooltip: &str,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tooltip));
-    let hover = ease(ui, response.id.with("hover"), response.hovered());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    let hover = ease(ui, response.id.with("hover"), response.hovered() || on);
     let radius = CornerRadius::same(if size < 28.0 {
         theme::RADIUS_SM
     } else {
@@ -913,8 +941,14 @@ pub fn centered_text(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, color:
 /// Meridian mark: a globe outline crossed by one meridian arc.
 pub fn logomark(ui: &mut Ui, size: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_logomark(ui, rect);
+    response
+}
+
+pub(crate) fn paint_logomark(ui: &Ui, rect: Rect) {
     let painter = ui.painter();
     let center = rect.center();
+    let size = rect.width();
     let radius = size * 0.42;
     let width = (size / 11.0).max(1.4);
     painter.circle_stroke(center, radius, Stroke::new(width, theme::ACCENT));
@@ -928,7 +962,6 @@ pub fn logomark(ui: &mut Ui, size: f32) -> Response {
         width * 1.25,
         theme::TEXT_STRONG,
     );
-    response
 }
 
 /// A row of mutually exclusive options. The highlight slides to the chosen

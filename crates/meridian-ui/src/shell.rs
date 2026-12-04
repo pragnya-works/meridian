@@ -1413,9 +1413,10 @@ fn banner(ui: &mut Ui) {
 }
 
 /// Empty space that moves the window, for layouts drawn under the title bar.
-pub(crate) fn drag_region(ui: &mut Ui, height: f32) {
+pub(crate) fn drag_region(ui: &mut Ui, height: f32) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     drag_area(ui, rect, "sidebar-drag");
+    rect
 }
 
 fn drag_area(ui: &mut Ui, rect: egui::Rect, id: &str) {

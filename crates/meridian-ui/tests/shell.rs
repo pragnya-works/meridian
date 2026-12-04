@@ -1510,3 +1510,35 @@ fn the_effort_picker_reads_as_reasoning_until_a_level_is_chosen() {
         "picking the default's level makes it explicit"
     );
 }
+
+#[test]
+fn sidebar_offers_project_actions_on_hover_and_toggles_archived_threads() {
+    let (mut shell, project, active) = shell_with_thread("Active thread");
+    let mut archived = thread(&project.id, "Old experiment", "replay");
+    archived.archived_at = Some(now());
+    shell.apply(ClientUpdate::Threads(vec![active.clone(), archived]));
+    let mut harness = harness(shell);
+    harness.run();
+
+    let new_in_project = "New thread in Meridian";
+    assert!(harness.query_by_label(new_in_project).is_none());
+    harness
+        .get_by_role_and_label(Role::Button, "Meridian")
+        .hover();
+    harness.run();
+    harness.get_by_label(new_in_project).click();
+    harness.run();
+    assert_eq!(harness.state().model.selected_thread, None);
+    assert_eq!(
+        harness.state().model.selected_project.as_ref(),
+        Some(&project.id)
+    );
+
+    assert!(harness.query_by_label("Old experiment").is_none());
+    harness.get_by_label("Show archived threads").click();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Old experiment");
+    harness.get_by_label("Hide archived threads").click();
+    harness.run();
+    assert!(harness.query_by_label("Old experiment").is_none());
+}
