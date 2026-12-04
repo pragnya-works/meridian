@@ -579,6 +579,8 @@ impl Shell {
         let compact_composer = question_pending && ui.ctx().content_rect().height() < 660.0;
         Panel::top("thread-header")
             .exact_size(HEADER_HEIGHT)
+            // `header` paints its own hairline; egui's would double it.
+            .show_separator_line(false)
             .frame(Frame::new())
             .show(ui, |ui| self.header(ui, summary));
 

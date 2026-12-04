@@ -723,7 +723,11 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str)
         0.0
     };
     let padding = if leading.is_some() { 10.0 } else { 12.0 };
-    let size = vec2(galley.size().x + icon_width + padding + 12.0, BUTTON_HEIGHT);
+    // Whole points keep the outline crisp wherever the button is aligned.
+    let size = vec2(
+        (galley.size().x + icon_width + padding + 12.0).ceil(),
+        BUTTON_HEIGHT,
+    );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let hover = ease(ui, response.id.with("hover"), response.hovered());
