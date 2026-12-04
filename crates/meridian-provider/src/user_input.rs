@@ -128,6 +128,11 @@ impl InputRequests {
         Ok(InputAdmission::Opened)
     }
 
+    /// No question is waiting for the user.
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     pub async fn next(&mut self) -> ReadyAnswer {
         while let Some(result) = self.tasks.join_next().await {
             if let Ok(answer) = result {

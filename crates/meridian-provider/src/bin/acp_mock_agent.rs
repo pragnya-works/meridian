@@ -5,6 +5,8 @@
 //! and `wait` streams one chunk and then blocks until `session/cancel`.
 //! With `MOCK_CONFIG_OPTIONS=1` the agent advertises model and mode as
 //! `configOptions` selects, like OpenCode, instead of `models`/`modes`.
+//! With `MOCK_STEERING=1` it serves `_session/steering`, which answers a
+//! waiting turn with `steered: <text>`; without it, steering is unknown.
 
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -44,6 +46,9 @@ struct Agent {
     opencode: bool,
     cwd: String,
     cwd_fixture_writes: usize,
+    steering: bool,
+    /// A `wait` prompt is running and can take a steer.
+    waiting: bool,
 }
 
 impl Agent {
@@ -256,7 +261,13 @@ impl Agent {
         } else if prompt.contains("unknown") {
             write(json!({"jsonrpc":"2.0","id":902,"method":"x/unsupported","params":{}}));
         } else if prompt.contains("wait") {
+            if prompt.contains("tool") {
+                update(
+                    json!({"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"Run long command","kind":"execute","status":"in_progress"}),
+                );
+            }
             text_chunk("waiting");
+            self.waiting = true;
         } else {
             self.completion();
         }
@@ -268,6 +279,7 @@ fn main() {
     let mut agent = Agent {
         mode: if config_options { "build" } else { "default" }.to_owned(),
         opencode: std::env::var_os("MOCK_OPENCODE_QUESTIONS").is_some(),
+        steering: std::env::var_os("MOCK_STEERING").is_some(),
         ..Agent::default()
     };
     for line in io::stdin().lock().lines() {
@@ -297,7 +309,8 @@ fn main() {
                     "protocolVersion":1,
                     "agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":std::env::var_os("MOCK_IMAGE_INPUT").is_some()}},
                     "authMethods":[],
-                    "agentInfo":{"name":name,"version":"0.2.0"}
+                    "agentInfo":{"name":name,"version":"0.2.0"},
+                    "_meta":{"steering":{"supported":agent.steering}}
                 }}));
             }
             "session/new" if config_options => write(json!({"jsonrpc":"2.0","id":id,"result":{
@@ -338,8 +351,26 @@ fn main() {
             }
             "session/prompt" => agent.on_prompt(id.unwrap_or(Value::Null), &params),
             "session/cancel" => {
+                agent.waiting = false;
                 if !agent.prompt.contains("permission") && !agent.prompt.starts_with("question") {
                     finish(&agent.prompt_id, "cancelled");
+                }
+            }
+            "_session/steering" if agent.steering => {
+                assert_eq!(
+                    params["_meta"]["steering"]["idleBehavior"], "promptRequired",
+                    "Meridian keeps the prompt lifecycle for idle steers"
+                );
+                if agent.waiting {
+                    agent.waiting = false;
+                    write(json!({"jsonrpc":"2.0","id":id,"result":{"outcome":"injected"}}));
+                    let text = params["prompt"][0]["text"].as_str().unwrap_or("");
+                    text_chunk(&format!("steered: {text}"));
+                    finish(&agent.prompt_id, "end_turn");
+                } else {
+                    write(json!({"jsonrpc":"2.0","id":id,"result":{
+                        "outcome":"promptRequired","reason":"noRunningTurn"
+                    }}));
                 }
             }
             "crash" => std::process::exit(3),

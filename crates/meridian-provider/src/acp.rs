@@ -3,14 +3,19 @@
 //! One agent process and ACP session is kept per Meridian thread. A pump task
 //! owns the agent's event stream for the life of the process and routes it to
 //! the active turn, so agent requests are always answered even between turns.
+//!
+//! Every agent can be steered. Agents that advertise the `_session/steering`
+//! extension take the message into the running turn. For the rest, the turn
+//! is cancelled at the agent and continued in the same run with a new prompt
+//! carrying the message, which the agent reads with the work done so far.
 
 use async_trait::async_trait;
 use meridian_acp::{
-    AcpClient, AcpClientEvent, AcpEvents, ClientCapabilities, FsCapabilities, JsonRpcError,
-    StderrTail, spawn_process,
+    AcpClient, AcpClientEvent, AcpError, AcpEvents, ClientCapabilities, FsCapabilities,
+    JsonRpcError, StderrTail, spawn_process,
 };
 use meridian_core::domain::{
-    InteractionMode, PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind,
+    InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind,
     TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
@@ -18,19 +23,23 @@ use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::process::Child;
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use crate::user_input::{InputAdmission, InputRequests, Reply as InputReply, acp_form};
 use crate::{
-    AssistantStream, ModelOption, PermissionRequest, ProviderCapabilities, ProviderDescriptor,
-    ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest, ReasoningEffortOption,
-    auto_approves, turn_cwd,
+    AssistantStream, ModelOption, PermissionRequest, ProviderAttachment, ProviderCapabilities,
+    ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest,
+    ReasoningEffortOption, SteerDelivery, auto_approves, turn_cwd,
 };
 
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
+const STEER_METHOD: &str = "_session/steering";
+/// How long a steer may wait for the agent to confirm it or to stop for it.
+const STEER_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct AcpProviderConfig {
@@ -70,9 +79,11 @@ struct AcpSession {
     agent_name: String,
     opencode: bool,
     images: bool,
+    /// The agent serves `_session/steering` for its running turn.
+    native_steering: bool,
     turn_lock: Mutex<()>,
     sink: TurnSink,
-    cancel: std::sync::Mutex<Option<(RunId, watch::Sender<bool>)>>,
+    active: std::sync::Mutex<Option<ActiveTurn>>,
     child: Mutex<Child>,
     stderr: StderrTail,
     settings: Mutex<SessionSettings>,
@@ -249,6 +260,18 @@ impl Discovery {
             .find(|id| id.as_str() == "plan")
             .or_else(|| self.modes.iter().find(|id| id.contains("plan")))
     }
+}
+
+/// Handles for the turn in flight. Its receivers close when the turn ends.
+struct ActiveTurn {
+    run_id: RunId,
+    cancel: watch::Sender<bool>,
+    steer: mpsc::UnboundedSender<Steer>,
+}
+
+struct Steer {
+    prompt: Value,
+    reply: oneshot::Sender<Result<SteerDelivery, ProviderError>>,
 }
 
 struct SessionSettings {
@@ -472,9 +495,10 @@ impl LaunchProfile {
             agent_name: self.config.instance_id.clone(),
             opencode: false,
             images: false,
+            native_steering: false,
             turn_lock: Mutex::new(()),
             sink,
-            cancel: std::sync::Mutex::new(None),
+            active: std::sync::Mutex::new(None),
             child: Mutex::new(process.child),
             stderr: process.stderr,
             settings: Mutex::new(SessionSettings {
@@ -501,6 +525,7 @@ impl LaunchProfile {
             .pointer("/agentCapabilities/promptCapabilities/image")
             .and_then(Value::as_bool)
             == Some(true);
+        session.native_steering = init.pointer("/_meta/steering/supported") == Some(&json!(true));
         if let Some(name) = init
             .pointer("/agentInfo/title")
             .or_else(|| init.pointer("/agentInfo/name"))
@@ -679,6 +704,65 @@ fn client_capabilities() -> ClientCapabilities {
     }
 }
 
+/// The message text plus native images the agent accepts, and the image bytes sent.
+async fn prompt_blocks(
+    session: &AcpSession,
+    text: &str,
+    attachments: &[ProviderAttachment],
+) -> Result<(Value, usize), ProviderError> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut prompt = vec![json!({
+        "type": "text", "text": crate::prompt_text(text, attachments),
+    })];
+    let mut native_image_bytes = 0;
+    if session.images {
+        for attachment in attachments.iter().filter(|file| file.native_image()) {
+            if native_image_bytes + attachment.metadata.size > 8 * 1024 * 1024 {
+                continue;
+            }
+            let bytes = tokio::fs::read(&attachment.path)
+                .await
+                .map_err(|_| ProviderError::Runtime("Could not read the attached image.".into()))?;
+            native_image_bytes += bytes.len();
+            prompt.push(json!({
+                "type": "image",
+                "mimeType": attachment.metadata.media_type,
+                "data": STANDARD.encode(bytes),
+            }));
+        }
+    }
+    Ok((Value::Array(prompt), native_image_bytes))
+}
+
+/// Delivers a steer through the agent's `_session/steering` extension. The
+/// agent keeps the input when it has no turn to put it in.
+async fn native_steer(
+    client: &AcpClient,
+    session_id: &str,
+    prompt: Value,
+) -> Result<SteerDelivery, ProviderError> {
+    let params = json!({
+        "sessionId": session_id,
+        "prompt": prompt,
+        "_meta": { "steering": { "idleBehavior": "promptRequired" } },
+    });
+    match tokio::time::timeout(STEER_TIMEOUT, client.request(STEER_METHOD, params)).await {
+        Ok(Ok(result)) => match result.get("outcome").and_then(Value::as_str) {
+            Some("injected" | "startedNewTurn") => Ok(SteerDelivery::Accepted),
+            // `failed` means the agent did not apply the input.
+            Some("promptRequired" | "failed") => Ok(SteerDelivery::Unavailable),
+            other => Err(ProviderError::Runtime(format!(
+                "The agent answered the steering message with an unknown outcome: {}",
+                other.unwrap_or("none")
+            ))),
+        },
+        Ok(Err(AcpError::JsonRpc(-32601 | -32602, _))) => Ok(SteerDelivery::Unavailable),
+        _ => Err(ProviderError::Runtime(
+            "The agent did not confirm whether it received the steering message.".into(),
+        )),
+    }
+}
+
 fn spawn_pump(client: AcpClient, mut events: AcpEvents, sink: TurnSink) {
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
@@ -725,7 +809,7 @@ impl ProviderDriver for AcpProvider {
             driver: "acp".to_owned(),
             capabilities: ProviderCapabilities {
                 interrupt: true,
-                steer: false,
+                steer: true,
                 approvals: true,
                 plan_mode: discovered.plan_mode().is_some(),
                 model_selection: profile.fixed_model.is_some() || !discovered.models.is_empty(),
@@ -769,8 +853,12 @@ impl ProviderDriver for AcpProvider {
         *session.sink.lock().expect("ACP sink mutex poisoned") = Some(turn_tx);
         let _sink_guard = SinkGuard(session.sink.clone());
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        *session.cancel.lock().expect("ACP cancel mutex poisoned") =
-            Some((request.run.id.clone(), cancel_tx));
+        let (steer_tx, mut steer_rx) = mpsc::unbounded_channel();
+        *session.active.lock().expect("ACP turn mutex poisoned") = Some(ActiveTurn {
+            run_id: request.run.id.clone(),
+            cancel: cancel_tx,
+            steer: steer_tx,
+        });
 
         let mut turn = TurnState {
             session: session.clone(),
@@ -792,35 +880,15 @@ impl ProviderDriver for AcpProvider {
             plan: None,
             tools: HashMap::new(),
             question_tools: Default::default(),
+            open_permissions: Arc::default(),
+            resend: None,
+            cancelled_for_steer: false,
         };
-        use base64::{Engine, engine::general_purpose::STANDARD};
-        let mut prompt = vec![json!({
-            "type": "text", "text": crate::prompt_text(&request.prompt.text, &request.attachments),
-        })];
-        let mut native_image_bytes = 0;
-        if session.images {
-            for attachment in request
-                .attachments
-                .iter()
-                .filter(|file| file.native_image())
-            {
-                if native_image_bytes + attachment.metadata.size > 8 * 1024 * 1024 {
-                    continue;
-                }
-                let bytes = tokio::fs::read(&attachment.path).await.map_err(|_| {
-                    ProviderError::Runtime("Could not read the attached image.".into())
-                })?;
-                native_image_bytes += bytes.len();
-                prompt.push(json!({
-                    "type": "image",
-                    "mimeType": attachment.metadata.media_type,
-                    "data": STANDARD.encode(bytes),
-                }));
-            }
-        }
+        let (prompt, native_image_bytes) =
+            prompt_blocks(&session, &request.prompt.text, &request.attachments).await?;
         let prompt = session
             .client
-            .start_ordered_prompt(&session.session_id, Value::Array(prompt))
+            .start_ordered_prompt(&session.session_id, prompt)
             .await
             .map_err(|error| {
                 if native_image_bytes != 0 {
@@ -837,27 +905,82 @@ impl ProviderDriver for AcpProvider {
         })
         .await?;
 
-        let prompt_future = prompt.response();
-        tokio::pin!(prompt_future);
+        let mut prompt_future = Box::pin(prompt.response());
+        let mut steered = false;
         let result = loop {
-            tokio::select! {
+            let deadline = turn
+                .resend
+                .as_ref()
+                .map_or_else(tokio::time::Instant::now, |(_, deadline)| *deadline);
+            let result = tokio::select! {
                 biased;
-                Some(event) = turn_rx.recv() => turn.handle(event).await?,
-                result = &mut prompt_future => break result,
-                answer = turn.input.next() => turn.input.finish(&session.client, answer).await?,
+                Some(event) = turn_rx.recv() => {
+                    turn.handle(event).await?;
+                    continue;
+                }
+                result = &mut prompt_future => result,
+                Some(steer) = steer_rx.recv() => {
+                    turn.steer(steer).await?;
+                    continue;
+                }
+                answer = turn.input.next() => {
+                    turn.input.finish(&session.client, answer).await?;
+                    continue;
+                }
+                _ = tokio::time::sleep_until(deadline), if turn.resend.is_some() => {
+                    // The agent has not stopped yet. The message goes back to
+                    // the queue and runs as the next turn instead.
+                    if let Some((steer, _)) = turn.resend.take() {
+                        let _ = steer.reply.send(Ok(SteerDelivery::Unavailable));
+                    }
+                    continue;
+                }
+            };
+            // The pump has forwarded every update that preceded the response.
+            while let Ok(event) = turn_rx.try_recv() {
+                turn.handle(event).await?;
+            }
+            let Some((steer, _)) = turn.resend.take() else {
+                break result;
+            };
+            if *turn.cancel.borrow() || session.client.close_reason().is_some() {
+                let _ = steer.reply.send(Ok(SteerDelivery::Unavailable));
+                break result;
+            }
+            // The agent stopped for the steer; the run continues with it.
+            let next = session
+                .client
+                .start_ordered_prompt(&session.session_id, steer.prompt)
+                .await
+                .map_err(|error| session.failure("session/prompt failed", error));
+            match next {
+                Ok(next) => {
+                    let _ = steer.reply.send(Ok(SteerDelivery::Accepted));
+                    turn.begin_prompt().await?;
+                    prompt_future = Box::pin(next.response());
+                    steered = true;
+                }
+                Err(error) => {
+                    let _ = steer.reply.send(Ok(SteerDelivery::Unavailable));
+                    return Err(error);
+                }
             }
         };
-        // The pump has forwarded every update that preceded the response.
-        while let Ok(event) = turn_rx.try_recv() {
-            turn.handle(event).await?;
-        }
         let interrupted = *turn.cancel.borrow();
         let (status, error) = match result {
+            // Only a steer that gave up cancelled this prompt; the run is done.
+            Ok(result)
+                if turn.cancelled_for_steer
+                    && !interrupted
+                    && result.get("stopReason").and_then(Value::as_str) == Some("cancelled") =>
+            {
+                (TerminalRunStatus::Completed, None)
+            }
             Ok(result) => stop_status(
                 result.get("stopReason").and_then(Value::as_str),
                 interrupted,
             ),
-            Err(_) if native_image_bytes != 0 => (
+            Err(_) if native_image_bytes != 0 && !steered => (
                 TerminalRunStatus::Failed,
                 Some("The agent could not process the message and images.".into()),
             ),
@@ -883,6 +1006,37 @@ impl ProviderDriver for AcpProvider {
         .await
     }
 
+    async fn steer_turn(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        message: &Message,
+        attachments: &[ProviderAttachment],
+    ) -> Result<SteerDelivery, ProviderError> {
+        let Some(session) = self.sessions.lock().await.get(thread_id).cloned() else {
+            return Ok(SteerDelivery::Unavailable);
+        };
+        let Some(steer) = session
+            .active
+            .lock()
+            .expect("ACP turn mutex poisoned")
+            .as_ref()
+            .filter(|active| {
+                active.run_id == *run_id && !*active.cancel.borrow() && !active.steer.is_closed()
+            })
+            .map(|active| active.steer.clone())
+        else {
+            return Ok(SteerDelivery::Unavailable);
+        };
+        let (prompt, _) = prompt_blocks(&session, &message.text, attachments).await?;
+        let (reply, delivery) = oneshot::channel();
+        if steer.send(Steer { prompt, reply }).is_err() {
+            return Ok(SteerDelivery::Unavailable);
+        }
+        // A turn that ends before taking the steer drops it unanswered.
+        delivery.await.unwrap_or(Ok(SteerDelivery::Unavailable))
+    }
+
     async fn interrupt_turn(
         &self,
         thread_id: ThreadId,
@@ -891,14 +1045,14 @@ impl ProviderDriver for AcpProvider {
         let Some(session) = self.sessions.lock().await.get(&thread_id).cloned() else {
             return Ok(());
         };
-        if let Some((_, cancel)) = session
-            .cancel
+        if let Some(active) = session
+            .active
             .lock()
-            .expect("ACP cancel mutex poisoned")
+            .expect("ACP turn mutex poisoned")
             .as_ref()
-            .filter(|(active, cancel)| *active == run_id && !cancel.is_closed())
+            .filter(|active| active.run_id == run_id && !active.cancel.is_closed())
         {
-            cancel.send_replace(true);
+            active.cancel.send_replace(true);
         } else {
             return Ok(());
         }
@@ -973,6 +1127,12 @@ struct TurnState {
     plan: Option<TurnItemId>,
     tools: HashMap<String, ToolCall>,
     question_tools: std::collections::HashSet<String>,
+    /// Permission requests still waiting for the user.
+    open_permissions: Arc<AtomicUsize>,
+    /// A steer waiting for the cancelled prompt to end, and its deadline.
+    resend: Option<(Steer, tokio::time::Instant)>,
+    /// This turn's prompt was cancelled for a steer that never resumed it.
+    cancelled_for_steer: bool,
 }
 
 impl TurnState {
@@ -999,6 +1159,64 @@ impl TurnState {
             false,
         ))
         .await
+    }
+
+    async fn steer(&mut self, steer: Steer) -> Result<(), ProviderError> {
+        if *self.cancel.borrow() || self.resend.is_some() {
+            let _ = steer.reply.send(Ok(SteerDelivery::Unavailable));
+            return Ok(());
+        }
+        if self.session.native_steering {
+            // Output after the steer is a new reply, whatever the agent says.
+            self.settle_reasoning().await?;
+            self.message = None;
+            let client = self.session.client.clone();
+            let session_id = self.session.session_id.clone();
+            tokio::spawn(async move {
+                let delivery = native_steer(&client, &session_id, steer.prompt).await;
+                let _ = steer.reply.send(delivery);
+            });
+            return Ok(());
+        }
+        // Cancelling would also cancel what the user is answering.
+        if !self.input.is_empty() || self.open_permissions.load(Ordering::SeqCst) != 0 {
+            let _ = steer.reply.send(Ok(SteerDelivery::Unavailable));
+            return Ok(());
+        }
+        self.session
+            .client
+            .cancel(&self.session.session_id)
+            .await
+            .map_err(|error| self.session.failure("session/cancel failed", error))?;
+        self.cancelled_for_steer = true;
+        self.resend = Some((steer, tokio::time::Instant::now() + STEER_TIMEOUT));
+        Ok(())
+    }
+
+    /// Starts tracking a follow-up prompt in the same run. Tool calls the
+    /// cancelled prompt left open are closed, and tool ids may be reused.
+    async fn begin_prompt(&mut self) -> Result<(), ProviderError> {
+        self.cancelled_for_steer = false;
+        self.settle_reasoning().await?;
+        self.message = None;
+        self.plan = None;
+        self.question_tools.clear();
+        for tool in std::mem::take(&mut self.tools).into_values() {
+            let status = tool_status(tool.payload.get("status").and_then(Value::as_str));
+            if matches!(status, TurnItemStatus::Pending | TurnItemStatus::Streaming) {
+                self.emit(self.item(
+                    tool.item_id,
+                    TurnItemKind::ToolCall,
+                    TurnItemStatus::Cancelled,
+                    None,
+                    None,
+                    None,
+                    false,
+                ))
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     async fn handle(&mut self, event: AcpClientEvent) -> Result<(), ProviderError> {
@@ -1299,6 +1517,8 @@ impl TurnState {
         let handler = self.permission_handler.clone();
         let client = self.session.client.clone();
         let mut cancel = self.cancel.clone();
+        let open = self.open_permissions.clone();
+        open.fetch_add(1, Ordering::SeqCst);
         let permission = PermissionRequest {
             request_id,
             thread_id: self.thread_id.clone(),
@@ -1318,6 +1538,7 @@ impl TurnState {
             if let Err(error) = client.respond(id, response).await {
                 tracing::warn!(%error, "failed to answer ACP permission request");
             }
+            open.fetch_sub(1, Ordering::SeqCst);
         });
         Ok(())
     }
