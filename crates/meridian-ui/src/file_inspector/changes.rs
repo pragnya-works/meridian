@@ -82,12 +82,9 @@ pub(crate) fn tool_paths(payload: &Value) -> Vec<(String, Option<usize>)> {
 /// Displays a path relative to the workspace root when it is inside it.
 pub(super) fn workspace_label(path: &str, root: Option<&Path>) -> String {
     let path = path.strip_prefix("file://").unwrap_or(path);
-    if let Some(root) = root {
-        let root = root.to_string_lossy();
-        let root: &str = root.strip_suffix('/').unwrap_or(&root);
-        if let Some(rest) = path.strip_prefix(root) {
-            return rest.strip_prefix('/').unwrap_or(rest).to_owned();
-        }
+    // Component-wise, so `/tmp/app-data` is not inside a root of `/tmp/app`.
+    if let Some(rest) = root.and_then(|root| Path::new(path).strip_prefix(root).ok()) {
+        return rest.to_string_lossy().into_owned();
     }
     path.trim_start_matches("./").to_owned()
 }
@@ -321,6 +318,11 @@ mod tests {
         assert_eq!(
             workspace_label("/elsewhere/x.rs", Some(root)),
             "/elsewhere/x.rs"
+        );
+        assert_eq!(
+            workspace_label("/tmp/project-snap/crop.png", Some(root)),
+            "/tmp/project-snap/crop.png",
+            "a sibling folder sharing the root's prefix is outside it"
         );
     }
 
