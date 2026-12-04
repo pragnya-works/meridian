@@ -330,20 +330,47 @@ async fn thoughts_append_and_plan_renders_checklist() {
         .filter_map(|event| match event {
             ProviderEvent::TurnItemUpdate {
                 kind: TurnItemKind::Reasoning,
+                status,
                 text,
                 append_text,
                 ..
-            } => Some((text.clone().unwrap_or_default(), *append_text)),
+            } => Some((status.clone(), text.clone(), *append_text)),
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(
         thoughts,
         vec![
-            ("Planning ".to_owned(), true),
-            ("the work".to_owned(), true)
+            (
+                TurnItemStatus::Streaming,
+                Some("Planning ".to_owned()),
+                true
+            ),
+            (TurnItemStatus::Streaming, Some("the work".to_owned()), true),
+            (TurnItemStatus::Completed, None, false),
         ]
     );
+    // The thought settles as soon as the agent moves on, not when the turn ends.
+    let settled = events.iter().position(|event| {
+        matches!(
+            event,
+            ProviderEvent::TurnItemUpdate {
+                kind: TurnItemKind::Reasoning,
+                status: TurnItemStatus::Completed,
+                ..
+            }
+        )
+    });
+    let plan_started = events.iter().position(|event| {
+        matches!(
+            event,
+            ProviderEvent::TurnItemUpdate {
+                kind: TurnItemKind::Plan,
+                ..
+            }
+        )
+    });
+    assert!(settled.unwrap() < plan_started.unwrap());
     let plan = events
         .iter()
         .find_map(|event| match event {

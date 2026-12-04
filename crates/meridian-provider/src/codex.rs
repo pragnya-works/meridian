@@ -1015,6 +1015,7 @@ impl CodexTurn {
 
     /// Codex may stream both a reasoning summary and raw reasoning for the
     /// same item; the first stream seen is kept so text is not duplicated.
+    /// Deltas after the item completed are dropped so it is not reopened.
     async fn reasoning_text(
         &mut self,
         codex_id: &str,
@@ -1022,8 +1023,10 @@ impl CodexTurn {
         source: ReasoningSource,
     ) -> Result<(), ProviderError> {
         let id = self.track(codex_id, TurnItemKind::Reasoning);
-        if let Some(Tracked::Item { source: kept, .. }) = self.items.get_mut(codex_id)
-            && *kept.get_or_insert(source) != source
+        if let Some(Tracked::Item {
+            source: kept, open, ..
+        }) = self.items.get_mut(codex_id)
+            && (!*open || *kept.get_or_insert(source) != source)
         {
             return Ok(());
         }

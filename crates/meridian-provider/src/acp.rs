@@ -983,6 +983,24 @@ impl TurnState {
             .map_err(|_| ProviderError::EventConsumerStopped)
     }
 
+    /// ACP has no end-of-thought update: a thought is over once the agent
+    /// sends anything else, so it is completed then rather than at turn end.
+    async fn settle_reasoning(&mut self) -> Result<(), ProviderError> {
+        let Some(item_id) = self.reasoning.take() else {
+            return Ok(());
+        };
+        self.emit(self.item(
+            item_id,
+            TurnItemKind::Reasoning,
+            TurnItemStatus::Completed,
+            None,
+            None,
+            None,
+            false,
+        ))
+        .await
+    }
+
     async fn handle(&mut self, event: AcpClientEvent) -> Result<(), ProviderError> {
         match event {
             AcpClientEvent::Notification {
@@ -1035,7 +1053,7 @@ impl TurnState {
                 else {
                     return Ok(());
                 };
-                self.reasoning = None;
+                self.settle_reasoning().await?;
                 let (message_id, stream) = self.message.get_or_insert_with(Default::default);
                 let message_id = message_id.clone();
                 let stream_timing = Some(stream.record(received_at, text.len()));
@@ -1067,7 +1085,7 @@ impl TurnState {
             }
             Some("plan") => {
                 self.message = None;
-                self.reasoning = None;
+                self.settle_reasoning().await?;
                 let entries = update.get("entries").cloned().unwrap_or(json!([]));
                 let item_id = self.plan.get_or_insert_with(TurnItemId::new).clone();
                 let text = plan_text(&entries);
@@ -1084,7 +1102,7 @@ impl TurnState {
             }
             Some("tool_call") | Some("tool_call_update") => {
                 self.message = None;
-                self.reasoning = None;
+                self.settle_reasoning().await?;
                 let Some(external_id) = update.get("toolCallId").and_then(Value::as_str) else {
                     return Ok(());
                 };
@@ -1175,8 +1193,12 @@ impl TurnState {
         params: Value,
     ) -> Result<(), ProviderError> {
         let response = match method {
-            "session/request_permission" => return self.on_permission(id, params).await,
+            "session/request_permission" => {
+                self.settle_reasoning().await?;
+                return self.on_permission(id, params).await;
+            }
             "elicitation/create" | "session/create_elicitation" => {
+                self.settle_reasoning().await?;
                 return self.on_elicitation(id, params).await;
             }
             "fs/read_text_file" => self.read_text_file(&params).await,

@@ -108,6 +108,10 @@ impl Turn {
                 "summary": ["Planning", "carefully"], "content": ["raw thoughts"]
             }})),
         );
+        // A delta that trails the completion must not reopen the thought.
+        let mut late = reasoning.clone();
+        late["delta"] = json!(" again");
+        notify("item/reasoning/summaryTextDelta", late);
         notify(
             "turn/plan/updated",
             self.params(json!({ "plan": [

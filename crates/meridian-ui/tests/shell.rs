@@ -183,6 +183,26 @@ fn markdown_tables_do_not_share_widget_ids_between_timeline_items() {
 }
 
 #[test]
+fn a_settled_thought_reads_as_thought_while_the_next_one_streams() {
+    let (mut shell, _, thread) = shell_with_thread("Chained thoughts");
+    let thought = |ordinal, status, seconds| TurnItem {
+        kind: TurnItemKind::Reasoning,
+        status,
+        updated_at: now() + chrono::Duration::seconds(seconds),
+        ..markdown_item(&thread, ordinal, "Weighing options")
+    };
+    shell.model.thread.as_mut().unwrap().turn_items = vec![
+        thought(1, TurnItemStatus::Completed, 4),
+        markdown_item(&thread, 2, "Here is what I found."),
+        thought(3, TurnItemStatus::Streaming, 0),
+    ];
+    let mut harness = harness(shell);
+    steps(&mut harness, 3);
+    harness.get_by_role_and_label(Role::Button, "Thought for 4s");
+    harness.get_by_role_and_label(Role::Button, "Thinking");
+}
+
+#[test]
 fn markdown_tables_scroll_independently_as_the_timeline_changes() {
     let (mut shell, _, thread) = shell_with_thread("Wide Markdown tables");
     let wide_table = |name| {
