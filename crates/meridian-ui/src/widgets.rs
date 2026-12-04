@@ -980,11 +980,9 @@ fn sweep_row(
     let mut vertices = Vec::with_capacity(mesh.vertices.len() + 4 * bends.len());
     let mut indices = Vec::with_capacity(mesh.indices.len() + 6 * bends.len());
     let mut first = Vec::with_capacity(quads + 1);
-    for (quad, corners) in mesh.vertices.chunks_exact(4).enumerate() {
+    for (quad, corners) in mesh.vertices.as_chunks::<4>().0.iter().enumerate() {
         first.push(vertices.len() as u32);
-        let &[top_left, top_right, bottom_left, _] = corners else {
-            unreachable!("chunks_exact yields four vertices");
-        };
+        let [top_left, top_right, bottom_left, _] = *corners;
         let (left, right) = (top_left.pos.x, top_right.pos.x);
         if keep[quad] || right <= left {
             let start = vertices.len() as u32;
@@ -2082,7 +2080,9 @@ mod tests {
                 cut_any |= mesh.vertices.len() > before.vertices.len();
                 let span = |vertices: &[egui::epaint::Vertex]| -> f32 {
                     vertices
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .map(|quad| quad[1].pos.x - quad[0].pos.x)
                         .sum()
                 };
@@ -2094,7 +2094,7 @@ mod tests {
                         shimmer_color(stop, theme::TEXT_MUTED, theme::TEXT_STRONG)
                     );
                 }
-                for piece in mesh.vertices.chunks_exact(4) {
+                for piece in mesh.vertices.as_chunks::<4>().0 {
                     let (left, right) = (piece[0].pos.x, piece[1].pos.x);
                     for stop in SHIMMER_STOPS {
                         let bend = (stop - 0.75 + progress).rem_euclid(1.0) * 2.0 * width - origin;
