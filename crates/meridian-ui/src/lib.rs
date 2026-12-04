@@ -3,6 +3,7 @@
 pub mod attachments;
 pub mod client;
 pub mod composer;
+mod context_usage;
 mod custom_models;
 mod effort;
 pub mod file_inspector;

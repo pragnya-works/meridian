@@ -656,6 +656,12 @@ impl Shell {
                     runtime_mode: thread.runtime_mode.clone(),
                     interaction_mode: thread.interaction_mode.clone(),
                 };
+                // The loaded state, not the thread list: it folds events in
+                // commit order, so a late list response cannot roll it back.
+                let context_usage = state
+                    .thread
+                    .as_ref()
+                    .and_then(|thread| thread.context_usage);
                 let active = state.active_run();
                 let active_run = active.map(|run| run.id.clone());
                 let can_submit = self.model.connection == ConnectionState::Connected;
@@ -738,6 +744,7 @@ impl Shell {
                             request_focus: focus,
                             hint: &hint,
                             compact: compact_composer,
+                            context_usage,
                         },
                         &mut self.outbox,
                     )
@@ -1144,6 +1151,7 @@ impl Shell {
                     request_focus: focus,
                     hint: &hint,
                     compact: false,
+                    context_usage: None,
                 },
                 &mut self.outbox,
             )

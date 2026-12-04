@@ -4,6 +4,7 @@
 
 use crate::attachments::{ImageJobs, ImageResult, ImageSource, SelectedAttachment};
 use crate::client::ClientCommand;
+use crate::context_usage;
 use crate::model::{AppModel, ModelCatalog};
 use crate::pickers;
 use crate::preview::{Preview, PreviewJobs};
@@ -14,7 +15,7 @@ use egui::{
     Align, Color32, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect,
     RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
-use meridian_core::domain::{InteractionMode, RunStatus, RuntimeMode, ThreadState};
+use meridian_core::domain::{ContextUsage, InteractionMode, RunStatus, RuntimeMode, ThreadState};
 use meridian_core::ids::RunId;
 use meridian_server::attachments::{LIMITS, MAX_FILES, MAX_MESSAGE_BYTES, validate_name};
 use std::path::PathBuf;
@@ -214,6 +215,8 @@ pub struct ComposerInput<'a> {
     pub request_focus: bool,
     pub hint: &'a str,
     pub compact: bool,
+    /// The thread's last reported context use; none for a new thread.
+    pub context_usage: Option<ContextUsage>,
 }
 
 pub fn show(
@@ -391,6 +394,9 @@ pub fn show(
                 output.stop = round_button(ui, RoundGlyph::Stop, false, true, "Stop the agent")
                     .on_hover_text("Stop the agent")
                     .clicked();
+            }
+            if let Some(usage) = &input.context_usage {
+                context_usage::meter(ui, usage);
             }
             ui.with_layout(
                 Layout::left_to_right(Align::Center).with_main_wrap(true),

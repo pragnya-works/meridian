@@ -333,6 +333,7 @@ enum ReplyStep {
     Text(&'static str),
     Tool(&'static str, serde_json::Value),
     Steered(String),
+    Usage(u64, Option<u64>),
     Finish,
     Interrupt,
     Fail,
@@ -422,6 +423,15 @@ impl ProviderDriver for NavigationProvider {
                     continue;
                 }
                 Some(ReplyStep::Steered(text)) => format!(" | steered with {text}"),
+                Some(ReplyStep::Usage(used, window)) => {
+                    send(ProviderEvent::ContextUsage {
+                        thread_id: thread_id.clone(),
+                        run_id: run_id.clone(),
+                        usage: meridian_core::domain::ContextUsage::new(used, window),
+                    })
+                    .await?;
+                    continue;
+                }
                 Some(ReplyStep::Finish) => break TerminalRunStatus::Completed,
                 Some(ReplyStep::Interrupt) => break TerminalRunStatus::Interrupted,
                 Some(ReplyStep::Fail) => break TerminalRunStatus::Failed,
@@ -2331,6 +2341,95 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
     desktop.open("Beta thread", &beta);
     assert!(desktop.window.query_by_label("Close file viewer").is_none());
     assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[test]
+fn context_meter_follows_live_usage_reports_and_stays_with_its_thread() {
+    use egui::accesskit::Role;
+
+    let LiveDesktop {
+        _data,
+        runtime,
+        orchestration,
+        server,
+        mut replies,
+        mut desktop,
+        alpha,
+        beta,
+    } = live_desktop();
+    let meter = |desktop: &Desktop, label: &str| {
+        desktop
+            .window
+            .query_by_role_and_label(Role::ProgressIndicator, label)
+            .is_some()
+    };
+    desktop.open("Alpha thread", &alpha);
+    assert!(
+        desktop
+            .window
+            .query_by_label_contains("context used")
+            .is_none()
+    );
+    desktop.type_message("Measure the context");
+    desktop.click("Send");
+    let turn = next_run(&runtime, &mut replies);
+    turn.steps
+        .send(ReplyStep::Usage(106_000, Some(250_000)))
+        .unwrap();
+    desktop.wait_until("the first usage report", |desktop| {
+        meter(desktop, "42% (106K / 250K) context used")
+    });
+    turn.steps
+        .send(ReplyStep::Usage(212_500, Some(250_000)))
+        .unwrap();
+    desktop.wait_until("the meter to follow the next report", |desktop| {
+        meter(desktop, "85% (212K / 250K) context used")
+    });
+    let meter_rect = desktop
+        .window
+        .get_by_role_and_label(Role::ProgressIndicator, "85% (212K / 250K) context used")
+        .rect();
+    assert!(
+        meter_rect.left() >= 0.0 && meter_rect.right() <= 860.0,
+        "the meter fits the minimum window: {meter_rect:?}"
+    );
+    turn.steps.send(ReplyStep::Finish).unwrap();
+    desktop.wait("the turn to finish", |model| {
+        model.thread.as_ref().is_some_and(|state| {
+            state
+                .runs
+                .iter()
+                .all(|run| run.status == RunStatus::Completed)
+        })
+    });
+
+    desktop.open("Beta thread", &beta);
+    assert!(
+        desktop
+            .window
+            .query_by_label_contains("context used")
+            .is_none(),
+        "usage belongs to the thread that reported it"
+    );
+    desktop.open("Alpha thread", &alpha);
+    desktop.wait_until("the saved usage after reopening", |desktop| {
+        meter(desktop, "85% (212K / 250K) context used")
+    });
+    let saved = runtime
+        .block_on(orchestration.load_thread(alpha.clone()))
+        .unwrap()
+        .thread
+        .unwrap()
+        .context_usage;
+    assert_eq!(
+        saved,
+        Some(meridian_core::domain::ContextUsage::new(
+            212_500,
+            Some(250_000)
+        ))
+    );
     drop(desktop);
     runtime.block_on(server.shutdown()).unwrap();
 }
