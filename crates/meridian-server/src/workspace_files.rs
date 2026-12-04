@@ -175,8 +175,10 @@ fn read_workspace_file(path: &Path) -> RuntimeResult<WorkspaceFile> {
 fn decode_text(bytes: &[u8]) -> Option<String> {
     let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
         let units = bytes
-            .chunks_exact(2)
-            .map(|pair| unit([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| unit(*pair))
             .collect::<Vec<_>>();
         String::from_utf16(&units).ok()
     };
