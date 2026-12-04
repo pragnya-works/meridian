@@ -705,3 +705,93 @@ fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
     assert_eq!(exit.left(), verb);
     assert!(exit.top() >= run.bottom() + 4.0);
 }
+
+#[test]
+fn a_running_turn_shows_the_pixel_loader_beside_a_shimmering_label_and_timer() {
+    use chrono::TimeDelta;
+    use meridian_core::domain::{Run, RunStatus};
+
+    let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+    let state = ThreadState {
+        runs: vec![Run {
+            id: RunId::new(),
+            thread_id: ThreadId::new(),
+            ordinal: 1,
+            status: RunStatus::Running,
+            trigger_message_id: None,
+            root_node_id: None,
+            created_at: now - TimeDelta::milliseconds(65_320),
+            started_at: Some(now - TimeDelta::seconds(65)),
+            completed_at: None,
+            error: None,
+            metadata: Default::default(),
+        }],
+        ..ThreadState::default()
+    };
+    let mut toggled = Default::default();
+    let mut markdown = Default::default();
+    let mut commands = Vec::new();
+    let mut file_selection = None;
+    let mut styled = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(540.0, 200.0))
+        .build_ui_state(
+            move |ui, state| {
+                if !styled {
+                    meridian_ui::theme::install(ui.ctx());
+                    styled = true;
+                    ui.ctx().request_discard("installing fonts");
+                    return;
+                }
+                timeline::show(
+                    ui,
+                    state,
+                    &mut TimelineContext {
+                        toggled: &mut toggled,
+                        markdown: &mut markdown,
+                        commands: &mut commands,
+                        preview: &mut None,
+                        preview_jobs: &Default::default(),
+                        file_selection: &mut file_selection,
+                        now,
+                    },
+                );
+            },
+            state,
+        );
+    harness.step();
+    harness.step();
+    let label = harness.get_by_label("Waiting for agent response").rect();
+    let timer = harness.get_by_label("1m 5.3s").rect();
+    assert!(
+        (timer.left() - label.right() - 10.0).abs() < 0.5,
+        "label and timer sit 10pt apart"
+    );
+    let shapes = &harness.output().shapes;
+    assert!(
+        !shapes
+            .iter()
+            .any(|entry| matches!(entry.shape, egui::Shape::Ellipse(_))),
+        "the turning globe is gone"
+    );
+    let cells: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|entry| match &entry.shape {
+            egui::Shape::Rect(rect) if rect.rect.size() == egui::Vec2::splat(4.0) => {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cells.len(), 9, "a 3×3 pixel grid");
+    let grid = cells
+        .iter()
+        .fold(egui::Rect::NOTHING, |grid, cell| grid.union(*cell));
+    assert!((grid.width() - 15.0).abs() <= 1.0 && (grid.height() - 15.0).abs() <= 1.0);
+    // The grid sits on the rail node, 20pt left of where the text column starts.
+    let node = egui::pos2(label.left() - 20.0, label.center().y);
+    assert!(
+        (grid.center() - node).abs().max_elem() <= 1.0,
+        "{grid:?} off node {node:?}"
+    );
+}

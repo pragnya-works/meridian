@@ -5,7 +5,7 @@ use crate::client::ClientCommand;
 use crate::file_inspector::{FileSelection, tool_paths};
 use crate::preview::{Preview, PreviewJobs};
 use crate::theme;
-use crate::widgets::{self, ButtonKind, Icon};
+use crate::widgets::{self, ButtonKind, Icon, PixelLoader};
 use chrono::{DateTime, Utc};
 use egui::{
     Align, CornerRadius, Frame, Label, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2,
@@ -309,7 +309,8 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if streaming {
-                widgets::shimmer_text(ui, &label, theme::medium(13.0), theme::TEXT_FAINT);
+                let clock = widgets::live_clock(ui, egui::Id::unique(("thinking", &item.id)));
+                widgets::shimmer_text(ui, &label, theme::medium(13.0), theme::TEXT_FAINT, clock);
             } else {
                 ui.label(
                     RichText::new(&label)
@@ -1439,7 +1440,7 @@ fn show_working(
             ))
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.x = 10.0;
             if let Some(kind) = waiting {
                 let (text, color) = if *kind == ProviderRequestKind::UserInput {
                     ("Waiting for your answer", theme::TEXT_MUTED)
@@ -1450,8 +1451,14 @@ fn show_working(
                 dot.circle_filled(node.center(), 3.5, color);
                 ui.label(RichText::new(text).font(theme::medium(13.0)).color(color));
             } else {
-                let mut globe = ui.new_child(egui::UiBuilder::new().max_rect(node.expand(1.0)));
-                widgets::turning_globe(&mut globe, node.width() + 2.0, theme::ACCENT);
+                let clock = widgets::live_clock(ui, egui::Id::unique(("working", &run.id)));
+                widgets::paint_pixel_loader(
+                    ui,
+                    node.center(),
+                    PixelLoader::Drive,
+                    theme::TEXT_STRONG,
+                    clock,
+                );
                 let label = match run.status {
                     RunStatus::Interrupting => "Stopping",
                     RunStatus::Queued => "Waiting to start",
@@ -1460,26 +1467,34 @@ fn show_working(
                     _ if !has_activity => "Waiting for agent response",
                     _ => "Working",
                 };
-                widgets::shimmer_text(ui, label, theme::medium(13.0), theme::TEXT_MUTED);
+                widgets::shimmer_text(ui, label, theme::medium(13.0), theme::TEXT_MUTED, clock);
             }
             if waiting != Some(&ProviderRequestKind::UserInput) {
                 ui.label(
                     RichText::new(format_elapsed(elapsed))
-                        .font(theme::mono(11.5))
-                        .color(theme::TEXT_FAINT),
+                        .font(theme::mono(12.0))
+                        .color(theme::TEXT_MUTED),
                 );
+                if ui.is_rect_visible(rect) {
+                    // Wake for the next tenth even when nothing else is moving.
+                    let next_tenth = 100 - elapsed.rem_euclid(100);
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(next_tenth as u64));
+                }
             }
         },
     );
     node
 }
 
+/// Tenths of a second, with minutes past the first: `9.4s`, `1m 5.3s`.
 fn format_elapsed(millis: i64) -> String {
-    let seconds = millis.max(0) / 1_000;
-    if seconds < 60 {
-        format!("{seconds}s")
+    let tenths = millis.max(0) / 100;
+    if tenths < 600 {
+        format!("{}.{}s", tenths / 10, tenths % 10)
     } else {
-        format!("{}m {:02}s", seconds / 60, seconds % 60)
+        let rest = tenths % 600;
+        format!("{}m {}.{}s", tenths / 600, rest / 10, rest % 10)
     }
 }
 
@@ -1668,6 +1683,17 @@ pub fn display_command(command: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn elapsed_time_counts_in_tenths_like_the_loading_state() {
+        assert_eq!(format_elapsed(-250), "0.0s");
+        assert_eq!(format_elapsed(99), "0.0s");
+        assert_eq!(format_elapsed(2_450), "2.4s");
+        assert_eq!(format_elapsed(59_999), "59.9s");
+        assert_eq!(format_elapsed(60_000), "1m 0.0s");
+        assert_eq!(format_elapsed(65_320), "1m 5.3s");
+        assert_eq!(format_elapsed(3_725_900), "62m 5.9s");
+    }
 
     #[test]
     fn codex_changes_parse_as_unified_diffs() {
