@@ -1243,10 +1243,11 @@ fn desktop_attaches_files_to_new_queued_and_steered_messages() {
     let pdf = source.path().join("Spec – résumé.pdf");
     let remove = source.path().join("remove.txt");
     let rejected = source.path().join("movie.MOV");
+    let keyed = source.path().join("keyed.txt");
     let notes = source.path().join("notes.txt");
     let steer = source.path().join("direction.txt");
     let choices = RefCell::new(VecDeque::from([
-        vec![pdf.clone(), remove, rejected, pdf.clone()],
+        vec![pdf.clone(), remove, keyed, rejected, pdf.clone()],
         vec![steer.clone()],
     ]));
     let LiveDesktop {
@@ -1270,6 +1271,22 @@ fn desktop_attaches_files_to_new_queued_and_steered_messages() {
         .get_by_label("Video attachments are not supported.");
     desktop.click("Remove remove.txt");
     desktop.window.get_by_label("Remove Spec – résumé.pdf");
+
+    // A focused tile removes its file from the keyboard and hands focus back
+    // to the message field.
+    desktop.window.get_by_label("Preview keyed.txt").focus();
+    desktop.draw();
+    desktop.window.key_press(egui::Key::Backspace);
+    desktop.draw();
+    assert!(desktop.window.query_by_label("Preview keyed.txt").is_none());
+    desktop.window.get_by_label("Preview Spec – résumé.pdf");
+    assert!(
+        desktop
+            .window
+            .get_by_role(Role::MultilineTextInput)
+            .accesskit_node()
+            .is_focused()
+    );
 
     // The selected file is not available yet. A failed send must not create a
     // thread or remove the file from the draft.
@@ -1589,7 +1606,18 @@ fn desktop_previews_draft_and_saved_attachment_carousels() {
         .recv_timeout(Duration::from_secs(4))
         .unwrap();
     desktop.draw();
-    assert_inline_image(&desktop, "diagram.png");
+    let tile = assert_inline_image(&desktop, "diagram.png");
+    let card = desktop.window.get_by_label("Preview notes.txt").rect();
+    let editor = desktop.window.get_by_role(Role::MultilineTextInput).rect();
+    assert!(
+        tile.bottom() <= editor.top() && card.bottom() <= editor.top(),
+        "draft attachments sit above the message text: {tile:?} {card:?} {editor:?}"
+    );
+    assert_eq!(
+        tile.height(),
+        card.height(),
+        "image and file tiles share a row height"
+    );
     thumbnail_ready
         .recv_timeout(Duration::from_secs(4))
         .unwrap();

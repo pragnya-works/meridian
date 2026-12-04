@@ -1,6 +1,8 @@
-use super::{Host, PreviewJobs, Source, decode_image, icon_for, native_image, read_source};
+use super::{
+    Host, PreviewJobs, Source, decode_image, icon_for, native_image, read_source, tile_detail,
+};
 use crate::attachments::SelectedAttachment;
-use crate::widgets::{self, Icon};
+use crate::widgets::{self, Icon, TileArt};
 use egui::{ColorImage, Rect, Response, TextureHandle, TextureOptions, Ui, vec2};
 use meridian_core::{domain::Message, ids::MessageId};
 use meridian_server::attachments::{MAX_FILE_BYTES, read_file_if};
@@ -24,6 +26,23 @@ struct Pending {
     _cancel_on_drop: oneshot::Sender<()>,
 }
 
+#[derive(Clone)]
+pub(crate) enum Thumbnail {
+    Loading,
+    Ready(TextureHandle),
+    Unavailable,
+}
+
+impl Thumbnail {
+    fn art(&self, icon: Icon) -> TileArt<'_> {
+        match self {
+            Self::Ready(texture) => TileArt::Thumbnail(texture),
+            Self::Loading if icon == Icon::Image => TileArt::PendingImage,
+            Self::Loading | Self::Unavailable => TileArt::Icon(icon),
+        }
+    }
+}
+
 /// Retains at most 16 MiB of thumbnail pixels and runs at most one decode
 /// at a time, separately from the full-size preview.
 #[derive(Default)]
@@ -40,13 +59,7 @@ impl Thumbnails {
         name: &str,
         source: impl FnOnce() -> Source,
         host: Option<&Host>,
-    ) -> Option<TextureHandle> {
-        if !ui.is_rect_visible(Rect::from_min_size(
-            ui.next_widget_position(),
-            vec2(104.0, 80.0),
-        )) {
-            return None;
-        }
+    ) -> Thumbnail {
         if let Some(pending) = &self.pending
             && let result @ (Ok(_) | Err(TryRecvError::Disconnected)) = pending.result.try_recv()
         {
@@ -62,11 +75,18 @@ impl Thumbnails {
         }
         if let Some(index) = self.recent.iter().position(|(cached, _)| *cached == key) {
             let entry = self.recent.remove(index).unwrap();
-            let texture = entry.1.clone();
+            let thumbnail = entry
+                .1
+                .clone()
+                .map_or(Thumbnail::Unavailable, Thumbnail::Ready);
             self.recent.push_front(entry);
-            return texture;
+            return thumbnail;
         }
-        if self.pending.is_none() {
+        let visible = ui.is_rect_visible(Rect::from_min_size(
+            ui.next_widget_position(),
+            vec2(widgets::CARD_MAX_WIDTH, widgets::ATTACHMENT_TILE),
+        ));
+        if visible && self.pending.is_none() {
             let (send, result) = mpsc::sync_channel(1);
             let (cancel, mut cancelled) = oneshot::channel();
             let context = ui.ctx().clone();
@@ -89,28 +109,52 @@ impl Thumbnails {
                 });
             }
         }
-        None
+        Thumbnail::Loading
     }
 }
 
 impl PreviewJobs {
-    pub(crate) fn draft_button(&self, ui: &mut Ui, file: &SelectedAttachment) -> Response {
+    pub(crate) fn draft_tile(&self, ui: &mut Ui, file: &SelectedAttachment) -> Response {
         let name = file.name();
-        let texture = self.thumbnails.borrow_mut().get(
+        let thumbnail = self.thumbnails.borrow_mut().get(
             ui,
             Key::Draft(file.selection()),
             name,
             || Source::Draft(file.clone()),
             None,
         );
-        attachment_button(ui, name, icon_for(name), texture.as_ref())
+        let detail = tile_detail(name, file.known_size());
+        let id = ui.make_persistent_id(("draft-attachment", file.selection()));
+        widgets::attachment_tile(ui, id, name, &detail, thumbnail.art(icon_for(name)))
     }
 
-    pub(crate) fn sent_button(&self, ui: &mut Ui, message: &Message, index: usize) -> Response {
+    pub(crate) fn sent_tile(&self, ui: &mut Ui, message: &Message, index: usize) -> Response {
+        let (thumbnail, icon) = self.sent_thumbnail(ui, message, index);
+        let file = &message.attachments[index];
+        let detail = tile_detail(&file.name, Some(file.size));
+        let id = ui.make_persistent_id(("sent-attachment", &message.id, index));
+        widgets::attachment_tile(ui, id, &file.name, &detail, thumbnail.art(icon))
+    }
+
+    /// Width a sent message's tiles take once wrapped into a row `row`
+    /// points wide, so its bubble can hug them.
+    pub(crate) fn sent_row_width(&self, ui: &Ui, message: &Message, row: f32) -> f32 {
+        widgets::wrapped_width(
+            (0..message.attachments.len()).map(|index| {
+                let (thumbnail, icon) = self.sent_thumbnail(ui, message, index);
+                let file = &message.attachments[index];
+                let detail = tile_detail(&file.name, Some(file.size));
+                widgets::attachment_tile_width(ui, &file.name, &detail, &thumbnail.art(icon), row)
+            }),
+            row,
+        )
+    }
+
+    fn sent_thumbnail(&self, ui: &Ui, message: &Message, index: usize) -> (Thumbnail, Icon) {
         let file = &message.attachments[index];
         let name = &file.name;
         let image = file.media_type.starts_with("image/") || native_image(name);
-        let texture = if image && self.host.is_some() {
+        let thumbnail = if image && self.host.is_some() {
             self.thumbnails.borrow_mut().get(
                 ui,
                 Key::Saved(message.id.clone(), index),
@@ -125,22 +169,10 @@ impl PreviewJobs {
                 self.host.as_ref(),
             )
         } else {
-            None
+            Thumbnail::Unavailable
         };
         let icon = if image { Icon::Image } else { icon_for(name) };
-        attachment_button(ui, name, icon, texture.as_ref())
-    }
-}
-
-fn attachment_button(
-    ui: &mut Ui,
-    name: &str,
-    icon: Icon,
-    texture: Option<&TextureHandle>,
-) -> Response {
-    match texture {
-        Some(texture) => widgets::image_attachment_button(ui, texture, name),
-        None => widgets::attachment_button(ui, icon, name),
+        (thumbnail, icon)
     }
 }
 

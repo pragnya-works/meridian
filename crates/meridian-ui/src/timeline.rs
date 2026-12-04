@@ -727,13 +727,14 @@ fn user_message(
             max_width,
         )
     });
-    let width = if message.is_some() {
-        max_width
-    } else if let Some(galley) = &galley {
-        galley.size().x
-    } else {
+    let tiles = message.map(|message| jobs.sent_row_width(ui, message, max_width));
+    if galley.is_none() && tiles.is_none() {
         return None;
-    };
+    }
+    let width = galley
+        .as_ref()
+        .map_or(0.0, |galley| galley.size().x)
+        .max(tiles.unwrap_or(0.0));
     let frame = Frame::new()
         .fill(theme::SURFACE_HOVER)
         .corner_radius(CornerRadius {
@@ -755,9 +756,12 @@ fn user_message(
                     }
                     let mut preview = None;
                     if let Some(message) = message {
+                        if !text.is_empty() {
+                            ui.add_space(4.0);
+                        }
                         widgets::attachment_row(ui, |ui| {
                             for index in 0..message.attachments.len() {
-                                if jobs.sent_button(ui, message, index).clicked() {
+                                if jobs.sent_tile(ui, message, index).clicked() {
                                     preview = Some(Preview::sent(message, index));
                                 }
                             }

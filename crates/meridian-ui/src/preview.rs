@@ -780,17 +780,51 @@ fn show_document(
         });
 }
 
+fn extension(name: &str) -> Option<&str> {
+    name.rsplit_once('.').map(|(_, ext)| ext).filter(|ext| {
+        !ext.is_empty() && ext.len() <= 12 && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
 fn file_details(name: &str, size: usize) -> String {
-    let format = name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext)
-        .filter(|ext| {
-            !ext.is_empty() && ext.len() <= 12 && ext.bytes().all(|b| b.is_ascii_alphanumeric())
-        })
-        .map_or("File".to_owned(), |ext| {
-            format!("{} file", ext.to_ascii_uppercase())
-        });
+    let format = extension(name).map_or("File".to_owned(), |ext| {
+        format!("{} file", ext.to_ascii_uppercase())
+    });
     format!("{format} · {size} bytes")
+}
+
+/// The line under an attachment's name: its kind, and its size when known,
+/// such as "PDF · 2.4 MiB".
+pub(crate) fn tile_detail(name: &str, size: Option<usize>) -> String {
+    let kind = extension(name).map_or("File".to_owned(), str::to_ascii_uppercase);
+    match size {
+        Some(size) => format!("{kind} · {}", byte_size(size)),
+        None => kind,
+    }
+}
+
+/// Binary units, matching how the attachment limits are stated.
+fn byte_size(bytes: usize) -> String {
+    match bytes {
+        1 => return "1 byte".to_owned(),
+        0..1024 => return format!("{bytes} bytes"),
+        _ => {}
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = "KiB";
+    for larger in ["MiB", "GiB"] {
+        // Promote before rounding could print "1024 KiB".
+        if value < 1023.5 {
+            break;
+        }
+        value /= 1024.0;
+        unit = larger;
+    }
+    if value < 9.95 {
+        format!("{value:.1} {unit}")
+    } else {
+        format!("{value:.0} {unit}")
+    }
 }
 
 fn save_copy(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -817,5 +851,41 @@ pub(crate) fn icon_for(name: &str) -> Icon {
         Icon::Image
     } else {
         Icon::File
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_details_name_the_kind_and_a_readable_size() {
+        assert_eq!(tile_detail("Spec – résumé.pdf", Some(39)), "PDF · 39 bytes");
+        assert_eq!(tile_detail("notes.txt", Some(1)), "TXT · 1 byte");
+        assert_eq!(tile_detail("archive.tar.gz", None), "GZ");
+        assert_eq!(tile_detail("Makefile", Some(2)), "File · 2 bytes");
+        assert_eq!(tile_detail("odd.ext with space", None), "File");
+        assert_eq!(tile_detail("trailing.", None), "File");
+    }
+
+    #[test]
+    fn byte_sizes_use_binary_units_without_rounding_up_to_the_next_unit() {
+        let cases = [
+            (0, "0 bytes"),
+            (1023, "1023 bytes"),
+            (1024, "1.0 KiB"),
+            (1536, "1.5 KiB"),
+            (10_188, "9.9 KiB"),
+            (10_189, "10 KiB"),
+            (48 * 1024, "48 KiB"),
+            (1023 * 1024, "1023 KiB"),
+            (1023 * 1024 + 600, "1.0 MiB"),
+            (1024 * 1024 - 1, "1.0 MiB"),
+            (MAX_FILE_BYTES, "16 MiB"),
+            (20 * 1024 * 1024 * 1024, "20 GiB"),
+        ];
+        for (bytes, label) in cases {
+            assert_eq!(byte_size(bytes), label, "{bytes} bytes");
+        }
     }
 }

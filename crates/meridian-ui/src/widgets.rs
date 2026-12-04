@@ -117,70 +117,327 @@ pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
     icon_image(icon).tint(color).paint_at(ui, rect);
 }
 
+/// Height of every attachment tile. Images are square at this size and file
+/// cards share it, so a mixed row stays even.
+pub(crate) const ATTACHMENT_TILE: f32 = 56.0;
+/// Gap between tiles in a row and between wrapped rows.
+pub(crate) const ATTACHMENT_GAP: f32 = 8.0;
+/// Room the remove badge needs beyond a tile's top and right edges.
+pub(crate) const REMOVE_BADGE_OVERHANG: f32 = 8.0;
+pub(crate) const CARD_MAX_WIDTH: f32 = 240.0;
+const CARD_MIN_WIDTH: f32 = 148.0;
+const CARD_PADDING: f32 = 8.0;
+const CARD_WELL: f32 = 40.0;
+const CARD_GAP: f32 = 10.0;
+const CARD_TRAILING: f32 = 14.0;
+const REMOVE_BADGE: f32 = 20.0;
+
+/// What an attachment tile shows.
+pub(crate) enum TileArt<'a> {
+    Thumbnail(&'a egui::TextureHandle),
+    /// An image whose thumbnail is still decoding. It keeps the square shape
+    /// so the row does not shift when the thumbnail arrives.
+    PendingImage,
+    Icon(Icon),
+}
+
 pub(crate) fn attachment_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), 0.0),
         egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true),
-        contents,
+        |ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(ATTACHMENT_GAP);
+            contents(ui);
+        },
     );
 }
 
-pub fn attachment_button(ui: &mut Ui, icon: Icon, name: &str) -> Response {
-    let response = ui.add(
-        egui::Button::image_and_text(
-            icon_image(icon)
-                .fit_to_exact_size(Vec2::splat(ICON_INLINE))
-                .tint(theme::TEXT_MUTED),
-            RichText::new(name)
-                .font(theme::medium(13.0))
-                .color(theme::TEXT_STRONG),
-        )
-        .min_size(vec2(0.0, 32.0))
-        .truncate(),
-    );
-    describe_attachment(ui, name, response)
-}
-
-pub(crate) fn image_attachment_button(
+/// One attachment in a draft or a sent message. Images show a square
+/// thumbnail; other files show a card with their name, kind and size.
+///
+/// Call it directly in an `attachment_row`, not inside a child scope such
+/// as `push_id`: a child only spans what is left of the current row, so the
+/// tile would shrink there instead of wrapping. `id` keeps hover, focus and
+/// the remove badge attached to the same file when others are removed.
+pub(crate) fn attachment_tile(
     ui: &mut Ui,
-    texture: &egui::TextureHandle,
+    id: egui::Id,
     name: &str,
+    detail: &str,
+    art: TileArt<'_>,
 ) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(104.0, 80.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let style = ui.style().interact(&response);
-        ui.painter().rect(
-            rect,
-            6.0,
-            style.weak_bg_fill,
-            style.bg_stroke,
-            StrokeKind::Inside,
-        );
-        let image_area = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(96.0, 56.0));
-        let dimensions = texture.size_vec2();
-        let size = dimensions
-            * (image_area.width() / dimensions.x).min(image_area.height() / dimensions.y);
-        egui::Image::new(texture)
-            .corner_radius(4.0)
-            .paint_at(ui, Rect::from_center_size(image_area.center(), size));
-        let caption = single_line(ui, name, theme::medium(11.5), theme::TEXT_STRONG, 94.0);
-        let pos = pos2(
-            rect.center().x - caption.size().x * 0.5,
-            rect.bottom() - 17.0,
-        );
-        ui.painter().galley(pos, caption, theme::TEXT_STRONG);
-    }
-    describe_attachment(ui, name, response)
-}
-
-fn describe_attachment(ui: &Ui, name: &str, response: Response) -> Response {
+    let row = ui.max_rect().width().max(0.0);
+    let response = match art {
+        TileArt::Icon(icon) => file_card(ui, id, name, detail, icon, row),
+        TileArt::Thumbnail(texture) => image_tile(ui, id, name, Some(texture), row),
+        TileArt::PendingImage => image_tile(ui, id, name, None, row),
+    };
     response.widget_info(|| {
         WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("Preview {name}"))
     });
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    hand_on_hover(ui, &response);
+    response
+}
+
+/// Width `attachment_tile` takes in a row `row` points wide.
+pub(crate) fn attachment_tile_width(
+    ui: &Ui,
+    name: &str,
+    detail: &str,
+    art: &TileArt<'_>,
+    row: f32,
+) -> f32 {
+    let row = row.max(0.0);
+    match art {
+        TileArt::Icon(_) => {
+            let (name, detail) = card_text(ui, name, detail, row);
+            card_width(&name, &detail, row)
+        }
+        TileArt::Thumbnail(_) | TileArt::PendingImage => ATTACHMENT_TILE.min(row),
     }
-    response.on_hover_text(format!("Preview {name}"))
+}
+
+/// Width of the widest line that tiles this wide make in an
+/// `attachment_row` `row` points wide. It follows egui's rule: a tile moves
+/// to a new line when it does not fit in what is left of the current one.
+pub(crate) fn wrapped_width(widths: impl IntoIterator<Item = f32>, row: f32) -> f32 {
+    let mut widest = 0.0_f32;
+    let mut line = None;
+    for width in widths {
+        let next = match line {
+            Some(line) if line + ATTACHMENT_GAP + width <= row => line + ATTACHMENT_GAP + width,
+            _ => width,
+        };
+        widest = widest.max(next);
+        line = Some(next);
+    }
+    if line.is_none() {
+        return 0.0;
+    }
+    // Half a point of slack absorbs float error in egui's absolute cursor
+    // positions, which would otherwise wrap a line that fits exactly.
+    (widest + 0.5).min(row.max(0.0))
+}
+
+fn card_text(
+    ui: &Ui,
+    name: &str,
+    detail: &str,
+    row: f32,
+) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
+    let width = row.min(CARD_MAX_WIDTH) - CARD_PADDING - CARD_WELL - CARD_GAP - CARD_TRAILING;
+    (
+        single_line(ui, name, theme::medium(13.0), theme::TEXT_STRONG, width),
+        single_line(ui, detail, theme::body(12.0), theme::TEXT_FAINT, width),
+    )
+}
+
+fn card_width(name: &egui::Galley, detail: &egui::Galley, row: f32) -> f32 {
+    let text = name.size().x.max(detail.size().x);
+    (CARD_PADDING + CARD_WELL + CARD_GAP + text + CARD_TRAILING)
+        .ceil()
+        .clamp(CARD_MIN_WIDTH, CARD_MAX_WIDTH)
+        .min(row)
+}
+
+fn allocate_tile(ui: &mut Ui, id: egui::Id, size: Vec2) -> Response {
+    let (_, rect) = ui.allocate_space(size);
+    let rect = ui.layout().align_size_within_rect(size, rect);
+    ui.interact(rect, id, Sense::click())
+}
+
+fn tile_border(hover: f32) -> Stroke {
+    Stroke::new(
+        1.0,
+        theme::BORDER_STRONG.lerp_to_gamma(theme::TEXT_FAINT, hover * 0.6),
+    )
+}
+
+fn image_tile(
+    ui: &mut Ui,
+    id: egui::Id,
+    name: &str,
+    texture: Option<&egui::TextureHandle>,
+    row: f32,
+) -> Response {
+    let response = allocate_tile(ui, id, Vec2::splat(ATTACHMENT_TILE.min(row)));
+    let rect = response.rect;
+    if ui.is_rect_visible(rect) {
+        let hover = ease(ui, response.id.with("hover"), response.hovered());
+        let radius = CornerRadius::same(theme::RADIUS_LG);
+        ui.painter().rect_filled(rect, radius, theme::RAISED);
+        match texture {
+            // Inset by the border so the image's antialiased edge stays
+            // inside the tile and under its hairline.
+            Some(texture) => {
+                let inner = rect.shrink(1.0);
+                egui::Image::new(texture)
+                    .uv(cover_uv(texture.size_vec2(), inner.size()))
+                    .corner_radius(theme::RADIUS_LG - 1)
+                    .paint_at(ui, inner);
+            }
+            None => paint_icon(
+                ui,
+                Rect::from_center_size(rect.center(), Vec2::splat(ICON_TOOLBAR)),
+                Icon::Image,
+                theme::TEXT_FAINT,
+            ),
+        }
+        ui.painter()
+            .rect_stroke(rect, radius, tile_border(hover), StrokeKind::Inside);
+        focus_ring(ui, &response, theme::RADIUS_LG);
+    }
+    response.on_hover_text(name)
+}
+
+fn file_card(
+    ui: &mut Ui,
+    id: egui::Id,
+    name: &str,
+    detail: &str,
+    icon: Icon,
+    row: f32,
+) -> Response {
+    let (name_text, detail_text) = card_text(ui, name, detail, row);
+    let elided = name_text.elided;
+    let width = card_width(&name_text, &detail_text, row);
+    let response = allocate_tile(ui, id, vec2(width, ATTACHMENT_TILE));
+    let rect = response.rect;
+    if ui.is_rect_visible(rect) {
+        let hover = ease(ui, response.id.with("hover"), response.hovered());
+        let radius = CornerRadius::same(theme::RADIUS_LG);
+        ui.painter().rect(
+            rect,
+            radius,
+            theme::RAISED.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+            tile_border(hover),
+            StrokeKind::Inside,
+        );
+        // The same hairline top highlight as secondary buttons.
+        ui.painter().hline(
+            rect.x_range().shrink(10.0),
+            rect.top() + 1.5,
+            Stroke::new(1.0, Color32::from_white_alpha(10)),
+        );
+        let well = Rect::from_min_size(
+            pos2(
+                rect.left() + CARD_PADDING,
+                rect.center().y - CARD_WELL / 2.0,
+            ),
+            Vec2::splat(CARD_WELL),
+        );
+        ui.painter().rect(
+            well,
+            CornerRadius::same(theme::RADIUS_SM),
+            theme::SURFACE,
+            Stroke::new(1.0, theme::BORDER),
+            StrokeKind::Inside,
+        );
+        paint_icon(
+            ui,
+            Rect::from_center_size(well.center(), Vec2::splat(ICON_TOOLBAR)),
+            icon,
+            theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT, hover),
+        );
+        let painter = ui.painter_at(rect);
+        let gap = 2.0;
+        let top = rect.center().y - (name_text.size().y + gap + detail_text.size().y) / 2.0;
+        let left = well.right() + CARD_GAP;
+        let detail_top = top + name_text.size().y + gap;
+        painter.galley(pos2(left, top), name_text, theme::TEXT_STRONG);
+        painter.galley(pos2(left, detail_top), detail_text, theme::TEXT_FAINT);
+        focus_ring(ui, &response, theme::RADIUS_LG);
+    }
+    if elided {
+        response.on_hover_text(name)
+    } else {
+        response
+    }
+}
+
+/// Texture coordinates that crop an `image` to fill `frame`, keeping its
+/// center (CSS `object-fit: cover`).
+fn cover_uv(image: Vec2, frame: Vec2) -> Rect {
+    let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    if image.min_elem() <= 0.0 || frame.min_elem() <= 0.0 {
+        return full;
+    }
+    let scale = (frame.x / image.x).max(frame.y / image.y);
+    let visible = frame / scale / image;
+    Rect::from_center_size(full.center(), visible.min(Vec2::splat(1.0)))
+}
+
+/// Corner control that removes an attachment. It fades in while its tile or
+/// the badge is hovered or focused, and sits on the tile's corner so it never
+/// covers the thumbnail or the file name.
+pub(crate) fn remove_badge(ui: &mut Ui, tile: &Response, label: &str) -> Response {
+    let center = pos2(tile.rect.right() - 4.0, tile.rect.top() + 4.0);
+    let target = Rect::from_center_size(center, Vec2::splat(REMOVE_BADGE + 4.0));
+    let response = ui.interact(target, tile.id.with("remove"), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    let shown = tile.contains_pointer()
+        || tile.has_focus()
+        || response.contains_pointer()
+        || response.has_focus();
+    let reveal = ease(ui, response.id.with("reveal"), shown);
+    if reveal > 0.0 && ui.is_rect_visible(target) {
+        let hover = ease(ui, response.id.with("hover"), response.hovered());
+        let radius = REMOVE_BADGE / 2.0;
+        let painter = ui.painter();
+        painter.circle_filled(
+            center + vec2(0.0, 1.0),
+            radius + 1.0,
+            Color32::from_black_alpha(80).gamma_multiply(reveal),
+        );
+        painter.circle(
+            center,
+            radius,
+            theme::SURFACE_HOVER
+                .lerp_to_gamma(theme::BORDER_STRONG, hover)
+                .gamma_multiply(reveal),
+            Stroke::new(
+                1.0,
+                theme::BORDER_STRONG
+                    .lerp_to_gamma(theme::TEXT_FAINT, hover)
+                    .gamma_multiply(reveal),
+            ),
+        );
+        paint_icon(
+            ui,
+            Rect::from_center_size(center, Vec2::splat(ICON_INDICATOR)),
+            Icon::Cross,
+            theme::TEXT_MUTED
+                .lerp_to_gamma(theme::TEXT_STRONG, hover)
+                .gamma_multiply(reveal),
+        );
+        if response.has_focus() {
+            painter.circle_stroke(center, radius + 2.0, Stroke::new(1.0, theme::ACCENT));
+        }
+    }
+    hand_on_hover(ui, &response);
+    response.on_hover_text(label)
+}
+
+/// Square placeholder shown while a pasted image is being prepared.
+pub(crate) fn preparing_tile(ui: &mut Ui, label: &str) -> Response {
+    let side = ATTACHMENT_TILE.min(ui.max_rect().width().max(0.0));
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, label));
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(theme::RADIUS_LG),
+            theme::RAISED,
+            tile_border(0.0),
+            StrokeKind::Inside,
+        );
+        paint_spinner(
+            ui,
+            Rect::from_center_size(rect.center(), Vec2::splat(ICON_LABEL)),
+            theme::TEXT_MUTED,
+        );
+    }
+    response.on_hover_text(label)
 }
 
 /// Looping status animations redraw at about 30fps, not at the display rate.
@@ -972,6 +1229,202 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn styled_harness<State>(
+        size: Vec2,
+        state: State,
+        mut app: impl FnMut(&mut Ui, &mut State) + 'static,
+    ) -> egui_kittest::Harness<'static, State> {
+        let mut styled = false;
+        egui_kittest::Harness::builder()
+            .with_size(size)
+            .build_ui_state(
+                move |ui, state| {
+                    if !styled {
+                        theme::install(ui.ctx());
+                        egui_extras::install_image_loaders(ui.ctx());
+                        styled = true;
+                        ui.ctx().request_discard("installing fonts");
+                        return;
+                    }
+                    app(ui, state);
+                },
+                state,
+            )
+    }
+
+    #[test]
+    fn cover_crop_fills_the_tile_from_the_image_center() {
+        let close = |uv: Rect, min: [f32; 2], max: [f32; 2]| {
+            let expected = Rect::from_min_max(min.into(), max.into());
+            assert!(
+                (uv.min - expected.min).length() < 1e-5 && (uv.max - expected.max).length() < 1e-5,
+                "{uv:?} != {expected:?}"
+            );
+        };
+        let square = Vec2::splat(54.0);
+        close(
+            cover_uv(vec2(200.0, 100.0), square),
+            [0.25, 0.0],
+            [0.75, 1.0],
+        );
+        close(
+            cover_uv(vec2(30.0, 120.0), square),
+            [0.0, 0.375],
+            [1.0, 0.625],
+        );
+        close(
+            cover_uv(vec2(300.0, 100.0), vec2(60.0, 40.0)),
+            [0.25, 0.0],
+            [0.75, 1.0],
+        );
+        close(cover_uv(vec2(64.0, 64.0), square), [0.0, 0.0], [1.0, 1.0]);
+        close(cover_uv(Vec2::ZERO, square), [0.0, 0.0], [1.0, 1.0]);
+        close(
+            cover_uv(vec2(10.0, 10.0), Vec2::ZERO),
+            [0.0, 0.0],
+            [1.0, 1.0],
+        );
+    }
+
+    #[test]
+    fn wrapped_width_is_the_widest_line_egui_will_lay_out() {
+        assert_eq!(wrapped_width([], 400.0), 0.0);
+        assert_eq!(wrapped_width([56.0], 400.0), 56.5);
+        // 56 + 8 + 180 fits; 150 more does not, and starts the second line.
+        assert_eq!(wrapped_width([56.0, 180.0, 150.0], 300.0), 244.5);
+        // A line that exactly fills the row is kept whole.
+        assert_eq!(wrapped_width([146.0, 146.0], 300.0), 300.0);
+        assert_eq!(wrapped_width([240.0], 100.0), 100.0);
+    }
+
+    #[test]
+    fn attachment_tiles_wrap_whole_and_report_the_width_they_take() {
+        const ROW: f32 = 380.0;
+        let files = [
+            ("diagram.png", "PNG · 4.2 KiB"),
+            ("Spec – résumé.pdf", "PDF · 39 bytes"),
+            ("notes.txt", "TXT"),
+            ("quarterly-revenue-forecast-v3-final.xlsx", "XLSX · 48 KiB"),
+            ("Pasted image.png", "PNG"),
+        ];
+        let mut harness = styled_harness(
+            vec2(ROW + 40.0, 320.0),
+            (Vec::new(), 0.0),
+            move |ui, (tiles, wrapped): &mut (Vec<(Rect, f32)>, f32)| {
+                tiles.clear();
+                ui.allocate_ui(vec2(ROW, 320.0), |ui| {
+                    attachment_row(ui, |ui| {
+                        let mut widths = Vec::new();
+                        for (name, detail) in files {
+                            let art = if name.ends_with(".png") {
+                                TileArt::PendingImage
+                            } else {
+                                TileArt::Icon(Icon::File)
+                            };
+                            let width = attachment_tile_width(ui, name, detail, &art, ROW);
+                            let id = ui.make_persistent_id(name);
+                            let tile = attachment_tile(ui, id, name, detail, art);
+                            tiles.push((tile.rect, width));
+                            widths.push(width);
+                        }
+                        *wrapped = wrapped_width(widths, ROW);
+                    });
+                });
+            },
+        );
+        harness.run();
+        let (tiles, wrapped) = harness.state();
+        let left = tiles[0].0.left();
+        let mut lines = Vec::<f32>::new();
+        for (index, (rect, width)) in tiles.iter().enumerate() {
+            assert_eq!(
+                rect.height(),
+                ATTACHMENT_TILE,
+                "tile {index} keeps the row height"
+            );
+            assert_eq!(rect.width(), *width, "tile {index} is as wide as reported");
+            assert!(
+                rect.left() >= left && rect.right() <= left + ROW,
+                "{rect:?}"
+            );
+            if !lines.contains(&rect.top()) {
+                lines.push(rect.top());
+                assert_eq!(rect.left(), left, "each line starts at the row edge");
+            }
+            for (other, _) in &tiles[..index] {
+                assert!(!rect.intersects(*other), "{rect:?} overlaps {other:?}");
+            }
+        }
+        assert!(lines.len() >= 2, "five tiles wrap in a {ROW}pt row");
+        assert_eq!(tiles[0].0.size(), Vec2::splat(ATTACHMENT_TILE));
+        assert!(
+            tiles[3].1 <= CARD_MAX_WIDTH,
+            "long names elide instead of growing"
+        );
+        let widest = tiles
+            .iter()
+            .map(|(rect, _)| rect.right() - left)
+            .fold(0.0, f32::max);
+        assert!(
+            (*wrapped - widest - 0.5).abs() < 1e-3,
+            "wrapped width {wrapped} should match the laid-out {widest}"
+        );
+    }
+
+    #[test]
+    fn remove_badge_shows_on_hover_and_removes_its_own_file() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = styled_harness(
+            vec2(420.0, 160.0),
+            vec!["first.txt", "second.txt"],
+            |ui, files: &mut Vec<&'static str>| {
+                ui.add_space(REMOVE_BADGE_OVERHANG);
+                let mut remove = None;
+                attachment_row(ui, |ui| {
+                    for (index, name) in files.iter().enumerate() {
+                        let id = ui.make_persistent_id(*name);
+                        let tile = attachment_tile(ui, id, name, "TXT", TileArt::Icon(Icon::File));
+                        if remove_badge(ui, &tile, &format!("Remove {name}")).clicked() {
+                            remove = Some(index);
+                        }
+                    }
+                });
+                if let Some(index) = remove {
+                    files.remove(index);
+                }
+            },
+        );
+        harness.hover_at(pos2(1.0, 150.0));
+        harness.run();
+        let badges = |harness: &egui_kittest::Harness<'_, Vec<&'static str>>| {
+            harness
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Circle(circle) if circle.fill.a() > 0 => Some(circle.center),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(badges(&harness).is_empty(), "badges stay hidden at rest");
+        harness.get_by_label("Remove first.txt");
+
+        let second = harness.get_by_label("Preview second.txt").rect();
+        harness.get_by_label("Preview second.txt").hover();
+        harness.run();
+        let shown = badges(&harness);
+        assert!(!shown.is_empty(), "hovering a tile reveals its badge");
+        let corner = pos2(second.right() - 4.0, second.top() + 4.0);
+        assert!(shown.iter().all(|center| center.distance(corner) <= 1.0));
+
+        harness.get_by_label("Remove second.txt").click();
+        harness.run();
+        assert_eq!(harness.state(), &vec!["first.txt"]);
+        assert!(harness.query_by_label("Preview second.txt").is_none());
     }
 
     #[test]

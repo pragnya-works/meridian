@@ -88,6 +88,14 @@ impl SelectedAttachment {
         }
     }
 
+    /// Size in bytes when it is known without touching the disk.
+    pub(crate) fn known_size(&self) -> Option<usize> {
+        match self {
+            Self::File { .. } => None,
+            Self::PastedImage { png, .. } => Some(png.len()),
+        }
+    }
+
     pub(crate) fn same_selection(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::File { path: left, .. }, Self::File { path: right, .. }) => left == right,

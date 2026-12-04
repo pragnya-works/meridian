@@ -10,8 +10,8 @@ use crate::queue_edit::QueueEditor;
 use crate::theme;
 use crate::widgets::{self, Icon};
 use egui::{
-    Align, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText, Sense,
-    Stroke, Ui, Vec2, vec2,
+    Align, Color32, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect,
+    RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 use meridian_core::domain::{InteractionMode, RunStatus, RuntimeMode, ThreadState};
 use meridian_core::ids::RunId;
@@ -274,6 +274,7 @@ pub fn show(
         && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
 
     let focus = widgets::ease(ui, id.with("focus-ring"), focused);
+    let tray = !input.draft.files.is_empty() || input.draft.preparing_image.is_some();
     let frame = Frame::new()
         .fill(theme::SURFACE)
         .stroke(Stroke::new(
@@ -282,11 +283,18 @@ pub fn show(
         ))
         .corner_radius(CornerRadius::same(theme::RADIUS_XL))
         // Text and attachments inset by 16; toolbar hit targets by 8, so
-        // their glyphs land on the text's left edge.
+        // their glyphs land on the text's left edge. The tray adds the remove
+        // badges' overhang above its tiles, which then sit 16 from the top too.
         .inner_margin(Margin {
             left: 8,
             right: 8,
-            top: if input.compact { 10 } else { 14 },
+            top: if tray {
+                16 - widgets::REMOVE_BADGE_OVERHANG as i8
+            } else if input.compact {
+                10
+            } else {
+                14
+            },
             bottom: 8,
         })
         .shadow(egui::epaint::Shadow {
@@ -299,6 +307,16 @@ pub fn show(
     let mut steer_clicked = false;
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
+        if tray {
+            Frame::new()
+                .inner_margin(Margin::symmetric(8, 0))
+                .show(ui, |ui| {
+                    if let Some(index) = show_draft_tray(ui, input.draft, input.preview_jobs, id) {
+                        output.preview = Some(Preview::draft(&input.draft.files, index));
+                    }
+                });
+            ui.add_space(6.0);
+        }
         egui::ScrollArea::vertical()
             .id_salt("composer-scroll")
             .max_height(if input.compact { 58.0 } else { 220.0 })
@@ -322,23 +340,13 @@ pub fn show(
         Frame::new()
             .inner_margin(Margin::symmetric(8, 0))
             .show(ui, |ui| {
-                if let Some(index) = show_draft_files(ui, input.draft, input.preview_jobs) {
-                    output.preview = Some(Preview::draft(&input.draft.files, index));
-                }
-                for (shown, status) in [
-                    (
-                        input.draft.preparing_image.is_some(),
-                        "Preparing pasted image…",
-                    ),
-                    (input.sending, "Sending…"),
-                ] {
-                    if shown {
-                        ui.label(
-                            RichText::new(status)
-                                .font(theme::body(12.0))
-                                .color(theme::TEXT_MUTED),
-                        );
-                    }
+                show_draft_error(ui, input.draft);
+                if input.sending {
+                    ui.label(
+                        RichText::new("Sending…")
+                            .font(theme::body(12.0))
+                            .color(theme::TEXT_MUTED),
+                    );
                 }
             });
         ui.add_space(if input.compact { 4.0 } else { 10.0 });
@@ -419,64 +427,117 @@ pub fn show(
     output
 }
 
-fn show_draft_files(ui: &mut Ui, draft: &mut Draft, jobs: &PreviewJobs) -> Option<usize> {
+/// Attachments waiting to be sent, as tiles that wrap onto a second row and
+/// then scroll. Returns the index of the tile the user opened.
+fn show_draft_tray(
+    ui: &mut Ui,
+    draft: &mut Draft,
+    jobs: &PreviewJobs,
+    composer: egui::Id,
+) -> Option<usize> {
+    let overhang = widgets::REMOVE_BADGE_OVERHANG;
+    // Two full rows, then half of the next one so it is clear more files
+    // scroll into view.
+    let rows = overhang + (widgets::ATTACHMENT_TILE + widgets::ATTACHMENT_GAP) * 2.5;
     let mut preview = None;
-    if !draft.files.is_empty() {
-        let mut remove = None;
-        egui::ScrollArea::vertical()
-            .id_salt("draft-attachments")
-            .max_height(96.0)
-            .min_scrolled_height(96.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                widgets::attachment_row(ui, |ui| {
-                    for (index, file) in draft.files.iter().enumerate() {
-                        let name = file.name();
-                        ui.push_id(file.selection(), |ui| {
-                            Frame::new()
-                                .fill(theme::SURFACE_HOVER)
-                                .corner_radius(6)
-                                .inner_margin(Margin::symmetric(6, 1))
-                                .show(ui, |ui| {
-                                    ui.horizontal_top(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 2.0;
-                                        ui.scope(|ui| {
-                                            ui.set_max_width(
-                                                ui.available_width().min(200.0) - 32.0,
-                                            );
-                                            if jobs.draft_button(ui, file).clicked() {
-                                                preview = Some(index);
-                                            }
-                                        });
-                                        if widgets::icon_button(
-                                            ui,
-                                            Icon::Cross,
-                                            30.0,
-                                            &format!("Remove {name}"),
-                                        )
-                                        .clicked()
-                                        {
-                                            remove = Some(index);
-                                        }
-                                    });
+    let mut remove = None;
+    let scroll = egui::ScrollArea::vertical()
+        .id_salt("draft-attachments")
+        .max_height(rows)
+        .min_scrolled_height(rows)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin {
+                    top: overhang as i8,
+                    right: overhang as i8,
+                    ..Margin::ZERO
+                })
+                .show(ui, |ui| {
+                    widgets::attachment_row(ui, |ui| {
+                        for (index, file) in draft.files.iter().enumerate() {
+                            let tile = jobs.draft_tile(ui, file);
+                            if tile.clicked() {
+                                preview = Some(index);
+                            }
+                            let keyed = tile.has_focus()
+                                && ui.input_mut(|input| {
+                                    input.consume_key(Modifiers::NONE, Key::Backspace)
+                                        || input.consume_key(Modifiers::NONE, Key::Delete)
                                 });
-                        });
-                    }
+                            let label = format!("Remove {}", file.name());
+                            if widgets::remove_badge(ui, &tile, &label).clicked() || keyed {
+                                remove = Some((index, keyed));
+                            }
+                        }
+                        if draft.preparing_image.is_some() {
+                            widgets::preparing_tile(ui, "Preparing pasted image…");
+                        }
+                    });
                 });
-            });
-        if let Some(index) = remove {
-            draft.files.remove(index);
-            draft.error = None;
+        });
+    let offset = scroll.state.clamped_offset().y;
+    let hidden_above = offset > 0.5;
+    let hidden_below = offset + scroll.inner_rect.height() < scroll.content_size.y - 0.5;
+    for (hidden, top) in [(hidden_above, true), (hidden_below, false)] {
+        if hidden {
+            edge_fade(ui, scroll.inner_rect, top);
         }
     }
-    if let Some(error) = draft.error.as_deref() {
-        ui.label(
-            RichText::new(error)
-                .font(theme::body(12.0))
-                .color(theme::DANGER),
-        );
+    if let Some((index, keyed)) = remove {
+        draft.files.remove(index);
+        draft.error = None;
+        if keyed {
+            // The focused tile is gone; keep the keyboard in the composer.
+            ui.memory_mut(|memory| memory.request_focus(composer));
+        }
     }
     preview
+}
+
+/// Fades the composer surface over scrolled content at one edge of `rect`.
+fn edge_fade(ui: &Ui, rect: Rect, top: bool) {
+    const HEIGHT: f32 = 24.0;
+    let (band, inner, outer) = if top {
+        (
+            Rect::from_min_size(rect.min, vec2(rect.width(), HEIGHT)),
+            theme::SURFACE,
+            Color32::TRANSPARENT,
+        )
+    } else {
+        (
+            Rect::from_min_max(pos2(rect.left(), rect.bottom() - HEIGHT), rect.max),
+            Color32::TRANSPARENT,
+            theme::SURFACE,
+        )
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(band.left_top(), inner);
+    mesh.colored_vertex(band.right_top(), inner);
+    mesh.colored_vertex(band.right_bottom(), outer);
+    mesh.colored_vertex(band.left_bottom(), outer);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(mesh);
+}
+
+fn show_draft_error(ui: &mut Ui, draft: &Draft) {
+    let Some(error) = draft.error.as_deref() else {
+        return;
+    };
+    ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add_space(1.0);
+        widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::DANGER);
+        ui.add(
+            egui::Label::new(
+                RichText::new(error)
+                    .font(theme::body(12.0))
+                    .color(theme::DANGER),
+            )
+            .wrap(),
+        );
+    });
 }
 
 pub(crate) fn show_queue(
