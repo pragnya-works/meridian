@@ -206,6 +206,7 @@ pub struct ComposerInput<'a> {
     pub can_submit: bool,
     pub can_stop: bool,
     pub can_steer: bool,
+    pub worktree_prepared: bool,
     pub cwd: Option<String>,
     pub request_focus: bool,
     pub hint: &'a str,
@@ -411,8 +412,8 @@ pub fn show(
                         .is_some_and(|provider| provider.capabilities.plan_mode);
                     if plan_capable {
                         pickers::plan_toggle(ui, input.settings, &mut output);
-                        pickers::worktree_toggle(ui, input.settings, &mut output);
                     }
+                    pickers::worktree_toggle(ui, input.settings, input.worktree_prepared, &mut output);
                 },
             );
         });

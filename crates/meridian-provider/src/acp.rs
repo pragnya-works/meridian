@@ -64,6 +64,7 @@ type TurnSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<AcpClientEvent
 
 struct AcpSession {
     profile: Arc<LaunchProfile>,
+    cwd: String,
     client: AcpClient,
     session_id: String,
     agent_name: String,
@@ -343,20 +344,27 @@ impl AcpProvider {
         request: &ProviderTurnRequest,
     ) -> Result<Arc<AcpSession>, ProviderError> {
         let key = request.thread.id.clone();
+        let cwd = turn_cwd(request);
         let mut sessions = self.sessions.lock().await;
         let profile = self.profile();
         let mut resume = None;
         if let Some(session) = sessions.get(&key) {
-            if Arc::ptr_eq(&session.profile, &profile) && session.client.close_reason().is_none() {
+            let same_profile = Arc::ptr_eq(&session.profile, &profile);
+            let same_cwd = session.cwd == cwd;
+            if same_profile && same_cwd && session.client.close_reason().is_none() {
                 return Ok(session.clone());
             }
-            if !Arc::ptr_eq(&session.profile, &profile) && profile.fixed_model.is_some() {
+            let reload = same_cwd && !same_profile && profile.fixed_model.is_some();
+            if !same_cwd || reload {
                 let _turn = session.turn_lock.lock().await;
                 let _ = session.child.lock().await.kill().await;
-                resume = Some(session.session_id.as_str());
+                // Loading a session from another checkout can retain its old directory.
+                if reload {
+                    resume = Some(session.session_id.as_str());
+                }
             }
         }
-        let session = Arc::new(profile.open_session(request, resume).await?);
+        let session = Arc::new(profile.open_session(cwd, resume).await?);
         sessions.insert(key, session.clone());
         Ok(session)
     }
@@ -437,10 +445,9 @@ impl LaunchProfile {
 
     async fn open_session(
         self: &Arc<Self>,
-        request: &ProviderTurnRequest,
+        cwd: String,
         resume: Option<&str>,
     ) -> Result<AcpSession, ProviderError> {
-        let cwd = turn_cwd(request);
         let process = spawn_process(
             &self.config.program,
             &self.config.args,
@@ -459,6 +466,7 @@ impl LaunchProfile {
 
         let mut session = AcpSession {
             profile: self.clone(),
+            cwd,
             client: process.client,
             session_id: String::new(),
             agent_name: self.config.instance_id.clone(),
@@ -503,7 +511,7 @@ impl LaunchProfile {
         let discovery = if let Some(id) = resume {
             let result = session
                 .client
-                .session_load(id, &cwd, self.config.mcp_servers.clone())
+                .session_load(id, &session.cwd, self.config.mcp_servers.clone())
                 .await
                 .map_err(|error| session.failure("session/load failed", error))?;
             session.session_id = id.to_owned();
@@ -511,7 +519,7 @@ impl LaunchProfile {
         } else {
             let created = session
                 .client
-                .session_new(&cwd, self.config.mcp_servers.clone())
+                .session_new(&session.cwd, self.config.mcp_servers.clone())
                 .await
                 .map_err(|error| {
                     let hint = auth_hint(&init);
@@ -771,7 +779,7 @@ impl ProviderDriver for AcpProvider {
             thread_id: request.thread.id.clone(),
             run_id: request.run.id.clone(),
             runtime_mode: request.thread.runtime_mode.clone(),
-            workspace_root: PathBuf::from(turn_cwd(&request)),
+            workspace_root: PathBuf::from(&session.cwd),
             attachment_paths: request
                 .attachments
                 .iter()

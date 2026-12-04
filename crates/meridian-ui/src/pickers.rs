@@ -731,7 +731,7 @@ pub(crate) fn access(ui: &mut Ui, settings: &TurnSettings, output: &mut Composer
 
 pub(crate) fn plan_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
     let on = settings.interaction_mode == InteractionMode::Plan;
-    if toggle_chip(ui, Icon::List, "Plan", "Plan", on)
+    if toggle_chip(ui, Icon::List, "Plan", "Plan", on, true)
         .on_hover_text("Plan before making changes")
         .clicked()
     {
@@ -743,11 +743,21 @@ pub(crate) fn plan_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut Com
     }
 }
 
-pub(crate) fn worktree_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
-    let on = settings.worktree_isolation;
+pub(crate) fn worktree_toggle(
+    ui: &mut Ui,
+    settings: &TurnSettings,
+    prepared: bool,
+    output: &mut ComposerOutput,
+) {
+    let on = prepared || settings.worktree_isolation;
     let label = if on { "Worktree on" } else { "Worktree off" };
-    if toggle_chip(ui, Icon::Branch, "Worktree", label, on)
-        .on_hover_text("Run in an isolated Git worktree")
+    let hint = if prepared {
+        "This thread stays in its Git worktree. Start a new thread to use the original checkout."
+    } else {
+        "Run in an isolated Git worktree"
+    };
+    if toggle_chip(ui, Icon::Branch, "Worktree", label, on, !prepared)
+        .on_hover_text(hint)
         .clicked()
     {
         output.change = Some(SettingChange::WorktreeIsolation(!on));
@@ -755,7 +765,14 @@ pub(crate) fn worktree_toggle(ui: &mut Ui, settings: &TurnSettings, output: &mut
 }
 
 /// Two-state toolbar control: muted when off, tinted with the accent when on.
-fn toggle_chip(ui: &mut Ui, icon: Icon, text: &str, label: &str, on: bool) -> Response {
+fn toggle_chip(
+    ui: &mut Ui,
+    icon: Icon,
+    text: &str,
+    label: &str,
+    on: bool,
+    enabled: bool,
+) -> Response {
     let galley =
         ui.painter()
             .layout_no_wrap(text.to_owned(), theme::medium(12.5), theme::TEXT_MUTED);
@@ -764,11 +781,16 @@ fn toggle_chip(ui: &mut Ui, icon: Icon, text: &str, label: &str, on: bool) -> Re
             galley.size().x + widgets::ICON_INLINE + 6.0 + 16.0,
             TRIGGER_HEIGHT,
         ),
-        Sense::click(),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
     );
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), on, label));
-    let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Switch, enabled && ui.is_enabled(), on, label)
+    });
+    let hover = widgets::ease(ui, response.id.with("hover"), enabled && response.hovered());
     let active = widgets::ease(ui, response.id.with("on"), on);
     let fill = Color32::TRANSPARENT
         .lerp_to_gamma(theme::SURFACE_HOVER, hover)
@@ -798,7 +820,7 @@ fn toggle_chip(ui: &mut Ui, icon: Icon, text: &str, label: &str, on: bool) -> Re
         galley,
         color,
     );
-    if response.hovered() {
+    if enabled && response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response

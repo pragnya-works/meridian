@@ -39,4 +39,6 @@ Meridian stores custom model settings in `custom-models.json`. Saved keys are no
 
 Set `MERIDIAN_CHECKPOINTS=1` on the host to capture per-turn file diffs. This uses a separate Git repository under the data directory and leaves the workspace index alone.
 
-Use **Worktree** in the composer to give a thread a separate checkout. It starts from committed `HEAD`; uncommitted changes in the original checkout are not copied.
+Use **Worktree** in the composer with any agent to give a thread a separate Git checkout. It starts from committed `HEAD`; uncommitted changes in the original checkout are not copied. Once Meridian creates the worktree, the thread stays in it even if you switch agents. Start a new thread to return to the original checkout.
+
+Turning on **Worktree** in an existing ACP thread starts a fresh agent session in the new checkout. The earlier transcript stays visible in Meridian. A worktree separates checkouts but does not sandbox the agent or change its access settings.

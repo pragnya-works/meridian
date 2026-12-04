@@ -567,7 +567,7 @@ impl Orchestrator {
                     interaction_mode: interaction_mode.clone(),
                     branch: branch.clone(),
                     worktree_path: worktree_path.clone(),
-                    worktree_isolation: *worktree_isolation,
+                    worktree_isolation: *worktree_isolation || worktree_path.is_some(),
                     queue_paused: false,
                     created_at: now,
                     updated_at: now,
@@ -645,15 +645,15 @@ impl Orchestrator {
                 if let Some(mode) = interaction_mode {
                     thread.interaction_mode = mode.clone();
                 }
-                if let Some(isolation) = worktree_isolation {
-                    thread.worktree_isolation = *isolation;
-                }
                 if let Some(branch) = branch {
                     thread.branch = Some(branch.clone());
                 }
                 if let Some(path) = worktree_path {
                     thread.worktree_path = Some(path.clone());
                 }
+                // Once prepared, later turns stay with the thread's files.
+                thread.worktree_isolation = thread.worktree_path.is_some()
+                    || worktree_isolation.unwrap_or(current.worktree_isolation);
                 if thread == *current {
                     return Ok(CommandDecision::default());
                 }

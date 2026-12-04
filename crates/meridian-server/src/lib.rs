@@ -1299,7 +1299,6 @@ async fn execute_effect(
             message_id,
         } => {
             let state = store.load_thread(thread_id.clone()).await?;
-            let mut thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;
             let mut run = state
                 .runs
                 .iter()
@@ -1339,10 +1338,10 @@ async fn execute_effect(
             }
             run.status = RunStatus::Preparing;
             // Queued prompts stay editable until the run leaves the queue, so
-            // read the text that was final when preparation was committed.
-            let prompt = store
-                .load_thread(thread_id.clone())
-                .await?
+            // read their final text and current thread settings after claiming the turn.
+            let state = store.load_thread(thread_id.clone()).await?;
+            let mut thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;
+            let prompt = state
                 .messages
                 .into_iter()
                 .find(|message| message.id == message_id)

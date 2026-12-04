@@ -42,6 +42,8 @@ struct Agent {
     effort: Option<String>,
     forms: bool,
     opencode: bool,
+    cwd: String,
+    cwd_fixture_writes: usize,
 }
 
 impl Agent {
@@ -163,7 +165,23 @@ impl Agent {
             .unwrap_or("")
             .to_owned();
         let prompt = self.prompt.clone();
-        if prompt.starts_with("inspect attachment fixture") {
+        if let Some(contents) = prompt.strip_prefix("write cwd fixture:") {
+            assert_eq!(
+                std::fs::canonicalize(&self.cwd).unwrap(),
+                std::env::current_dir().unwrap().canonicalize().unwrap(),
+                "the ACP session and process must use the same directory",
+            );
+            use std::fs::OpenOptions;
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open("cwd-fixture.txt")
+                .unwrap();
+            writeln!(file, "{contents}").unwrap();
+            self.cwd_fixture_writes += 1;
+            text_chunk(&self.cwd_fixture_writes.to_string());
+            finish(&self.prompt_id, "end_turn");
+        } else if prompt.starts_with("inspect attachment fixture") {
             let images = std::env::var_os("MOCK_IMAGE_INPUT").is_some();
             let blocks = params["prompt"].as_array().unwrap();
             assert_eq!(blocks.len(), if images { 2 } else { 1 });
@@ -263,6 +281,9 @@ fn main() {
         };
         let id = value.get("id").cloned();
         let params = value.get("params").cloned().unwrap_or(Value::Null);
+        if method == "session/new" {
+            agent.cwd = params["cwd"].as_str().unwrap().to_owned();
+        }
         match method {
             "initialize" => {
                 agent.forms = params["clientCapabilities"]["elicitation"]["form"].is_object();

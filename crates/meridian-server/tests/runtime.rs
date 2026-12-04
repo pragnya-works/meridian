@@ -839,12 +839,12 @@ async fn provider_switch_releases_the_old_session_and_runs_on_the_new_provider()
     assert!(refused.unwrap_err().to_string().contains("archived"));
 }
 
-struct FileWritingProvider;
+struct FileWritingProvider(&'static str);
 
 #[async_trait::async_trait]
 impl meridian_provider::ProviderDriver for FileWritingProvider {
     fn instance_id(&self) -> &str {
-        "file-writing"
+        self.0
     }
 
     async fn start_turn(
@@ -864,7 +864,7 @@ impl meridian_provider::ProviderDriver for FileWritingProvider {
         let path = std::path::Path::new(&request.workspace_root).join("nested-repo/src/lib.rs");
         std::fs::create_dir_all(path.parent().unwrap())
             .map_err(|error| meridian_provider::ProviderError::Runtime(error.to_string()))?;
-        std::fs::write(&path, "pub fn generated() -> u32 { 42 }\n")
+        std::fs::write(&path, &request.prompt.text)
             .map_err(|error| meridian_provider::ProviderError::Runtime(error.to_string()))?;
         events
             .send(meridian_provider::ProviderEvent::TurnFinished {
@@ -896,7 +896,7 @@ async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
     assert!(init.success());
     let store = Store::open_in_memory().await.unwrap();
     let mut providers = ProviderRegistry::default();
-    providers.register(Arc::new(FileWritingProvider));
+    providers.register(Arc::new(FileWritingProvider("file-writing")));
     let runtime = Runtime::with_workspace(store, providers, temp.path().to_owned(), true)
         .await
         .unwrap();
@@ -929,7 +929,7 @@ async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
             worktree_isolation: false,
             initial_message: Some(MessageInput {
                 message_id: MessageId::new(),
-                text: "write the file".to_owned(),
+                text: "pub fn generated() -> u32 { 42 }\n".to_owned(),
                 attachments: vec![],
                 output_schema: None,
             }),
@@ -1016,7 +1016,8 @@ async fn isolated_thread_uses_a_git_worktree_end_to_end() {
 
     let store = Store::open_in_memory().await.unwrap();
     let mut providers = ProviderRegistry::default();
-    providers.register(Arc::new(FileWritingProvider));
+    providers.register(Arc::new(FileWritingProvider("file-writing")));
+    providers.register(Arc::new(FileWritingProvider("other-agent")));
     let runtime = Runtime::with_workspace(store, providers, temp.path().to_owned(), false)
         .await
         .unwrap();
@@ -1061,14 +1062,104 @@ async fn isolated_thread_uses_a_git_worktree_end_to_end() {
     let state = runtime.load_thread(thread_id.clone()).await.unwrap();
     let thread = state.thread.unwrap();
     let worktree = thread.worktree_path.expect("worktree path missing");
+    let file = "nested-repo/src/lib.rs";
+    let path = std::path::Path::new(&worktree).join(file);
     assert_eq!(thread.branch, Some(format!("meridian/{thread_id}")));
-    assert!(!workspace.join("nested-repo/src/lib.rs").exists());
-    assert!(
-        std::path::Path::new(&worktree)
-            .join("nested-repo/src/lib.rs")
-            .exists()
-    );
+    assert!(!workspace.join(file).exists());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "write the file");
     assert!(std::path::Path::new(&worktree).starts_with(temp.path()));
     assert!(state.checkpoints.is_empty());
     assert!(!temp.path().join("checkpoints").exists());
+
+    runtime
+        .update_thread(UpdateThreadInput {
+            thread_id: thread_id.clone(),
+            title: None,
+            model_selection: Some(ModelSelection {
+                provider_instance_id: "other-agent".to_owned(),
+                ..thread.model_selection
+            }),
+            runtime_mode: None,
+            interaction_mode: None,
+            worktree_isolation: Some(false),
+        })
+        .await
+        .unwrap();
+    runtime
+        .dispatch_message(DispatchMessageInput {
+            thread_id: thread_id.clone(),
+            message_id: MessageId::new(),
+            text: "write it again".to_owned(),
+        })
+        .await
+        .unwrap();
+    let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+    wait_for_run_status(&mut events, &state.runs[1].id, RunStatus::Completed).await;
+    let thread = runtime
+        .load_thread(thread_id)
+        .await
+        .unwrap()
+        .thread
+        .unwrap();
+    assert!(thread.worktree_isolation);
+    assert_eq!(thread.worktree_path, Some(worktree));
+    assert_eq!(thread.model_selection.provider_instance_id, "other-agent");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "write it again");
+    assert!(!workspace.join(file).exists());
+}
+
+#[tokio::test]
+async fn isolated_turn_in_a_non_git_folder_fails_without_launching_the_provider() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("plain-folder");
+    std::fs::create_dir(&workspace).unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(FileWritingProvider("file-writing")));
+    let store = Store::open_in_memory().await.unwrap();
+    let runtime = Runtime::with_workspace(store, providers, temp.path().to_owned(), false)
+        .await
+        .unwrap();
+    let mut events = runtime.subscribe_events();
+    let project_id = ProjectId::new();
+    runtime
+        .create_project(CreateProjectInput {
+            project_id: project_id.clone(),
+            title: "Plain folder".to_owned(),
+            workspace_root: workspace.to_str().unwrap().to_owned(),
+        })
+        .await
+        .unwrap();
+    let thread_id = ThreadId::new();
+    runtime
+        .create_thread(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id,
+            title: "Isolated turn".to_owned(),
+            model_selection: ModelSelection {
+                provider_instance_id: "file-writing".to_owned(),
+                model: None,
+                options: Default::default(),
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            worktree_isolation: true,
+            initial_message: Some(MessageInput {
+                message_id: MessageId::new(),
+                text: "write the file".to_owned(),
+                attachments: vec![],
+                output_schema: None,
+            }),
+        })
+        .await
+        .unwrap();
+    let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+    wait_for_run_status(&mut events, &state.runs[0].id, RunStatus::Failed).await;
+    let state = runtime.load_thread(thread_id).await.unwrap();
+    assert!(state.thread.unwrap().worktree_path.is_none());
+    let run = &state.runs[0];
+    assert!(run.started_at.is_none());
+    assert!(run.error.as_deref().unwrap().contains("worktree error"));
+    assert!(!workspace.join("nested-repo").exists());
 }

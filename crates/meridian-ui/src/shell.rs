@@ -639,10 +639,11 @@ impl Shell {
                 } else {
                     "Send a follow-up…".to_owned()
                 };
-                let cwd = self
-                    .model
-                    .project(&thread.project_id)
-                    .map(|project| project.workspace_root.clone());
+                let cwd = thread.worktree_path.clone().or_else(|| {
+                    self.model
+                        .project(&thread.project_id)
+                        .map(|project| project.workspace_root.clone())
+                });
                 let focus = std::mem::take(&mut self.view.focus_composer);
                 let key = ComposerKey::Thread(thread_id.clone());
                 self.reconcile_queue_edit();
@@ -681,6 +682,7 @@ impl Shell {
                             can_submit,
                             can_stop,
                             can_steer,
+                            worktree_prepared: thread.worktree_path.is_some(),
                             cwd: cwd.clone(),
                             request_focus: focus,
                             hint: &hint,
@@ -693,7 +695,7 @@ impl Shell {
                             ui,
                             &thread.project_id,
                             Some(thread_id),
-                            thread.worktree_path.as_deref().or(cwd.as_deref()),
+                            cwd.as_deref(),
                             active_run.is_some(),
                         );
                     }
@@ -702,6 +704,12 @@ impl Shell {
                 self.view.composers.insert(key.clone(), draft);
                 if let Some(preview) = output.preview {
                     self.view.preview = Some(preview);
+                }
+                if let Some(change) = output.change {
+                    self.outbox
+                        .push(ClientCommand::UpdateThread(Box::new(update_for(
+                            thread, change,
+                        ))));
                 }
                 if let Some(draft) = output.submit {
                     let message_id = MessageId::new();
@@ -742,12 +750,6 @@ impl Shell {
                         thread_id: thread_id.clone(),
                         run_id,
                     });
-                }
-                if let Some(change) = output.change {
-                    self.outbox
-                        .push(ClientCommand::UpdateThread(Box::new(update_for(
-                            thread, change,
-                        ))));
                 }
             });
 
@@ -974,7 +976,7 @@ impl Shell {
         let Some(project) = self.model.selected_project().cloned() else {
             return;
         };
-        let settings = self
+        let mut settings = self
             .view
             .draft
             .clone()
@@ -1039,6 +1041,7 @@ impl Shell {
                     can_submit,
                     can_stop: false,
                     can_steer: false,
+                    worktree_prepared: false,
                     cwd: Some(project.workspace_root.clone()),
                     request_focus: focus,
                     hint: &hint,
@@ -1054,23 +1057,22 @@ impl Shell {
             self.view.preview = Some(preview);
         }
         if let Some(change) = output.change {
-            let mut next = settings.clone();
             match change {
                 SettingChange::Provider(provider) => {
-                    next.provider = provider;
-                    next.model = None;
-                    next.effort = None;
+                    settings.provider = provider;
+                    settings.model = None;
+                    settings.effort = None;
                 }
                 SettingChange::Model(model) => {
-                    next.model = model;
-                    next.effort = None;
+                    settings.model = model;
+                    settings.effort = None;
                 }
-                SettingChange::Effort(effort) => next.effort = effort,
-                SettingChange::WorktreeIsolation(isolate) => next.worktree_isolation = isolate,
-                SettingChange::RuntimeMode(mode) => next.runtime_mode = mode,
-                SettingChange::InteractionMode(mode) => next.interaction_mode = mode,
+                SettingChange::Effort(effort) => settings.effort = effort,
+                SettingChange::WorktreeIsolation(isolate) => settings.worktree_isolation = isolate,
+                SettingChange::RuntimeMode(mode) => settings.runtime_mode = mode,
+                SettingChange::InteractionMode(mode) => settings.interaction_mode = mode,
             }
-            self.view.draft = Some(next);
+            self.view.draft = Some(settings.clone());
         }
         if let Some(draft) = output.submit {
             let thread_id = ThreadId::new();

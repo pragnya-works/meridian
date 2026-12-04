@@ -132,10 +132,14 @@ async fn run_turn_on(
     spec: TurnSpec<'_>,
     thread_id: ThreadId,
 ) -> Vec<ProviderEvent> {
+    run_request(provider, request(&spec, thread_id)).await
+}
+
+async fn run_request(provider: &AcpProvider, request: ProviderTurnRequest) -> Vec<ProviderEvent> {
     let (events, mut rx) = mpsc::channel(512);
     timeout(
         Duration::from_secs(10),
-        provider.start_turn(request(&spec, thread_id), events),
+        provider.start_turn(request, events),
     )
     .await
     .expect("ACP turn timed out")
@@ -162,6 +166,38 @@ fn finished(events: &[ProviderEvent]) -> Option<TerminalRunStatus> {
         ProviderEvent::TurnFinished { status, .. } => Some(*status),
         _ => None,
     })
+}
+
+#[tokio::test]
+async fn acp_moves_an_existing_thread_to_its_worktree_and_reuses_the_new_session() {
+    let project = tempfile::tempdir().unwrap();
+    let worktree = tempfile::tempdir().unwrap();
+    let provider = provider();
+    let thread_id = ThreadId::new();
+    let mut spec = TurnSpec::new("write cwd fixture:local");
+    spec.workspace_root = project.path().to_str().unwrap().to_owned();
+    let local = run_request(&provider, request(&spec, thread_id.clone())).await;
+    assert_eq!(finished(&local), Some(TerminalRunStatus::Completed));
+    assert_eq!(assistant_text(&local), "1");
+
+    for (name, writes) in [("isolated", "1"), ("follow-up", "2")] {
+        let mut request = request(&spec, thread_id.clone());
+        request.prompt.text = format!("write cwd fixture:{name}");
+        request.thread.worktree_isolation = true;
+        request.thread.worktree_path = Some(worktree.path().to_str().unwrap().to_owned());
+        let events = run_request(&provider, request).await;
+        assert_eq!(finished(&events), Some(TerminalRunStatus::Completed));
+        assert_eq!(
+            std::fs::read_to_string(project.path().join("cwd-fixture.txt")).unwrap(),
+            "local\n",
+            "an isolated turn wrote to the original checkout",
+        );
+        assert_eq!(assistant_text(&events), writes);
+    }
+    assert_eq!(
+        std::fs::read_to_string(worktree.path().join("cwd-fixture.txt")).unwrap(),
+        "isolated\nfollow-up\n",
+    );
 }
 
 #[tokio::test]

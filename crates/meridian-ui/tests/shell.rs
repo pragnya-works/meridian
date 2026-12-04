@@ -551,6 +551,114 @@ fn clicking_send_dispatches_the_composer_message() {
 }
 
 #[test]
+fn worktree_toggle_is_independent_of_plan_mode() {
+    let (mut shell, _, _) = shell_with_thread("Existing thread");
+    let mut codex = provider("codex", "Codex");
+    codex.capabilities.plan_mode = true;
+    shell.apply(ClientUpdate::Providers(vec![
+        provider("claude", "Claude Code"),
+        codex,
+        provider("opencode", "OpenCode"),
+        provider("team-coder", "Team Coder"),
+    ]));
+    let mut harness = harness(shell);
+    harness.set_size(egui::vec2(860.0, 560.0));
+    steps(&mut harness, 5);
+    harness.get_by_label("New thread").click();
+    steps(&mut harness, 5);
+
+    assert!(harness.query_by_label("Plan").is_none());
+    harness.get_by_label("Worktree off").click();
+    steps(&mut harness, 5);
+    harness.get_by_label("Worktree on").click();
+    steps(&mut harness, 5);
+    harness.get_by_label("Worktree off").click();
+    steps(&mut harness, 5);
+
+    let mut selected = "Claude Code";
+    for next in ["Codex", "OpenCode", "Team Coder"] {
+        harness.get_by_label(selected).click();
+        steps(&mut harness, 5);
+        harness.get_by_label(next).click();
+        steps(&mut harness, 5);
+        harness.get_by_label("Worktree on");
+        assert_eq!(harness.query_by_label("Plan").is_some(), next == "Codex");
+        selected = next;
+    }
+
+    harness.get_by_label("Worktree on").click();
+    steps(&mut harness, 5);
+    let composer = harness.get_by_role(Role::MultilineTextInput);
+    composer.click();
+    composer.type_text("Change a file");
+    steps(&mut harness, 5);
+    harness.get_by_label("Worktree off").click_accesskit();
+    harness.key_press(egui::Key::Enter);
+    steps(&mut harness, 5);
+    assert!(harness.state_mut().take_commands().iter().any(|command| matches!(
+        command,
+        ClientCommand::CreateThread(input, _)
+            if input.model_selection.provider_instance_id == "team-coder" && input.worktree_isolation
+    )));
+}
+
+#[test]
+fn existing_thread_shows_and_keeps_its_worktree() {
+    let (mut shell, _, mut thread) = shell_with_thread("Existing thread");
+    thread.model_selection.provider_instance_id = "claude".into();
+    shell.apply(ClientUpdate::Providers(vec![provider(
+        "claude",
+        "Claude Code",
+    )]));
+    shell.apply(ClientUpdate::Threads(vec![thread.clone()]));
+    let mut harness = harness(shell);
+
+    harness.get_by_label("Worktree off").click();
+    steps(&mut harness, 5);
+    assert!(
+        harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(
+                command,
+                ClientCommand::UpdateThread(input)
+                    if input.thread_id == thread.id && input.worktree_isolation == Some(true)
+            ))
+    );
+
+    let cwd = "/tmp/meridian-worktree";
+    thread.worktree_path = Some(cwd.into());
+    // An older stored thread can have a path even when its toggle was turned off.
+    thread.model_selection.provider_instance_id = "opencode".into();
+    harness.state_mut().apply(ClientUpdate::Providers(vec![
+        provider("claude", "Claude Code"),
+        provider("opencode", "OpenCode"),
+    ]));
+    harness
+        .state_mut()
+        .apply(ClientUpdate::Threads(vec![thread.clone()]));
+    steps(&mut harness, 5);
+    assert!(
+        harness
+            .get_by_label("Worktree on")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(
+                command,
+                ClientCommand::LoadModels { provider_instance_id, cwd: Some(path), .. }
+                    if provider_instance_id == "opencode" && path == cwd
+            ))
+    );
+}
+
+#[test]
 fn clicking_allow_resolves_the_pending_approval() {
     let (mut shell, _, thread) = shell_with_thread("Approval thread");
     let run_id = RunId::new();
