@@ -11,10 +11,6 @@ type Release = {
   assets: { name: string; state: string; size: number }[];
 };
 
-export function onRequestGet({ env }: { env: { MERIDIAN_DOWNLOAD_TOKEN?: string } }) {
-  return macosDownload(env.MERIDIAN_DOWNLOAD_TOKEN);
-}
-
 export async function macosDownload(
   token: string | undefined,
   fetchReleases: typeof fetch = (input, init) => fetch(input, init),

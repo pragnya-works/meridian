@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { expect, test } from '@playwright/test';
-import { macosDownload } from '../functions/download/macos';
+import { macosDownload } from '../worker/macos-download';
 
 test.use({ javaScriptEnabled: false });
 
@@ -110,4 +110,18 @@ test('shows the releases fallback if there is no verified latest download', asyn
     expect(response.headers.get('Cache-Control')).toContain('no-store');
     expect(await response.text()).toContain(`href="${releasesUrl}"`);
   }
+});
+
+test('the Worker routes the download URL without exposing the rest of the site to the handler', async ({ request }) => {
+  const download = await request.get('/download/macos');
+  expect(download.status()).toBe(503);
+  expect(download.headers()['cache-control']).toBe('private, no-store');
+  expect(await download.text()).toContain(`href="${releasesUrl}"`);
+
+  const unsupported = await request.post('/download/macos');
+  expect(unsupported.status()).toBe(405);
+  expect(unsupported.headers()['allow']).toBe('GET');
+
+  const missing = await request.get('/not-a-meridian-page');
+  expect(missing.status()).toBe(404);
 });

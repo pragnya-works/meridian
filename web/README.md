@@ -16,19 +16,19 @@ The social card at `public/og.jpg` is rendered from the built site: the prerende
 
 The landing page and the public setup guide at `/setup/` are prerendered as static HTML. With JavaScript, links between them navigate in place. The guide does not require GitHub access and loads separately from the landing page's demos.
 
-### Downloads on Cloudflare Pages
+### Deploying to Cloudflare Workers
 
-Connect the Git repository to Cloudflare Pages. Set the project root to `web`, the build command to `npm run build`, and the build output directory to `dist`. Use a Functions compatibility date of `2026-01-01` or later.
+Connect the Git repository to the `meridian` Worker. Set the production branch to `main`, root directory to `web`, build command to `npm run build`, and deploy command to `npx wrangler deploy`. The checked-in `wrangler.jsonc` uploads the prerendered `dist` and routes `/download/macos` to the Worker. Do not enable Wrangler's automatic Vite setup: it changes the output of the Node prerender build.
 
-In **Settings → Variables and Secrets**, add `MERIDIAN_DOWNLOAD_TOKEN` as a **Secret** for production and for any preview environment that should serve downloads. Use a fine-grained GitHub token scoped to `shubho0908/meridian` with **Contents: Read-only**. Do not use the Codemagic publishing token.
+In the Worker's **Settings → Variables and Secrets**, add `MERIDIAN_DOWNLOAD_TOKEN` as a **Secret** for production and any preview that should serve downloads. Use a fine-grained GitHub token scoped to `shubho0908/meridian` with **Contents: Read-only**. Do not use the Codemagic publishing token.
 
-Each download link checks GitHub for the newest published release with an uploaded `Meridian-macOS-universal.dmg`, including prereleases. The Function redirects to the private GitHub asset without caching the result or proxying the file. Visitors still need access to the repository. New releases do not require a site rebuild.
+Each download link checks GitHub for the newest published release with an uploaded `Meridian-macOS-universal.dmg`, including prereleases. The Worker redirects to the private GitHub asset without caching the result or proxying the file. Visitors still need access to the repository. New releases do not require a site rebuild.
 
-To test the download route locally, add the read-only token to a gitignored `web/.dev.vars` file, then run the following from `web/`. The Vite dev and preview servers do not run Pages Functions.
+To test the route locally, add the read-only token to a gitignored `web/.dev.vars` file, then run the following from `web/`. Vite dev and preview do not run the Worker. Without a token, the route returns a 503 with a link to GitHub Releases.
 
 ```sh
 npm run build
-npx wrangler@4.170.0 pages dev dist --compatibility-date=2026-01-01
+npx wrangler dev
 ```
 
 Landing page headings use [Newsreader](https://github.com/productiontype/Newsreader) under the [SIL Open Font License](assets/fonts/Newsreader-OFL.txt). All other text, including the product previews, uses [Geist](https://github.com/vercel/geist-font), with Geist Mono for code and terminal output, under its [SIL Open Font License](assets/fonts/OFL.txt). The Geist Mono file is a Latin subset of the desktop app's `GeistMono-Regular.ttf`. All fonts are served locally. See [third-party notices](public/third-party-notices.txt) for component and icon credits.
