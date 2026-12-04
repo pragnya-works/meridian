@@ -15,6 +15,7 @@ use meridian_server::custom_models::{CustomModelInput, SavedCustomModel, UpdateC
 use meridian_server::transport::{
     ServerEnvelope, SteerMessageInput, UserInputResolveInput, WithAttachments,
 };
+use meridian_server::workspace_files::WorkspaceFile;
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, UpdateThreadInput, WorkspaceBranch,
 };
@@ -73,6 +74,11 @@ pub enum ClientUpdate {
         cwd: String,
         branch: Option<String>,
     },
+    WorkspaceFile {
+        thread_id: ThreadId,
+        path: String,
+        result: Result<WorkspaceFile, String>,
+    },
     Events(Vec<StoredEvent>),
     /// The server dropped events for this connection; cached state is stale.
     ResyncRequired,
@@ -104,6 +110,10 @@ pub enum ClientCommand {
         project_id: ProjectId,
         thread_id: Option<ThreadId>,
         cwd: String,
+    },
+    LoadWorkspaceFile {
+        thread_id: ThreadId,
+        path: String,
     },
     LoadModels {
         provider_instance_id: String,
@@ -235,6 +245,7 @@ enum Pending {
     Models(String, Option<String>),
     Thread(ThreadId, u64),
     WorkspaceBranch(String),
+    WorkspaceFile(ThreadId, String),
     ProjectCreated(ProjectId),
     Submit(MessageId),
     UserInput(RuntimeRequestId),
@@ -431,6 +442,14 @@ where
                     "workspace.branch",
                     json!({ "project_id": project_id, "thread_id": thread_id }),
                     Pending::WorkspaceBranch(cwd),
+                )
+                .await?;
+            }
+            ClientCommand::LoadWorkspaceFile { thread_id, path } => {
+                self.call(
+                    "workspace.file",
+                    json!({ "thread_id": thread_id, "path": path }),
+                    Pending::WorkspaceFile(thread_id, path),
                 )
                 .await?;
             }
@@ -665,6 +684,13 @@ where
                     message,
                 });
             }
+            (Pending::WorkspaceFile(thread_id, path), result) => {
+                notifier.send(ClientUpdate::WorkspaceFile {
+                    thread_id,
+                    path,
+                    result: result.and_then(decode),
+                });
+            }
             (pending, Err(message)) => {
                 notifier.send(ClientUpdate::Error(format!(
                     "{}: {message}",
@@ -714,6 +740,7 @@ impl Pending {
             Self::Models(..) => "provider.models",
             Self::Thread(..) => "thread.get",
             Self::WorkspaceBranch(_) => "workspace.branch",
+            Self::WorkspaceFile(..) => "workspace.file",
             Self::ProjectCreated(_) => "project.create",
             Self::Submit(_) => "send message",
             Self::UserInput(_) => "answer question",
