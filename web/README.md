@@ -20,6 +20,8 @@ The landing page and the public setup guide at `/setup/` are prerendered as stat
 
 Connect the Git repository to the `meridian` Worker. Set the production branch to `main`, root directory to `web`, build command to `npm run build`, and deploy command to `npx wrangler deploy`. The checked-in `wrangler.jsonc` uploads the prerendered `dist` and routes `/download/macos` to the Worker. Do not enable Wrangler's automatic Vite setup: it changes the output of the Node prerender build.
 
+Under **Settings → Build → Build watch paths**, set the include path to `web/*` and the exclude path to `web/README.md`. This setting lives in Cloudflare, not in the repository. Without it, every push to `main` rebuilds and redeploys the site, including commits that only touch the desktop app.
+
 In the Worker's **Settings → Variables and Secrets**, add `MERIDIAN_DOWNLOAD_TOKEN` as a **Secret** for production and any preview that should serve downloads. Use a fine-grained GitHub token scoped to `shubho0908/meridian` with **Contents: Read-only**. Do not use the Codemagic publishing token.
 
 Each download link checks GitHub for the newest published release with an uploaded `Meridian-macOS-universal.dmg`, including prereleases. The Worker redirects to the private GitHub asset without caching the result or proxying the file. Visitors still need access to the repository. New releases do not require a site rebuild.
