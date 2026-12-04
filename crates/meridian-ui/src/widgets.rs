@@ -1012,6 +1012,16 @@ pub fn caption(ui: &mut Ui, text: &str) {
     );
 }
 
+/// `path` with the home directory written as `~`.
+pub(crate) fn shorten_home(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
+            format!("~{}", &path[home.len()..])
+        }
+        _ => path.to_owned(),
+    }
+}
+
 /// Single-line label that truncates with an ellipsis instead of wrapping.
 pub fn truncated(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     ui.add(egui::Label::new(text).truncate())

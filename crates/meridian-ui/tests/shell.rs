@@ -969,7 +969,7 @@ fn model_menu_keeps_long_labels_inside_the_popup_and_searches_the_full_catalog()
         })
         .expect("selected model label was drawn");
     assert!(button_text.galley.elided);
-    assert!(button_text.galley.size().x <= 133.0);
+    assert!(button_text.galley.size().x <= 177.0);
     assert!(
         harness
             .get_by_label("Send")

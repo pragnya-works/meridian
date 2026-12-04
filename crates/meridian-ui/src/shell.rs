@@ -652,6 +652,8 @@ impl Shell {
                 let mut draft = self.view.composers.remove(&key).unwrap_or_default();
                 let sending = self.composer_sending(&key);
                 let accept_drop = self.accepts_file_drop() && thread.archived_at.is_none();
+                let branch =
+                    self.workspace_branch(ui, &thread.project_id, Some(thread_id), cwd.as_deref());
                 let output = column(ui, theme::COLUMN_WIDTH, |ui| {
                     if let Some(state) = self.model.thread.as_ref() {
                         if let Some(preview) = composer::show_queue(
@@ -669,7 +671,7 @@ impl Shell {
                             self.outbox.push(command);
                         }
                     }
-                    let output = composer::show(
+                    composer::show(
                         ui,
                         &mut self.model,
                         ComposerInput {
@@ -686,22 +688,13 @@ impl Shell {
                             can_steer,
                             worktree_prepared: thread.worktree_path.is_some(),
                             cwd: cwd.clone(),
+                            branch: branch.as_deref(),
                             request_focus: focus,
                             hint: &hint,
                             compact: compact_composer,
                         },
                         &mut self.outbox,
-                    );
-                    if !compact_composer {
-                        self.composer_footer(
-                            ui,
-                            &thread.project_id,
-                            Some(thread_id),
-                            cwd.as_deref(),
-                            active_run.is_some(),
-                        );
-                    }
-                    output
+                    )
                 });
                 self.view.composers.insert(key.clone(), draft);
                 if let Some(preview) = output.preview {
@@ -931,16 +924,15 @@ impl Shell {
         }
     }
 
-    fn composer_footer(
+    /// The branch checked out in `cwd`, refreshed in the background.
+    fn workspace_branch(
         &mut self,
-        ui: &mut Ui,
+        ui: &Ui,
         project_id: &ProjectId,
         thread_id: Option<&ThreadId>,
         cwd: Option<&str>,
-        busy: bool,
-    ) {
-        let branch = cwd
-            .filter(|_| self.model.connection == ConnectionState::Connected)
+    ) -> Option<String> {
+        cwd.filter(|_| self.model.connection == ConnectionState::Connected)
             .and_then(|cwd| {
                 let now = Instant::now();
                 let status = self
@@ -963,9 +955,8 @@ impl Shell {
                         });
                     }
                 }
-                status.name.as_deref()
-            });
-        footer_hint(ui, cwd, branch, busy);
+                status.name.clone()
+            })
     }
 
     fn draft_view(&mut self, ui: &mut Ui) {
@@ -988,6 +979,7 @@ impl Shell {
         let sending = self.composer_sending(&key);
         let accept_drop = self.accepts_file_drop();
         let focus = std::mem::take(&mut self.view.focus_composer);
+        let branch = self.workspace_branch(ui, &project.id, None, Some(&project.workspace_root));
         ui.add_space((ui.available_height() * 0.26).max(40.0));
         let output = column(ui, theme::COLUMN_WIDTH, |ui| {
             ui.horizontal(|ui| {
@@ -1010,7 +1002,7 @@ impl Shell {
                         .color(theme::TEXT_MUTED),
                 )
                 .on_hover_text(&project.title);
-                let path = shorten_home(&project.workspace_root);
+                let path = widgets::shorten_home(&project.workspace_root);
                 widgets::truncated(
                     ui,
                     RichText::new(&path)
@@ -1028,7 +1020,7 @@ impl Shell {
                 });
             let hint = format!("Ask {provider_name} to build, fix, or explain…");
             let can_submit = self.model.connection == ConnectionState::Connected;
-            let output = composer::show(
+            composer::show(
                 ui,
                 &mut self.model,
                 ComposerInput {
@@ -1045,14 +1037,13 @@ impl Shell {
                     can_steer: false,
                     worktree_prepared: false,
                     cwd: Some(project.workspace_root.clone()),
+                    branch: branch.as_deref(),
                     request_focus: focus,
                     hint: &hint,
                     compact: false,
                 },
                 &mut self.outbox,
-            );
-            self.composer_footer(ui, &project.id, None, Some(&project.workspace_root), false);
-            output
+            )
         });
         self.view.composers.insert(key.clone(), draft);
         if let Some(preview) = output.preview {
@@ -1341,59 +1332,6 @@ fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn footer_hint(ui: &mut Ui, cwd: Option<&str>, branch: Option<&str>, busy: bool) {
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let hint = |ui: &mut Ui, keys: &str, text: &str| {
-            widgets::keycap(ui, keys);
-            ui.label(
-                RichText::new(text)
-                    .font(theme::body(12.0))
-                    .color(theme::TEXT_FAINT),
-            );
-        };
-        if busy {
-            hint(ui, "↵", "to queue for the next turn");
-        } else {
-            hint(ui, "↵", "to send");
-            if ui.available_width() > 460.0 {
-                ui.add_space(6.0);
-                hint(ui, "⇧ ↵", "for a new line");
-            }
-        }
-        if let Some(cwd) = cwd {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(8.0);
-                ui.spacing_mut().item_spacing.x = 5.0;
-                if let Some(branch) = branch {
-                    ui.scope(|ui| {
-                        ui.set_max_width(ui.available_width() * 0.4);
-                        widgets::truncated(
-                            ui,
-                            RichText::new(branch)
-                                .font(theme::mono(11.5))
-                                .color(theme::TEXT_FAINT),
-                        )
-                        .on_hover_text(branch);
-                    });
-                    widgets::icon(ui, Icon::Branch, widgets::ICON_INDICATOR, theme::TEXT_FAINT);
-                    ui.add_space(8.0);
-                }
-                widgets::truncated(
-                    ui,
-                    RichText::new(shorten_home(cwd))
-                        .font(theme::mono(11.5))
-                        .color(theme::TEXT_FAINT),
-                )
-                .on_hover_text(cwd);
-                widgets::icon(ui, Icon::Folder, widgets::ICON_INDICATOR, theme::TEXT_FAINT);
-            });
-        }
-    });
-}
-
 fn banner(ui: &mut Ui) {
     Frame::new()
         .fill(theme::DANGER_WASH)
@@ -1465,15 +1403,6 @@ fn expand_home(path: &str) -> String {
     match (path.strip_prefix('~'), std::env::var("HOME")) {
         (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with('/') => {
             format!("{home}{rest}")
-        }
-        _ => path.to_owned(),
-    }
-}
-
-fn shorten_home(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
-            format!("~{}", &path[home.len()..])
         }
         _ => path.to_owned(),
     }

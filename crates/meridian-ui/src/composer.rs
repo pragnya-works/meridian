@@ -1,5 +1,6 @@
-//! Message composer with the provider, model, and access-mode pickers that
-//! apply to the next turn.
+//! Message composer with the pickers that apply to the next turn. What runs
+//! (agent, model, effort) sits in the box beside the send button; where and
+//! how it runs (access, plan, worktree, workspace) sits in a row under it.
 
 use crate::attachments::{ImageJobs, ImageResult, ImageSource, SelectedAttachment};
 use crate::client::ClientCommand;
@@ -208,6 +209,8 @@ pub struct ComposerInput<'a> {
     pub can_steer: bool,
     pub worktree_prepared: bool,
     pub cwd: Option<String>,
+    /// Checked-out branch of `cwd`, once it has been read.
+    pub branch: Option<&'a str>,
     pub request_focus: bool,
     pub hint: &'a str,
     pub compact: bool,
@@ -356,16 +359,15 @@ pub fn show(
             let empty = input.draft.is_empty();
             let ready = !empty && can_submit;
             let (icon, label, hint) = if input.busy {
-                (
-                    Icon::Queue,
-                    "Queue message",
-                    "Queue for the next turn (Enter)",
-                )
+                (Icon::Queue, "Queue message", "Queue for the next turn")
             } else {
-                (Icon::ArrowUp, "Send", "Send (Enter)")
+                (Icon::ArrowUp, "Send", "Send")
             };
             send_clicked = round_button(ui, RoundGlyph::Icon(icon), true, ready, label)
-                .on_hover_text(hint)
+                .on_hover_ui(|ui| {
+                    widgets::shortcut_tooltip(ui, hint, &["↵"]);
+                    widgets::shortcut_tooltip(ui, "New line", &["⇧ ↵"]);
+                })
                 .clicked();
             if input.can_steer {
                 steer_clicked = round_button(
@@ -418,26 +420,13 @@ pub fn show(
                             ui.ctx().request_repaint();
                         }
                     }
-                    pickers::provider(ui, model, input.settings, &mut output);
-                    pickers::model(ui, model, input.settings, &mut output);
+                    pickers::agent_and_model(ui, model, input.settings, &mut output);
                     pickers::effort(ui, model, input.settings, &mut output);
-                    pickers::access(ui, input.settings, &mut output);
-                    let plan_capable = model
-                        .provider(&input.settings.provider)
-                        .is_some_and(|provider| provider.capabilities.plan_mode);
-                    if plan_capable {
-                        pickers::plan_toggle(ui, input.settings, &mut output);
-                    }
-                    pickers::worktree_toggle(
-                        ui,
-                        input.settings,
-                        input.worktree_prepared,
-                        &mut output,
-                    );
                 },
             );
         });
     });
+    context_row(ui, model, &input, &mut output);
 
     output.steer = steer_key || steer_clicked;
     if (submit_key || send_clicked || output.steer) && !input.draft.is_empty() {
@@ -446,6 +435,74 @@ pub fn show(
         output.submit = Some(draft);
     }
     output
+}
+
+/// The row under the composer: how the turn may act on the left, the
+/// workspace it acts on at the right.
+fn context_row(
+    ui: &mut Ui,
+    model: &AppModel,
+    input: &ComposerInput<'_>,
+    output: &mut ComposerOutput,
+) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        // Puts the controls' glyphs on the composer text's left edge.
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.x = 2.0;
+        pickers::access(ui, input.settings, output);
+        let plan_capable = model
+            .provider(&input.settings.provider)
+            .is_some_and(|provider| provider.capabilities.plan_mode);
+        if plan_capable {
+            pickers::plan_toggle(ui, input.settings, output);
+        }
+        pickers::worktree_toggle(ui, input.settings, input.worktree_prepared, output);
+        // The path is a reminder, not a control: it gives way when the row
+        // is too narrow to keep it readable.
+        const MIN_PATH: f32 = 96.0;
+        let Some(cwd) = input
+            .cwd
+            .as_deref()
+            .filter(|_| ui.available_width() > MIN_PATH)
+        else {
+            return;
+        };
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let icon_room = widgets::ICON_INDICATOR + ui.spacing().item_spacing.x;
+            if let Some(branch) = input.branch {
+                ui.scope(|ui| {
+                    ui.set_max_width(ui.available_width() * 0.4);
+                    widgets::truncated(
+                        ui,
+                        RichText::new(branch)
+                            .font(theme::mono(11.5))
+                            .color(theme::TEXT_FAINT),
+                    )
+                    .on_hover_text(branch);
+                });
+                widgets::icon(ui, Icon::Branch, widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+                ui.add_space(8.0);
+            }
+            if ui.available_width() < MIN_PATH {
+                return;
+            }
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width() - icon_room);
+                widgets::truncated(
+                    ui,
+                    RichText::new(widgets::shorten_home(cwd))
+                        .font(theme::mono(11.5))
+                        .color(theme::TEXT_FAINT),
+                )
+                .on_hover_text(cwd);
+            });
+            widgets::icon(ui, Icon::Folder, widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+        });
+    });
 }
 
 /// Attachments waiting to be sent, as tiles that wrap onto a second row and

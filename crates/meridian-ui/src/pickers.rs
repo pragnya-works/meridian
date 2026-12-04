@@ -1,5 +1,6 @@
-//! The pickers under the composer and the menus they open: agent, model,
-//! reasoning effort, access mode, and the plan and worktree toggles.
+//! The composer's pickers and the menus they open. Inside the box sit the
+//! agent, model and reasoning effort; the row under it holds access mode and
+//! the plan and worktree toggles.
 
 use crate::composer::{ComposerOutput, SettingChange, TurnSettings};
 use crate::effort;
@@ -14,6 +15,8 @@ use meridian_core::domain::{InteractionMode, RuntimeMode};
 
 /// Widest a picker label grows before it is cut short.
 const LABEL_WIDTH: f32 = 132.0;
+/// Model names are the longest labels and the ones most worth reading.
+const MODEL_LABEL_WIDTH: f32 = 176.0;
 const TRIGGER_HEIGHT: f32 = 28.0;
 
 pub(crate) const MODES: [(RuntimeMode, &str, &str); 4] = [
@@ -90,6 +93,8 @@ pub(crate) fn provider_mark(id: &str) -> PickerMark {
 enum Leading {
     None,
     Mark(PickerMark),
+    /// A mark drawn in the warning color whatever the trigger's state.
+    Caution(PickerMark),
     /// A small bar meter: `filled` of four bars lit.
     Meter(usize),
 }
@@ -98,7 +103,7 @@ impl Leading {
     fn width(&self) -> f32 {
         match self {
             Self::None => 0.0,
-            Self::Mark(_) | Self::Meter(_) => widgets::ICON_INLINE + 6.0,
+            Self::Mark(_) | Self::Caution(_) | Self::Meter(_) => widgets::ICON_INLINE + 6.0,
         }
     }
 
@@ -106,6 +111,7 @@ impl Leading {
         match self {
             Self::None => {}
             Self::Mark(mark) => mark.paint(ui, rect, color),
+            Self::Caution(mark) => mark.paint(ui, rect, theme::WARNING),
             Self::Meter(filled) => paint_meter(ui, rect, filled, color),
         }
     }
@@ -149,13 +155,32 @@ pub(crate) fn popover<'a>(button: &Response) -> Popup<'a> {
 /// Borderless toolbar picker: a leading mark, its label and a chevron that
 /// turns over while the menu is open.
 fn trigger(ui: &mut Ui, leading: Leading, label: &str, enabled: bool) -> Response {
+    trigger_with(ui, leading, label, Some(LABEL_WIDTH), enabled)
+}
+
+/// [`trigger`] with its own label width. `None` draws the mark alone and
+/// leaves the label to the accessible name and the hover text.
+fn trigger_with(
+    ui: &mut Ui,
+    leading: Leading,
+    label: &str,
+    label_width: Option<f32>,
+    enabled: bool,
+) -> Response {
     let base = if enabled {
         theme::TEXT_MUTED
     } else {
         theme::TEXT_FAINT
     };
-    let galley = widgets::single_line(ui, label, theme::medium(12.5), base, LABEL_WIDTH);
-    let elided = galley.elided;
+    let shown = label_width.map_or("", |_| label);
+    let galley = widgets::single_line(
+        ui,
+        shown,
+        theme::medium(12.5),
+        base,
+        label_width.unwrap_or(0.0),
+    );
+    let elided = galley.elided || label_width.is_none();
     const PADDING: f32 = 8.0;
     const GAP: f32 = 6.0;
     let trailing = if enabled {
@@ -163,7 +188,13 @@ fn trigger(ui: &mut Ui, leading: Leading, label: &str, enabled: bool) -> Respons
     } else {
         0.0
     };
-    let width = galley.size().x + leading.width() + PADDING * 2.0 + trailing;
+    // A mark on its own has no label to keep its distance from.
+    let leading_width = if label_width.is_some() {
+        leading.width()
+    } else {
+        widgets::ICON_INLINE
+    };
+    let width = galley.size().x + leading_width + PADDING * 2.0 + trailing;
     let sense = if enabled {
         Sense::click()
     } else {
@@ -192,7 +223,6 @@ fn trigger(ui: &mut Ui, leading: Leading, label: &str, enabled: bool) -> Respons
     }
     let color = base.lerp_to_gamma(theme::TEXT_STRONG, lit);
     let mut x = rect.left() + PADDING;
-    let leading_width = leading.width();
     leading.paint(
         ui,
         Rect::from_min_size(
@@ -418,21 +448,67 @@ fn menu_room(ui: &Ui, button: &Response) -> f32 {
     (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom())
 }
 
-pub(crate) fn provider(
+/// The agent and its model, read as one path: `Codex / gpt-5.5`. A model
+/// named after its agent, as custom models are, leaves the agent its mark
+/// alone so the name is not said twice.
+pub(crate) fn agent_and_model(
     ui: &mut Ui,
     model: &AppModel,
     settings: &TurnSettings,
     output: &mut ComposerOutput,
 ) {
-    let label = model
+    let agent = model
         .provider(&settings.provider)
         .map_or(settings.provider.as_str(), |provider| {
             provider.display_name.as_str()
         });
-    let response = trigger(
+    let model_label = model_label(model, settings);
+    let repeated = model_label.is_some_and(|name| name.trim().eq_ignore_ascii_case(agent.trim()));
+    provider(ui, model, settings, agent, !repeated, output);
+    if model_label.is_some() {
+        let (rect, _) = ui.allocate_exact_size(vec2(6.0, TRIGGER_HEIGHT), Sense::hover());
+        widgets::centered_text(ui, rect, "/", theme::body(13.0), theme::TEXT_FAINT);
+        self::model(ui, model, settings, output);
+    }
+}
+
+/// What the model picker reads, or `None` when the agent has no models.
+fn model_label<'a>(model: &'a AppModel, settings: &'a TurnSettings) -> Option<&'a str> {
+    match model.models(&settings.provider)? {
+        ModelCatalog::Ready(models) if models.iter().any(|option| !option.id.is_empty()) => {
+            Some(selected_model_name(models, settings))
+        }
+        ModelCatalog::Ready(_) => None,
+        ModelCatalog::Loading => Some("Loading models…"),
+        ModelCatalog::Failed(_) => Some("Default model"),
+    }
+}
+
+fn selected_model_name<'a>(
+    models: &'a [meridian_provider::ModelOption],
+    settings: &'a TurnSettings,
+) -> &'a str {
+    settings.model.as_ref().map_or("Default model", |id| {
+        models
+            .iter()
+            .find(|option| &option.id == id)
+            .map_or(id.as_str(), |option| option.name.as_str())
+    })
+}
+
+fn provider(
+    ui: &mut Ui,
+    model: &AppModel,
+    settings: &TurnSettings,
+    label: &str,
+    named: bool,
+    output: &mut ComposerOutput,
+) {
+    let response = trigger_with(
         ui,
         Leading::Mark(provider_mark(&settings.provider)),
         label,
+        named.then_some(LABEL_WIDTH),
         true,
     );
     let room = menu_room(ui, &response);
@@ -460,32 +536,19 @@ pub(crate) fn provider(
     });
 }
 
-pub(crate) fn model(
-    ui: &mut Ui,
-    model: &AppModel,
-    settings: &TurnSettings,
-    output: &mut ComposerOutput,
-) {
+fn model(ui: &mut Ui, model: &AppModel, settings: &TurnSettings, output: &mut ComposerOutput) {
+    let width = Some(MODEL_LABEL_WIDTH);
     match model.models(&settings.provider) {
         Some(ModelCatalog::Ready(models)) if models.iter().any(|option| !option.id.is_empty()) => {
-            let label = settings
-                .model
-                .as_ref()
-                .map(|id| {
-                    models
-                        .iter()
-                        .find(|option| &option.id == id)
-                        .map_or(id.as_str(), |option| option.name.as_str())
-                })
-                .unwrap_or("Default model");
-            let response = trigger(ui, Leading::None, label, true);
+            let label = selected_model_name(models, settings);
+            let response = trigger_with(ui, Leading::None, label, width, true);
             model_menu(ui, &response, models, settings.model.as_deref(), output);
         }
         Some(ModelCatalog::Loading) => {
-            trigger(ui, Leading::None, "Loading models…", false);
+            trigger_with(ui, Leading::None, "Loading models…", width, false);
         }
         Some(ModelCatalog::Failed(error)) => {
-            trigger(ui, Leading::None, "Default model", false).on_hover_text(error);
+            trigger_with(ui, Leading::None, "Default model", width, false).on_hover_text(error);
         }
         _ => {}
     }
@@ -698,12 +761,13 @@ pub(crate) fn effort(
 }
 
 pub(crate) fn access(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
-    let response = trigger(
-        ui,
-        Leading::Mark(PickerMark::Glyph(mode_icon(&settings.runtime_mode))),
-        mode_label(&settings.runtime_mode),
-        true,
-    );
+    let mark = PickerMark::Glyph(mode_icon(&settings.runtime_mode));
+    let leading = if settings.runtime_mode == RuntimeMode::FullAccess {
+        Leading::Caution(mark)
+    } else {
+        Leading::Mark(mark)
+    };
+    let response = trigger(ui, leading, mode_label(&settings.runtime_mode), true);
     popover(&response).width(328.0).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         menu_heading(ui, "Access");
