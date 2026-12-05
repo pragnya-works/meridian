@@ -204,6 +204,33 @@ fn a_settled_thought_reads_as_thought_while_the_next_one_streams() {
 }
 
 #[test]
+fn an_opened_thought_renders_its_summary_as_markdown() {
+    let (mut shell, _, thread) = shell_with_thread("Formatted thought");
+    shell.model.thread.as_mut().unwrap().turn_items = vec![TurnItem {
+        kind: TurnItemKind::Reasoning,
+        status: TurnItemStatus::Completed,
+        updated_at: now() + chrono::Duration::seconds(4),
+        ..markdown_item(
+            &thread,
+            1,
+            "**Refining the description**\n\nI should check `README.md` first.\n\n**Checking project status**",
+        )
+    }];
+    let mut harness = harness(shell);
+    steps(&mut harness, 3);
+    assert!(harness.query_by_label("Refining the description").is_none());
+    harness
+        .get_by_role_and_label(Role::Button, "Thought for 4s")
+        .click();
+    steps(&mut harness, 3);
+    harness.get_by_label("Refining the description");
+    harness.get_by_label("Checking project status");
+    harness.get_by_label("README.md");
+    assert!(harness.query_by_label_contains("**").is_none());
+    assert!(harness.query_by_label_contains("`").is_none());
+}
+
+#[test]
 fn tool_output_scrollbar_sits_on_the_card_edge_for_narrow_text() {
     let (mut shell, _, thread) = shell_with_thread("Narrow output");
     // Hard-wrapped output, like a commit message, is far narrower than the card.

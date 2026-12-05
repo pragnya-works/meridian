@@ -328,14 +328,15 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     }
     if open && let Some(text) = item.text.as_deref() {
         rail_details(ui, |ui| {
-            ui.add(
-                Label::new(
-                    RichText::new(text)
-                        .font(theme::body(13.0))
-                        .color(theme::TEXT_MUTED),
-                )
-                .wrap(),
-            );
+            // Thoughts sit a step quieter than replies: muted text, with bold
+            // summary titles raised to the normal text color.
+            let style = ui.style_mut();
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, theme::body(13.0));
+            style.visuals.widgets.noninteractive.fg_stroke.color = theme::TEXT_MUTED;
+            style.visuals.widgets.active.fg_stroke.color = theme::TEXT;
+            crate::markdown::show(ui, cx.markdown, &item.id, text);
         });
     }
     node
