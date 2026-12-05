@@ -6,6 +6,7 @@ use egui::{
     Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke,
     TextStyle, Theme, Visuals,
 };
+use egui_extras::syntax_highlighting::{CodeTheme, TokenType};
 use std::sync::Arc;
 
 // Graphite ramp. Depth comes from surface steps and hairlines, not shadows.
@@ -45,6 +46,13 @@ pub const DIFF_ADD_BG: Color32 = Color32::from_rgb(0x12, 0x21, 0x19);
 pub const DIFF_DEL: Color32 = Color32::from_rgb(0xf0, 0x8f, 0x92);
 pub const DIFF_DEL_BG: Color32 = Color32::from_rgb(0x25, 0x15, 0x17);
 
+// Syntax colors stay pastel so add and remove tints still read behind them.
+pub const SYNTAX_KEYWORD: Color32 = Color32::from_rgb(0xd2, 0xa6, 0xec);
+pub const SYNTAX_FUNCTION: Color32 = Color32::from_rgb(0x8c, 0xc4, 0xf2);
+pub const SYNTAX_STRING: Color32 = Color32::from_rgb(0xe6, 0xc2, 0x8f);
+pub const SYNTAX_COMMENT: Color32 = TEXT_FAINT;
+pub const SYNTAX_PUNCTUATION: Color32 = TEXT_MUTED;
+
 pub const RADIUS_SM: u8 = 6;
 pub const RADIUS: u8 = 8;
 pub const RADIUS_LG: u8 = 12;
@@ -76,6 +84,23 @@ pub fn semibold(size: f32) -> FontId {
 
 pub fn mono(size: f32) -> FontId {
     FontId::monospace(size)
+}
+
+pub fn code_theme(font: FontId) -> CodeTheme {
+    let mut theme = CodeTheme::dark(font.size);
+    for (token, color) in [
+        (TokenType::Comment, SYNTAX_COMMENT),
+        (TokenType::Function, SYNTAX_FUNCTION),
+        (TokenType::Keyword, SYNTAX_KEYWORD),
+        (TokenType::Literal, TEXT),
+        (TokenType::StringLiteral, SYNTAX_STRING),
+        (TokenType::Punctuation, SYNTAX_PUNCTUATION),
+    ] {
+        let format = theme.format_mut(token);
+        format.font_id = font.clone();
+        format.color = color;
+    }
+    theme
 }
 
 pub fn install(context: &Context) {

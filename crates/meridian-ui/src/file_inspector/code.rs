@@ -1,15 +1,10 @@
 //! Fixed-pitch code canvas shared by the file and diff views: a pinned line
 //! number gutter, per-row tints, and horizontal scrolling for long lines.
 
-use crate::theme;
 use crate::timeline::DiffLineKind;
-use egui::{
-    Align2, AsIdSalt, Color32, Rect, ScrollArea, Sense, Ui, pos2,
-    text::{LayoutJob, TextFormat},
-    vec2,
-};
-use egui_extras::syntax_highlighting::{CodeTheme, highlight};
-use std::{borrow::Cow, ops::Range, path::Path};
+use crate::{theme, widgets};
+use egui::{Align2, AsIdSalt, Color32, Rect, ScrollArea, Sense, Ui, pos2, vec2};
+use std::{borrow::Cow, ops::Range};
 
 use super::changes::Revision;
 
@@ -70,7 +65,7 @@ pub(super) fn source(
     target: Option<usize>,
     reveal: bool,
 ) {
-    let language = Path::new(path).extension().and_then(|ext| ext.to_str());
+    let language = widgets::code_language(path);
     let digits = lines.len().to_string().len().max(3);
     let scroll = canvas_scroll((path, "source"));
     let scroll = if let Some(line) = target.filter(|_| reveal) {
@@ -101,7 +96,7 @@ pub(super) fn patch(ui: &mut Ui, path: &str, revision: &Revision) {
         revision.rows.len(),
         revision.columns,
         gutter_columns,
-        None,
+        widgets::code_language(path),
         |i| {
             let row = &revision.rows[i];
             let (sign, tint) = match row.line.kind {
@@ -177,6 +172,7 @@ fn canvas<'a>(
                 painter.rect_filled(row_rect, 0.0, fill);
             }
             let center_y = top + ROW / 2.0;
+            let language = language.filter(|_| !matches!(row.tint, Tint::Hunk | Tint::Note));
             let code_x = rect.left() + gutter + INSET;
             paint_code(
                 ui,
@@ -292,37 +288,7 @@ fn paint_code(
     } else {
         Cow::Borrowed(text)
     };
-    let font = theme::mono(CODE_SIZE);
-    let job = match language {
-        Some(language) if !text.trim().is_empty() => {
-            let mut job = highlight(
-                ui.ctx(),
-                ui.style(),
-                &CodeTheme::from_style(ui.style()),
-                &text,
-                language,
-            );
-            // The canvas controls its own size and font pitch; highlighting
-            // only contributes color.
-            for section in &mut job.sections {
-                section.format.font_id = font.clone();
-            }
-            job
-        }
-        _ => {
-            let mut job = LayoutJob::default();
-            job.append(
-                &text,
-                0.0,
-                TextFormat {
-                    font_id: font,
-                    color,
-                    ..Default::default()
-                },
-            );
-            job
-        }
-    };
+    let job = widgets::code_job(ui, &text, language, theme::mono(CODE_SIZE), color);
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     painter.galley(pos2(pos.x, pos.y - galley.size().y / 2.0), galley, color);
 }

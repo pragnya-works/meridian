@@ -2,11 +2,49 @@
 
 use crate::theme;
 use egui::emath::GuiRounding;
+use egui::text::LayoutJob;
 use egui::{
     Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Response, RichText, Role, Sense,
     Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetText, pos2, vec2,
 };
+use egui_extras::syntax_highlighting::highlight;
 use std::time::Duration;
+
+/// The highlighter language for a file path, from its extension.
+pub fn code_language(path: &str) -> Option<&str> {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+}
+
+/// Code in the Meridian syntax palette, or in `color` when the language is
+/// unknown. Highlighting only contributes color; the caller picks the font.
+pub fn code_job(
+    ui: &Ui,
+    text: &str,
+    language: Option<&str>,
+    font: egui::FontId,
+    color: Color32,
+) -> LayoutJob {
+    let Some(language) = language.filter(|_| !text.trim().is_empty()) else {
+        return LayoutJob::simple(text.to_owned(), font, color, f32::INFINITY);
+    };
+    let mut job = highlight(
+        ui.ctx(),
+        ui.style(),
+        &theme::code_theme(font.clone()),
+        text,
+        language,
+    );
+    for section in &mut job.sections {
+        section.format.font_id = font.clone();
+        // egui renders languages it cannot parse as one light gray run.
+        if section.format.color == Color32::LIGHT_GRAY {
+            section.format.color = color;
+        }
+    }
+    job
+}
 
 pub fn input_bar() -> Frame {
     Frame::new()
@@ -1544,6 +1582,47 @@ pub fn duration_label(millis: i64) -> String {
 mod tests {
     use super::*;
     use chrono::{Duration, TimeZone, Utc};
+
+    #[test]
+    fn code_without_a_known_language_keeps_the_callers_color_and_font() {
+        let ctx = egui::Context::default();
+        let font = theme::mono(12.0);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (path, text) in [
+                ("notes.txt", "fn main() {}"),
+                ("Makefile", "all: build"),
+                ("a.rs", "   "),
+            ] {
+                let job = code_job(ui, text, code_language(path), font.clone(), theme::DIFF_ADD);
+                assert_eq!(job.text, text);
+                assert!(
+                    job.sections
+                        .iter()
+                        .all(|section| section.format.color == theme::DIFF_ADD
+                            && section.format.font_id == font),
+                    "{path} must not be highlighted"
+                );
+            }
+            let job = code_job(
+                ui,
+                "fn main() {}",
+                code_language("src/main.rs"),
+                font.clone(),
+                theme::DIFF_ADD,
+            );
+            assert!(
+                job.sections
+                    .iter()
+                    .all(|section| section.format.font_id == font)
+            );
+            assert!(
+                job.sections
+                    .iter()
+                    .any(|section| section.format.color == theme::SYNTAX_KEYWORD)
+            );
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn attachment_glyph_matches_inline_scale_with_a_toolbar_hit_target() {

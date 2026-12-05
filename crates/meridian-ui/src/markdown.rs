@@ -262,13 +262,12 @@ fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool) {
                 Frame::new()
                     .inner_margin(Margin::symmetric(14, 12))
                     .show(ui, |ui| {
-                        use egui_extras::syntax_highlighting::{CodeTheme, highlight};
-                        let mut job = highlight(
-                            ui.ctx(),
-                            ui.style(),
-                            &CodeTheme::from_style(ui.style()),
+                        let mut job = widgets::code_job(
+                            ui,
                             text,
-                            language,
+                            Some(language),
+                            egui::TextStyle::Monospace.resolve(ui.style()),
+                            theme::TEXT,
                         );
                         job.wrap.max_width = ui.available_width();
                         ui.add(Label::new(job).wrap().selectable(true));

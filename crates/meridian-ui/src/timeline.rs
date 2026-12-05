@@ -897,7 +897,12 @@ fn diff_view(
             rect.bottom() - 0.5,
             Stroke::new(1.0, theme::BORDER),
         );
-        diff_lines(ui, &diff.lines, max_lines);
+        diff_lines(
+            ui,
+            &diff.lines,
+            max_lines,
+            widgets::code_language(&diff.path),
+        );
     });
 }
 
@@ -962,31 +967,36 @@ fn file_heading(ui: &Ui, rect: Rect, path: &str, added: usize, removed: usize) {
     );
 }
 
-fn diff_lines(ui: &mut Ui, lines: &[DiffLine], max_lines: usize) {
+fn diff_lines(ui: &mut Ui, lines: &[DiffLine], max_lines: usize, language: Option<&str>) {
     ui.add_space(6.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.spacing_mut().interact_size.y = 0.0;
     for line in lines.iter().take(max_lines) {
-        let (fg, bg, sign) = match line.kind {
-            DiffLineKind::Add => (theme::DIFF_ADD, theme::DIFF_ADD_BG, "+"),
-            DiffLineKind::Remove => (theme::DIFF_DEL, theme::DIFF_DEL_BG, "−"),
-            DiffLineKind::Hunk => (theme::TEXT_FAINT, theme::CODE, ""),
-            DiffLineKind::Note => (theme::TEXT_FAINT, theme::CODE, ""),
-            DiffLineKind::Context => (theme::TEXT_MUTED, theme::CODE, " "),
+        let (fg, bg, sign, language) = match line.kind {
+            DiffLineKind::Add => (theme::DIFF_ADD, theme::DIFF_ADD_BG, "+", language),
+            DiffLineKind::Remove => (theme::DIFF_DEL, theme::DIFF_DEL_BG, "−", language),
+            DiffLineKind::Hunk => (theme::TEXT_FAINT, theme::CODE, "", None),
+            DiffLineKind::Note => (theme::TEXT_FAINT, theme::CODE, "", None),
+            DiffLineKind::Context => (theme::TEXT_MUTED, theme::CODE, " ", language),
         };
+        let font = theme::mono(12.0);
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            &format!("{sign} "),
+            0.0,
+            egui::TextFormat::simple(font.clone(), fg),
+        );
+        let code = widgets::code_job(ui, &line.text, language, font, fg);
+        for section in code.sections {
+            let range = section.byte_range.start.0..section.byte_range.end.0;
+            job.append(&code.text[range], section.leading_space, section.format);
+        }
         // Reserve the background slot so the label can stay selectable text.
         let background = ui.painter().add(egui::Shape::Noop);
         let row = ui
             .horizontal(|ui| {
                 ui.add_space(12.0);
-                ui.add(
-                    Label::new(
-                        RichText::new(format!("{sign} {}", line.text))
-                            .font(theme::mono(12.0))
-                            .color(fg),
-                    )
-                    .wrap(),
-                );
+                ui.add(Label::new(job).wrap());
             })
             .response
             .rect;
@@ -1244,7 +1254,7 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
                         );
                     });
             } else {
-                diff_lines(ui, &lines, MAX_DIFF_LINES);
+                diff_lines(ui, &lines, MAX_DIFF_LINES, None);
             }
         }
     });
@@ -1693,6 +1703,64 @@ mod tests {
         assert_eq!(format_elapsed(60_000), "1m 0.0s");
         assert_eq!(format_elapsed(65_320), "1m 5.3s");
         assert_eq!(format_elapsed(3_725_900), "62m 5.9s");
+    }
+
+    #[test]
+    fn diffs_paint_code_in_the_syntax_palette_behind_their_change_signs() {
+        let payload = json!({
+            "changes": [{
+                "path": "/tmp/picker.py",
+                "kind": "update",
+                "diff": "@@ -1,2 +1,2 @@\n import json\n-name = 'old'\n+print(\"new\")  # done\n"
+            }]
+        });
+        let diff = file_diffs(&payload).remove(0);
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::theme::install(ui.ctx());
+            diff_view(ui, &diff, MAX_DIFF_LINES, None, &mut None);
+        });
+        output.textures_delta.clear();
+        let rows = output
+            .shapes
+            .iter()
+            .filter_map(|entry| match &entry.shape {
+                egui::Shape::Text(text) => Some(&text.galley.job),
+                _ => None,
+            })
+            .filter(|job| {
+                [" @@", "+ ", "− ", "  "]
+                    .iter()
+                    .any(|sign| job.text.starts_with(sign))
+            })
+            .map(|job| {
+                job.sections
+                    .iter()
+                    .map(|section| {
+                        let range = section.byte_range.start.0..section.byte_range.end.0;
+                        (job.text[range].trim().to_owned(), section.format.color)
+                    })
+                    .filter(|(text, _)| !text.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let color = |row: &[(String, egui::Color32)], token: &str| {
+            row.iter()
+                .find(|(text, _)| text == token)
+                .map(|(_, color)| *color)
+        };
+        let [hunk, context, removed, added] = rows.as_slice() else {
+            panic!("expected four diff rows, got {rows:?}");
+        };
+        assert_eq!(hunk, &[("@@ -1,2 +1,2 @@".to_owned(), theme::TEXT_FAINT)]);
+        assert_eq!(color(context, "import"), Some(theme::SYNTAX_KEYWORD));
+        assert_eq!(color(removed, "−"), Some(theme::DIFF_DEL));
+        assert_eq!(color(removed, "'old'"), Some(theme::SYNTAX_STRING));
+        assert_eq!(color(added, "+"), Some(theme::DIFF_ADD));
+        assert_eq!(color(added, "print"), Some(theme::SYNTAX_FUNCTION));
+        assert_eq!(color(added, "\"new\""), Some(theme::SYNTAX_STRING));
+        assert_eq!(color(added, "# done"), Some(theme::SYNTAX_COMMENT));
     }
 
     #[test]
