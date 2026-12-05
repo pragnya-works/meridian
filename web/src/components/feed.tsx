@@ -325,9 +325,9 @@ export function DemoDialog({ selection, onSelect }: { selection: DemoSelection |
               <span><strong>{shot.byline}</strong><span>Illustrated demo</span></span>
             </div>
             <div className="side-actions">
-              <a className="btn btn-primary btn-block" href={macosDownload} title="Requires GitHub access"><Icon name="download-simple" size={14} />Get Meridian</a>
+              <a className="btn btn-primary btn-block" href={macosDownload}><Icon name="download-simple" size={14} />Get Meridian</a>
               <a className="btn btn-outline btn-block" href={setupGuideUrl}>Setup guide<Icon name="caret-right" size={11} /></a>
-              <p>GitHub access required for downloads.</p>
+              <p>Universal DMG for macOS 13 or later.</p>
             </div>
             <dl className="side-facts">
               {shot.facts.map(([label, value]) => (

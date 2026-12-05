@@ -24,7 +24,7 @@ export function ProductHero({ paused }: { paused: boolean }) {
             </a>
             <a className="btn btn-outline" href="#product-preview">See the workspace<Icon name="caret-down" size={12} /></a>
           </div>
-          <p className="hero-meta">macOS 13 or later. Download requires GitHub access.</p>
+          <p className="hero-meta">macOS 13 or later. Apple Silicon and Intel.</p>
         </div>
         <ProductFilm paused={paused} />
         <div className="hero-agents">

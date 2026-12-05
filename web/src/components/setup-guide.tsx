@@ -16,7 +16,7 @@ export function SetupGuide() {
       </header>
       <main id="main" className="shell guide-shell" tabIndex={-1}>
         <div className="guide-intro">
-          <p className="hero-eyebrow"><i />Private macOS preview</p>
+          <p className="hero-eyebrow"><i />macOS preview</p>
           <h1>Setup guide</h1>
           <p>Install Meridian, connect an agent, and start your first thread.</p>
         </div>
@@ -35,7 +35,7 @@ export function SetupGuide() {
               <h2 id="install-heading">Install Meridian</h2>
               <p>The preview runs on Apple silicon and Intel Macs with macOS 13 or later. You don't need Rust or a separate server to use the desktop app.</p>
               <ol>
-                <li>Download the DMG with a GitHub account that has access to the private Meridian repository.</li>
+                <li>Download the DMG. The same installer runs on Apple Silicon and Intel Macs.</li>
                 <li>Open the DMG and drag Meridian into Applications.</li>
               </ol>
               <p>Preview builds aren't notarized by Apple.</p>

@@ -16,7 +16,7 @@ const heads = {
     path: '/',
     title: 'Meridian workspace for coding agents',
     description: 'Meridian is a local-first workspace for coding agents. Run Codex, Claude Code, OpenCode, and more in persistent threads on the machine that holds your code.',
-    social: 'Run coding agents side by side and pick up threads later. Private macOS preview, GitHub access required.',
+    social: 'Run coding agents side by side and pick up threads later. macOS preview for Apple Silicon and Intel.',
   },
   setup: {
     path: setupGuideUrl,

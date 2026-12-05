@@ -127,8 +127,8 @@ test('the built page shows the hero, workspace, and downloads without JavaScript
     await expect(page.locator('#product-preview').getByRole('button', { name: 'Approve what runs' })).toHaveAttribute('aria-current', 'step');
     await expect(page.getByRole('link', { name: 'Download for macOS' })).toHaveAttribute('href', '/download/macos');
     await expect(page.getByRole('link', { name: 'Download .dmg' })).toHaveAttribute('href', '/download/macos');
-    await expect(page.getByText('requires GitHub access', { exact: false })).toBeVisible();
-    await expect(page.locator('#download').getByText('Downloads require access to the private GitHub repository.', { exact: false })).toBeVisible();
+    await expect(page.getByText('macOS 13 or later. Apple Silicon and Intel.')).toBeVisible();
+    await expect(page.getByText('GitHub access', { exact: false })).toHaveCount(0);
     expect(await unexpectedTextFonts(page.locator('body'))).toEqual([]);
   } finally {
     await context.close();
@@ -153,7 +153,7 @@ test.describe('public setup guide without JavaScript', () => {
       expect(fontResponse.ok()).toBe(true);
       await expect(page.getByRole('heading', { name: 'Setup guide', level: 1 })).toBeVisible();
       await expect(page.getByRole('heading', { name: 'Connect a custom model' })).toBeInViewport();
-      await expect(page.getByText('Download the DMG with a GitHub account that has access to the private Meridian repository.')).toBeVisible();
+      await expect(page.getByText('Download the DMG. The same installer runs on Apple Silicon and Intel Macs.')).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       expect(await unexpectedTextFonts(page.locator('body'))).toEqual([]);
       expect(failedAssets).toEqual([]);
@@ -163,7 +163,7 @@ test.describe('public setup guide without JavaScript', () => {
       await expect(download).toBeInViewport();
       await expect(download).toHaveClass('btn btn-primary btn-pill header-download');
       await expect(download).toHaveAttribute('href', '/download/macos');
-      await expect(download).toHaveAttribute('title', 'Requires GitHub access');
+      await expect(download).not.toHaveAttribute('title');
 
       const sections = page.getByRole('navigation', { name: 'On this page' });
       for (const [link, anchor, title] of [
@@ -196,7 +196,7 @@ test('landing page and dialog documentation links stay on-site', async ({ page }
   await page.getByRole('button', { name: 'Follow a run as it happens' }).click();
   const dialog = page.getByRole('dialog');
   const guide = dialog.getByRole('link', { name: 'Setup guide' });
-  await expect(guide).not.toHaveAttribute('title', 'Requires GitHub access');
+  await expect(guide).not.toHaveAttribute('title');
   await guide.click();
   await expect(page).toHaveURL('/setup/');
   await expect(page.getByRole('heading', { name: 'Setup guide' })).toBeVisible();
@@ -396,9 +396,9 @@ test('feature demos disclose provider limits and what Meridian actually stores o
     await gallery.getByRole('button', { name: title, exact: true }).click();
     await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible();
     await expect(dialog.getByText('Illustrated demo', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('GitHub access required for downloads.')).toBeVisible();
+    await expect(dialog.getByText('Universal DMG for macOS 13 or later.')).toBeVisible();
     for (const disclosure of disclosures) await expect(dialog).toContainText(disclosure);
-    await expect(dialog.getByRole('link', { name: 'Get Meridian' })).toHaveAttribute('title', 'Requires GitHub access');
+    await expect(dialog.getByRole('link', { name: 'Get Meridian' })).toHaveAttribute('href', '/download/macos');
     if (title === 'Use Meridian from an MCP client') {
       await expect(dialog.getByRole('list', { name: 'MCP tools' }).getByRole('listitem')).toHaveText([
         'meridian_project_create', 'meridian_thread_create', 'meridian_thread_list', 'meridian_thread_read',

@@ -96,7 +96,7 @@ function Download() {
             <div className="download-actions">
               <a className="btn btn-light" href={macosDownload}><Icon name="download-simple" size={14} />Download .dmg</a>
             </div>
-            <p className="download-note">Downloads require access to the private GitHub repository. Preview builds aren't notarized by Apple.</p>
+            <p className="download-note">Preview builds aren't notarized by Apple, so macOS may ask you to confirm the first open.</p>
           </div>
           <HalftoneGlobe className="download-art" />
         </div>
