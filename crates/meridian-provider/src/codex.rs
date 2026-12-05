@@ -514,6 +514,7 @@ impl ProviderDriver for CodexProvider {
             "cwd": turn_cwd(&request),
             "approvalPolicy": policy.approval,
             "sandboxPolicy": policy.sandbox_policy,
+            "summary": "auto",
         });
         let selection = &request.thread.model_selection;
         if let Some(model) = selection.model.as_deref() {

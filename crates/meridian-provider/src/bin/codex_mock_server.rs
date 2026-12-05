@@ -26,6 +26,7 @@ struct Turn {
     thread: String,
     id: String,
     suffix: String,
+    summarize: bool,
 }
 
 impl Turn {
@@ -91,12 +92,20 @@ impl Turn {
             "item/started",
             self.params(json!({ "item": { "type": "reasoning", "id": "r-1" } })),
         );
+        let (summary, content) = if self.summarize {
+            (json!(["Planning", "carefully"]), json!(["raw thoughts"]))
+        } else {
+            (json!([]), json!([]))
+        };
         for (method, delta) in [
             ("item/reasoning/summaryTextDelta", "Planning"),
             ("item/reasoning/textDelta", "raw thoughts"),
             ("item/reasoning/summaryPartAdded", ""),
             ("item/reasoning/summaryTextDelta", "carefully"),
-        ] {
+        ]
+        .into_iter()
+        .filter(|_| self.summarize)
+        {
             let mut params = reasoning.clone();
             params["delta"] = json!(delta);
             notify(method, params);
@@ -104,8 +113,7 @@ impl Turn {
         notify(
             "item/completed",
             self.params(json!({ "item": {
-                "type": "reasoning", "id": "r-1",
-                "summary": ["Planning", "carefully"], "content": ["raw thoughts"]
+                "type": "reasoning", "id": "r-1", "summary": summary, "content": content
             }})),
         );
         // A delta that trails the completion must not reopen the thought.
@@ -200,6 +208,10 @@ impl Server {
             thread,
             id: format!("turn-{}", self.next_turn),
             suffix,
+            summarize: matches!(
+                params["summary"].as_str(),
+                Some("auto" | "concise" | "detailed")
+            ),
         };
         let respond = |turn: &Turn| {
             write(
