@@ -78,3 +78,8 @@ if [[ "$draft" == true ]]; then
 else
     echo "$tag is already published with the same DMG."
 fi
+
+unset GH_TOKEN
+export CLOUDFLARE_API_TOKEN="${MERIDIAN_R2_TOKEN:?Set the Codemagic secret MERIDIAN_R2_TOKEN}"
+unset MERIDIAN_R2_TOKEN
+bash ../../scripts/publish-macos-r2.sh "$dmg" "$tag" "$build"

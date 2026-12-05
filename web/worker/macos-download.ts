@@ -1,53 +1,41 @@
-const releasesUrl = 'https://github.com/shubho0908/meridian/releases';
-const releasesApi = 'https://api.github.com/repos/shubho0908/meridian/releases';
-const downloadRoot = '/download/macos';
-const dmgName = 'Meridian-macOS-universal.dmg';
+export const downloadRoot = '/download/macos';
+export const dmgName = 'Meridian-macOS-universal.dmg';
+export const latestKey = 'macos/latest.json';
 const noStore = 'private, no-store';
-const assetCacheControl = 'public, max-age=86400, stale-if-error=86400';
+const immutable = 'public, max-age=31536000, immutable';
+const tagPattern = /^v\d+\.\d+\.\d+-preview\.[1-9]\d*$/;
 
-type Asset = {
-  id: number;
-  name: string;
-  state: string;
+type ByteRange = { offset: number; length: number };
+
+type StoredObject = {
   size: number;
-  content_type?: string | null;
+  httpEtag: string;
+  uploaded: Date;
+  writeHttpMetadata(headers: Headers): void;
 };
 
-type Release = {
-  id: number;
-  draft: boolean;
-  published_at: string | null;
-  assets: Asset[];
+type StoredBody = StoredObject & { body: ReadableStream; text(): Promise<string> };
+
+export type DownloadBucket = {
+  get(key: string): Promise<StoredBody | null>;
+  get(key: string, options: { onlyIf: Headers; range?: ByteRange }): Promise<StoredObject | StoredBody | null>;
+  head(key: string): Promise<StoredObject | null>;
 };
 
-type DownloadMethod = 'GET' | 'HEAD';
-
-function assetPath(assetId: number) {
-  return `${downloadRoot}/assets/${assetId}/${encodeURIComponent(dmgName)}`;
+export function dmgKey(tag: string) {
+  return `macos/${tag}/${dmgName}`;
 }
 
-function githubHeaders(token: string, accept: string, authenticate = true) {
-  const headers: Record<string, string> = {
-    Accept: accept,
-    'User-Agent': 'Meridian-Landing-Page',
-  };
-  if (authenticate) {
-    headers.Authorization = `Bearer ${token}`;
-    headers['X-GitHub-Api-Version'] = '2022-11-28';
-  }
-  return headers;
-}
-
-function downloadable(asset: Asset) {
-  return Number.isSafeInteger(asset.id) && asset.id > 0 && asset.name === dmgName && asset.state === 'uploaded' && asset.size > 0;
+function dmgPath(tag: string) {
+  return `${downloadRoot}/${tag}/${dmgName}`;
 }
 
 function unavailable() {
   return new Response(
     `<!doctype html><html lang="en"><meta charset="utf-8"><title>Meridian download unavailable</title>
     <h1>Download temporarily unavailable</h1>
-    <p>Try again or <a href="${releasesUrl}">browse GitHub Releases</a>.</p></html>`,
-    { status: 503, headers: { 'Cache-Control': noStore, 'Content-Type': 'text/html; charset=utf-8' } },
+    <p>The macOS download could not be reached. Try again in a minute, or <a href="/">return to Meridian</a>.</p></html>`,
+    { status: 503, headers: { 'Cache-Control': noStore, 'Content-Type': 'text/html; charset=utf-8', 'Retry-After': '60' } },
   );
 }
 
@@ -58,153 +46,86 @@ function notFound() {
   });
 }
 
-async function fetchBinary(fetcher: typeof fetch, input: string, init: RequestInit) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
+function parseDmgPath(pathname: string) {
+  const parts = pathname.slice(downloadRoot.length + 1).split('/');
+  return parts.length === 2 && tagPattern.test(parts[0]) && parts[1] === dmgName ? parts[0] : undefined;
+}
+
+export async function latestMacosDownload(bucket: DownloadBucket) {
   try {
-    return await fetcher(input, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-async function latestAsset(token: string, fetcher: typeof fetch) {
-  const signal = AbortSignal.timeout(8000);
-  let latest: { asset: Asset; id: number; published: number } | undefined;
-  for (let page = 1; ; page++) {
-    const response = await fetcher(`${releasesApi}?per_page=100&page=${page}`, {
-      cache: 'no-store',
-      redirect: 'manual',
-      signal,
-      headers: githubHeaders(token, 'application/vnd.github+json'),
-    });
-    if (!response.ok) {
-      console.warn(`Meridian download: GitHub release lookup returned HTTP ${response.status}.`);
-      return undefined;
+    const latest = await bucket.get(latestKey);
+    const tag = latest ? (JSON.parse(await latest.text()) as { tag?: unknown } | null)?.tag : undefined;
+    if (typeof tag === 'string' && tagPattern.test(tag)) {
+      return new Response(null, { status: 302, headers: { 'Cache-Control': noStore, Location: dmgPath(tag) } });
     }
-    const releases: Release[] = await response.json();
-    for (const release of releases) {
-      const published = release.published_at ? Date.parse(release.published_at) : NaN;
-      if (release.draft || !Number.isFinite(published)) continue;
-      if (latest && (published < latest.published || (published === latest.published && release.id <= latest.id))) continue;
-      const asset = release.assets.find(downloadable);
-      if (!asset) continue;
-      latest = { asset, id: release.id, published };
-    }
-    if (response.headers.get('Link')?.includes('rel="next"')) continue;
-    return latest?.asset;
-  }
-}
-
-async function assetMetadata(token: string, assetId: number, fetcher: typeof fetch) {
-  const response = await fetcher(`${releasesApi}/assets/${assetId}`, {
-    cache: 'no-store',
-    redirect: 'manual',
-    signal: AbortSignal.timeout(8000),
-    headers: githubHeaders(token, 'application/vnd.github+json'),
-  });
-  if (!response.ok) {
-    console.warn(`Meridian download: GitHub asset metadata returned HTTP ${response.status}.`);
-    return undefined;
-  }
-  return await response.json() as Asset;
-}
-
-function trustedAssetUrl(url: URL) {
-  return url.protocol === 'https:' && (
-    url.hostname === 'api.github.com' ||
-    url.hostname === 'github.com' ||
-    url.hostname === 'githubusercontent.com' ||
-    url.hostname.endsWith('.githubusercontent.com')
-  );
-}
-
-async function assetBinary(token: string, assetId: number, method: DownloadMethod, fetcher: typeof fetch) {
-  let url = `${releasesApi}/assets/${assetId}`;
-  for (let redirects = 0; redirects < 4; redirects++) {
-    const authenticate = new URL(url).hostname === 'api.github.com';
-    const response = await fetchBinary(fetcher, url, {
-      method,
-      cache: 'no-store',
-      redirect: 'manual',
-      headers: githubHeaders(token, 'application/octet-stream', authenticate),
-    });
-    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
-    const location = response.headers.get('Location');
-    await response.body?.cancel();
-    if (!location) return undefined;
-    const next = new URL(location, url);
-    if (!trustedAssetUrl(next)) return undefined;
-    url = next.href;
-  }
-  return undefined;
-}
-
-function parseAssetPath(pathname: string) {
-  const prefix = `${downloadRoot}/assets/`;
-  if (!pathname.startsWith(prefix)) return undefined;
-  const parts = pathname.slice(prefix.length).split('/');
-  if (parts.length !== 2 || parts[1] !== encodeURIComponent(dmgName) || !/^[1-9]\d*$/.test(parts[0])) return undefined;
-  const assetId = Number(parts[0]);
-  return Number.isSafeInteger(assetId) ? assetId : undefined;
-}
-
-export async function latestMacosDownload(
-  token: string | undefined,
-  fetcher: typeof fetch = (input, init) => fetch(input, init),
-) {
-  if (token) {
-    try {
-      const asset = await latestAsset(token, fetcher);
-      if (asset) {
-        return new Response(null, {
-          status: 302,
-          headers: {
-            'Cache-Control': noStore,
-            'Cache-Tag': 'meridian-download-latest',
-            Location: assetPath(asset.id),
-          },
-        });
-      }
-    } catch (error) {
-      console.warn(`Meridian download: GitHub release lookup failed (${error instanceof Error ? error.name : 'unknown error'}).`);
-    }
+    console.warn('Meridian download: no valid latest macOS pointer in R2.');
+  } catch (error) {
+    console.warn(`Meridian download: latest pointer lookup failed (${error instanceof Error ? error.name : 'unknown error'}).`);
   }
   return unavailable();
 }
 
-export async function macosAssetDownload(
-  pathname: string,
-  token: string | undefined,
-  method: DownloadMethod,
-  fetcher: typeof fetch = (input, init) => fetch(input, init),
-) {
-  const assetId = parseAssetPath(pathname);
-  if (!assetId) return notFound();
-  if (token) {
-    try {
-      const metadata = await assetMetadata(token, assetId, fetcher);
-      if (metadata && !downloadable(metadata)) return notFound();
-      if (metadata) {
-        const download = await assetBinary(token, assetId, method, fetcher);
-        if (download?.status === 200) {
-          const headers = new Headers({
-            'Cache-Control': assetCacheControl,
-            'Cache-Tag': `meridian-download,meridian-download-asset-${assetId}`,
-            'Content-Disposition': `attachment; filename="${dmgName}"`,
-            'Content-Type': download.headers.get('Content-Type') ?? metadata.content_type ?? 'application/octet-stream',
-          });
-          for (const name of ['content-length', 'accept-ranges', 'etag', 'last-modified']) {
-            const value = download.headers.get(name);
-            if (value) headers.set(name, value);
-          }
-          return new Response(method === 'HEAD' ? null : download.body, { status: 200, headers });
-        }
-        console.warn(`Meridian download: GitHub asset download returned HTTP ${download?.status ?? 'no response'}.`);
-      }
-    } catch (error) {
-      console.warn(`Meridian download: GitHub asset download failed (${error instanceof Error ? error.name : 'unknown error'}).`);
+function artifactHeaders(object: StoredObject) {
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  headers.set('Accept-Ranges', 'bytes');
+  headers.set('Cache-Control', immutable);
+  headers.set('Content-Disposition', `attachment; filename="${dmgName}"`);
+  headers.set('Content-Type', 'application/x-apple-diskimage');
+  headers.set('ETag', object.httpEtag);
+  headers.set('Last-Modified', object.uploaded.toUTCString());
+  return headers;
+}
+
+// A single byte range per RFC 9110. Multiple or malformed ranges are ignored, so the full file is sent.
+function byteRange(header: string | null, size: number): ByteRange | 'unsatisfiable' | undefined {
+  const match = header?.match(/^bytes=(\d*)-(\d*)$/);
+  if (!match || (!match[1] && !match[2])) return undefined;
+  const [first, last] = [match[1] ? Number(match[1]) : undefined, match[2] ? Number(match[2]) : undefined];
+  if (first === undefined) return last ? { offset: Math.max(size - last!, 0), length: Math.min(last!, size) } : 'unsatisfiable';
+  if (last !== undefined && last < first) return undefined;
+  if (first >= size) return 'unsatisfiable';
+  return { offset: first, length: Math.min(last ?? size - 1, size - 1) - first + 1 };
+}
+
+export async function macosArtifactDownload(pathname: string, request: Request, bucket: DownloadBucket) {
+  const tag = parseDmgPath(pathname);
+  if (!tag) return notFound();
+  const key = dmgKey(tag);
+  try {
+    if (request.method === 'HEAD') {
+      const object = await bucket.head(key);
+      if (!object) return notFound();
+      const headers = artifactHeaders(object);
+      headers.set('Content-Length', String(object.size));
+      return new Response(null, { status: 200, headers });
     }
+    let range: ByteRange | undefined;
+    if (request.headers.has('Range')) {
+      const stored = await bucket.head(key);
+      if (!stored) return notFound();
+      const requested = byteRange(request.headers.get('Range'), stored.size);
+      if (requested === 'unsatisfiable') {
+        return new Response(null, { status: 416, headers: { 'Cache-Control': noStore, 'Content-Range': `bytes */${stored.size}` } });
+      }
+      range = requested?.offset === 0 && requested.length === stored.size ? undefined : requested;
+    }
+    const object = await bucket.get(key, range ? { onlyIf: request.headers, range } : { onlyIf: request.headers });
+    if (!object) return notFound();
+    const headers = artifactHeaders(object);
+    if (!('body' in object)) {
+      const notModified = request.headers.has('If-None-Match') || request.headers.has('If-Modified-Since');
+      return new Response(null, { status: notModified ? 304 : 412, headers });
+    }
+    if (!range) {
+      headers.set('Content-Length', String(object.size));
+      return new Response(object.body, { status: 200, headers });
+    }
+    headers.set('Content-Length', String(range.length));
+    headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${object.size}`);
+    return new Response(object.body, { status: 206, headers });
+  } catch (error) {
+    console.warn(`Meridian download: R2 artifact read failed (${error instanceof Error ? error.name : 'unknown error'}).`);
+    return unavailable();
   }
-  return unavailable();
 }

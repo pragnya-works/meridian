@@ -25,21 +25,24 @@ workflows:
           - scripts/package-macos.sh
           - 'scripts/macos-dmg/**'
           - scripts/publish-macos-preview.sh
+          - scripts/publish-macos-r2.sh
           - tests/macos-dmg.sh
         excludes:
           - 'crates/meridian-testkit/**'
           - '**/*.md'
     environment:
       xcode: '26.5'
+      node: 22
       groups:
         - meridian_github_release
       vars:
         MACOSX_DEPLOYMENT_TARGET: '13.0'
+        CLOUDFLARE_ACCOUNT_ID: 3400da18a161ac1f5eacb60a50070a31
     scripts:
       - name: Build and verify the universal DMG
         script: |
           set -euo pipefail
-          unset MERIDIAN_RELEASE_TOKEN GH_TOKEN GITHUB_TOKEN
+          unset MERIDIAN_RELEASE_TOKEN MERIDIAN_R2_TOKEN GH_TOKEN GITHUB_TOKEN
           bash scripts/package-macos.sh --check-inputs
           export PATH="$HOME/.cargo/bin:$PATH"
           if ! command -v rustup >/dev/null; then

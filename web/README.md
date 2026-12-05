@@ -14,7 +14,7 @@ The hero film lives in `src/components/product-film.tsx`, and its storyboard is 
 
 The social card at `public/og.jpg` is rendered from the built site: the prerendered app window, brand and headline, in the site's own fonts. The same script renders `public/apple-touch-icon.png` from the Meridian mark. After changing the hero or the film's poster frame, run `npm run build && npm run og`, then rebuild. The card's address and size are declared in the `og:` and `twitter:` tags of `index.html` and `setup/index.html`. `src/site.tsx` repeats each page's title, description and canonical address so in-place navigation keeps them, and a test fails if the two drift.
 
-The landing page and the public setup guide at `/setup/` are prerendered as static HTML. With JavaScript, links between them navigate in place. The guide does not require GitHub access and loads separately from the landing page's demos.
+The landing page and the public setup guide at `/setup/` are prerendered as static HTML. With JavaScript, links between them navigate in place. The guide loads separately from the landing page's demos.
 
 ### Deploying to Cloudflare Workers
 
@@ -22,11 +22,9 @@ Connect the Git repository to the `meridian` Worker. Set the production branch t
 
 Under **Settings → Build → Build watch paths**, set the include path to `web/*` and the exclude path to `web/README.md`. This setting lives in Cloudflare, not in the repository. Without it, every push to `main` rebuilds and redeploys the site, including commits that only touch the desktop app.
 
-In the Worker's **Settings → Variables and Secrets**, add `MERIDIAN_DOWNLOAD_TOKEN` as a **Secret** for production and any preview that should serve downloads. Use a fine-grained GitHub token scoped to `shubho0908/meridian` with **Contents: Read-only**. Do not use the Codemagic publishing token.
+The Worker serves downloads from the `meridian-downloads` R2 bucket bound as `DOWNLOADS`. Create it once with `npx wrangler r2 bucket create meridian-downloads` before the first deploy. Codemagic uploads each verified DMG there and updates `macos/latest.json` (see [macOS packaging](../docs/macos-packaging.md)). `/download/macos` reads that pointer on every request and redirects to an immutable `/download/macos/<tag>/Meridian-macOS-universal.dmg`, which supports ranges and revalidation. A new release is live as soon as Codemagic publishes it, with no site rebuild, no GitHub token and no GitHub API rate limit. If the pointer is missing, the route returns a 503 retry page that links back to the site.
 
-Each download link checks GitHub for the newest published release with an uploaded `Meridian-macOS-universal.dmg`, including prereleases. That lookup is never cached, so a click after a new release always resolves the new asset. The Worker redirects to an immutable same-origin URL containing the asset ID, then streams the private GitHub asset without exposing the download credential; only those immutable artifact responses are edge-cached. Visitors do not need access to the repository, and new releases do not require a site rebuild.
-
-To test the route locally, add the read-only token to a gitignored `web/.dev.vars` file, then run the following from `web/`. Vite dev and preview do not run the Worker. Without a token, the route returns a 503 with a link to GitHub Releases.
+`npx wrangler dev` uses an empty local bucket, so `/download/macos` returns that 503 until you add objects with `npx wrangler r2 object put --local`. Vite dev and preview do not run the Worker.
 
 ```sh
 npm run build

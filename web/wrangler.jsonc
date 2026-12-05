@@ -6,6 +6,9 @@
   "cache": {
     "enabled": true
   },
+  "r2_buckets": [
+    { "binding": "DOWNLOADS", "bucket_name": "meridian-downloads" }
+  ],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
