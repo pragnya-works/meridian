@@ -24,7 +24,7 @@ Under **Settings → Build → Build watch paths**, set the include path to `web
 
 In the Worker's **Settings → Variables and Secrets**, add `MERIDIAN_DOWNLOAD_TOKEN` as a **Secret** for production and any preview that should serve downloads. Use a fine-grained GitHub token scoped to `shubho0908/meridian` with **Contents: Read-only**. Do not use the Codemagic publishing token.
 
-Each download link checks GitHub for the newest published release with an uploaded `Meridian-macOS-universal.dmg`, including prereleases. The Worker redirects to the private GitHub asset without caching the result or proxying the file. Visitors still need access to the repository. New releases do not require a site rebuild.
+Each download link checks GitHub for the newest published release with an uploaded `Meridian-macOS-universal.dmg`, including prereleases. That lookup is never cached, so a click after a new release always resolves the new asset. The Worker redirects to an immutable same-origin URL containing the asset ID, then streams the private GitHub asset without exposing the download credential; only those immutable artifact responses are edge-cached. Visitors do not need access to the repository, and new releases do not require a site rebuild.
 
 To test the route locally, add the read-only token to a gitignored `web/.dev.vars` file, then run the following from `web/`. Vite dev and preview do not run the Worker. Without a token, the route returns a 503 with a link to GitHub Releases.
 
