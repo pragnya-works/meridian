@@ -84,6 +84,7 @@ pub(crate) fn provider_mark(id: &str) -> PickerMark {
         "kilo" => egui::include_image!("../assets/providers/kilo.svg"),
         "goose" => egui::include_image!("../assets/providers/goose.svg"),
         "auggie" => egui::include_image!("../assets/providers/auggie.svg"),
+        "gemini" => egui::include_image!("../assets/providers/gemini.svg"),
         _ => return PickerMark::Glyph(Icon::Terminal),
     };
     PickerMark::Logo(source)

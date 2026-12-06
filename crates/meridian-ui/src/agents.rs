@@ -133,9 +133,12 @@ impl AgentsUi {
         );
         ui.add_space(12.0);
 
-        let body = height - 132.0;
+        // Claim the viewport up front. The dialog sizes to its contents, so a
+        // scroll area otherwise collapses to a couple of rows.
+        let body = (height - 132.0).max(160.0);
         egui::ScrollArea::vertical()
-            .max_height(body.max(120.0))
+            .max_height(body)
+            .min_scrolled_height(body)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -260,8 +263,8 @@ fn agent_row(ui: &mut Ui, agent: &AgentRecord, pending: bool) -> Option<bool> {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    let (dot, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    widgets::paint_status_dot(ui, dot.center(), status_color(agent), false);
+                    let (mark, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                    crate::pickers::provider_mark(&agent.id).paint(ui, mark, theme::text_strong());
                     let switch_width = if can_toggle { 44.0 } else { 0.0 };
                     let text_width = (ui.available_width() - switch_width).max(0.0);
                     ui.allocate_ui_with_layout(
@@ -352,18 +355,6 @@ fn switch(ui: &mut Ui, on: bool, label: &str) -> egui::Response {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
-}
-
-fn status_color(agent: &AgentRecord) -> Color32 {
-    if agent.ready {
-        theme::success()
-    } else if agent.resolved_path.is_some() {
-        theme::text_faint()
-    } else if agent.enabled {
-        theme::warning()
-    } else {
-        theme::text_faint()
-    }
 }
 
 fn section(ui: &mut Ui, title: &str) {

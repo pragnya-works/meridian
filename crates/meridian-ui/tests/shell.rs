@@ -979,7 +979,7 @@ fn provider_picker_renders_bundled_marks_and_selects_factory_droid() {
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(
         logos.len(),
-        4,
+        5,
         "providers with branded art draw distinct 16-point SVGs"
     );
     assert!(harness.query_by_label("Gemini CLI").is_some());
