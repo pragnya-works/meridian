@@ -3,15 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.21.0",
   "engines": {
     "node": "^20.19.0 || >=22.12.0"
   },
   "scripts": {
+    "preinstall": "node -e \"if(!(process.env.npm_config_user_agent||'').startsWith('pnpm/')){console.error('Use pnpm');process.exit(1)}\"",
     "dev": "vite",
     "build": "tsc --noEmit && vite build && vite build --ssr src/entry-server.tsx --outDir .vite/prerender && node scripts/prerender.mjs",
     "preview": "vite preview",
     "og": "node scripts/og-image.mjs",
-    "test": "npm run build && playwright test"
+    "test": "pnpm run build && pnpm exec playwright test"
   },
   "dependencies": {
     "@aicss/react": "^0.1.31",

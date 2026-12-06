@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 const shareTags = (page: Page) => page.evaluate(() => ({
   title: document.title,
+  jsonld: document.getElementById('site-jsonld')?.textContent ?? '',
   tags: [...document.head.querySelectorAll('link[rel="canonical"], meta[name="description"], meta[property^="og:"], meta[name^="twitter:"]')]
     .map((tag) => `${tag.getAttribute('rel') ?? tag.getAttribute('name') ?? tag.getAttribute('property')}=${tag.getAttribute('href') ?? tag.getAttribute('content')}`)
     .sort(),
@@ -37,7 +38,7 @@ test('setup guide navigation makes no document request and restores history', as
   await expect(page.getByRole('heading', { name: 'Setup guide' })).toBeInViewport();
   expect(requests).toEqual([]);
   await expect(page.getByRole('main')).toBeFocused();
-  await expect(page).toHaveTitle('Meridian setup guide');
+  await expect(page).toHaveTitle('Install the Meridian preview on macOS');
 
   await page.goBack();
   await expect(page).toHaveURL('/#agents');
@@ -50,7 +51,7 @@ test('setup guide navigation makes no document request and restores history', as
   await expect(page).toHaveURL('/#download');
   await expect(page.getByRole('heading', { name: 'Get Meridian for macOS.' })).toBeInViewport();
   await expect(page.locator('#download')).toBeFocused();
-  await expect(page).toHaveTitle('Meridian workspace for coding agents');
+  await expect(page).toHaveTitle('Meridian | a local workspace for coding agents on macOS');
   expect(documents).toEqual([]);
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
 });

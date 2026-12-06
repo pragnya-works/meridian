@@ -4,15 +4,15 @@ The landing page uses Vite, React, TypeScript, and Tailwind CSS. From the reposi
 
 ```sh
 cd web
-npm ci
-npm run dev
+pnpm install --frozen-lockfile
+pnpm run dev
 ```
 
-Run `npm run build` to type-check, bundle, and prerender the site. `npm run preview` serves the static build locally. The hero film and feature demos are illustrations, not real agent runs.
+Run `pnpm run build` to type-check, bundle, and prerender the site. `pnpm run preview` serves the static build locally. The hero film and feature demos are illustrations, not real agent runs.
 
 The hero film lives in `src/components/product-film.tsx`, and its storyboard is in `src/components/film-script.ts`. Every frame is a function of the film time, so the film loops, pauses and jumps to a chapter like a video. The prerendered page and reduced-motion visitors see each chapter's poster frame instead of the animation.
 
-The social card at `public/og.jpg` is rendered from the built site: the prerendered app window, brand and headline, in the site's own fonts. The same script renders `public/apple-touch-icon.png` from `assets/meridian-touch-icon.svg`, which `design/brand/generate.py` writes. After changing the hero, the film's poster frame or the brand, run `npm run build && npm run og`, then rebuild. The card's address and size are declared in the `og:` and `twitter:` tags of `index.html` and `setup/index.html`. `src/site.tsx` repeats each page's title, description and canonical address so in-place navigation keeps them, and a test fails if the two drift.
+The social card at `public/og.jpg` is rendered from the built site: the prerendered app window, brand and headline, in the site's own fonts. The same script renders `public/apple-touch-icon.png` from `assets/meridian-touch-icon.svg`, which `design/brand/generate.py` writes. After changing the hero, the film's poster frame or the brand, run `pnpm run build && pnpm run og`, then rebuild. Page titles, descriptions, canonical URLs, social tags and JSON-LD live in `src/seo.ts`. The build injects that head, and `src/site.tsx` applies the same values during in-place navigation. The same module writes `sitemap.xml`, `robots.txt` and `llms.txt`.
 
 Both pages follow the system light or dark scheme, with or without JavaScript. Colors in `styles.css` are written as `light-dark(light, dark)`, so a new color needs both values. The header toggle saves a choice in `localStorage` only while it differs from the system, and `src/color-scheme.ts` injects a head script that applies the saved choice before first paint.
 
@@ -20,17 +20,17 @@ The landing page and the public setup guide at `/setup/` are prerendered as stat
 
 ### Deploying to Cloudflare Workers
 
-Connect the Git repository to the `meridian` Worker. Set the production branch to `main`, root directory to `web`, build command to `npm run build`, and deploy command to `npx wrangler deploy`. The checked-in `wrangler.jsonc` uploads the prerendered `dist` and routes `/download/macos` to the Worker. Do not enable Wrangler's automatic Vite setup: it changes the output of the Node prerender build.
+Connect the Git repository to the `meridian` Worker. Set the production branch to `main`, root directory to `web`, build command to `pnpm run build`, and deploy command to `pnpm exec wrangler deploy`. The checked-in `wrangler.jsonc` uploads the prerendered `dist` and routes `/download/macos` to the Worker. `/setup` redirects to `/setup/`. An unknown path returns `404.html` with status 404. Do not enable Wrangler's automatic Vite setup: it changes the output of the Node prerender build.
 
 Under **Settings → Build → Build watch paths**, set the include path to `web/*` and the exclude path to `web/README.md`. This setting lives in Cloudflare, not in the repository. Without it, every push to `main` rebuilds and redeploys the site, including commits that only touch the desktop app.
 
-The Worker serves downloads from the `meridian-downloads` R2 bucket bound as `DOWNLOADS`. Create it once with `npx wrangler r2 bucket create meridian-downloads` before the first deploy. Codemagic uploads each verified DMG there and updates `macos/latest.json` (see [macOS packaging](../docs/macos-packaging.md)). `/download/macos` reads that pointer on every request and redirects to an immutable `/download/macos/<tag>/Meridian-macOS-universal.dmg`, which supports ranges and revalidation. A new release is live as soon as Codemagic publishes it, with no site rebuild, no GitHub token and no GitHub API rate limit. If the pointer is missing, the route returns a 503 retry page that links back to the site.
+The Worker serves downloads from the `meridian-downloads` R2 bucket bound as `DOWNLOADS`. Create it once with `pnpm exec wrangler r2 bucket create meridian-downloads` before the first deploy. Codemagic uploads each verified DMG there and updates `macos/latest.json` (see [macOS packaging](../docs/macos-packaging.md)). `/download/macos` reads that pointer on every request and redirects to an immutable `/download/macos/<tag>/Meridian-macOS-universal.dmg`, which supports ranges and revalidation. A new release is live as soon as Codemagic publishes it, with no site rebuild, no GitHub token and no GitHub API rate limit. If the pointer is missing, the route returns a 503 retry page that links back to the site.
 
-`npx wrangler dev` uses an empty local bucket, so `/download/macos` returns that 503 until you add objects with `npx wrangler r2 object put --local`. Vite dev and preview do not run the Worker.
+`pnpm exec wrangler dev` uses an empty local bucket, so `/download/macos` returns that 503 until you add objects with `pnpm exec wrangler r2 object put --local`. Vite dev and preview do not run the Worker.
 
 ```sh
-npm run build
-npx wrangler dev
+pnpm run build
+pnpm exec wrangler dev
 ```
 
 Landing page headings use [Newsreader](https://github.com/productiontype/Newsreader) under the [SIL Open Font License](assets/fonts/Newsreader-OFL.txt). All other text, including the product previews, uses [Geist](https://github.com/vercel/geist-font), with Geist Mono for code and terminal output, under its [SIL Open Font License](assets/fonts/OFL.txt). The Geist Mono file is a Latin subset of the desktop app's `GeistMono-Regular.ttf`. All fonts are served locally. See [third-party notices](public/third-party-notices.txt) for component and icon credits.
@@ -38,10 +38,10 @@ Landing page headings use [Newsreader](https://github.com/productiontype/Newsrea
 To test the production build in Chromium:
 
 ```sh
-npx playwright install chromium
-npm test
+pnpm exec playwright install chromium
+pnpm test
 ```
 
-To run the same checks in WebKit, run `npx playwright install webkit` and `npm test -- --browser=webkit`.
+To run the same checks in WebKit, run `pnpm exec playwright install webkit` and `pnpm test -- --browser=webkit`.
 
-For a local cold-load and heap profile, start `npm run preview` and run `node scripts/profile.mjs` in another terminal.
+For a local cold-load and heap profile, start `pnpm run preview` and run `node scripts/profile.mjs` in another terminal.

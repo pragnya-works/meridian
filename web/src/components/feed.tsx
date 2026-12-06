@@ -373,6 +373,8 @@ export function DemoDialog({ selection, onSelect }: { selection: DemoSelection |
 
 export function FeatureGallery({ onOpen, paused }: { onOpen: (selection: DemoSelection) => void; paused: boolean }) {
   const [filter, setFilter] = useState<Category>('highlights');
+  // Filtered-out demos stay in the document so the HTML includes every summary.
+  const shown = new Set(visibleShots(filter).map((shot) => shot.id));
 
   return (
     <section className="band features" id="features" aria-labelledby="features-title">
@@ -392,9 +394,17 @@ export function FeatureGallery({ onOpen, paused }: { onOpen: (selection: DemoSel
           ))}
         </div>
         <div className="feature-grid">
-          {visibleShots(filter).map((shot) => (
-            <ShotCard key={shot.id} shot={shot} paused={paused} onOpen={(id) => onOpen({ id, filter })} />
-          ))}
+          {shots.map((shot) => {
+            if (!shown.has(shot.id)) {
+              return (
+                <article key={shot.id} className="shot" hidden>
+                  <h3>{shot.title}</h3>
+                  <p>{shot.summary}</p>
+                </article>
+              );
+            }
+            return <ShotCard key={`${filter}:${shot.id}`} shot={shot} paused={paused} onOpen={(id) => onOpen({ id, filter })} />;
+          })}
         </div>
       </div>
     </section>

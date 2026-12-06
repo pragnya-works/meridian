@@ -20,6 +20,11 @@ for (const path of ['/', '/setup/']) {
 
     expect(await page.locator('link[rel="canonical"]').getAttribute('href')).toBe(`${site}${path}`);
     expect(await meta('og:url')).toBe(`${site}${path}`);
+    expect(await meta('robots')).toBe('index, follow, max-image-preview:large, max-snippet:-1');
+    expect(await page.locator('link[rel="describedby"]').getAttribute('href')).toBe(`${site}/llms.txt`);
+    const description = await meta('description');
+    expect(description!.length).toBeGreaterThanOrEqual(140);
+    expect(description!.length).toBeLessThanOrEqual(160);
     expect(await meta('twitter:card')).toBe('summary_large_image');
     for (const key of ['og:title', 'og:description', 'og:image:alt', 'twitter:title', 'twitter:description']) {
       expect(await meta(key), key).toBeTruthy();
@@ -48,13 +53,78 @@ test('crawlers find both pages in the sitemap', async ({ request }) => {
 
   const sitemap = await request.get('/sitemap.xml');
   expect(sitemap.headers()['content-type']).toContain('xml');
-  const locations = [...(await sitemap.text()).matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, loc]) => loc);
+  const xml = await sitemap.text();
+  const locations = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, loc]) => loc);
   expect(locations).toEqual([`${site}/`, `${site}/setup/`]);
+  const blocks = [...xml.matchAll(/<url>([\s\S]*?)<\/url>/g)].map((match) => match[1]);
+  expect(blocks).toHaveLength(2);
+  for (const block of blocks) expect(block).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
 });
 
-test('the landing page describes Meridian as a macOS app in structured data', async ({ page }) => {
+test('llms.txt names the site and both pages', async ({ request }) => {
+  const response = await request.get('/llms.txt');
+  expect(response.ok()).toBe(true);
+  expect(response.headers()['content-type']).toContain('text/plain');
+  const text = await response.text();
+  expect(text.startsWith('# Meridian\n')).toBe(true);
+  expect(text).toContain(`${site}/`);
+  expect(text).toContain(`${site}/setup/`);
+  expect(text).toContain('Local-first doesn\'t mean offline.');
+});
+
+test('an unknown path is a 404 and stays out of the sitemap', async ({ request }) => {
+  const response = await request.get('/no-such-page', { maxRedirects: 0 });
+  expect(response.status()).toBe(404);
+  const html = await response.text();
+  expect(html).toContain('Page not found');
+  expect(html).toContain('noindex');
+  expect(await (await request.get('/sitemap.xml')).text()).not.toContain('no-such-page');
+});
+
+test('the setup guide has one slash form', async ({ request }) => {
+  const response = await request.get('/setup', { maxRedirects: 0 });
+  expect([301, 307, 308]).toContain(response.status());
+  expect(response.headers().location ?? '').toMatch(/\/setup\/$/);
+});
+
+test('the landing page describes Meridian as a macOS app in structured data', async ({ page, request }) => {
+  const html = await (await request.get('/')).text();
   await page.goto('/');
-  const data = JSON.parse((await page.locator('script[type="application/ld+json"]').textContent())!);
-  expect(data).toMatchObject({ '@type': 'SoftwareApplication', name: 'Meridian', url: `${site}/`, image: `${site}/og.jpg` });
-  expect(data.operatingSystem).toContain('macOS');
+  const data = JSON.parse((await page.locator('#site-jsonld').textContent())!);
+  const nodes = data['@graph'] as { '@type': string; [key: string]: unknown }[];
+  const app = nodes.find((item) => item['@type'] === 'SoftwareApplication');
+  expect(app).toMatchObject({
+    name: 'Meridian',
+    url: `${site}/`,
+    image: `${site}/og.jpg`,
+    applicationCategory: 'DeveloperApplication',
+    isAccessibleForFree: true,
+    sameAs: ['https://github.com/shubho0908/meridian'],
+    offers: { '@type': 'Offer', price: 0, priceCurrency: 'USD' },
+  });
+  expect(String(app?.operatingSystem)).toContain('macOS');
+  expect(JSON.stringify(data)).not.toContain('aggregateRating');
+  const documentText = (source: string) => source.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replaceAll('&#x27;', "'").replaceAll('&#39;', "'");
+  const serverText = documentText(html);
+  const features = app!.featureList as string[];
+  expect(features.length).toBeGreaterThan(0);
+  for (const feature of features) expect(serverText).toContain(feature);
+  expect(documentText(await page.content())).toContain('Use your own model endpoint');
+  const questions = nodes.find((item) => item['@type'] === 'FAQPage')!.mainEntity as { name: string; acceptedAnswer: { text: string } }[];
+  expect(questions.length).toBeGreaterThan(0);
+  for (const question of questions) {
+    expect(serverText).toContain(question.name);
+    expect(serverText).toContain(question.acceptedAnswer.text);
+    await expect(page.getByRole('button', { name: question.name })).toBeVisible();
+  }
+});
+
+test('the setup guide keeps its own structured data', async ({ page }) => {
+  await page.goto('/setup/');
+  const data = JSON.parse((await page.locator('#site-jsonld').textContent())!);
+  const types = (data['@graph'] as { '@type': string }[]).map((item) => item['@type']);
+  expect(types).toContain('SoftwareApplication');
+  expect(types).toContain('WebPage');
+  expect(types).not.toContain('FAQPage');
+  expect(JSON.stringify(data)).not.toContain('aggregateRating');
 });

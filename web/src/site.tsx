@@ -4,40 +4,28 @@ import { createRoot, hydrateRoot } from 'react-dom/client';
 import { followSavedColorScheme } from './color-scheme';
 import { SetupGuide } from './components/setup-guide';
 import { setupGuideUrl } from './links';
+import { indexRobots, jsonLdText, pages, siteOrigin } from './seo';
 import '../styles.css';
 
 type Landing = typeof import('./app').App;
 type View = { page: 'landing'; Landing: Landing } | { page: 'setup' };
 
-const origin = 'https://meridian.shubhojeet.me';
-
-/** Each page's head as served in its HTML, so in-place navigation leaves the same tags. */
-const heads = {
-  landing: {
-    path: '/',
-    title: 'Meridian workspace for coding agents',
-    description: 'Meridian is a local-first workspace for coding agents. Run Codex, Claude Code, OpenCode, and more in persistent threads on the machine that holds your code.',
-    social: 'Run coding agents side by side and pick up threads later. macOS preview for Apple Silicon and Intel.',
-  },
-  setup: {
-    path: setupGuideUrl,
-    title: 'Meridian setup guide',
-    description: 'Install the Meridian macOS preview, set up a coding agent, or connect a custom model.',
-    social: 'Install the Meridian macOS preview, set up a coding agent, or connect a custom model.',
-  },
-};
-
+/** Keep the head aligned with the tags the build injects from `seo.ts`. */
 function applyHead(page: View['page']) {
-  const { path, title, description, social } = heads[page];
+  const { path, title, description, social } = pages[page];
   const set = (selector: string, value: string, attribute = 'content') => document.head.querySelector(selector)?.setAttribute(attribute, value);
   document.title = title;
-  set('link[rel="canonical"]', origin + path, 'href');
+  set('link[rel="canonical"]', siteOrigin + path, 'href');
   set('meta[name="description"]', description);
-  set('meta[property="og:url"]', origin + path);
+  set('meta[name="robots"]', indexRobots);
+  set('meta[property="og:url"]', siteOrigin + path);
   set('meta[property="og:title"]', title);
   set('meta[name="twitter:title"]', title);
   set('meta[property="og:description"]', social);
   set('meta[name="twitter:description"]', social);
+  const script = document.getElementById('site-jsonld');
+  if (!script) throw new Error('Missing JSON-LD');
+  script.textContent = jsonLdText(page);
 }
 
 function pageFor(path: string): View['page'] | undefined {

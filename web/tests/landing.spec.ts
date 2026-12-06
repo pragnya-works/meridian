@@ -425,7 +425,7 @@ for (const width of [390, 1440]) {
 
     const header = page.getByRole('banner');
     const filters = page.getByRole('group', { name: 'Filter feature demos' });
-    const cards = page.locator('#features article');
+    const cards = page.locator('#features article:not([hidden])');
     const sampleHeader = () => header.evaluate((element) => {
       const bounds = element.getBoundingClientRect();
       return {
@@ -645,7 +645,7 @@ test('active previews play in view and show a complete example with motion off',
   await expect(doctor.locator('.doc-line').first()).toContainText('you@studio ~/fieldnotes-api % meridian doctor');
 
   await page.getByRole('button', { name: 'Models', exact: true }).click();
-  await expect(page.locator('#features article')).toHaveCount(1);
+  await expect(page.locator('#features article:not([hidden])')).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Models', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(page.locator('.shot-stage')).toHaveAttribute('data-live', 'false');
