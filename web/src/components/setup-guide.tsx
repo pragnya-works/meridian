@@ -1,4 +1,5 @@
 import { BrandMark } from './brand';
+import { ColorSchemeToggle } from './color-scheme-toggle';
 import { HeaderDownload } from './header-download';
 
 export function SetupGuide() {
@@ -11,7 +12,10 @@ export function SetupGuide() {
             <BrandMark size={24} />
             <span className="brand-name">Meridian</span>
           </a>
-          <HeaderDownload />
+          <div className="header-actions">
+            <ColorSchemeToggle />
+            <HeaderDownload />
+          </div>
         </div>
       </header>
       <main id="main" className="shell guide-shell" tabIndex={-1}>

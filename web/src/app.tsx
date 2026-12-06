@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { AgentsSection } from './components/agents';
 import { BrandMark } from './components/brand';
+import { ColorSchemeToggle } from './components/color-scheme-toggle';
 import { FaqList } from './components/faq-list';
 import { FeatureGallery, DemoDialog, type DemoSelection } from './components/feed';
 import { HalftoneGlobe } from './components/halftone';
@@ -65,6 +66,7 @@ function SiteHeader() {
           ))}
         </nav>
         <div className="header-actions">
+          <ColorSchemeToggle />
           <HeaderDownload />
           <button
             ref={buttonRef}

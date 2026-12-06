@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, hydrateRoot } from 'react-dom/client';
+import { followSavedColorScheme } from './color-scheme';
 import { SetupGuide } from './components/setup-guide';
 import { setupGuideUrl } from './links';
 import '../styles.css';
@@ -142,6 +143,7 @@ function Site({ initial }: { initial: View }) {
 }
 
 export function startSite(initial: View) {
+  followSavedColorScheme();
   const root = document.getElementById('root')!;
   const app = <StrictMode><Site initial={initial} /></StrictMode>;
   if (root.hasChildNodes()) hydrateRoot(root, app);
