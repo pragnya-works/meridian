@@ -13,6 +13,7 @@ use meridian_provider::{
     ModelOption, ProviderCapabilities, ProviderDescriptor, ReasoningEffortOption,
 };
 use meridian_server::custom_models::{CustomReasoning, ModelProtocol, SavedCustomModel};
+use meridian_ui::appearance::CustomTheme;
 use meridian_ui::client::{ClientCommand, ClientUpdate};
 use meridian_ui::shell::Shell;
 
@@ -105,6 +106,20 @@ fn steps(harness: &mut Harness<'_, Shell>, count: usize) {
     }
 }
 
+fn custom_theme(
+    id: &str,
+    name: &str,
+    appearance: &meridian_ui::appearance::Appearance,
+) -> CustomTheme {
+    let meridian = appearance.theme(meridian_ui::theme::MERIDIAN.id);
+    CustomTheme {
+        id: id.into(),
+        name: name.into(),
+        light: meridian.seed(egui::Theme::Light),
+        dark: meridian.seed(egui::Theme::Dark),
+    }
+}
+
 fn markdown_item(thread: &Thread, ordinal: u32, text: impl Into<String>) -> TurnItem {
     TurnItem {
         id: TurnItemId::new(),
@@ -130,6 +145,31 @@ fn painted_text<'a>(
         };
         Some((text, entry.clip_rect))
     })
+}
+
+#[test]
+fn settings_theme_cards_use_stable_ids_when_names_repeat() {
+    let mut appearance = meridian_ui::appearance::Appearance::default();
+    let first = custom_theme("custom-1", "Mine", &appearance);
+    appearance.save_custom(first);
+    let second = custom_theme("custom-2", "Mine", &appearance);
+    appearance.save_custom(second);
+    let shell = Shell::default()
+        .with_clock(now())
+        .with_appearance(appearance);
+    let mut harness = harness(shell);
+    harness.ctx.options_mut(|opt| opt.warn_on_id_clash = true);
+
+    harness
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    harness.run();
+
+    let clashes: Vec<_> = painted_text(&harness)
+        .map(|(text, _)| text.galley.job.text.as_str())
+        .filter(|label| label.contains(" use of ") && label.contains(" ID "))
+        .collect();
+    assert!(clashes.is_empty(), "egui painted ID clashes: {clashes:?}");
 }
 
 #[test]

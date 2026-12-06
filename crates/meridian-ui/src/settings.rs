@@ -322,7 +322,10 @@ fn theme_grid(
 ) {
     let rects = grid(ui, ids.len() + usize::from(with_new), 0.56);
     for (rect, id) in rects.iter().zip(ids) {
-        if let Some(action) = theme_card(ui, *rect, appearance, id, mode) {
+        let action = ui
+            .push_id(id, |ui| theme_card(ui, *rect, appearance, id, mode))
+            .inner;
+        if let Some(action) = action {
             match action {
                 CardAction::Use(mode) => appearance.assign(id, mode),
                 CardAction::Edit => {
