@@ -36,7 +36,7 @@ pub(super) fn header(
     root: Option<&Path>,
 ) -> HeaderAction {
     let mut action = HeaderAction::None;
-    band(ui, HEADER, theme::BG, true, |ui| {
+    band(ui, HEADER, theme::bg(), true, |ui| {
         let rect = ui.max_rect();
         if let Some(file) = &file {
             // File mode: back arrow, then the file name and its folder as one
@@ -69,7 +69,7 @@ pub(super) fn header(
                     vec2(16.0, 16.0),
                 ),
                 Icon::File,
-                theme::TEXT_MUTED,
+                theme::text_muted(),
             );
             title_block(
                 ui,
@@ -95,7 +95,7 @@ pub(super) fn header(
 
 /// The tab bar sits directly under the header.
 pub(super) fn tabs(ui: &mut Ui, file: &mut Selected) {
-    band(ui, TABS, theme::BG, true, |ui| {
+    band(ui, TABS, theme::bg(), true, |ui| {
         let rect = ui.max_rect();
         let x = rect.left() + TEXT_COLUMN - 12.0;
         let mut rest = ui.new_child(
@@ -153,7 +153,7 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected, markdown: &mut CommonMa
         _ => "Source preview · Read-only".into(),
     };
     let markdown_text = matches!(file.content, Content::Text { .. }) && is_markdown(&file.path);
-    let reload = band(ui, META, theme::SURFACE, true, |ui| {
+    let reload = band(ui, META, theme::surface(), true, |ui| {
         ui.add(Label::new(quiet(summary)).truncate());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -247,7 +247,7 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected, markdown: &mut CommonMa
 /// width, centered on the code canvas.
 fn image_view(ui: &mut Ui, path: &str, texture: &egui::TextureHandle, [width, height]: [u32; 2]) {
     let rect = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(rect, 0, theme::CODE);
+    ui.painter().rect_filled(rect, 0, theme::code());
     ScrollArea::both()
         .id_salt((path, "image"))
         .auto_shrink([false, false])
@@ -267,7 +267,7 @@ fn image_view(ui: &mut Ui, path: &str, texture: &egui::TextureHandle, [width, he
                         ui.painter().rect_stroke(
                             response.rect,
                             0,
-                            Stroke::new(1.0, theme::BORDER),
+                            Stroke::new(1.0, theme::border()),
                             StrokeKind::Outside,
                         );
                     });
@@ -293,7 +293,7 @@ pub(super) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[Revision]) {
         index = selected;
     }
     let initial = index;
-    band(ui, META, theme::SURFACE, true, |ui| {
+    band(ui, META, theme::surface(), true, |ui| {
         let revision = &revisions[index];
         if revisions.len() == 1 {
             ui.add(Label::new(quiet(revision_label(revision, index))).truncate());
@@ -330,7 +330,7 @@ fn revision_picker(ui: &mut Ui, revisions: &[Revision], index: &mut usize) {
         *index + 1,
         revisions.len()
     );
-    let galley = widgets::single_line(ui, &label, theme::medium(12.0), theme::TEXT_MUTED, 190.0);
+    let galley = widgets::single_line(ui, &label, theme::medium(12.0), theme::text_muted(), 190.0);
     let width = galley.size().x + 12.0 + widgets::ICON_INDICATOR + 16.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
     response
@@ -339,12 +339,12 @@ fn revision_picker(ui: &mut Ui, revisions: &[Revision], index: &mut usize) {
     ui.painter().rect_filled(
         rect,
         theme::RADIUS_SM,
-        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover),
     );
     ui.painter().galley(
         pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
         galley,
-        theme::TEXT_MUTED,
+        theme::text_muted(),
     );
     widgets::paint_icon(
         ui,
@@ -356,7 +356,7 @@ fn revision_picker(ui: &mut Ui, revisions: &[Revision], index: &mut usize) {
             vec2(widgets::ICON_INDICATOR, widgets::ICON_INDICATOR),
         ),
         Icon::ChevronDown,
-        theme::TEXT_FAINT,
+        theme::text_faint(),
     );
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -367,7 +367,7 @@ fn revision_picker(ui: &mut Ui, revisions: &[Revision], index: &mut usize) {
             ui.set_min_width(190.0);
             for (i, revision) in revisions.iter().enumerate().rev() {
                 let label = revision_label(revision, i);
-                if widgets::menu_item(ui, None, &label, theme::TEXT).clicked() {
+                if widgets::menu_item(ui, None, &label, theme::text()).clicked() {
                     *index = i;
                     ui.close();
                 }
@@ -385,7 +385,7 @@ pub(super) fn changed_files(ui: &mut Ui, changes: &Changes) -> Option<String> {
         );
         return None;
     }
-    band(ui, META, theme::SURFACE, true, |ui| {
+    band(ui, META, theme::surface(), true, |ui| {
         ui.add(
             Label::new(quiet(match changes.len() {
                 1 => "1 file in this thread".into(),
@@ -421,14 +421,14 @@ fn changed_file(ui: &mut Ui, path: &str, latest: &Revision) -> Response {
         ui.painter().rect_filled(
             rect,
             0,
-            Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover * 0.6),
+            Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover * 0.6),
         );
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             theme::RADIUS_SM,
-            Stroke::new(1.0, theme::ACCENT),
+            Stroke::new(1.0, theme::accent()),
             StrokeKind::Inside,
         );
     }
@@ -440,7 +440,7 @@ fn changed_file(ui: &mut Ui, path: &str, latest: &Revision) -> Response {
             vec2(15.0, 15.0),
         ),
         Icon::File,
-        theme::TEXT_FAINT,
+        theme::text_faint(),
     );
     let right = rect.right() - INSET;
     let stats = changes_label(latest.tally);
@@ -453,7 +453,7 @@ fn changed_file(ui: &mut Ui, path: &str, latest: &Revision) -> Response {
                 rect.center().y - stats_galley.size().y / 2.0,
             ),
             stats_galley,
-            theme::TEXT_MUTED,
+            theme::text_muted(),
         );
     }
     let (name, parent) = path_parts(path);
@@ -462,14 +462,14 @@ fn changed_file(ui: &mut Ui, path: &str, latest: &Revision) -> Response {
         ui,
         name,
         theme::medium(13.0),
-        theme::TEXT,
+        theme::text(),
         (right - stats_width - 12.0 - x).max(0.0),
     );
     let name_width = name_galley.size().x;
     painter.galley(
         pos2(x, rect.center().y - name_galley.size().y / 2.0),
         name_galley,
-        theme::TEXT,
+        theme::text(),
     );
     if parent != "Workspace root" && !parent.is_empty() {
         let folder_x = x + name_width + 6.0;
@@ -477,13 +477,13 @@ fn changed_file(ui: &mut Ui, path: &str, latest: &Revision) -> Response {
             ui,
             parent,
             theme::body(12.0),
-            theme::TEXT_FAINT,
+            theme::text_faint(),
             (right - stats_width - 12.0 - folder_x).max(0.0),
         );
         painter.galley(
             pos2(folder_x, rect.center().y - folder_galley.size().y / 2.0),
             folder_galley,
-            theme::TEXT_FAINT,
+            theme::text_faint(),
         );
     }
     response
@@ -504,7 +504,7 @@ fn band<R>(
         ui.painter().rect_filled(
             Rect::from_min_max(pos2(rect.left(), rect.bottom() - 1.0), rect.max),
             0,
-            theme::BORDER,
+            theme::border(),
         );
     }
     let mut row = ui.new_child(
@@ -525,7 +525,7 @@ fn tab(ui: &mut Ui, selected: bool, label: &str) -> Response {
     ui.painter().rect_filled(
         pill,
         theme::RADIUS_SM,
-        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover),
     );
     if selected {
         ui.painter().rect_filled(
@@ -534,21 +534,21 @@ fn tab(ui: &mut Ui, selected: bool, label: &str) -> Response {
                 pos2(rect.right() - 8.0, rect.bottom()),
             ),
             0,
-            theme::ACCENT,
+            theme::accent(),
         );
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
             pill,
             theme::RADIUS_SM,
-            Stroke::new(1.0, theme::ACCENT),
+            Stroke::new(1.0, theme::accent()),
             StrokeKind::Inside,
         );
     }
     let color = if selected {
-        theme::TEXT_STRONG
+        theme::text_strong()
     } else {
-        theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT_STRONG, hover)
+        theme::text_muted().lerp_to_gamma(theme::text_strong(), hover)
     };
     widgets::centered_text(ui, rect, label, theme::medium(13.0), color);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -566,17 +566,22 @@ fn title_block(
 ) {
     let width = (max_right - center.x).max(0.0);
     let painter = ui.painter();
-    let title_galley =
-        widgets::single_line(ui, title, theme::semibold(13.5), theme::TEXT_STRONG, width);
+    let title_galley = widgets::single_line(
+        ui,
+        title,
+        theme::semibold(13.5),
+        theme::text_strong(),
+        width,
+    );
     let sub_galley =
-        widgets::single_line(ui, subtitle, theme::body(11.5), theme::TEXT_FAINT, width);
+        widgets::single_line(ui, subtitle, theme::body(11.5), theme::text_faint(), width);
     let total = title_galley.size().y + 1.0 + sub_galley.size().y;
     let mut y = center.y - total / 2.0;
     let title_height = title_galley.size().y;
-    painter.galley(pos2(center.x, y), title_galley, theme::TEXT_STRONG);
+    painter.galley(pos2(center.x, y), title_galley, theme::text_strong());
     y += title_height + 1.0;
     if !subtitle.is_empty() {
-        painter.galley(pos2(center.x, y), sub_galley, theme::TEXT_FAINT);
+        painter.galley(pos2(center.x, y), sub_galley, theme::text_faint());
     }
     if !hover.is_empty() {
         ui.interact(
@@ -606,7 +611,7 @@ fn path_parts(path: &str) -> (&str, &str) {
 fn quiet(text: impl Into<String>) -> RichText {
     RichText::new(text)
         .font(theme::body(12.0))
-        .color(theme::TEXT_MUTED)
+        .color(theme::text_muted())
 }
 
 fn revision_label(revision: &Revision, index: usize) -> String {
@@ -625,14 +630,14 @@ fn changes_label(tally: Tally) -> egui::text::LayoutJob {
         job.append(
             &format!("+{}", tally.added),
             0.0,
-            egui::TextFormat::simple(font.clone(), theme::DIFF_ADD),
+            egui::TextFormat::simple(font.clone(), theme::diff_add()),
         );
     }
     if tally.removed > 0 {
         job.append(
             &format!("−{}", tally.removed),
             if tally.added > 0 { 8.0 } else { 0.0 },
-            egui::TextFormat::simple(font, theme::DIFF_DEL),
+            egui::TextFormat::simple(font, theme::diff_del()),
         );
     }
     job
@@ -649,13 +654,13 @@ fn status(ui: &mut Ui, icon: Option<Icon>, title: &str, detail: &str) {
                     if let Some(icon) = icon {
                         file_well(ui, icon);
                     } else {
-                        widgets::spinner(ui, 24.0, theme::ACCENT);
+                        widgets::spinner(ui, 24.0, theme::accent());
                     }
                     ui.add_space(12.0);
                     ui.label(
                         RichText::new(title)
                             .font(theme::semibold(14.0))
-                            .color(theme::TEXT_STRONG),
+                            .color(theme::text_strong()),
                     );
                     if !detail.is_empty() {
                         ui.add_space(4.0);
@@ -674,15 +679,15 @@ fn file_well(ui: &mut Ui, icon: Icon) {
     ui.painter().rect(
         rect,
         theme::RADIUS,
-        theme::SURFACE,
-        Stroke::new(1.0, theme::BORDER_STRONG),
+        theme::surface(),
+        Stroke::new(1.0, theme::border_strong()),
         StrokeKind::Inside,
     );
     widgets::paint_icon(
         ui,
         Rect::from_center_size(rect.center(), vec2(18.0, 18.0)),
         icon,
-        theme::TEXT_MUTED,
+        theme::text_muted(),
     );
 }
 
@@ -719,7 +724,7 @@ fn editor_button(ui: &mut Ui, file: &mut Selected, root: Option<&Path>) {
 pub(super) fn editor_error(ui: &mut Ui, file: &Selected) {
     if let Some(error) = &file.editor_error {
         Frame::new()
-            .fill(theme::DANGER_WASH)
+            .fill(theme::danger_wash())
             .inner_margin(Margin::symmetric(INSET as i8, 8))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -727,7 +732,7 @@ pub(super) fn editor_error(ui: &mut Ui, file: &Selected) {
                     Label::new(
                         RichText::new(format!("Couldn’t open in IDE. {error}"))
                             .font(theme::body(12.0))
-                            .color(theme::DANGER),
+                            .color(theme::danger()),
                     )
                     .wrap(),
                 );

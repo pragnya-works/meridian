@@ -2,6 +2,7 @@
 //! turns user intent into client commands. It never talks to the network
 //! itself, so tests can drive it with a model and inspect the commands.
 
+use crate::appearance::{Appearance, Mode};
 use crate::attachments::{ImageJobs, SelectedAttachment};
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::{self, ComposerInput, Draft, SettingChange, TurnSettings};
@@ -11,6 +12,7 @@ use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::pickers;
 use crate::preview::{Preview, PreviewJobs};
 use crate::queue_edit::QueueEditor;
+use crate::settings::Settings;
 use crate::sidebar::{self, ProjectForm, SidebarAction};
 use crate::theme;
 use crate::timeline::{self, TimelineContext};
@@ -19,7 +21,7 @@ use crate::widgets::{self, ButtonKind, Icon};
 use chrono::{DateTime, Utc};
 use egui::{
     Align, CentralPanel, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Panel,
-    RichText, Sense, Stroke, Ui, ViewportCommand, vec2,
+    RichText, Sense, Stroke, SystemTheme, Ui, ViewportCommand, vec2,
 };
 use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeMode, Thread};
@@ -70,6 +72,7 @@ pub struct ViewState {
     focus_composer: bool,
     pub(crate) add_project: Option<ProjectForm>,
     custom_model: Option<CustomModelDialog>,
+    settings: Option<Settings>,
     pub(crate) show_archived: bool,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
     pub(crate) inspector: Inspector,
@@ -101,6 +104,11 @@ pub struct Shell {
     pick_files: FilePicker,
     image_jobs: ImageJobs,
     preview_jobs: PreviewJobs,
+    appearance: Appearance,
+    /// Set when the user changed the appearance since it was last taken.
+    appearance_changed: bool,
+    /// The mode the native window was last told to use.
+    window_mode: Option<Mode>,
 }
 
 impl Default for Shell {
@@ -116,6 +124,9 @@ impl Default for Shell {
             pick_files: Box::new(Vec::new),
             image_jobs: ImageJobs::default(),
             preview_jobs: PreviewJobs::default(),
+            appearance: Appearance::default(),
+            appearance_changed: false,
+            window_mode: None,
         }
     }
 }
@@ -140,6 +151,21 @@ impl Shell {
     pub fn with_attachment_server(mut self, url: &str, token: String) -> Self {
         self.preview_jobs = PreviewJobs::with_host(url, token);
         self
+    }
+
+    /// Starts with the user's saved appearance.
+    pub fn with_appearance(mut self, appearance: Appearance) -> Self {
+        self.appearance = appearance;
+        self
+    }
+
+    pub fn appearance(&self) -> &Appearance {
+        &self.appearance
+    }
+
+    /// The appearance to save, once after each change the user makes.
+    pub fn take_appearance(&mut self) -> Option<Appearance> {
+        std::mem::take(&mut self.appearance_changed).then(|| self.appearance.clone())
     }
 
     /// Pins "now" so relative times and timers render deterministically.
@@ -350,6 +376,7 @@ impl Shell {
 
     fn accepts_file_drop(&self) -> bool {
         self.view.custom_model.is_none()
+            && self.view.settings.is_none()
             && self.view.add_project.is_none()
             && self.view.preview.is_none()
             && self.view.delete.is_none()
@@ -370,23 +397,28 @@ impl Shell {
         let context = ui.ctx().clone();
         if !self.styled {
             theme::install(&context);
+            self.apply_theme(ui);
             egui_extras::install_image_loaders(&context);
             self.styled = true;
             context.request_discard("fonts become active on the next pass");
             return;
         }
+        self.apply_theme(ui);
         let now = self.clock.unwrap_or_else(Utc::now);
         if self.view.preview.is_none()
             && context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::N))
         {
             self.start_draft(self.model.selected_project.clone());
         }
+        if context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Comma)) {
+            self.open_settings();
+        }
 
         let mut action = None;
         Panel::left("sidebar")
             .exact_size(SIDEBAR_WIDTH)
             .resizable(false)
-            .frame(Frame::new().fill(theme::SIDEBAR).inner_margin(Margin {
+            .frame(Frame::new().fill(theme::sidebar()).inner_margin(Margin {
                 left: 8,
                 right: 8,
                 top: 0,
@@ -407,7 +439,7 @@ impl Shell {
         }
 
         CentralPanel::default()
-            .frame(Frame::new().fill(theme::BG))
+            .frame(Frame::new().fill(theme::bg()))
             .show(ui, |ui| self.main(ui, now));
         let connected = self.model.connection == ConnectionState::Connected;
         match self.view.custom_model.as_mut() {
@@ -431,6 +463,17 @@ impl Shell {
                 }
             }
             None => {}
+        }
+        if let Some(settings) = self.view.settings.as_mut() {
+            let mode = self.appearance.effective_mode(context.system_theme());
+            let outcome = settings.show(&context, &mut self.appearance, mode);
+            self.appearance_changed |= outcome.changed;
+            if outcome.close {
+                self.view.settings = None;
+            }
+            if outcome.changed || outcome.close {
+                context.request_repaint();
+            }
         }
         if self
             .view
@@ -496,8 +539,45 @@ impl Shell {
         }
     }
 
+    /// Paints this pass with the user's theme, or with the draft while a
+    /// theme is being edited, and keeps the window chrome in step.
+    fn apply_theme(&mut self, ui: &mut Ui) {
+        let context = ui.ctx().clone();
+        let palette = self
+            .view
+            .settings
+            .as_ref()
+            .and_then(Settings::preview)
+            .unwrap_or_else(|| {
+                let mode = self.appearance.effective_mode(context.system_theme());
+                self.appearance.theme_for(mode).palette(mode)
+            });
+        if palette != theme::palette() || context.theme() != palette.mode() {
+            theme::apply(&context, &palette);
+            // The pass started with the old style; panels inherit this one.
+            ui.set_style(context.global_style());
+        }
+        if self.window_mode != Some(self.appearance.mode) {
+            self.window_mode = Some(self.appearance.mode);
+            context.send_viewport_cmd(ViewportCommand::SetTheme(match self.appearance.mode {
+                Mode::System => SystemTheme::SystemDefault,
+                Mode::Light => SystemTheme::Light,
+                Mode::Dark => SystemTheme::Dark,
+            }));
+        }
+    }
+
+    fn open_settings(&mut self) {
+        if self.view.settings.is_none() && self.view.preview.is_none() {
+            self.view.settings = Some(Settings::default());
+            self.view.custom_model = None;
+            self.view.add_project = None;
+        }
+    }
+
     fn handle_sidebar(&mut self, action: SidebarAction) {
         match action {
+            SidebarAction::Settings => self.open_settings(),
             SidebarAction::NewThread(project) => self.start_draft(project),
             SidebarAction::AddProject => self.add_project(),
             SidebarAction::CustomModels => {
@@ -512,6 +592,7 @@ impl Shell {
                     }
                 }
                 self.view.add_project = None;
+                self.view.settings = None;
             }
             SidebarAction::BrowseForProject => {
                 if let Some(form) = &mut self.view.add_project {
@@ -604,7 +685,7 @@ impl Shell {
                 self.welcome(ui);
             } else {
                 ui.centered_and_justified(|ui| {
-                    widgets::spinner(ui, 18.0, theme::TEXT_FAINT);
+                    widgets::spinner(ui, 18.0, theme::text_faint());
                 });
             }
         } else {
@@ -842,7 +923,7 @@ impl Shell {
                 .resizable(true)
                 .default_size(default)
                 .size_range(280.0..=max)
-                .frame(Frame::new().fill(theme::BG))
+                .frame(Frame::new().fill(theme::bg()))
                 .show(ui, |ui| {
                     let connected = self.model.connection == ConnectionState::Connected;
                     self.view.inspector.show(
@@ -858,7 +939,7 @@ impl Shell {
         CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
             let Some(state) = self.model.thread.as_ref() else {
                 ui.centered_and_justified(|ui| {
-                    widgets::spinner(ui, 18.0, theme::TEXT_FAINT);
+                    widgets::spinner(ui, 18.0, theme::text_faint());
                 });
                 return;
             };
@@ -867,7 +948,7 @@ impl Shell {
                     ui.label(
                         RichText::new("Send a message to start")
                             .font(theme::body(13.0))
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::text_faint()),
                     );
                 });
                 return;
@@ -914,7 +995,7 @@ impl Shell {
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
-            Stroke::new(1.0_f32, theme::BORDER),
+            Stroke::new(1.0_f32, theme::border()),
         );
         let Some(thread) = thread else { return };
         ui.scope_builder(
@@ -951,7 +1032,7 @@ impl Shell {
                                 ui,
                                 Some(Icon::Pencil),
                                 "Rename thread",
-                                theme::TEXT,
+                                theme::text(),
                             )
                             .clicked()
                             {
@@ -968,7 +1049,7 @@ impl Shell {
                             } else {
                                 (Icon::Archive, "Archive thread")
                             };
-                            if widgets::menu_item(ui, Some(icon), label, theme::TEXT).clicked() {
+                            if widgets::menu_item(ui, Some(icon), label, theme::text()).clicked() {
                                 self.outbox.push(ClientCommand::SetArchived {
                                     thread_id: thread.id.clone(),
                                     archived: !archived,
@@ -980,7 +1061,7 @@ impl Shell {
                                     ui,
                                     Some(Icon::Trash),
                                     "Delete thread…",
-                                    theme::DANGER,
+                                    theme::danger(),
                                 )
                                 .clicked()
                             {
@@ -1006,11 +1087,11 @@ impl Shell {
         ui.add_space(4.0);
         let (mark, response) =
             ui.allocate_exact_size(egui::Vec2::splat(widgets::ICON_INLINE), Sense::hover());
-        pickers::provider_mark(id).paint(ui, mark, theme::TEXT_FAINT);
+        pickers::provider_mark(id).paint(ui, mark, theme::text_faint());
         response.on_hover_text(format!("Runs on {provider}"));
         if let Some(notice) = sidebar::deletion_notice(thread, now) {
             ui.add_space(8.0);
-            widgets::pill(ui, "Archived", theme::TEXT_MUTED, theme::SURFACE_HOVER)
+            widgets::pill(ui, "Archived", theme::text_muted(), theme::surface_hover())
                 .on_hover_text(notice);
         }
     }
@@ -1055,7 +1136,7 @@ impl Shell {
                     egui::Label::new(
                         RichText::new(&thread.title)
                             .font(theme::medium(14.0))
-                            .color(theme::TEXT_STRONG),
+                            .color(theme::text_strong()),
                     )
                     .truncate()
                     .sense(Sense::click()),
@@ -1134,19 +1215,19 @@ impl Shell {
                 ui.label(
                     RichText::new("What should we build?")
                         .font(theme::medium(24.0))
-                        .color(theme::TEXT_STRONG),
+                        .color(theme::text_strong()),
                 );
             });
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 6.0;
-                widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::TEXT_FAINT);
+                widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::text_faint());
                 widgets::truncated(
                     ui,
                     RichText::new(&project.title)
                         .font(theme::medium(13.0))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 )
                 .on_hover_text(&project.title);
                 let path = widgets::shorten_home(&project.workspace_root);
@@ -1154,7 +1235,7 @@ impl Shell {
                     ui,
                     RichText::new(&path)
                         .font(theme::mono(12.0))
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::text_faint()),
                 )
                 .on_hover_text(path);
             });
@@ -1287,7 +1368,7 @@ impl Shell {
             ui.label(
                 RichText::new("Run coding agents on your own folders")
                     .font(theme::medium(24.0))
-                    .color(theme::TEXT_STRONG),
+                    .color(theme::text_strong()),
             );
             ui.add_space(8.0);
             ui.add(
@@ -1298,7 +1379,7 @@ impl Shell {
                          the first one.",
                     )
                     .font(theme::body(14.0))
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::text_muted()),
                 )
                 .wrap(),
             );
@@ -1337,12 +1418,12 @@ impl Shell {
                             pickers::provider_mark(&provider.instance_id).paint(
                                 ui,
                                 mark,
-                                theme::TEXT_MUTED,
+                                theme::text_muted(),
                             );
                             ui.label(
                                 RichText::new(&provider.display_name)
                                     .font(theme::body(13.0))
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             );
                         });
                     }
@@ -1372,10 +1453,10 @@ impl Shell {
             ui.label(
                 RichText::new("Delete this thread?")
                     .font(theme::medium(17.0))
-                    .color(theme::TEXT_STRONG),
+                    .color(theme::text_strong()),
             );
             let body = |ui: &mut Ui, text: String| {
-                ui.label(RichText::new(text).font(theme::body(13.0)).color(theme::TEXT_MUTED));
+                ui.label(RichText::new(text).font(theme::body(13.0)).color(theme::text_muted()));
             };
             body(
                 ui,
@@ -1428,8 +1509,8 @@ impl Shell {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 for (index, error) in self.model.errors.iter().enumerate() {
                     Frame::new()
-                        .fill(theme::RAISED)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                        .fill(theme::raised())
+                        .stroke(Stroke::new(1.0_f32, theme::border_strong()))
                         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
                         .inner_margin(Margin::symmetric(14, 12))
                         .shadow(theme::popup_shadow())
@@ -1437,7 +1518,12 @@ impl Shell {
                             ui.set_width(340.0);
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 10.0;
-                                widgets::icon(ui, Icon::Alert, widgets::ICON_LABEL, theme::DANGER);
+                                widgets::icon(
+                                    ui,
+                                    Icon::Alert,
+                                    widgets::ICON_LABEL,
+                                    theme::danger(),
+                                );
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                     if widgets::icon_button(ui, Icon::Cross, 20.0, "Dismiss")
                                         .clicked()
@@ -1449,7 +1535,7 @@ impl Shell {
                                             egui::Label::new(
                                                 RichText::new(error)
                                                     .font(theme::body(13.0))
-                                                    .color(theme::TEXT),
+                                                    .color(theme::text()),
                                             )
                                             .wrap(),
                                         );
@@ -1514,9 +1600,9 @@ fn update_for(thread: &Thread, change: SettingChange) -> UpdateThreadInput {
 fn fade(ui: &Ui, rect: egui::Rect, top: bool) {
     let clear = egui::Color32::TRANSPARENT;
     let (upper, lower) = if top {
-        (theme::BG, clear)
+        (theme::bg(), clear)
     } else {
-        (clear, theme::BG)
+        (clear, theme::bg())
     };
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), upper);
@@ -1547,19 +1633,19 @@ fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 fn banner(ui: &mut Ui) {
     Frame::new()
-        .fill(theme::DANGER_WASH)
-        .stroke(Stroke::new(1.0, theme::DANGER.gamma_multiply(0.25)))
+        .fill(theme::danger_wash())
+        .stroke(Stroke::new(1.0, theme::danger().gamma_multiply(0.25)))
         .inner_margin(Margin::symmetric(20, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::DANGER);
+                widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::danger());
                 ui.label(
                     RichText::new(
                         "Lost connection to the Meridian server. Restart the app to reconnect.",
                     )
                     .font(theme::body(13.0))
-                    .color(theme::TEXT),
+                    .color(theme::text()),
                 );
             });
         });

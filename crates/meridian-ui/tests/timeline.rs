@@ -144,7 +144,7 @@ fn message_actions_copy_source_text_and_show_rates_only_when_complete() {
         .iter()
         .find_map(|entry| match &entry.shape {
             egui::Shape::Rect(rect)
-                if rect.fill == meridian_ui::theme::CODE
+                if rect.fill == meridian_ui::theme::code()
                     && rect.rect.contains_rect(code_button) =>
             {
                 Some(rect.rect)
@@ -373,7 +373,9 @@ fn user_messages_anchor_to_the_right_and_keep_left_aligned_text() {
         .shapes
         .iter()
         .find_map(|entry| match &entry.shape {
-            Shape::Rect(rect) if rect.fill == meridian_ui::theme::SURFACE_HOVER => Some(rect.rect),
+            Shape::Rect(rect) if rect.fill == meridian_ui::theme::surface_hover() => {
+                Some(rect.rect)
+            }
             _ => None,
         })
         .expect("the user message bubble renders");

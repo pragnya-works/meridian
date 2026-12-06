@@ -40,12 +40,24 @@ impl Tint {
     fn colors(self) -> (Color32, Color32, Color32) {
         // Text, canvas fill, gutter fill.
         match self {
-            Self::Plain => (theme::TEXT, theme::CODE, theme::SIDEBAR),
-            Self::Focus => (theme::TEXT_STRONG, theme::ACCENT_WASH, theme::ACCENT_WASH),
-            Self::Add => (theme::DIFF_ADD, theme::DIFF_ADD_BG, theme::DIFF_ADD_BG),
-            Self::Remove => (theme::DIFF_DEL, theme::DIFF_DEL_BG, theme::DIFF_DEL_BG),
-            Self::Hunk => (theme::ACCENT_STRONG, theme::SURFACE, theme::SURFACE),
-            Self::Note => (theme::TEXT_MUTED, theme::CODE, theme::SIDEBAR),
+            Self::Plain => (theme::text(), theme::code(), theme::sidebar()),
+            Self::Focus => (
+                theme::text_strong(),
+                theme::accent_wash(),
+                theme::accent_wash(),
+            ),
+            Self::Add => (
+                theme::diff_add(),
+                theme::diff_add_bg(),
+                theme::diff_add_bg(),
+            ),
+            Self::Remove => (
+                theme::diff_del(),
+                theme::diff_del_bg(),
+                theme::diff_del_bg(),
+            ),
+            Self::Hunk => (theme::accent_strong(), theme::surface(), theme::surface()),
+            Self::Note => (theme::text_muted(), theme::code(), theme::sidebar()),
         }
     }
 }
@@ -148,7 +160,7 @@ fn canvas<'a>(
         let gutter_rect =
             Rect::from_min_size(pos2(rect.left() + offset, rect.top()), vec2(gutter, height));
         let painter = ui.painter().with_clip_rect(visible);
-        painter.rect_filled(rect, 0.0, theme::CODE);
+        painter.rect_filled(rect, 0.0, theme::code());
         let first = ((visible.top() - rect.top()) / ROW).floor().max(0.0) as usize;
         let last = (((visible.bottom() - rect.top()) / ROW).ceil().max(0.0) as usize).min(total);
         for i in first..last {
@@ -168,7 +180,7 @@ fn canvas<'a>(
                 });
             }
             let (text_color, fill, _) = row.tint.colors();
-            if fill != theme::CODE {
+            if fill != theme::code() {
                 painter.rect_filled(row_rect, 0.0, fill);
             }
             let center_y = top + ROW / 2.0;
@@ -185,16 +197,16 @@ fn canvas<'a>(
         }
         // The gutter cap paints above the scrolled rows so the numbers never
         // slide out from under long lines.
-        painter.rect_filled(gutter_rect, 0.0, theme::SIDEBAR);
+        painter.rect_filled(gutter_rect, 0.0, theme::sidebar());
         for i in first..last {
             let row = row_at(i);
             let top = rect.top() + i as f32 * ROW;
             let (_, fill, _) = row.tint.colors();
             let gutter_tint = match row.tint {
-                Tint::Plain | Tint::Note => theme::SIDEBAR,
+                Tint::Plain | Tint::Note => theme::sidebar(),
                 _ => fill,
             };
-            if gutter_tint != theme::SIDEBAR {
+            if gutter_tint != theme::sidebar() {
                 painter.rect_filled(
                     Rect::from_min_size(pos2(gutter_rect.left(), top), vec2(gutter, ROW)),
                     0.0,
@@ -216,7 +228,7 @@ fn canvas<'a>(
         painter.vline(
             gutter_rect.right() - 0.5,
             rect.top()..=rect.bottom(),
-            egui::Stroke::new(1.0, theme::BORDER),
+            egui::Stroke::new(1.0, theme::border()),
         );
     });
 }
@@ -234,7 +246,7 @@ fn paint_gutter(
         Gutter::Patch(old, new, sign) => (number(old), number(new), sign),
     };
     let font = theme::mono(11.0);
-    let faint = Color32::from_white_alpha(70);
+    let faint = theme::text_faint().gamma_multiply(0.6);
     match (left.is_empty(), right.is_empty()) {
         (true, true) => {}
         (true, false) => {

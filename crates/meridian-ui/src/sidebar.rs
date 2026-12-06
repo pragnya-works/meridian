@@ -49,6 +49,7 @@ pub enum SidebarAction {
     AddProject,
     BrowseForProject,
     CustomModels,
+    Settings,
 }
 
 pub(crate) struct ProjectForm {
@@ -110,7 +111,7 @@ pub fn show(
         Align2::LEFT_CENTER,
         "Projects",
         theme::medium(12.0),
-        theme::TEXT_FAINT,
+        theme::text_faint(),
     );
     let edge = header.right() - ROW_INSET;
     let add = trailing_button(
@@ -170,7 +171,7 @@ pub fn show(
     }
 
     let connected = model.connection == ConnectionState::Connected;
-    let footer = FOOTER_GAP + ROW * if connected { 1.0 } else { 2.0 };
+    let footer = FOOTER_GAP + ROW * if connected { 2.0 } else { 3.0 };
     // The list reaches into the panel's right margin so its floating
     // scrollbar sits in that gutter instead of over the timestamps.
     let content = ui.available_rect_before_wrap();
@@ -218,10 +219,10 @@ pub fn show(
                                     Vec2::splat(widgets::ICON_INDICATOR),
                                 ),
                                 caret,
-                                theme::TEXT_MUTED,
+                                theme::text_muted(),
                             );
                         } else {
-                            widgets::paint_icon(ui, slot, Icon::Folder, theme::TEXT_MUTED);
+                            widgets::paint_icon(ui, slot, Icon::Folder, theme::text_muted());
                         }
                         let row = ui.max_rect();
                         let new_thread = hovered.then(|| {
@@ -246,9 +247,9 @@ pub fn show(
                             ui.add_space(8.0);
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 let color = if selected_project || hovered {
-                                    theme::TEXT_STRONG
+                                    theme::text_strong()
                                 } else {
-                                    theme::TEXT
+                                    theme::text()
                                 };
                                 widgets::truncated(
                                     ui,
@@ -283,25 +284,25 @@ pub fn show(
                                         widgets::paint_status_dot(
                                             ui,
                                             slot.center(),
-                                            theme::WARNING,
+                                            theme::warning(),
                                             false,
                                         );
                                     }
                                     ThreadStatus::Working => widgets::paint_spinner(
                                         ui,
                                         Rect::from_center_size(slot.center(), Vec2::splat(10.0)),
-                                        theme::ACCENT,
+                                        theme::accent(),
                                     ),
                                     ThreadStatus::NeedsApproval => widgets::paint_status_dot(
                                         ui,
                                         slot.center(),
-                                        theme::WARNING,
+                                        theme::warning(),
                                         true,
                                     ),
                                     ThreadStatus::NeedsInput => widgets::paint_status_dot(
                                         ui,
                                         slot.center(),
-                                        theme::ACCENT_STRONG,
+                                        theme::accent_strong(),
                                         false,
                                     ),
                                     ThreadStatus::Idle if archived => widgets::paint_icon(
@@ -311,7 +312,7 @@ pub fn show(
                                             Vec2::splat(widgets::ICON_INDICATOR),
                                         ),
                                         Icon::Archive,
-                                        theme::TEXT_FAINT,
+                                        theme::text_faint(),
                                     ),
                                     ThreadStatus::Idle => {}
                                 }
@@ -323,13 +324,13 @@ pub fn show(
                                     ui.add_space(8.0);
                                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                         let color = if selected {
-                                            theme::TEXT_STRONG
+                                            theme::text_strong()
                                         } else if archived {
-                                            theme::TEXT_FAINT
+                                            theme::text_faint()
                                         } else if hovered {
-                                            theme::TEXT
+                                            theme::text()
                                         } else {
-                                            theme::TEXT_MUTED
+                                            theme::text_muted()
                                         };
                                         widgets::truncated(
                                             ui,
@@ -357,7 +358,7 @@ pub fn show(
         });
     // Hairlines appear only when the list actually runs under its neighbours.
     let viewport = list.inner_rect;
-    let stroke = Stroke::new(1.0, theme::BORDER);
+    let stroke = Stroke::new(1.0, theme::border());
     if list.state.clamped_offset().y > 0.5 {
         ui.painter().hline(bleed, viewport.top() - 0.5, stroke);
     }
@@ -376,11 +377,11 @@ pub fn show(
             widgets::paint_spinner(
                 ui,
                 Rect::from_center_size(slot.center(), Vec2::splat(10.0)),
-                theme::TEXT_FAINT,
+                theme::text_faint(),
             );
             "Connecting…"
         } else {
-            widgets::paint_status_dot(ui, slot.center(), theme::DANGER, false);
+            widgets::paint_status_dot(ui, slot.center(), theme::danger(), false);
             "Disconnected"
         };
         ui.painter().text(
@@ -388,27 +389,38 @@ pub fn show(
             Align2::LEFT_CENTER,
             label,
             theme::body(13.0),
-            theme::TEXT_MUTED,
+            theme::text_muted(),
         );
     }
-    let (response, _) = widgets::row(ui, false, ROW, "Custom models", |ui, hovered| {
-        let slot = leading_slot(ui);
-        let color = if hovered {
-            theme::TEXT
-        } else {
-            theme::TEXT_MUTED
-        };
-        widgets::paint_icon(ui, slot, Icon::Sliders, color);
-        ui.label(
-            RichText::new("Custom models")
-                .font(theme::body(13.0))
-                .color(color),
-        );
-    });
-    if response.clicked() {
+    if footer_row(ui, Icon::Sliders, "Custom models").clicked() {
         action = Some(SidebarAction::CustomModels);
     }
+    let settings = footer_row(ui, Icon::Gear, "Settings");
+    if settings.clicked() {
+        action = Some(SidebarAction::Settings);
+    }
+    let keys = if cfg!(target_os = "macos") {
+        "⌘,"
+    } else {
+        "Ctrl ,"
+    };
+    settings.on_hover_ui(|ui| widgets::shortcut_tooltip(ui, "Settings", &[keys]));
     action
+}
+
+/// A quiet navigation row pinned under the project list.
+fn footer_row(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
+    widgets::row(ui, false, ROW, label, |ui, hovered| {
+        let slot = leading_slot(ui);
+        let color = if hovered {
+            theme::text()
+        } else {
+            theme::text_muted()
+        };
+        widgets::paint_icon(ui, slot, icon, color);
+        ui.label(RichText::new(label).font(theme::body(13.0)).color(color));
+    })
+    .0
 }
 
 fn brand(ui: &Ui, rect: Rect) {
@@ -422,7 +434,7 @@ fn brand(ui: &Ui, rect: Rect) {
         Align2::LEFT_CENTER,
         "Meridian",
         theme::medium(14.0),
-        theme::TEXT_STRONG,
+        theme::text_strong(),
     );
 }
 
@@ -437,7 +449,7 @@ fn trailing_text(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::body(12.0))
-            .color(theme::TEXT_FAINT),
+            .color(theme::text_faint()),
     );
 }
 
@@ -449,7 +461,7 @@ fn note(ui: &mut Ui, x: f32, text: &str) {
         Align2::LEFT_CENTER,
         text,
         theme::body(13.0),
-        theme::TEXT_FAINT,
+        theme::text_faint(),
     );
 }
 
@@ -487,10 +499,10 @@ fn new_thread_button(ui: &mut Ui) -> egui::Response {
     ui.painter().rect(
         rect,
         radius,
-        theme::SURFACE.lerp_to_gamma(theme::RAISED, hover),
+        theme::surface().lerp_to_gamma(theme::raised(), hover),
         Stroke::new(
             1.0,
-            theme::BORDER.lerp_to_gamma(theme::BORDER_STRONG, hover),
+            theme::border().lerp_to_gamma(theme::border_strong(), hover),
         ),
         egui::StrokeKind::Inside,
     );
@@ -504,7 +516,7 @@ fn new_thread_button(ui: &mut Ui) -> egui::Response {
         ui.painter().rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0, theme::ACCENT),
+            Stroke::new(1.0, theme::accent()),
             egui::StrokeKind::Inside,
         );
     }
@@ -515,14 +527,14 @@ fn new_thread_button(ui: &mut Ui) -> egui::Response {
             Vec2::splat(GLYPH),
         ),
         Icon::Compose,
-        theme::TEXT_STRONG,
+        theme::text_strong(),
     );
     ui.painter().text(
         pos2(rect.left() + LABEL_X, rect.center().y),
         Align2::LEFT_CENTER,
         "New thread",
         theme::medium(13.0),
-        theme::TEXT_STRONG,
+        theme::text_strong(),
     );
     let keys = shortcut_label();
     let size = widgets::keycap_size(ui, keys);
@@ -555,8 +567,8 @@ fn project_form(
     }
 
     Frame::new()
-        .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
@@ -569,7 +581,7 @@ fn project_form(
                 Align2::LEFT_CENTER,
                 "Add a project",
                 theme::medium(13.0),
-                theme::TEXT_STRONG,
+                theme::text_strong(),
             );
             let close = trailing_button(
                 ui,
@@ -587,16 +599,16 @@ fn project_form(
             let label = ui.label(
                 RichText::new("Folder path")
                     .font(theme::medium(12.0))
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::text_muted()),
             );
             ui.add_space(6.0);
             let path = ui
                 .add_enabled(
                     !pending,
                     egui::TextEdit::singleline(&mut form.path)
-                        .hint_text(RichText::new("/path/to/project").color(theme::TEXT_FAINT))
+                        .hint_text(RichText::new("/path/to/project").color(theme::text_faint()))
                         .font(theme::mono(12.0))
-                        .background_color(theme::CODE)
+                        .background_color(theme::code())
                         .margin(Margin::symmetric(10, 8))
                         .desired_width(f32::INFINITY)
                         .return_key(None),
@@ -610,13 +622,16 @@ fn project_form(
             }
 
             let (message, color) = if pending {
-                ("Adding project…", theme::TEXT_MUTED)
+                ("Adding project…", theme::text_muted())
             } else if let Some(error) = &form.error {
-                (error.as_str(), theme::DANGER)
+                (error.as_str(), theme::danger())
             } else if !connected {
-                ("Connect to Meridian to add a project.", theme::TEXT_MUTED)
+                ("Connect to Meridian to add a project.", theme::text_muted())
             } else {
-                ("Browse for a folder or paste its path.", theme::TEXT_FAINT)
+                (
+                    "Browse for a folder or paste its path.",
+                    theme::text_faint(),
+                )
             };
             ui.add_space(8.0);
             ui.add(
