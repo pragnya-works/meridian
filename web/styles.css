@@ -217,6 +217,13 @@ main:focus { outline: none; }
 @media (max-width: 1149px) { .film-world { --film-fit: 0.7; } }
 @media (max-width: 899px) { .film-world { --film-fit: 0.5; } }
 @media (max-width: 639px) { .film-world { --film-fit: 0.36; } }
+/* The prerendered poster is for visitors without JavaScript or motion. Everyone
+   else sees the film open on its first frame, so keep the poster and its chapter
+   progress hidden until the film takes over. */
+@media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+  .film-stage:not([data-started]) :is(.film-world, .film-now, .film-track i) { opacity: 0; }
+  .film-now { transition: opacity 320ms var(--ease); }
+}
 
 .film-window {
   --f-sidebar: #0e0f11;

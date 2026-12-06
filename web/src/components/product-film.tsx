@@ -814,8 +814,10 @@ export function ProductFilm({ paused }: { paused: boolean }) {
     if (!running) return;
     if (!started.current) {
       started.current = true;
-      worldRef.current?.setAttribute('data-started', '');
+      stageRef.current?.setAttribute('data-started', '');
       clock.set(0);
+      // Paint the opening frame in this task, so no frame draws it under the poster's camera.
+      paint(0);
     }
     let frame = 0;
     let last = performance.now();
