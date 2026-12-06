@@ -9,6 +9,7 @@ use crate::attachments::SelectedAttachment;
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
 use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
+use meridian_provider::agents::{AgentDraft, AgentInventory, AgentProbe, AgentProbeInput};
 use meridian_provider::{ModelOption, ProviderDescriptor};
 use meridian_server::attachments::{AttachmentUpload, LIMITS, MAX_FILES, MAX_MESSAGE_BYTES};
 use meridian_server::custom_models::{CustomModelInput, SavedCustomModel, UpdateCustomReasoning};
@@ -83,6 +84,11 @@ pub enum ClientUpdate {
     CustomModelTested(Result<(), String>),
     CustomModelsListed(Result<Vec<SavedCustomModel>, String>),
     CustomReasoningSaved(Result<String, String>),
+    AgentsChanged {
+        kind: AgentChange,
+        result: Result<AgentInventory, String>,
+    },
+    AgentProbed(Result<AgentProbe, String>),
     Models {
         provider_instance_id: String,
         model: Option<String>,
@@ -108,8 +114,26 @@ pub enum ClientUpdate {
     Disconnected,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentChange {
+    Reload,
+    Save,
+    Enable,
+    Remove,
+}
+
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    ReloadAgents,
+    SaveAgent(AgentDraft),
+    SetAgentEnabled {
+        id: String,
+        enabled: bool,
+    },
+    RemoveAgent {
+        id: String,
+    },
+    ProbeAgent(AgentProbeInput),
     AddCustomModel(CustomModelInput),
     TestCustomModel(CustomModelInput),
     ListCustomModels,
@@ -268,6 +292,8 @@ enum Pending {
     CustomModelTest,
     ListCustomModels,
     UpdateCustomReasoning,
+    Agents(AgentChange),
+    AgentProbe,
     Obsolete,
     Models(String, Option<String>),
     Thread(ThreadId, u64),
@@ -362,6 +388,42 @@ where
         notifier: &Notifier,
     ) -> Result<bool, String> {
         match command {
+            ClientCommand::ReloadAgents => {
+                self.call(
+                    "provider.reloadAgents",
+                    json!({}),
+                    Pending::Agents(AgentChange::Reload),
+                )
+                .await?;
+            }
+            ClientCommand::SaveAgent(draft) => {
+                self.call(
+                    "provider.saveAgent",
+                    encode(draft)?,
+                    Pending::Agents(AgentChange::Save),
+                )
+                .await?;
+            }
+            ClientCommand::SetAgentEnabled { id, enabled } => {
+                self.call(
+                    "provider.setAgentEnabled",
+                    json!({ "id": id, "enabled": enabled }),
+                    Pending::Agents(AgentChange::Enable),
+                )
+                .await?;
+            }
+            ClientCommand::RemoveAgent { id } => {
+                self.call(
+                    "provider.removeAgent",
+                    json!({ "id": id }),
+                    Pending::Agents(AgentChange::Remove),
+                )
+                .await?;
+            }
+            ClientCommand::ProbeAgent(input) => {
+                self.call("provider.probeAgent", encode(input)?, Pending::AgentProbe)
+                    .await?;
+            }
             ClientCommand::AddCustomModel(input) => {
                 self.call(
                     "provider.addCustomModel",
@@ -662,6 +724,18 @@ where
             (Pending::ListCustomModels, result) => {
                 notifier.send(ClientUpdate::CustomModelsListed(result.and_then(decode)));
             }
+            (Pending::Agents(kind), result) => {
+                let result = result.and_then(decode);
+                let saved = result.is_ok();
+                notifier.send(ClientUpdate::AgentsChanged { kind, result });
+                if saved {
+                    self.call("provider.list", json!({}), Pending::Providers)
+                        .await?;
+                }
+            }
+            (Pending::AgentProbe, result) => {
+                notifier.send(ClientUpdate::AgentProbed(result.and_then(decode)));
+            }
             (Pending::UpdateCustomReasoning, result) => {
                 let result: Result<String, _> = result.and_then(decode);
                 if let Ok(id) = &result {
@@ -777,6 +851,11 @@ impl Pending {
             Self::CustomModelTest => "provider.testCustomModel",
             Self::ListCustomModels => "provider.listCustomModels",
             Self::UpdateCustomReasoning => "provider.updateCustomReasoning",
+            Self::Agents(AgentChange::Reload) => "provider.reloadAgents",
+            Self::Agents(AgentChange::Save) => "provider.saveAgent",
+            Self::Agents(AgentChange::Enable) => "provider.setAgentEnabled",
+            Self::Agents(AgentChange::Remove) => "provider.removeAgent",
+            Self::AgentProbe => "provider.probeAgent",
             Self::Obsolete => "obsolete request",
             Self::Models(..) => "provider.models",
             Self::Thread(..) => "thread.get",
@@ -835,6 +914,19 @@ async fn run_connection(
                     notifier.send(ClientUpdate::UserInputResolved {
                         request_id: input.request_id.clone(),
                         result: Err("Connect over TLS or run Meridian locally to send a private answer.".into()),
+                    });
+                    continue;
+                }
+                if let ClientCommand::SaveAgent(draft) = &command
+                    && (!draft.env.is_empty() || !draft.mcp_servers.is_empty())
+                    && !private_connection
+                {
+                    notifier.send(ClientUpdate::AgentsChanged {
+                        kind: AgentChange::Save,
+                        result: Err(
+                            "Connect over TLS or run Meridian locally to save agent environment settings."
+                                .into(),
+                        ),
                     });
                     continue;
                 }

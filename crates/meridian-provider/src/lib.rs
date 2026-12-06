@@ -1,6 +1,7 @@
 //! Provider driver contracts and deterministic local providers.
 
 pub mod acp;
+pub mod agents;
 pub mod catalog;
 pub mod codex;
 mod user_input;
@@ -347,6 +348,14 @@ impl ProviderRegistry {
             .get(instance_id)
             .cloned()
             .ok_or_else(|| ProviderError::NotRegistered(instance_id.to_owned()))
+    }
+
+    pub fn unregister(&mut self, instance_id: &str) -> bool {
+        self.drivers
+            .write()
+            .expect("provider registry poisoned")
+            .remove(instance_id)
+            .is_some()
     }
 
     pub fn instance_ids(&self) -> Vec<String> {

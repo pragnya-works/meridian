@@ -1,5 +1,6 @@
 //! Orchestration runtime and client-facing server services.
 
+pub mod agents;
 pub mod attachments;
 pub mod checkpoint;
 pub mod custom_models;
@@ -192,6 +193,8 @@ pub enum RuntimeError {
     Provider(#[from] meridian_provider::ProviderError),
     #[error("{0}")]
     CustomModel(String),
+    #[error("{0}")]
+    Agent(String),
     #[error("{0}")]
     Attachment(String),
     #[error("{0}")]
@@ -482,6 +485,7 @@ pub struct Runtime {
     permissions: PermissionBroker,
     providers: Arc<ProviderRegistry>,
     custom_models: Option<Arc<custom_models::CustomModels>>,
+    agents: Option<Arc<agents::Agents>>,
     attachment_slots: Arc<Semaphore>,
     retention: RetentionSweep,
     _lifetime: watch::Sender<()>,
@@ -489,7 +493,8 @@ pub struct Runtime {
 
 impl Runtime {
     pub async fn new(store: Store, providers: ProviderRegistry) -> RuntimeResult<Self> {
-        Self::with_workspace_effects(store, providers, WorkspaceEffects::default(), None).await
+        Self::with_workspace_effects(store, providers, WorkspaceEffects::default(), None, None)
+            .await
     }
 
     /// Managed worktrees and file-change checkpoints are independent. A normal
@@ -500,6 +505,9 @@ impl Runtime {
         data_dir: PathBuf,
         checkpoints: bool,
     ) -> RuntimeResult<Self> {
+        let agents = agents::Agents::open(data_dir.join("providers.json"), providers.clone())
+            .await
+            .map_err(RuntimeError::Agent)?;
         let custom_models = custom_models::CustomModels::open(
             data_dir.join("custom-models.json"),
             providers.clone(),
@@ -515,6 +523,7 @@ impl Runtime {
                 capture_checkpoints: checkpoints,
             },
             Some(Arc::new(custom_models)),
+            Some(Arc::new(agents)),
         )
         .await
     }
@@ -524,6 +533,7 @@ impl Runtime {
         providers: ProviderRegistry,
         workspace_effects: WorkspaceEffects,
         custom_models: Option<Arc<custom_models::CustomModels>>,
+        agents: Option<Arc<agents::Agents>>,
     ) -> RuntimeResult<Self> {
         let database_lock = store.lock_runtime()?;
         let attachment_cache = Arc::new(
@@ -574,6 +584,7 @@ impl Runtime {
             permissions,
             providers,
             custom_models,
+            agents,
             attachment_slots: Arc::new(Semaphore::new(2)),
             retention,
             _lifetime: lifetime,
@@ -617,6 +628,64 @@ impl Runtime {
     fn custom_models(&self) -> RuntimeResult<&custom_models::CustomModels> {
         self.custom_models.as_deref().ok_or_else(|| {
             RuntimeError::CustomModel("Custom models are unavailable on this server.".into())
+        })
+    }
+
+    pub async fn protect_launch_agents(
+        &self,
+        launches: Vec<meridian_provider::agents::LaunchAgent>,
+    ) {
+        if let Some(agents) = &self.agents {
+            agents.protect(launches).await;
+        }
+    }
+
+    pub async fn list_agents(&self) -> RuntimeResult<meridian_provider::agents::AgentInventory> {
+        Ok(self.agents()?.list().await)
+    }
+
+    pub async fn reload_agents(&self) -> RuntimeResult<meridian_provider::agents::AgentInventory> {
+        self.agents()?.reload().await.map_err(RuntimeError::Agent)
+    }
+
+    pub async fn save_agent(
+        &self,
+        draft: meridian_provider::agents::AgentDraft,
+    ) -> RuntimeResult<meridian_provider::agents::AgentInventory> {
+        self.agents()?
+            .save(draft)
+            .await
+            .map_err(RuntimeError::Agent)
+    }
+
+    pub async fn set_agent_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> RuntimeResult<meridian_provider::agents::AgentInventory> {
+        self.agents()?
+            .set_enabled(id, enabled)
+            .await
+            .map_err(RuntimeError::Agent)
+    }
+
+    pub async fn remove_agent(
+        &self,
+        id: &str,
+    ) -> RuntimeResult<meridian_provider::agents::AgentInventory> {
+        self.agents()?.remove(id).await.map_err(RuntimeError::Agent)
+    }
+
+    pub fn probe_agent(
+        &self,
+        input: &meridian_provider::agents::AgentProbeInput,
+    ) -> RuntimeResult<meridian_provider::agents::AgentProbe> {
+        self.agents()?.probe(input).map_err(RuntimeError::Agent)
+    }
+
+    fn agents(&self) -> RuntimeResult<&agents::Agents> {
+        self.agents.as_deref().ok_or_else(|| {
+            RuntimeError::Agent("Agent management is unavailable on this server.".into())
         })
     }
 

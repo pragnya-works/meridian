@@ -205,6 +205,7 @@ impl AppModel {
                 self.models.remove(&id);
             }
             ClientUpdate::CustomReasoningSaved(Err(error)) => self.push_error(error),
+            ClientUpdate::AgentsChanged { .. } | ClientUpdate::AgentProbed(_) => {}
             ClientUpdate::Models {
                 provider_instance_id,
                 model,

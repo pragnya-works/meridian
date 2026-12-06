@@ -109,6 +109,7 @@ pub enum Icon {
     Sun,
     Moon,
     Monitor,
+    Robot,
 }
 
 pub(crate) const ICON_INDICATOR: f32 = 12.0;
@@ -164,6 +165,7 @@ pub(crate) fn icon_image(icon: Icon) -> egui::Image<'static> {
         Icon::Sun => egui::include_image!("../assets/phosphor/sun.svg"),
         Icon::Moon => egui::include_image!("../assets/phosphor/moon.svg"),
         Icon::Monitor => egui::include_image!("../assets/phosphor/monitor.svg"),
+        Icon::Robot => egui::include_image!("../assets/phosphor/robot.svg"),
     })
 }
 
@@ -1867,6 +1869,7 @@ mod tests {
             Icon::Sun,
             Icon::Moon,
             Icon::Monitor,
+            Icon::Robot,
         ];
         for scale in [1.0, 2.0] {
             let ctx = egui::Context::default();

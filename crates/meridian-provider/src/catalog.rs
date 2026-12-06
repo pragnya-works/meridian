@@ -158,7 +158,7 @@ pub struct ProvidersFile {
     pub disabled: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomProvider {
     pub id: String,
     #[serde(default)]
@@ -172,6 +172,29 @@ pub struct CustomProvider {
     pub mcp_servers: Vec<serde_json::Value>,
     #[serde(default)]
     pub protocol: Protocol,
+    /// When false the agent stays in the file and is not launched.
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+impl std::fmt::Debug for CustomProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CustomProvider")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .field("mcp_servers", &self.mcp_servers.len())
+            .field("protocol", &self.protocol)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
 }
 
 impl ProvidersFile {
@@ -207,6 +230,7 @@ pub enum AgentSource {
 pub struct Catalog {
     search_path: OsString,
     dirs: Vec<PathBuf>,
+    home: Option<PathBuf>,
 }
 
 impl Catalog {
@@ -245,7 +269,11 @@ impl Catalog {
             }
         }
         let search_path = std::env::join_paths(&dirs).unwrap_or_default();
-        Self { search_path, dirs }
+        Self {
+            search_path,
+            dirs,
+            home: home.map(Path::to_path_buf),
+        }
     }
 
     pub fn search_path(&self) -> &OsString {
@@ -253,14 +281,37 @@ impl Catalog {
     }
 
     pub fn which(&self, program: &str) -> Option<PathBuf> {
-        let candidate = Path::new(program);
-        if candidate.components().count() > 1 {
-            return is_executable(candidate).then(|| candidate.to_path_buf());
+        match self.diagnose(program) {
+            CommandCheck::Found(path) => Some(path),
+            CommandCheck::Missing | CommandCheck::NotAFile | CommandCheck::NotExecutable => None,
+        }
+    }
+
+    /// Distinguishes a missing program from one that exists but cannot be launched.
+    pub fn diagnose(&self, program: &str) -> CommandCheck {
+        let expanded = self.expand_user_path(program);
+        if command_is_explicit(program) {
+            return diagnose_path(&expanded);
         }
         self.dirs
             .iter()
             .map(|dir| dir.join(program))
-            .find(|path| is_executable(path))
+            .find_map(|path| matches!(diagnose_path(&path), CommandCheck::Found(_)).then_some(path))
+            .map(CommandCheck::Found)
+            .unwrap_or(CommandCheck::Missing)
+    }
+
+    fn expand_user_path(&self, program: &str) -> PathBuf {
+        let Some(home) = &self.home else {
+            return PathBuf::from(program);
+        };
+        if program == "~" {
+            return home.clone();
+        }
+        program
+            .strip_prefix("~/")
+            .map(|rest| home.join(rest))
+            .unwrap_or_else(|| PathBuf::from(program))
     }
 
     pub fn resolve_preset(&self, preset: &AgentPreset) -> ResolvedAgent {
@@ -314,6 +365,18 @@ impl Catalog {
             .map(|preset| self.resolve_preset(preset))
             .collect::<Vec<_>>();
         for custom in &file.providers {
+            let name = custom.name.clone().unwrap_or_else(|| custom.id.clone());
+            if !custom.enabled {
+                agents.push(ResolvedAgent {
+                    id: custom.id.clone(),
+                    name,
+                    command: None,
+                    source: AgentSource::Config,
+                    protocol: custom.protocol,
+                    status: "turned off".to_owned(),
+                });
+                continue;
+            }
             let command = self.which(&custom.command).map(|path| {
                 let mut command = vec![path.display().to_string()];
                 command.extend(custom.args.iter().cloned());
@@ -321,7 +384,7 @@ impl Catalog {
             });
             agents.push(ResolvedAgent {
                 id: custom.id.clone(),
-                name: custom.name.clone().unwrap_or_else(|| custom.id.clone()),
+                name,
                 status: match &command {
                     Some(command) => format!("configured {}", command[0]),
                     None => format!("command not found: {}", custom.command),
@@ -388,6 +451,36 @@ impl Catalog {
     }
 }
 
+/// Why a program string can or cannot be launched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandCheck {
+    Found(PathBuf),
+    Missing,
+    NotAFile,
+    NotExecutable,
+}
+
+fn command_is_explicit(program: &str) -> bool {
+    program.starts_with('~')
+        || program.contains('/')
+        || program.contains('\\')
+        || Path::new(program).is_absolute()
+}
+
+fn diagnose_path(path: &Path) -> CommandCheck {
+    match path.metadata() {
+        Ok(metadata) if metadata.is_file() => {
+            if is_executable(path) {
+                CommandCheck::Found(path.to_path_buf())
+            } else {
+                CommandCheck::NotExecutable
+            }
+        }
+        Ok(_) => CommandCheck::NotAFile,
+        Err(_) => CommandCheck::Missing,
+    }
+}
+
 #[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -420,6 +513,7 @@ mod tests {
         Catalog {
             search_path: dir.as_os_str().to_owned(),
             dirs: vec![dir.to_path_buf()],
+            home: None,
         }
     }
 
@@ -546,5 +640,54 @@ mod tests {
                 .unwrap_err()
                 .contains("invalid provider config")
         );
+    }
+
+    #[test]
+    fn disabled_custom_agents_are_not_launchable() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = executable(dir.path(), "my-agent");
+        let file: ProvidersFile = serde_json::from_str(&format!(
+            r#"{{"providers":[{{"id":"mine","command":"{}","enabled":false}}]}}"#,
+            program.display()
+        ))
+        .unwrap();
+        let agent = isolated(dir.path())
+            .resolve_all(&file)
+            .into_iter()
+            .find(|agent| agent.id == "mine")
+            .unwrap();
+        assert!(agent.command.is_none());
+        assert_eq!(agent.status, "turned off");
+        assert!(isolated(dir.path()).driver(&agent, &file).is_none());
+    }
+
+    #[test]
+    fn tilde_paths_resolve_inside_the_home_directory() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("bin")).unwrap();
+        let program = executable(&home.path().join("bin"), "my-agent");
+        let catalog = Catalog::new(Some("/usr/bin".into()), Some(home.path()));
+        assert_eq!(catalog.which("~/bin/my-agent"), Some(program));
+        assert_eq!(
+            catalog.diagnose("~/bin"),
+            crate::catalog::CommandCheck::NotAFile
+        );
+    }
+
+    #[test]
+    fn provider_debug_lists_environment_names_without_values() {
+        let provider = CustomProvider {
+            id: "mine".into(),
+            name: None,
+            command: "agent".into(),
+            args: vec![],
+            env: BTreeMap::from([("TOKEN".into(), "secret-value".into())]),
+            mcp_servers: vec![],
+            protocol: Protocol::Acp,
+            enabled: true,
+        };
+        let rendered = format!("{provider:?}");
+        assert!(rendered.contains("TOKEN"));
+        assert!(!rendered.contains("secret-value"));
     }
 }

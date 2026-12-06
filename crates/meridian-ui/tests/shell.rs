@@ -1938,3 +1938,115 @@ fn context_meter_appears_with_the_first_report_and_follows_each_update() {
     harness.run();
     harness.get_by_role_and_label(Role::ProgressIndicator, "31K tokens of context used");
 }
+
+#[test]
+fn agents_dialog_enables_an_installed_agent() {
+    use meridian_provider::agents::{AgentInventory, AgentOrigin, AgentRecord};
+    use meridian_provider::catalog::Protocol;
+    use meridian_ui::client::AgentChange;
+    use std::collections::BTreeMap;
+
+    fn record(
+        id: &str,
+        name: &str,
+        origin: AgentOrigin,
+        enabled: bool,
+        status: &str,
+        command: &str,
+        installed: bool,
+    ) -> AgentRecord {
+        AgentRecord {
+            id: id.into(),
+            name: name.into(),
+            origin,
+            protocol: Protocol::Acp,
+            enabled,
+            ready: enabled && installed,
+            status: status.into(),
+            command: command.into(),
+            args: vec!["acp".into()],
+            env: BTreeMap::new(),
+            mcp_servers: vec![],
+            install_hint: String::new(),
+            resolved_path: installed.then(|| format!("/usr/local/bin/{command}")),
+            editable: false,
+            removable: false,
+        }
+    }
+
+    let inventory = AgentInventory {
+        warning: None,
+        agents: vec![
+            record(
+                "local",
+                "Local agent",
+                AgentOrigin::Custom,
+                true,
+                "Ready",
+                "local-agent",
+                true,
+            ),
+            record(
+                "codex",
+                "Codex",
+                AgentOrigin::Preset,
+                true,
+                "Ready",
+                "codex",
+                true,
+            ),
+            record(
+                "claude",
+                "Claude Code",
+                AgentOrigin::Preset,
+                false,
+                "Not installed",
+                "claude-agent-acp",
+                false,
+            ),
+            record(
+                "goose",
+                "Goose",
+                AgentOrigin::Preset,
+                false,
+                "Installed",
+                "goose",
+                true,
+            ),
+        ],
+    };
+
+    let (shell, _, _) = shell_with_thread("Plan the agent catalog");
+    let mut harness = harness(shell);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Agents")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::ReloadAgents))
+    );
+    harness.state_mut().apply(ClientUpdate::AgentsChanged {
+        kind: AgentChange::Reload,
+        result: Ok(inventory),
+    });
+    harness.run();
+    harness.get_by_label("Local agent");
+    harness.get_by_label("Disable Local agent");
+    harness.get_by_label("Enable Goose");
+    assert!(harness.query_by_label("Add agent").is_none());
+    assert!(harness.query_by_label("Enable Claude Code").is_none());
+    harness.get_by_label("Enable Goose").click_accesskit();
+    harness.run();
+    let commands = harness.state_mut().take_commands();
+    assert!(
+        commands.iter().any(|command| {
+            matches!(command, ClientCommand::SetAgentEnabled { id, enabled: true } if id == "goose")
+        }),
+        "{commands:?}"
+    );
+}

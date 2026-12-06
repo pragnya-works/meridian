@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use meridian_mcp::McpServer;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
+use meridian_provider::agents::LaunchAgent;
 use meridian_provider::catalog::{Catalog, ProvidersFile};
 use meridian_provider::{ProviderRegistry, ReplayProvider};
 use meridian_server::Runtime;
@@ -200,16 +201,17 @@ async fn build_runtime(
     let data_dir = data_dir.unwrap_or_else(default_data_dir);
     let database = data_dir.join("state.sqlite");
     let store = Store::open(&database).await?;
-    let providers = build_providers(&data_dir, acp_providers)?;
+    let (providers, launches) = build_providers(&data_dir, acp_providers)?;
     let checkpoints = std::env::var("MERIDIAN_CHECKPOINTS").as_deref() == Ok("1");
     let runtime = Runtime::with_workspace(store, providers, data_dir, checkpoints).await?;
+    runtime.protect_launch_agents(launches).await;
     Ok((runtime, database))
 }
 
 fn build_providers(
     data_dir: &std::path::Path,
     acp_providers: Vec<String>,
-) -> Result<ProviderRegistry, Box<dyn std::error::Error>> {
+) -> Result<(ProviderRegistry, Vec<LaunchAgent>), Box<dyn std::error::Error>> {
     let mut providers = ProviderRegistry::default();
     providers.register(Arc::new(ReplayProvider::default()));
     let catalog = Catalog::from_env();
@@ -220,8 +222,15 @@ fn build_providers(
             providers.register(driver);
         }
     }
+    let mut launches = Vec::new();
     for spec in acp_providers {
         let mut config = parse_acp_provider(&spec)?;
+        launches.push(LaunchAgent {
+            id: config.instance_id.clone(),
+            name: config.display_name.clone(),
+            command: config.program.clone(),
+            args: config.args.clone(),
+        });
         config.env.push((
             "PATH".to_owned(),
             catalog.search_path().to_string_lossy().into_owned(),
@@ -229,7 +238,7 @@ fn build_providers(
         tracing::info!(instance = %config.instance_id, program = %config.program, "registered ACP provider");
         providers.register(Arc::new(AcpProvider::new(config)));
     }
-    Ok(providers)
+    Ok((providers, launches))
 }
 
 async fn mcp_command(
@@ -248,19 +257,18 @@ fn doctor_command(data_dir: Option<PathBuf>) -> Result<(), Box<dyn std::error::E
     let data_dir = data_dir.unwrap_or_else(default_data_dir);
     let config_path = data_dir.join("providers.json");
     let file = ProvidersFile::load(&config_path)?;
+    meridian_provider::agents::check_file(&file)?;
     let catalog = Catalog::from_env();
+    let inventory = meridian_provider::agents::inventory(&catalog, &file, &[], None);
     println!("meridian doctor");
     println!("  data dir: {}", data_dir.display());
     println!("  provider config: {}", config_path.display());
     println!("  replay: available (offline test provider)");
-    for agent in catalog.resolve_all(&file) {
-        let mark = if agent.command.is_some() { "ok" } else { "--" };
+    for agent in inventory.agents {
+        let mark = if agent.ready { "ok" } else { "--" };
         println!(
-            "  [{mark}] {:<10} {:<14} {:<16} {}",
-            agent.id,
-            agent.name,
-            format!("{:?}", agent.protocol),
-            agent.status
+            "  [{mark}] {:<16} {:<18} {:<16} {}",
+            agent.id, agent.name, agent.status, agent.install_hint
         );
     }
     Ok(())
