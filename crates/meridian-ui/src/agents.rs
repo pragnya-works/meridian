@@ -7,7 +7,8 @@ use crate::client::{AgentChange, ClientCommand, ClientUpdate};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
-    Align, Color32, Context, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, vec2,
+    Align, Color32, Context, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, pos2, vec2,
 };
 use meridian_provider::agents::{AgentInventory, AgentOrigin, AgentRecord};
 
@@ -75,8 +76,8 @@ impl AgentsUi {
             close: false,
             commands: Vec::new(),
         };
-        let width = (context.content_rect().width() - 96.0).clamp(360.0, 560.0);
-        let height = (context.content_rect().height() - 168.0).max(220.0);
+        let width = (context.content_rect().width() - 96.0).clamp(360.0, 420.0);
+        let height = (context.content_rect().height() - 160.0).max(240.0);
         let modal = widgets::dialog("agents").show(context, |ui| {
             ui.set_width(width);
             outcome = self.show_list(ui, connected, height);
@@ -89,66 +90,47 @@ impl AgentsUi {
 
     fn show_list(&mut self, ui: &mut Ui, connected: bool, height: f32) -> AgentsOutcome {
         let mut commands = Vec::new();
-        let close = widgets::dialog_header(ui, Icon::Robot, "Agents", "Close agents", true);
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(
-                "Turn on an agent that is already installed. Meridian starts it with that agent’s own command.",
-            )
-            .font(theme::body(13.0))
-            .color(theme::text_muted()),
-        );
-        ui.add_space(16.0);
+        let (close, rescan) = header(ui, connected && !self.pending);
+        if rescan {
+            self.pending = true;
+            self.inventory = None;
+            self.error = None;
+            commands.push(ClientCommand::ReloadAgents);
+        }
+        ui.add_space(12.0);
         if let Some(Ok(inventory)) = &self.inventory
             && let Some(warning) = &inventory.warning
         {
             note(ui, warning, theme::warning());
-            ui.add_space(12.0);
+            ui.add_space(8.0);
         }
         if let Some(error) = &self.error {
             note(ui, error, theme::danger());
-            ui.add_space(12.0);
+            ui.add_space(8.0);
         }
-        let search_label = ui.label(
-            RichText::new("Search agents")
-                .font(theme::medium(12.0))
-                .color(theme::text_muted()),
-        );
-        ui.add_space(4.0);
-        let search_width = ui.available_width();
-        ui.allocate_ui_with_layout(
-            vec2(search_width, 32.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                widgets::input_bar().show(ui, |ui| {
-                    ui.set_width(search_width);
-                    ui.add(
-                        widgets::bar_text(&mut self.query, "Name or id")
-                            .id(search_label.id.with("value"))
-                            .desired_width(search_width),
-                    )
-                    .labelled_by(search_label.id);
-                });
-            },
-        );
-        ui.add_space(12.0);
+        search(ui, &mut self.query);
+        ui.add_space(8.0);
 
         // Claim the viewport up front. The dialog sizes to its contents, so a
         // scroll area otherwise collapses to a couple of rows.
-        let body = (height - 132.0).max(160.0);
+        let body = (height - 88.0).clamp(200.0, 400.0);
         egui::ScrollArea::vertical()
             .max_height(body)
             .min_scrolled_height(body)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.spacing_mut().item_spacing.y = 0.0;
                 match self.inventory.clone() {
                     None => {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             widgets::spinner(ui, 14.0, theme::text_faint());
                             ui.add_space(8.0);
-                            ui.label(RichText::new("Loading agents…").color(theme::text_muted()));
+                            ui.label(
+                                RichText::new("Loading")
+                                    .font(theme::body(13.0))
+                                    .color(theme::text_muted()),
+                            );
                         });
                     }
                     Some(Err(error)) => note(ui, &error, theme::danger()),
@@ -157,31 +139,19 @@ impl AgentsUi {
                         let pending = self.pending || !connected;
                         let mut toggle = None;
                         let (installed, missing) = split(&inventory, &query);
-                        if query.trim().is_empty() || !installed.is_empty() {
-                            section(ui, "On this machine");
-                            if installed.is_empty() {
-                                ui.label(
-                                    RichText::new("None of these agents are installed yet.")
-                                        .font(theme::body(12.5))
-                                        .color(theme::text_faint()),
-                                );
-                            }
+                        if !installed.is_empty() {
+                            section(ui, "Installed");
                             for agent in &installed {
                                 if let Some(enabled) = agent_row(ui, agent, pending) {
                                     toggle = Some((agent.id.clone(), enabled));
                                 }
                             }
-                            ui.add_space(8.0);
                         }
-                        if query.trim().is_empty() || !missing.is_empty() {
-                            section(ui, "Not installed");
-                            if missing.is_empty() {
-                                ui.label(
-                                    RichText::new("Every known agent is on this machine.")
-                                        .font(theme::body(12.5))
-                                        .color(theme::text_faint()),
-                                );
+                        if !missing.is_empty() {
+                            if !installed.is_empty() {
+                                ui.add_space(12.0);
                             }
+                            section(ui, "Not installed");
                             for agent in &missing {
                                 if let Some(enabled) = agent_row(ui, agent, pending) {
                                     toggle = Some((agent.id.clone(), enabled));
@@ -189,8 +159,15 @@ impl AgentsUi {
                             }
                         }
                         if installed.is_empty() && missing.is_empty() {
+                            ui.add_space(8.0);
+                            let empty = if query.trim().is_empty() {
+                                "No agents"
+                            } else {
+                                "No matches"
+                            };
                             ui.label(
-                                RichText::new("No agents match that search.")
+                                RichText::new(empty)
+                                    .font(theme::body(13.0))
                                     .color(theme::text_muted()),
                             );
                         }
@@ -202,32 +179,70 @@ impl AgentsUi {
                     }
                 }
             });
+        AgentsOutcome { close, commands }
+    }
+}
 
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+fn header(ui: &mut Ui, can_rescan: bool) -> (bool, bool) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        widgets::icon(ui, Icon::Robot, widgets::ICON_LABEL, theme::text_muted());
+        ui.label(
+            RichText::new("Agents")
+                .font(theme::medium(17.0))
+                .color(theme::text_strong()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let close = widgets::icon_button(ui, Icon::Cross, 28.0, "Close agents").clicked();
             let rescan = ui
-                .add_enabled_ui(connected && !self.pending, |ui| {
+                .add_enabled_ui(can_rescan, |ui| {
                     widgets::button(ui, ButtonKind::Ghost, None, "Rescan")
                 })
                 .inner
-                .on_hover_text("Look again for installed commands");
-            if rescan.clicked() {
-                self.pending = true;
-                self.inventory = None;
-                self.error = None;
-                commands.push(ClientCommand::ReloadAgents);
+                .on_hover_text("Look again for installed commands")
+                .clicked();
+            (close, rescan)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn search(ui: &mut Ui, query: &mut String) {
+    widgets::input_bar().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            const CLEAR: f32 = 24.0;
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let id = ui.make_persistent_id("agent-search");
+            let focused = ui.memory(|memory| memory.has_focus(id));
+            widgets::icon(
+                ui,
+                Icon::Search,
+                widgets::ICON_INLINE,
+                if focused {
+                    theme::text()
+                } else {
+                    theme::text_faint()
+                },
+            );
+            let clear_space = if query.is_empty() {
+                0.0
+            } else {
+                CLEAR + ui.spacing().item_spacing.x
+            };
+            ui.add(
+                widgets::bar_text(query, "Search")
+                    .id(id)
+                    .desired_width((ui.available_width() - clear_space).max(0.0)),
+            );
+            if clear_space > 0.0
+                && widgets::icon_button(ui, Icon::Cross, CLEAR, "Clear search").clicked()
+            {
+                query.clear();
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new("Saved on this machine")
-                        .font(theme::body(12.0))
-                        .color(theme::text_faint()),
-                );
-            });
         });
-        AgentsOutcome { close, commands }
-    }
+    });
 }
 
 fn split(inventory: &AgentInventory, query: &str) -> (Vec<AgentRecord>, Vec<AgentRecord>) {
@@ -246,107 +261,118 @@ fn split(inventory: &AgentInventory, query: &str) -> (Vec<AgentRecord>, Vec<Agen
     (installed, missing)
 }
 
+const ROW: f32 = 32.0;
+const MARK: f32 = 16.0;
+
 /// Draws one agent. Returns the new enabled value when its switch is clicked.
 fn agent_row(ui: &mut Ui, agent: &AgentRecord, pending: bool) -> Option<bool> {
     let mut toggled = None;
-    let can_toggle =
-        agent.origin != AgentOrigin::Launch && (agent.resolved_path.is_some() || agent.enabled);
-    Frame::new()
-        .fill(theme::surface())
-        .stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            let width = ui.available_width();
-            ui.allocate_ui_with_layout(
-                vec2(width, 36.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let (mark, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                    crate::pickers::provider_mark(&agent.id).paint(ui, mark, theme::text_strong());
-                    let switch_width = if can_toggle { 44.0 } else { 0.0 };
-                    let text_width = (ui.available_width() - switch_width).max(0.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(text_width, 36.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(text_width);
-                            widgets::truncated(
-                                ui,
-                                RichText::new(&agent.name)
-                                    .font(theme::medium(13.0))
-                                    .color(theme::text_strong()),
-                            );
-                            widgets::truncated(
-                                ui,
-                                RichText::new(&agent.status).font(theme::body(12.0)).color(
-                                    if agent.enabled && agent.resolved_path.is_none() {
-                                        theme::warning()
-                                    } else {
-                                        theme::text_muted()
-                                    },
-                                ),
-                            );
-                        },
-                    );
-                    if can_toggle {
-                        let label = if agent.enabled {
-                            format!("Disable {}", agent.name)
-                        } else {
-                            format!("Enable {}", agent.name)
-                        };
-                        let response = ui
-                            .add_enabled_ui(!pending, |ui| switch(ui, agent.enabled, &label))
-                            .inner;
-                        if response.clicked() {
-                            toggled = Some(!agent.enabled);
-                        }
+    let installed = agent.resolved_path.is_some();
+    let can_toggle = agent.origin != AgentOrigin::Launch && (installed || agent.enabled);
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
+    let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+    if hover > 0.0 {
+        ui.painter().rect_filled(
+            rect.shrink2(vec2(0.0, 1.0)),
+            CornerRadius::same(theme::RADIUS),
+            Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover),
+        );
+    }
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(4.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            // A missing agent stays in the list, quieter than the ones that run.
+            if !installed && !agent.enabled {
+                ui.set_opacity(0.55);
+            }
+            let (mark, _) = ui.allocate_exact_size(vec2(MARK, MARK), Sense::hover());
+            crate::pickers::provider_mark(&agent.id).paint(ui, mark, theme::text());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if can_toggle {
+                    let label = if agent.enabled {
+                        format!("Disable {}", agent.name)
+                    } else {
+                        format!("Enable {}", agent.name)
+                    };
+                    let response = ui
+                        .add_enabled_ui(!pending, |ui| switch(ui, agent.enabled, &label))
+                        .inner;
+                    if response.clicked() {
+                        toggled = Some(!agent.enabled);
                     }
-                },
-            );
-        });
+                }
+                if agent.enabled && !installed {
+                    ui.label(
+                        RichText::new("Missing")
+                            .font(theme::body(12.0))
+                            .color(theme::warning()),
+                    );
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let color = if agent.enabled {
+                        theme::text_strong()
+                    } else {
+                        theme::text()
+                    };
+                    widgets::truncated(
+                        ui,
+                        RichText::new(&agent.name)
+                            .font(theme::medium(13.0))
+                            .color(color),
+                    );
+                });
+            });
+        },
+    );
     toggled
 }
 
 fn switch(ui: &mut Ui, on: bool, label: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
+    const WIDTH: f32 = 32.0;
+    const HEIGHT: f32 = 18.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(WIDTH, HEIGHT), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+    let travel = widgets::ease(ui, response.id.with("on"), on);
     let track = if on {
-        theme::accent().lerp_to_gamma(theme::accent_strong(), hover)
+        theme::primary().lerp_to_gamma(theme::primary_hover(), hover)
     } else {
-        theme::bg().lerp_to_gamma(theme::surface_hover(), hover)
+        theme::bg().lerp_to_gamma(theme::surface(), hover)
     };
     ui.painter().rect(
         rect,
-        CornerRadius::same(10),
+        CornerRadius::same(9),
         track,
         Stroke::new(
             1.0,
             if on {
-                theme::accent()
+                theme::primary()
             } else {
                 theme::border_strong()
             },
         ),
-        egui::StrokeKind::Inside,
+        StrokeKind::Inside,
     );
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(2.0),
-            CornerRadius::same(12),
+            CornerRadius::same(11),
             Stroke::new(1.0, theme::accent()),
-            egui::StrokeKind::Outside,
+            StrokeKind::Outside,
         );
     }
-    let travel = rect.width() - 16.0 - 4.0;
-    let knob = rect.left() + 2.0 + 8.0 + travel * if on { 1.0 } else { 0.0 };
+    let radius = 6.0;
+    let knob = rect.left() + 2.0 + radius + (WIDTH - 4.0 - radius * 2.0) * travel;
     ui.painter().circle_filled(
-        egui::pos2(knob, rect.center().y),
-        7.0,
+        pos2(knob, rect.center().y),
+        radius,
         if on {
-            theme::text_strong()
+            theme::on_primary()
         } else {
             theme::text_muted()
         },
@@ -359,12 +385,8 @@ fn switch(ui: &mut Ui, on: bool, label: &str) -> egui::Response {
 
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(4.0);
-    ui.label(
-        RichText::new(title)
-            .font(theme::medium(12.0))
-            .color(theme::text_faint()),
-    );
-    ui.add_space(4.0);
+    widgets::caption(ui, title);
+    ui.add_space(2.0);
 }
 
 fn note(ui: &mut Ui, text: &str, color: Color32) {
