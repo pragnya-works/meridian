@@ -14,6 +14,8 @@ The hero film lives in `src/components/product-film.tsx`, and its storyboard is 
 
 The social card at `public/og.jpg` is rendered from the built site: the prerendered app window, brand and headline, in the site's own fonts. The same script renders `public/apple-touch-icon.png` from the Meridian mark. After changing the hero or the film's poster frame, run `npm run build && npm run og`, then rebuild. The card's address and size are declared in the `og:` and `twitter:` tags of `index.html` and `setup/index.html`. `src/site.tsx` repeats each page's title, description and canonical address so in-place navigation keeps them, and a test fails if the two drift.
 
+Both pages follow the system light or dark scheme, with or without JavaScript. Colors in `styles.css` are written as `light-dark(light, dark)`, so a new color needs both values. The header toggle saves a choice in `localStorage` only while it differs from the system, and `src/color-scheme.ts` injects a head script that applies the saved choice before first paint.
+
 The landing page and the public setup guide at `/setup/` are prerendered as static HTML. With JavaScript, links between them navigate in place. The guide loads separately from the landing page's demos.
 
 ### Deploying to Cloudflare Workers

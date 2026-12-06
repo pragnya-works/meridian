@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { BorderBeam } from 'border-beam';
 import { cn } from '@/lib/utils';
+import { useColorScheme } from '../color-scheme';
 import { Icon, type IconName } from './icons';
 import { prefersReducedMotion, useLive, useReducedMotion } from './motion';
 import {
@@ -205,6 +206,7 @@ function ExpandGlyph() {
 function ShotCard({ shot, paused, onOpen }: { shot: Shot; paused: boolean; onOpen: (id: string) => void }) {
   const ref = useRef<HTMLElement>(null);
   const live = useLive(ref) && !paused;
+  const scheme = useColorScheme();
   const { Stage } = shot;
   const media = (
     <div className="shot-media">
@@ -222,7 +224,7 @@ function ShotCard({ shot, paused, onOpen }: { shot: Shot; paused: boolean; onOpe
       data-tone={shot.tone}
     >
       {shot.beam ? (
-        <BorderBeam className="shot-beam" size="md" colorVariant="ocean" theme="light" active={live} strength={0.7} borderRadius={8}>
+        <BorderBeam className="shot-beam" size="md" colorVariant="ocean" theme={scheme} active={live} strength={0.7} borderRadius={8}>
           {media}
         </BorderBeam>
       ) : media}

@@ -324,7 +324,7 @@ const mcpSteps = mcpTools.map(() => 900);
 export function McpShot({ live }: ShotProps) {
   const active = useSequence(mcpSteps, live, -1);
   return (
-    <div className="v-mcp" data-theme="light">
+    <div className="v-mcp">
       <CodeBlock lang="mcp.json" code={mcpConfig} />
       <ul className="v-mcp-tools" aria-label="MCP tools">
         {mcpTools.map((tool, index) => <li key={tool} data-active={index === active}>{tool}</li>)}
