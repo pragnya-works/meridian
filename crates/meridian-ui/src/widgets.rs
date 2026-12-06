@@ -101,6 +101,7 @@ pub enum Icon {
     Queue,
     Undo,
     Command,
+    Trash,
 }
 
 pub(crate) const ICON_INDICATOR: f32 = 12.0;
@@ -151,6 +152,7 @@ pub(crate) fn icon_image(icon: Icon) -> egui::Image<'static> {
         Icon::Queue => egui::include_image!("../assets/phosphor/stack-plus.svg"),
         Icon::Undo => egui::include_image!("../assets/phosphor/arrow-counter-clockwise.svg"),
         Icon::Command => egui::include_image!("../assets/phosphor/command.svg"),
+        Icon::Trash => egui::include_image!("../assets/phosphor/trash.svg"),
     })
 }
 
@@ -567,6 +569,23 @@ pub(crate) fn single_line(
 }
 
 /// Quiet tag for states and kinds. Not a full pill: it shares the keycap radius.
+/// A centered modal dialog on the raised surface.
+pub(crate) fn dialog(id: &str) -> egui::Modal {
+    egui::Modal::new(egui::Id::unique(id)).frame(
+        Frame::new()
+            .fill(theme::RAISED)
+            .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
+            .corner_radius(theme::RADIUS_XL)
+            .inner_margin(Margin::same(24))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 16],
+                blur: 48,
+                spread: 0,
+                color: Color32::from_black_alpha(120),
+            }),
+    )
+}
+
 pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
     let galley = single_line(
         ui,
@@ -1721,6 +1740,7 @@ mod tests {
             Icon::Queue,
             Icon::Undo,
             Icon::Command,
+            Icon::Trash,
         ];
         for scale in [1.0, 2.0] {
             let ctx = egui::Context::default();

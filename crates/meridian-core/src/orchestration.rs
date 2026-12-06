@@ -82,6 +82,16 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         archived: bool,
     },
+    /// Permanently removes an archived thread and everything recorded for it.
+    /// With `archived_before`, a thread that is no longer archived, or was
+    /// archived after that time, is kept. The retention sweep uses this so it
+    /// never deletes a thread the user unarchived or archived again.
+    ThreadDelete {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archived_before: Option<DateTime<Utc>>,
+    },
     MessageDispatch {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -265,6 +275,7 @@ impl OrchestrationCommand {
             Self::ThreadCreate { command_id, .. }
             | Self::ThreadUpdate { command_id, .. }
             | Self::ThreadArchive { command_id, .. }
+            | Self::ThreadDelete { command_id, .. }
             | Self::MessageDispatch { command_id, .. }
             | Self::MessageSteer { command_id, .. }
             | Self::RunInterrupt { command_id, .. }
@@ -293,6 +304,7 @@ impl OrchestrationCommand {
             Self::ThreadCreate { thread_id, .. }
             | Self::ThreadUpdate { thread_id, .. }
             | Self::ThreadArchive { thread_id, .. }
+            | Self::ThreadDelete { thread_id, .. }
             | Self::MessageDispatch { thread_id, .. }
             | Self::MessageSteer { thread_id, .. }
             | Self::RunInterrupt { thread_id, .. }
@@ -324,6 +336,7 @@ impl OrchestrationCommand {
             Self::ThreadArchive {
                 archived: false, ..
             } => "thread.unarchive",
+            Self::ThreadDelete { .. } => "thread.delete",
             Self::MessageDispatch { .. } => "message.dispatch",
             Self::MessageSteer { .. } => "message.steer",
             Self::RunInterrupt { .. } => "run.interrupt",
@@ -379,13 +392,30 @@ impl From<TerminalRunStatus> for RunStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DomainEventKind {
-    ThreadCreated { thread: Thread },
-    ThreadUpdated { thread: Thread },
-    MessageUpdated { message: Message },
-    RunUpdated { run: Run },
-    TurnItemUpdated { item: TurnItem },
-    RuntimeRequestUpdated { request: RuntimeRequest },
-    CheckpointUpdated { checkpoint: Checkpoint },
+    ThreadCreated {
+        thread: Thread,
+    },
+    ThreadUpdated {
+        thread: Thread,
+    },
+    MessageUpdated {
+        message: Message,
+    },
+    RunUpdated {
+        run: Run,
+    },
+    TurnItemUpdated {
+        item: TurnItem,
+    },
+    RuntimeRequestUpdated {
+        request: RuntimeRequest,
+    },
+    CheckpointUpdated {
+        checkpoint: Checkpoint,
+    },
+    /// The thread and everything recorded for it were removed. This is the
+    /// only event the store keeps for a deleted thread.
+    ThreadDeleted,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -452,6 +482,17 @@ pub enum EffectIntent {
         thread_id: ThreadId,
         provider_instance_id: String,
     },
+    /// Removes files a deleted thread left on the host: its managed worktree,
+    /// checkpoint refs and cached attachment copies. Runs after every earlier
+    /// effect for the thread has finished.
+    DeleteThreadFiles {
+        thread_id: ThreadId,
+        project_id: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachment_message_ids: Vec<MessageId>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -470,6 +511,8 @@ pub enum CommandRejection {
     ThreadMissing,
     #[error("thread is archived")]
     ThreadArchived,
+    #[error("archive the thread before deleting it")]
+    ThreadNotArchived,
     #[error("run does not exist")]
     RunMissing,
     #[error("run is already terminal")]
@@ -533,6 +576,7 @@ impl ThreadState {
             DomainEventKind::CheckpointUpdated { checkpoint } => {
                 upsert_by(&mut self.checkpoints, checkpoint, |item| &item.id);
             }
+            DomainEventKind::ThreadDeleted => *self = Self::default(),
         }
     }
 }
@@ -715,6 +759,43 @@ impl Orchestrator {
                         DomainEventKind::ThreadUpdated { thread },
                     )],
                     effects,
+                })
+            }
+            OrchestrationCommand::ThreadDelete {
+                thread_id,
+                archived_before,
+                ..
+            } => {
+                let thread = existing_thread(state, thread_id)?;
+                match (thread.archived_at, archived_before) {
+                    (None, None) => return Err(CommandRejection::ThreadNotArchived),
+                    (None, Some(_)) => return Ok(CommandDecision::default()),
+                    (Some(archived_at), Some(cutoff)) if archived_at > *cutoff => {
+                        return Ok(CommandDecision::default());
+                    }
+                    (Some(_), _) => {}
+                }
+                if state.active_run().is_some() {
+                    return Err(CommandRejection::ThreadBusy);
+                }
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        None,
+                        now,
+                        DomainEventKind::ThreadDeleted,
+                    )],
+                    effects: vec![EffectIntent::DeleteThreadFiles {
+                        thread_id: thread_id.clone(),
+                        project_id: thread.project_id.clone(),
+                        worktree_path: thread.worktree_path.clone(),
+                        attachment_message_ids: state
+                            .messages
+                            .iter()
+                            .filter(|message| !message.attachments.is_empty())
+                            .map(|message| message.id.clone())
+                            .collect(),
+                    }],
                 })
             }
             OrchestrationCommand::MessageDispatch {

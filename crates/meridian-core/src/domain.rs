@@ -89,6 +89,17 @@ pub struct Thread {
     pub context_usage: Option<ContextUsage>,
 }
 
+impl Thread {
+    /// How long Meridian keeps an archived thread before deleting it.
+    pub const ARCHIVE_RETENTION: chrono::TimeDelta = chrono::TimeDelta::days(30);
+
+    /// When the retention sweep deletes this thread, if it is archived.
+    pub fn deletes_at(&self) -> Option<DateTime<Utc>> {
+        self.archived_at
+            .map(|archived_at| archived_at + Self::ARCHIVE_RETENTION)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextUsage {
     /// Tokens the conversation occupies in the model's context window.

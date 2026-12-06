@@ -125,6 +125,9 @@ pub enum ClientCommand {
         thread_id: ThreadId,
         archived: bool,
     },
+    DeleteThread {
+        thread_id: ThreadId,
+    },
     LoadThread {
         thread_id: ThreadId,
         load_id: u64,
@@ -446,6 +449,14 @@ where
                     method,
                     json!({ "thread_id": thread_id }),
                     Pending::Ack(method),
+                )
+                .await?;
+            }
+            ClientCommand::DeleteThread { thread_id } => {
+                self.call(
+                    "thread.delete",
+                    json!({ "thread_id": thread_id }),
+                    Pending::Ack("thread.delete"),
                 )
                 .await?;
             }

@@ -3,6 +3,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use file_format::{FileFormat, Kind};
 use meridian_core::domain::{Attachment, Message};
+use meridian_core::ids::MessageId;
 use meridian_provider::ProviderAttachment;
 use meridian_store::Store;
 use serde::{Deserialize, Serialize};
@@ -263,6 +264,36 @@ impl AttachmentCache {
         }
     }
 
+    /// Removes the copies made for these messages' attachments.
+    pub fn forget(&self, message_ids: &[MessageId]) -> std::io::Result<()> {
+        let prefixes = message_ids
+            .iter()
+            .map(cache_prefix)
+            .collect::<std::collections::HashSet<_>>();
+        if prefixes.is_empty() {
+            return Ok(());
+        }
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .and_then(|name| name.split_once('-'))
+                .is_some_and(|(prefix, _)| prefixes.contains(prefix))
+                && let Err(error) = fs::remove_file(entry.path())
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     pub async fn materialize(
         &self,
         store: &Store,
@@ -276,10 +307,7 @@ impl AttachmentCache {
                 .map_err(|_| "Could not load the saved attachment.")?;
             let root = self.root.clone();
             // Message IDs are client-supplied. Never use them as path components.
-            let mut name = format!(
-                "{}-{index}",
-                hex::encode(Sha256::digest(message.id.as_str()))
-            );
+            let mut name = format!("{}-{index}", cache_prefix(&message.id));
             let ext = match meta.media_type.as_str() {
                 "image/png" => Some("png"),
                 "image/jpeg" => Some("jpg"),
@@ -301,6 +329,10 @@ impl AttachmentCache {
         }
         Ok(result)
     }
+}
+
+pub(crate) fn cache_prefix(message_id: &MessageId) -> String {
+    hex::encode(Sha256::digest(message_id.as_str()))
 }
 
 fn materialize(root: &Path, name: &str, data: &[u8]) -> std::io::Result<PathBuf> {

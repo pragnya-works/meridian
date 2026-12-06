@@ -61,13 +61,7 @@ impl CheckpointStore {
         run_id: &RunId,
         summarize: bool,
     ) -> CheckpointCapture {
-        let lock = self
-            .project_locks
-            .lock()
-            .expect("checkpoint lock map poisoned")
-            .entry(project_id.clone())
-            .or_default()
-            .clone();
+        let lock = self.project_lock(project_id);
         let _guard = lock.lock().expect("checkpoint lock poisoned");
         match self.capture_inner(project_id, workspace_root, thread_id, run_id, summarize) {
             Ok(capture) => capture,
@@ -79,6 +73,76 @@ impl CheckpointStore {
                 error: Some(error),
             },
         }
+    }
+
+    /// Drops a deleted thread's refs from the project's shadow repositories.
+    /// A repository no other thread references is removed; otherwise Git's
+    /// automatic garbage collection reclaims the unreachable snapshots.
+    pub fn delete_thread(
+        &self,
+        project_id: &ProjectId,
+        thread_id: &ThreadId,
+    ) -> Result<(), String> {
+        let lock = self.project_lock(project_id);
+        let _guard = lock.lock().expect("checkpoint lock poisoned");
+        let project = self.root.join(project_id.as_str());
+        let mut repositories = vec![project.join("git")];
+        match std::fs::read_dir(project.join("nested")) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(|e| e.to_string())?;
+                    repositories.push(entry.path().join("git"));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        let reference = format!("refs/heads/thread-{}", thread_id.as_str());
+        let mut failures = vec![];
+        for repo in repositories
+            .into_iter()
+            .filter(|repo| repo.join("HEAD").exists())
+        {
+            let base = Base {
+                workspace: repo.clone(),
+                repo: repo.clone(),
+            };
+            let result = base
+                .git(&["update-ref", "-d", &reference], false)
+                .and_then(|()| base.git_stdout(&["for-each-ref", "--count=1"], false))
+                .and_then(|remaining| {
+                    if remaining.is_empty() {
+                        std::fs::remove_dir_all(&repo).map_err(|e| e.to_string())
+                    } else {
+                        base.git(&["gc", "--auto", "--quiet"], false)
+                    }
+                });
+            if let Err(error) = result {
+                failures.push(format!("{}: {error}", repo.display()));
+            }
+        }
+        // Leave no empty directories behind; non-empty ones stay.
+        if let Ok(entries) = std::fs::read_dir(project.join("nested")) {
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_dir(entry.path());
+            }
+        }
+        let _ = std::fs::remove_dir(project.join("nested"));
+        let _ = std::fs::remove_dir(&project);
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
+        }
+    }
+
+    fn project_lock(&self, project_id: &ProjectId) -> Arc<Mutex<()>> {
+        self.project_locks
+            .lock()
+            .expect("checkpoint lock map poisoned")
+            .entry(project_id.clone())
+            .or_default()
+            .clone()
     }
 
     fn capture_inner(

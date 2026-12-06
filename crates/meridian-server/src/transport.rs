@@ -580,6 +580,16 @@ async fn dispatch_request(
                     .map_err(WireError::internal)?,
             )
         }
+        "thread.delete" => {
+            let input: ThreadGetInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .delete_thread(input.thread_id)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
         "thread.list" => {
             let threads = runtime.list_threads().await.map_err(WireError::internal)?;
             serde_json::to_value(threads).map_err(|error| WireError {

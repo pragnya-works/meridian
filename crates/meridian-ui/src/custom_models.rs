@@ -1,7 +1,7 @@
 use crate::client::ClientCommand;
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
-use egui::{Align, Context, Frame, Id, Layout, Modal, RichText, Stroke, Ui};
+use egui::{Align, Context, Layout, RichText, Ui};
 use meridian_server::custom_models::{
     CustomModelInput, CustomReasoning, ModelProtocol, SavedCustomModel, UpdateCustomReasoning,
 };
@@ -19,7 +19,7 @@ pub(crate) fn show_list(
     models: Option<&SavedModels>,
     connected: bool,
 ) -> Option<ListAction> {
-    let modal = model_modal("custom-model-list").show(context, |ui| {
+    let modal = widgets::dialog("custom-model-list").show(context, |ui| {
         ui.set_width(ui.ctx().content_rect().width().min(440.0) - 40.0);
         if title(ui, "Custom models", true) {
             return Some(ListAction::Close);
@@ -280,7 +280,7 @@ impl CustomModelForm {
     }
 
     pub fn show(&mut self, context: &Context, connected: bool) -> FormResult {
-        let modal = model_modal(if self.editing {
+        let modal = widgets::dialog(if self.editing {
             "edit-custom-reasoning"
         } else {
             "add-custom-model"
@@ -523,26 +523,6 @@ impl CustomModelForm {
             close: modal.inner.close || (self.pending.is_none() && modal.should_close()),
             submit: modal.inner.submit,
         }
-    }
-}
-
-fn model_modal(id: &str) -> Modal {
-    Modal::new(Id::unique(id)).frame(
-        Frame::new()
-            .fill(theme::RAISED)
-            .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
-            .corner_radius(theme::RADIUS_XL)
-            .inner_margin(egui::Margin::same(24))
-            .shadow(context_shadow()),
-    )
-}
-
-fn context_shadow() -> egui::epaint::Shadow {
-    egui::epaint::Shadow {
-        offset: [0, 16],
-        blur: 48,
-        spread: 0,
-        color: egui::Color32::from_black_alpha(120),
     }
 }
 

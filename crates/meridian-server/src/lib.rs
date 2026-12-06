@@ -10,9 +10,9 @@ pub mod worktree;
 use async_trait::async_trait;
 use attachments::{AttachmentCache, AttachmentUpload};
 use checkpoint::CheckpointStore;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use meridian_core::domain::{
-    InteractionMode, ModelSelection, PermissionDecision, Project, RunStatus, RuntimeMode,
+    InteractionMode, ModelSelection, PermissionDecision, Project, RunStatus, RuntimeMode, Thread,
     ThreadState,
 };
 use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch};
 use worktree::PreparedWorktree;
 
@@ -291,7 +292,24 @@ enum RuntimeRequest {
 #[derive(Clone, Default)]
 struct WorkspaceEffects {
     worktrees: Option<PathBuf>,
+    /// Present whenever there is a data directory, so a deleted thread's
+    /// checkpoints are removed even after capture was turned off.
     checkpoints: Option<CheckpointStore>,
+    capture_checkpoints: bool,
+}
+
+impl WorkspaceEffects {
+    fn capture(&self) -> Option<CheckpointStore> {
+        self.checkpoints
+            .clone()
+            .filter(|_| self.capture_checkpoints)
+    }
+
+    /// The thread's worktree when Meridian created it and may remove it.
+    fn managed_worktree(&self, thread_id: &ThreadId, path: Option<&str>) -> Option<PathBuf> {
+        let managed = worktree::managed_path(self.worktrees.as_deref()?, thread_id);
+        (path? == managed.to_string_lossy()).then_some(managed)
+    }
 }
 
 struct RuntimeActor {
@@ -465,6 +483,7 @@ pub struct Runtime {
     providers: Arc<ProviderRegistry>,
     custom_models: Option<Arc<custom_models::CustomModels>>,
     attachment_slots: Arc<Semaphore>,
+    retention: RetentionSweep,
     _lifetime: watch::Sender<()>,
 }
 
@@ -492,8 +511,8 @@ impl Runtime {
             providers,
             WorkspaceEffects {
                 worktrees: Some(data_dir.join("worktrees")),
-                checkpoints: checkpoints
-                    .then(|| CheckpointStore::new(data_dir.join("checkpoints"))),
+                checkpoints: Some(CheckpointStore::new(data_dir.join("checkpoints"))),
+                capture_checkpoints: checkpoints,
             },
             Some(Arc::new(custom_models)),
         )
@@ -524,11 +543,17 @@ impl Runtime {
             notifications: notifications.clone(),
             permissions: permissions.clone(),
             outbox_ready: outbox_ready.clone(),
-            capture_checkpoints: workspace_effects.checkpoints.is_some(),
+            capture_checkpoints: workspace_effects.capture_checkpoints,
         };
         tokio::spawn(actor.run());
 
         let (lifetime, shutdown) = watch::channel(());
+        let retention = RetentionSweep {
+            store: store.clone(),
+            tx: tx.clone(),
+            workspace_effects: workspace_effects.clone(),
+        };
+        tokio::spawn(retention.clone().run(shutdown.clone()));
         let worker = OutboxWorker {
             store: store.clone(),
             providers: providers.clone(),
@@ -550,6 +575,7 @@ impl Runtime {
             providers,
             custom_models,
             attachment_slots: Arc::new(Semaphore::new(2)),
+            retention,
             _lifetime: lifetime,
         })
     }
@@ -856,6 +882,23 @@ impl Runtime {
         .await
     }
 
+    /// Permanently deletes an archived thread. Its managed worktree is removed
+    /// with any uncommitted changes; the thread's branch stays.
+    pub async fn delete_thread(&self, thread_id: ThreadId) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::ThreadDelete {
+            command_id: CommandId::new(),
+            thread_id,
+            archived_before: None,
+        })
+        .await
+    }
+
+    /// Deletes threads archived longer than [`Thread::ARCHIVE_RETENTION`] before
+    /// `now` and returns how many were deleted. The host runs this hourly.
+    pub async fn delete_expired_archives(&self, now: DateTime<Utc>) -> RuntimeResult<usize> {
+        self.retention.sweep(now).await
+    }
+
     pub async fn dispatch_message(
         &self,
         input: DispatchMessageInput,
@@ -1002,6 +1045,88 @@ impl Runtime {
     }
 }
 
+const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const RETENTION_PAGE: usize = 64;
+
+/// Deletes archived threads once their retention ends, through the same
+/// command path as a manual delete.
+#[derive(Clone)]
+struct RetentionSweep {
+    store: Store,
+    tx: mpsc::Sender<RuntimeRequest>,
+    workspace_effects: WorkspaceEffects,
+}
+
+impl RetentionSweep {
+    async fn run(self, mut shutdown: watch::Receiver<()>) {
+        let mut ticks = tokio::time::interval(RETENTION_SWEEP_INTERVAL);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => return,
+                _ = ticks.tick() => {}
+            }
+            match self.sweep(Utc::now()).await {
+                Ok(0) => {}
+                Ok(deleted) => tracing::info!(deleted, "deleted expired archived threads"),
+                Err(error) => tracing::warn!(%error, "failed to delete expired archived threads"),
+            }
+        }
+    }
+
+    async fn sweep(&self, now: DateTime<Utc>) -> RuntimeResult<usize> {
+        let cutoff = now - Thread::ARCHIVE_RETENTION;
+        let mut deleted = 0;
+        let mut after = None;
+        loop {
+            let page = self
+                .store
+                .archived_before(cutoff, after.take(), RETENTION_PAGE)
+                .await?;
+            let Some(last) = page.last() else {
+                return Ok(deleted);
+            };
+            after = last.archived_at.map(|at| (at, last.id.clone()));
+            for thread in page {
+                // Deleting would discard uncommitted work; the user decides.
+                if self.has_unsaved_worktree(&thread).await {
+                    continue;
+                }
+                match submit_accepted(
+                    self.tx.clone(),
+                    OrchestrationCommand::ThreadDelete {
+                        command_id: CommandId::new(),
+                        thread_id: thread.id,
+                        archived_before: Some(cutoff),
+                    },
+                )
+                .await
+                {
+                    Ok(accepted) => deleted += usize::from(accepted.last_sequence > 0),
+                    // Deleted or reopened by the user since the page was read.
+                    Err(RuntimeError::CommandRejected(
+                        CommandRejection::ThreadMissing | CommandRejection::ThreadBusy,
+                    )) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+
+    async fn has_unsaved_worktree(&self, thread: &Thread) -> bool {
+        let Some(path) = self
+            .workspace_effects
+            .managed_worktree(&thread.id, thread.worktree_path.as_deref())
+        else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || worktree::has_unsaved_work(&path))
+            .await
+            .unwrap_or(true)
+    }
+}
+
 #[derive(Clone)]
 struct OutboxWorker {
     store: Store,
@@ -1041,6 +1166,8 @@ impl OutboxWorker {
     }
 
     async fn execute(self, effect: OutboxEffect) {
+        let deleted_thread = matches!(effect.intent, EffectIntent::DeleteThreadFiles { .. })
+            .then(|| effect.thread_id.clone());
         let failed_turn = match &effect.intent {
             EffectIntent::StartProviderTurn {
                 thread_id, run_id, ..
@@ -1079,10 +1206,54 @@ impl OutboxWorker {
             tracing::warn!(error = %settle_error, "failed to settle provider turn");
             return;
         }
+        if let Some(error) = error.as_deref().filter(|_| deleted_thread.is_some()) {
+            tracing::warn!(%error, "failed to remove a deleted thread's files");
+        }
         if let Err(store_error) = self.store.complete_effect(effect.effect_id, error).await {
             tracing::warn!(%store_error, "failed to complete outbox effect");
         }
+        // File cleanup is the deleted thread's last effect and is not retried,
+        // so the outbox keeps nothing for the thread once it ran.
+        if let Some(thread_id) = deleted_thread
+            && let Err(store_error) = self.store.forget_finished_effects(thread_id).await
+        {
+            tracing::warn!(%store_error, "failed to forget a deleted thread's effects");
+        }
         self.ready.notify_one();
+    }
+}
+
+/// Removes what a deleted thread left on the host. Every step runs even when
+/// an earlier one fails; the errors are reported together.
+fn delete_thread_files(
+    workspace_effects: &WorkspaceEffects,
+    attachment_cache: &AttachmentCache,
+    thread_id: &ThreadId,
+    project_id: &ProjectId,
+    worktree_path: Option<&str>,
+    attachment_message_ids: &[MessageId],
+) -> Result<(), String> {
+    let mut failures = vec![];
+    if let Some(path) = workspace_effects.managed_worktree(thread_id, worktree_path)
+        && let Err(error) = worktree::remove(&path)
+    {
+        failures.push(format!("worktree: {error}"));
+    }
+    if let Some(checkpoints) = &workspace_effects.checkpoints
+        && let Err(error) = checkpoints.delete_thread(project_id, thread_id)
+    {
+        failures.push(format!("checkpoints: {error}"));
+    }
+    if let Err(error) = attachment_cache.forget(attachment_message_ids) {
+        failures.push(format!("attachment copies: {error}"));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "could not remove every file of deleted thread {thread_id}: {}",
+            failures.join("; ")
+        ))
     }
 }
 
@@ -1113,6 +1284,13 @@ async fn submit_command(
     tx: mpsc::Sender<RuntimeRequest>,
     command: OrchestrationCommand,
 ) -> RuntimeResult<()> {
+    submit_accepted(tx, command).await.map(drop)
+}
+
+async fn submit_accepted(
+    tx: mpsc::Sender<RuntimeRequest>,
+    command: OrchestrationCommand,
+) -> RuntimeResult<AcceptedCommand> {
     let (reply, rx) = oneshot::channel();
     tx.send(RuntimeRequest::Submit {
         command: Box::new(command),
@@ -1121,8 +1299,7 @@ async fn submit_command(
     })
     .await
     .map_err(|_| RuntimeError::WorkerStopped)?;
-    rx.await.map_err(|_| RuntimeError::WorkerStopped)??;
-    Ok(())
+    rx.await.map_err(|_| RuntimeError::WorkerStopped)?
 }
 
 async fn execute_effect(
@@ -1165,11 +1342,13 @@ async fn execute_effect(
             .await
         }
         EffectIntent::CaptureCheckpoint { thread_id, run_id } => {
-            let Some(checkpoints) = workspace_effects.checkpoints else {
+            let Some(checkpoints) = workspace_effects.capture() else {
                 return Ok(());
             };
-            let state = store.load_thread(thread_id.clone()).await?;
-            let thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;
+            // A thread deleted since the turn ended has nothing to record.
+            let Some(thread) = store.load_thread(thread_id.clone()).await?.thread else {
+                return Ok(());
+            };
             let project = store
                 .get_project(thread.project_id.clone())
                 .await?
@@ -1199,6 +1378,24 @@ async fn execute_effect(
             Err(meridian_provider::ProviderError::NotRegistered(_)) => Ok(()),
             Err(error) => Err(error.into()),
         },
+        EffectIntent::DeleteThreadFiles {
+            thread_id,
+            project_id,
+            worktree_path,
+            attachment_message_ids,
+        } => tokio::task::spawn_blocking(move || {
+            delete_thread_files(
+                &workspace_effects,
+                &attachment_cache,
+                &thread_id,
+                &project_id,
+                worktree_path.as_deref(),
+                &attachment_message_ids,
+            )
+        })
+        .await
+        .map_err(|_| RuntimeError::WorkerStopped)?
+        .map_err(RuntimeError::Worktree),
         EffectIntent::InterruptProviderTurn { thread_id, run_id } => {
             let state = store.load_thread(thread_id.clone()).await?;
             if !state
@@ -1354,7 +1551,7 @@ async fn execute_effect(
                 .await?
                 .ok_or(RuntimeError::ProjectMissing)?;
             if thread.worktree_isolation && thread.worktree_path.is_none() {
-                let Some(root) = workspace_effects.worktrees else {
+                let Some(root) = workspace_effects.worktrees.clone() else {
                     return Err(RuntimeError::Worktree(
                         "worktree isolation requires a configured data directory".to_owned(),
                     ));
@@ -1387,7 +1584,7 @@ async fn execute_effect(
                 thread.branch = Some(branch);
                 thread.worktree_path = Some(path);
             }
-            if let Some(checkpoints) = workspace_effects.checkpoints {
+            if let Some(checkpoints) = workspace_effects.capture() {
                 let baseline_project_id = thread.project_id.clone();
                 let baseline_workspace = thread
                     .worktree_path
@@ -1698,6 +1895,130 @@ mod tests {
     use super::*;
     use meridian_core::domain::{TurnItemKind, TurnItemStatus};
     use meridian_core::ids::TurnItemId;
+
+    fn git(cwd: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        std::fs::write(repo.join("base.txt"), "base").unwrap();
+        git(&repo, &["add", "base.txt"]);
+        git(&repo, &["commit", "-qm", "base"]);
+
+        let effects = WorkspaceEffects {
+            worktrees: Some(temp.path().join("worktrees")),
+            checkpoints: Some(CheckpointStore::new(temp.path().join("checkpoints"))),
+            capture_checkpoints: false,
+        };
+        let cache = AttachmentCache::new(Some(temp.path().join("cache"))).unwrap();
+        let project = ProjectId::new();
+        let (deleted, kept) = (ThreadId::new(), ThreadId::new());
+        let prepared = worktree::prepare(
+            repo.to_str().unwrap(),
+            &deleted,
+            effects.worktrees.as_deref().unwrap(),
+        )
+        .unwrap();
+        // Committed work survives on the branch; the uncommitted file goes.
+        std::fs::write(prepared.path.join("agent.txt"), "committed").unwrap();
+        git(&prepared.path, &["add", "agent.txt"]);
+        git(&prepared.path, &["commit", "-qm", "agent work"]);
+        std::fs::write(prepared.path.join("draft.txt"), "uncommitted").unwrap();
+        let checkpoints = effects.checkpoints.as_ref().unwrap();
+        for thread in [&deleted, &kept] {
+            let capture =
+                checkpoints.capture(&project, repo.to_str().unwrap(), thread, &RunId::new());
+            assert_eq!(capture.error, None);
+        }
+        let checkpoint_repo = temp
+            .path()
+            .join("checkpoints")
+            .join(project.as_str())
+            .join("git");
+        let refs = || {
+            git(
+                &checkpoint_repo,
+                &["--git-dir", ".", "for-each-ref", "--format=%(refname)"],
+            )
+        };
+        let (photo, other) = (MessageId::new(), MessageId::new());
+        std::fs::create_dir_all(temp.path().join("cache")).unwrap();
+        let cached = |id: &MessageId| {
+            temp.path()
+                .join("cache")
+                .join(format!("{}-0.png", attachments::cache_prefix(id)))
+        };
+        std::fs::write(cached(&photo), b"png").unwrap();
+        std::fs::write(cached(&other), b"png").unwrap();
+
+        let user_checkout = temp.path().join("user-checkout");
+        std::fs::create_dir(&user_checkout).unwrap();
+        assert_eq!(
+            effects.managed_worktree(&kept, Some(user_checkout.to_str().unwrap())),
+            None,
+            "a worktree the client named is never removed"
+        );
+        delete_thread_files(
+            &effects,
+            &cache,
+            &deleted,
+            &project,
+            Some(prepared.path.to_str().unwrap()),
+            std::slice::from_ref(&photo),
+        )
+        .unwrap();
+
+        assert!(!prepared.path.exists());
+        assert!(!git(&repo, &["worktree", "list"]).contains(deleted.as_str()));
+        assert_eq!(
+            git(&repo, &["show", &format!("{}:agent.txt", prepared.branch)]),
+            "committed"
+        );
+        assert_eq!(
+            refs().trim(),
+            format!("refs/heads/thread-{}", kept.as_str())
+        );
+        assert!(!cached(&photo).exists());
+        assert!(cached(&other).exists());
+        assert!(user_checkout.exists());
+
+        // The last thread of a project takes its shadow repository with it.
+        delete_thread_files(&effects, &cache, &kept, &project, None, &[]).unwrap();
+        assert!(
+            !temp
+                .path()
+                .join("checkpoints")
+                .join(project.as_str())
+                .exists()
+        );
+        // Running again finds nothing left to do.
+        delete_thread_files(
+            &effects,
+            &cache,
+            &deleted,
+            &project,
+            Some(prepared.path.to_str().unwrap()),
+            &[photo],
+        )
+        .unwrap();
+    }
 
     fn delta(message_id: &MessageId, text: &str) -> ProviderEvent {
         ProviderEvent::AssistantDelta {

@@ -569,6 +569,28 @@ async fn authenticated_websocket_executes_a_replay_turn_end_to_end() {
         DomainEventKind::ThreadUpdated { thread } if thread.archived_at.is_some()
     )));
 
+    let deleted = call(
+        &mut socket,
+        &mut backlog,
+        "delete-1",
+        "thread.delete",
+        json!({ "thread_id": thread_id }),
+    )
+    .await;
+    assert!(deleted["last_sequence"].as_i64().unwrap() > 0);
+    let threads = call(
+        &mut socket,
+        &mut backlog,
+        "threads-3",
+        "thread.list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(threads, json!([]));
+    assert!(backlog.iter().any(|stored| {
+        stored.event.kind == DomainEventKind::ThreadDeleted && stored.event.thread_id == thread_id
+    }));
+
     socket.close(None).await.unwrap();
     server.shutdown().await.unwrap();
 }

@@ -92,6 +92,12 @@ enum StoreRequest {
     ListThreads {
         reply: oneshot::Sender<StoreResult<Vec<Thread>>>,
     },
+    ArchivedBefore {
+        cutoff: DateTime<Utc>,
+        after: Option<(DateTime<Utc>, ThreadId)>,
+        limit: usize,
+        reply: oneshot::Sender<StoreResult<Vec<Thread>>>,
+    },
     ListProjects {
         reply: oneshot::Sender<StoreResult<Vec<Project>>>,
     },
@@ -110,6 +116,10 @@ enum StoreRequest {
     CompleteEffect {
         effect_id: String,
         error: Option<String>,
+        reply: oneshot::Sender<StoreResult<()>>,
+    },
+    ForgetFinishedEffects {
+        thread_id: ThreadId,
         reply: oneshot::Sender<StoreResult<()>>,
     },
     UpsertProject {
@@ -227,6 +237,14 @@ impl Store {
                 StoreRequest::ListThreads { reply } => {
                     let _ = reply.send(list_threads(connection));
                 }
+                StoreRequest::ArchivedBefore {
+                    cutoff,
+                    after,
+                    limit,
+                    reply,
+                } => {
+                    let _ = reply.send(archived_before(connection, cutoff, after, limit));
+                }
                 StoreRequest::ListProjects { reply } => {
                     let _ = reply.send(list_projects(connection));
                 }
@@ -249,6 +267,9 @@ impl Store {
                     reply,
                 } => {
                     let _ = reply.send(complete_effect(connection, &effect_id, error.as_deref()));
+                }
+                StoreRequest::ForgetFinishedEffects { thread_id, reply } => {
+                    let _ = reply.send(forget_finished_effects(connection, &thread_id));
                 }
                 StoreRequest::UpsertProject { project, reply } => {
                     let _ = reply.send(upsert_project(connection, &project));
@@ -377,6 +398,24 @@ impl Store {
         self.send(|reply| StoreRequest::ListThreads { reply }).await
     }
 
+    /// One page of threads archived at or before `cutoff`, ordered by archive
+    /// time then ID. Pass the last thread's `(archived_at, id)` as `after` to
+    /// read the next page; threads removed between pages never shift it.
+    pub async fn archived_before(
+        &self,
+        cutoff: DateTime<Utc>,
+        after: Option<(DateTime<Utc>, ThreadId)>,
+        limit: usize,
+    ) -> StoreResult<Vec<Thread>> {
+        self.send(|reply| StoreRequest::ArchivedBefore {
+            cutoff,
+            after,
+            limit,
+            reply,
+        })
+        .await
+    }
+
     pub async fn list_projects(&self) -> StoreResult<Vec<Project>> {
         self.send(|reply| StoreRequest::ListProjects { reply })
             .await
@@ -412,6 +451,12 @@ impl Store {
             reply,
         })
         .await
+    }
+
+    /// Drops the outbox history of a deleted thread once its last effect ran.
+    pub async fn forget_finished_effects(&self, thread_id: ThreadId) -> StoreResult<()> {
+        self.send(|reply| StoreRequest::ForgetFinishedEffects { thread_id, reply })
+            .await
     }
 
     pub async fn upsert_project(&self, project: Project) -> StoreResult<()> {
@@ -541,6 +586,8 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_projection_threads_project ON projection_threads(project_id, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_projection_threads_updated ON projection_threads(updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_projection_threads_archived ON projection_threads(archived_at, thread_id)
+          WHERE archived_at IS NOT NULL;
 
         CREATE TABLE IF NOT EXISTS projection_messages (
           message_id TEXT PRIMARY KEY,
@@ -781,6 +828,7 @@ fn append_command(
                 (Some(run_id.to_string()), "capture_checkpoint")
             }
             EffectIntent::CloseProviderSession { .. } => (None, "close_provider_session"),
+            EffectIntent::DeleteThreadFiles { .. } => (None, "delete_thread_files"),
             EffectIntent::DeliverUserInput { run_id, .. } => {
                 (Some(run_id.to_string()), "deliver_user_input")
             }
@@ -792,6 +840,7 @@ fn append_command(
             | EffectIntent::InterruptProviderTurn { thread_id, .. }
             | EffectIntent::CaptureCheckpoint { thread_id, .. }
             | EffectIntent::CloseProviderSession { thread_id, .. }
+            | EffectIntent::DeleteThreadFiles { thread_id, .. }
             | EffectIntent::DeliverUserInput { thread_id, .. } => thread_id.to_string(),
         };
         tx.execute(
@@ -844,6 +893,7 @@ fn event_type(kind: &DomainEventKind) -> &'static str {
         DomainEventKind::TurnItemUpdated { .. } => "turn-item.updated",
         DomainEventKind::RuntimeRequestUpdated { .. } => "runtime-request.updated",
         DomainEventKind::CheckpointUpdated { .. } => "checkpoint.updated",
+        DomainEventKind::ThreadDeleted => "thread.deleted",
     }
 }
 
@@ -859,7 +909,43 @@ fn apply_projection(tx: &rusqlite::Transaction<'_>, event: &DomainEvent) -> Stor
             upsert_runtime_request_tx(tx, request)?
         }
         DomainEventKind::CheckpointUpdated { checkpoint } => upsert_checkpoint_tx(tx, checkpoint)?,
+        DomainEventKind::ThreadDeleted => delete_thread_tx(tx, event)?,
     }
+    Ok(())
+}
+
+/// Removes everything recorded for a thread except the deletion event itself,
+/// which tells clients that replay the log to drop the thread. Attachment
+/// bytes go with their messages. Unfinished effects stay so the outbox can
+/// finish them and run file cleanup after them.
+fn delete_thread_tx(tx: &rusqlite::Transaction<'_>, event: &DomainEvent) -> StoreResult<()> {
+    let thread_id = event.thread_id.as_str();
+    for table in [
+        "projection_messages",
+        "projection_runs",
+        "projection_turn_items",
+        "projection_runtime_requests",
+        "projection_checkpoints",
+        "projection_threads",
+        "command_receipts",
+    ] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE thread_id=?1"),
+            params![thread_id],
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM events WHERE thread_id=?1 AND event_id<>?2",
+        params![thread_id, event.id.to_string()],
+    )?;
+    forget_finished_effects(tx, &event.thread_id)
+}
+
+fn forget_finished_effects(connection: &Connection, thread_id: &ThreadId) -> StoreResult<()> {
+    connection.execute(
+        "DELETE FROM outbox_effects WHERE thread_id=?1 AND status NOT IN ('pending','running')",
+        params![thread_id.as_str()],
+    )?;
     Ok(())
 }
 
@@ -1085,6 +1171,32 @@ fn list_threads(connection: &Connection) -> StoreResult<Vec<Thread>> {
         .collect()
 }
 
+fn archived_before(
+    connection: &Connection,
+    cutoff: DateTime<Utc>,
+    after: Option<(DateTime<Utc>, ThreadId)>,
+    limit: usize,
+) -> StoreResult<Vec<Thread>> {
+    // Timestamps share one fixed-width UTC format, so text order is time order.
+    let mut statement = connection.prepare(
+        "SELECT payload_json FROM projection_threads
+          WHERE archived_at IS NOT NULL AND archived_at<=?1 AND (archived_at,thread_id)>(?2,?3)
+          ORDER BY archived_at,thread_id LIMIT ?4",
+    )?;
+    let (after_time, after_id) = after
+        .map(|(time, id)| (rfc3339(time), id.to_string()))
+        .unwrap_or_default();
+    statement
+        .query_map(
+            params![rfc3339(cutoff), after_time, after_id, limit as i64],
+            |row| row.get::<_, String>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|payload| serde_json::from_str(&payload).map_err(StoreError::from))
+        .collect()
+}
+
 fn list_projects(connection: &Connection) -> StoreResult<Vec<Project>> {
     let mut statement = connection
         .prepare("SELECT payload_json FROM projection_projects ORDER BY updated_at DESC")?;
@@ -1143,6 +1255,10 @@ fn claim_effects(connection: &mut Connection, limit: usize) -> StoreResult<Vec<O
                        AND (prior.ordinal < run.ordinal OR (prior.ordinal = run.ordinal AND job.effect_type='capture_checkpoint'))
                      ))
                      AND earlier.effect_id <> job.effect_id
+                ))
+                AND (job.effect_type <> 'delete_thread_files' OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects earlier WHERE earlier.thread_id=job.thread_id
+                    AND earlier.status IN ('pending','running') AND earlier.effect_id <> job.effect_id
                 ))
                 AND (job.effect_type <> 'steer_provider_turn' OR NOT EXISTS (
                   SELECT 1 FROM outbox_effects earlier JOIN projection_runs prior ON prior.run_id=earlier.run_id

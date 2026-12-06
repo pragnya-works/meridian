@@ -14,7 +14,35 @@ use egui::{
     Align, Align2, CornerRadius, Frame, Key, Layout, Margin, Modifiers, Rect, RichText, Sense,
     Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
+use meridian_core::domain::Thread;
 use meridian_core::ids::ProjectId;
+
+/// When an archived thread is deleted automatically, for its tooltips.
+pub(crate) fn deletion_notice(thread: &Thread, now: DateTime<Utc>) -> Option<String> {
+    let hours = (thread.deletes_at()? - now).num_hours();
+    let when = match (hours + 23) / 24 {
+        ..=0 => "Due for automatic deletion".to_owned(),
+        1 => "Deleted automatically within a day".to_owned(),
+        days => format!("Deleted automatically in {days} days"),
+    };
+    let kept = if managed_branch(thread).is_some() {
+        " A worktree with uncommitted changes keeps the thread until you delete it."
+    } else {
+        ""
+    };
+    Some(format!("{when}. Unarchive to keep it.{kept}"))
+}
+
+/// The branch of the worktree Meridian created for the thread, which it
+/// removes on delete. A worktree the user chose is never touched.
+pub(crate) fn managed_branch(thread: &Thread) -> Option<&str> {
+    thread.branch.as_deref().filter(|branch| {
+        thread.worktree_path.is_some()
+            && branch
+                .strip_prefix("meridian/")
+                .is_some_and(|id| id == thread.id.as_str())
+    })
+}
 
 pub enum SidebarAction {
     NewThread(Option<ProjectId>),
@@ -312,6 +340,10 @@ pub fn show(
                                     });
                                 });
                             });
+                        let response = match deletion_notice(thread, now) {
+                            Some(notice) => response.on_hover_text(notice),
+                            None => response,
+                        };
                         if response.clicked() {
                             commands.extend(model.select_thread(thread.id.clone()));
                         }
@@ -633,5 +665,76 @@ fn shortcut_label() -> &'static str {
         "⌘N"
     } else {
         "Ctrl N"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode};
+    use meridian_core::ids::ThreadId;
+
+    fn archived(days_ago: i64, worktree: bool) -> (Thread, DateTime<Utc>) {
+        let now = Utc.with_ymd_and_hms(2026, 3, 1, 12, 0, 0).unwrap();
+        let id = ThreadId::new();
+        let thread = Thread {
+            branch: worktree.then(|| format!("meridian/{id}")),
+            worktree_path: worktree.then(|| "/data/worktrees/thread".to_owned()),
+            id,
+            project_id: ProjectId::new(),
+            title: "Old".to_owned(),
+            model_selection: ModelSelection {
+                provider_instance_id: "replay".to_owned(),
+                model: None,
+                options: Default::default(),
+            },
+            runtime_mode: RuntimeMode::Auto,
+            interaction_mode: InteractionMode::Default,
+            worktree_isolation: worktree,
+            queue_paused: false,
+            created_at: now,
+            updated_at: now,
+            archived_at: Some(now - chrono::TimeDelta::days(days_ago)),
+            settled_at: None,
+            context_usage: None,
+        };
+        (thread, now)
+    }
+
+    #[test]
+    fn deletion_notice_counts_down_and_mentions_kept_worktrees() {
+        let (thread, now) = archived(3, false);
+        assert_eq!(
+            deletion_notice(&thread, now).as_deref(),
+            Some("Deleted automatically in 27 days. Unarchive to keep it.")
+        );
+        let (thread, now) = archived(29, false);
+        assert!(
+            deletion_notice(&thread, now)
+                .unwrap()
+                .contains("within a day")
+        );
+        let (thread, now) = archived(45, true);
+        let notice = deletion_notice(&thread, now).unwrap();
+        assert!(
+            notice.starts_with("Due for automatic deletion."),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("uncommitted changes keeps the thread"),
+            "{notice}"
+        );
+
+        let (mut thread, now) = archived(1, true);
+        assert!(managed_branch(&thread).is_some());
+        thread.branch = Some("feature/mine".to_owned());
+        assert_eq!(
+            managed_branch(&thread),
+            None,
+            "a user's checkout is not managed"
+        );
+        thread.archived_at = None;
+        assert_eq!(deletion_notice(&thread, now), None);
     }
 }

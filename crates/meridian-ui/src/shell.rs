@@ -65,6 +65,8 @@ pub struct ViewState {
     toggled: HashSet<String>,
     markdown: CommonMarkCache,
     rename: Option<Rename>,
+    /// The archived thread waiting for delete confirmation.
+    delete: Option<ThreadId>,
     focus_composer: bool,
     pub(crate) add_project: Option<ProjectForm>,
     custom_model: Option<CustomModelDialog>,
@@ -170,8 +172,14 @@ impl Shell {
             }
             ClientUpdate::Events(events) => {
                 for event in events {
-                    if let DomainEventKind::MessageUpdated { message } = &event.event.kind {
-                        self.settle_message(&message.id, true);
+                    match &event.event.kind {
+                        DomainEventKind::MessageUpdated { message } => {
+                            self.settle_message(&message.id, true);
+                        }
+                        DomainEventKind::ThreadDeleted => {
+                            self.forget_thread_view(&event.event.thread_id);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -319,6 +327,20 @@ impl Shell {
         }
     }
 
+    /// Drops view state that only made sense for a thread that is now deleted.
+    fn forget_thread_view(&mut self, thread_id: &ThreadId) {
+        self.view
+            .composers
+            .remove(&ComposerKey::Thread(thread_id.clone()));
+        self.view
+            .pending_messages
+            .retain(|_, pending| &pending.thread_id != thread_id);
+        self.view
+            .rename
+            .take_if(|rename| &rename.thread_id == thread_id);
+        self.view.delete.take_if(|id| id == thread_id);
+    }
+
     fn composer_sending(&self, key: &ComposerKey) -> bool {
         self.view
             .pending_messages
@@ -330,6 +352,7 @@ impl Shell {
         self.view.custom_model.is_none()
             && self.view.add_project.is_none()
             && self.view.preview.is_none()
+            && self.view.delete.is_none()
     }
 
     pub fn take_commands(&mut self) -> Vec<ClientCommand> {
@@ -418,6 +441,7 @@ impl Shell {
             self.view.preview = None;
             context.request_repaint();
         }
+        self.delete_dialog(&context);
         self.toasts(&context);
 
         // File links in replies open in the inspector instead of a browser;
@@ -628,7 +652,7 @@ impl Shell {
             // `header` paints its own hairline; egui's would double it.
             .show_separator_line(false)
             .frame(Frame::new())
-            .show(ui, |ui| self.header(ui, summary));
+            .show(ui, |ui| self.header(ui, summary, now));
 
         Panel::bottom("thread-composer")
             .show_separator_line(false)
@@ -884,7 +908,7 @@ impl Shell {
         });
     }
 
-    fn header(&mut self, ui: &mut Ui, thread: Option<&Thread>) {
+    fn header(&mut self, ui: &mut Ui, thread: Option<&Thread>, now: DateTime<Utc>) {
         let rect = ui.max_rect();
         drag_area(ui, rect, "header-drag");
         ui.painter().hline(
@@ -951,8 +975,20 @@ impl Shell {
                                 });
                                 ui.close();
                             }
+                            if archived
+                                && widgets::menu_item(
+                                    ui,
+                                    Some(Icon::Trash),
+                                    "Delete thread…",
+                                    theme::DANGER,
+                                )
+                                .clicked()
+                            {
+                                self.view.delete = Some(thread.id.clone());
+                                ui.close();
+                            }
                         });
-                    self.header_badges(ui, thread);
+                    self.header_badges(ui, thread, now);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         self.header_title(ui, thread);
                     });
@@ -961,7 +997,7 @@ impl Shell {
         );
     }
 
-    fn header_badges(&self, ui: &mut Ui, thread: &Thread) {
+    fn header_badges(&self, ui: &mut Ui, thread: &Thread, now: DateTime<Utc>) {
         let id = &thread.model_selection.provider_instance_id;
         let provider = self
             .model
@@ -972,9 +1008,10 @@ impl Shell {
             ui.allocate_exact_size(egui::Vec2::splat(widgets::ICON_INLINE), Sense::hover());
         pickers::provider_mark(id).paint(ui, mark, theme::TEXT_FAINT);
         response.on_hover_text(format!("Runs on {provider}"));
-        if thread.archived_at.is_some() {
+        if let Some(notice) = sidebar::deletion_notice(thread, now) {
             ui.add_space(8.0);
-            widgets::pill(ui, "Archived", theme::TEXT_MUTED, theme::SURFACE_HOVER);
+            widgets::pill(ui, "Archived", theme::TEXT_MUTED, theme::SURFACE_HOVER)
+                .on_hover_text(notice);
         }
     }
 
@@ -1312,6 +1349,71 @@ impl Shell {
                 });
             }
         });
+    }
+
+    /// Confirms a permanent delete. The dialog closes by itself if the thread
+    /// is deleted or unarchived elsewhere while it is open.
+    fn delete_dialog(&mut self, context: &Context) {
+        let Some(thread) = self
+            .view
+            .delete
+            .as_ref()
+            .and_then(|id| self.thread_summary(id))
+            .filter(|thread| thread.archived_at.is_some())
+        else {
+            self.view.delete = None;
+            return;
+        };
+        let connected = self.model.connection == ConnectionState::Connected;
+        let managed_branch = sidebar::managed_branch(&thread);
+        let modal = widgets::dialog("delete-thread").show(context, |ui| {
+            ui.set_width(ui.ctx().content_rect().width().min(420.0) - 40.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.label(
+                RichText::new("Delete this thread?")
+                    .font(theme::medium(17.0))
+                    .color(theme::TEXT_STRONG),
+            );
+            let body = |ui: &mut Ui, text: String| {
+                ui.label(RichText::new(text).font(theme::body(13.0)).color(theme::TEXT_MUTED));
+            };
+            body(
+                ui,
+                format!(
+                    "“{}” and its messages, attachments and file history are deleted permanently.",
+                    thread.title
+                ),
+            );
+            if let Some(branch) = managed_branch {
+                body(
+                    ui,
+                    format!(
+                        "Its worktree is removed, including uncommitted changes. Commits stay on branch {branch}."
+                    ),
+                );
+            }
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let delete = ui
+                    .add_enabled_ui(connected, |ui| {
+                        widgets::button(ui, ButtonKind::Danger, Some(Icon::Trash), "Delete")
+                    })
+                    .inner
+                    .clicked();
+                let cancel = widgets::button(ui, ButtonKind::Secondary, None, "Cancel").clicked();
+                (delete, cancel)
+            })
+            .inner
+        });
+        let (delete, cancel) = modal.inner;
+        if delete {
+            self.outbox.push(ClientCommand::DeleteThread {
+                thread_id: thread.id,
+            });
+        }
+        if delete || cancel || modal.should_close() {
+            self.view.delete = None;
+        }
     }
 
     fn toasts(&mut self, context: &Context) {

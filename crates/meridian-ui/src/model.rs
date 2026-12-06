@@ -117,6 +117,13 @@ pub struct AppModel {
     loading: Option<PendingLoad>,
     next_load_id: u64,
     activity: HashMap<ThreadId, Activity>,
+    /// Deleted threads, so a list or load that predates a deletion cannot
+    /// bring the thread back.
+    deleted: HashSet<ThreadId>,
+    /// Threads seen in events since a full thread list was requested. The
+    /// list may predate them, so they survive it; any other thread it omits
+    /// was deleted while this client was not listening.
+    listing: Option<HashSet<ThreadId>>,
 }
 
 impl Default for AppModel {
@@ -134,6 +141,8 @@ impl Default for AppModel {
             loading: None,
             next_load_id: 1,
             activity: HashMap::new(),
+            deleted: HashSet::new(),
+            listing: None,
         }
     }
 }
@@ -142,7 +151,11 @@ impl AppModel {
     /// Folds one client update into the model and returns follow-up commands.
     pub fn apply(&mut self, update: ClientUpdate) -> Vec<ClientCommand> {
         match update {
-            ClientUpdate::Connected => self.connection = ConnectionState::Connected,
+            ClientUpdate::Connected => {
+                self.connection = ConnectionState::Connected;
+                // Every connection starts with a full refresh.
+                self.listing = Some(HashSet::new());
+            }
             ClientUpdate::Disconnected => self.connection = ConnectionState::Disconnected,
             ClientUpdate::Error(error)
             | ClientUpdate::ProjectCreationFailed { message: error, .. } => self.push_error(error),
@@ -165,6 +178,21 @@ impl AppModel {
                 }
             }
             ClientUpdate::Threads(threads) => {
+                if let Some(seen) = self.listing.take() {
+                    let listed = threads
+                        .iter()
+                        .map(|thread| &thread.id)
+                        .collect::<HashSet<_>>();
+                    let gone = self
+                        .threads
+                        .iter()
+                        .filter(|thread| !listed.contains(&thread.id) && !seen.contains(&thread.id))
+                        .map(|thread| thread.id.clone())
+                        .collect::<Vec<_>>();
+                    for thread_id in gone {
+                        self.forget_thread(thread_id);
+                    }
+                }
                 for thread in threads {
                     self.upsert_thread(thread);
                 }
@@ -202,6 +230,7 @@ impl AppModel {
                 }
             }
             ClientUpdate::ResyncRequired => {
+                self.listing = Some(HashSet::new());
                 let mut commands = vec![ClientCommand::Refresh];
                 if let Some(thread_id) = self.selected_thread.clone() {
                     commands.extend(self.begin_load(thread_id));
@@ -336,6 +365,9 @@ impl AppModel {
         else {
             return;
         };
+        if self.deleted.contains(&thread_id) {
+            return;
+        }
         for event in &pending.events {
             state.apply(event);
         }
@@ -345,6 +377,16 @@ impl AppModel {
     }
 
     fn apply_event(&mut self, event: DomainEvent) {
+        if event.kind == DomainEventKind::ThreadDeleted {
+            self.forget_thread(event.thread_id);
+            return;
+        }
+        if self.deleted.contains(&event.thread_id) {
+            return;
+        }
+        if let Some(seen) = &mut self.listing {
+            seen.insert(event.thread_id.clone());
+        }
         self.activity
             .entry(event.thread_id.clone())
             .or_default()
@@ -368,9 +410,21 @@ impl AppModel {
         }
     }
 
-    /// Threads are never deleted, so list responses merge into what events
-    /// already delivered, keeping whichever snapshot is newer.
+    fn forget_thread(&mut self, thread_id: ThreadId) {
+        self.threads.retain(|thread| thread.id != thread_id);
+        self.activity.remove(&thread_id);
+        if self.selected_thread.as_ref() == Some(&thread_id) {
+            self.clear_thread_selection();
+        }
+        self.deleted.insert(thread_id);
+    }
+
+    /// List responses merge into what events already delivered, keeping
+    /// whichever snapshot is newer. A deleted thread never comes back.
     fn upsert_thread(&mut self, thread: Thread) {
+        if self.deleted.contains(&thread.id) {
+            return;
+        }
         match self
             .threads
             .iter_mut()
@@ -610,6 +664,88 @@ mod tests {
         assert_eq!(model.threads.len(), 2, "list responses merge, never drop");
         let kept = model.threads.iter().find(|t| t.id == renamed.id).unwrap();
         assert_eq!(kept.title, "Renamed");
+    }
+
+    fn deletion(fixture: &mut Fixture) -> Vec<StoredEvent> {
+        let thread_id = fixture.thread_id();
+        let run_id = fixture.run_id();
+        fixture.run(OrchestrationCommand::RunCancelQueued {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            run_id,
+        });
+        fixture.run(OrchestrationCommand::ThreadArchive {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            archived: true,
+        });
+        fixture.run(OrchestrationCommand::ThreadDelete {
+            command_id: CommandId::new(),
+            thread_id,
+            archived_before: None,
+        })
+    }
+
+    #[test]
+    fn a_deleted_thread_leaves_and_stale_lists_or_loads_cannot_restore_it() {
+        let mut fixture = Fixture::new();
+        let mut model = AppModel::default();
+        model.apply(ClientUpdate::Events(fixture.create("bye")));
+        let thread_id = fixture.thread_id();
+        let summary = fixture.state.thread.clone().unwrap();
+        let snapshot = fixture.state.clone();
+        model.select_thread(thread_id.clone());
+
+        model.apply(ClientUpdate::Events(deletion(&mut fixture)));
+        assert!(model.threads.is_empty());
+        assert_eq!(model.selected_thread, None);
+        assert!(!model.is_loading_thread());
+        assert_eq!(model.thread_status(&thread_id), ThreadStatus::Idle);
+
+        model.apply(ClientUpdate::ThreadState {
+            load_id: 1,
+            thread_id: thread_id.clone(),
+            state: Box::new(snapshot),
+        });
+        model.apply(ClientUpdate::Threads(vec![summary]));
+        assert!(model.threads.is_empty());
+        assert!(model.thread.is_none());
+    }
+
+    #[test]
+    fn the_first_list_after_connecting_drops_threads_deleted_while_away() {
+        let mut gone = Fixture::new();
+        let mut kept = Fixture::new();
+        let mut created_meanwhile = Fixture::new();
+        let mut model = AppModel::default();
+        model.apply(ClientUpdate::Events(gone.create("old")));
+        model.apply(ClientUpdate::Events(kept.create("still here")));
+        model.select_thread(gone.thread_id());
+
+        model.apply(ClientUpdate::Disconnected);
+        model.apply(ClientUpdate::Connected);
+        // Created after the server read the list, but delivered first.
+        model.apply(ClientUpdate::Events(created_meanwhile.create("new")));
+        model.apply(ClientUpdate::Threads(vec![
+            kept.state.thread.clone().unwrap(),
+        ]));
+        let mut ids = model
+            .threads
+            .iter()
+            .map(|thread| thread.id.clone())
+            .collect::<Vec<_>>();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let mut expected = vec![kept.thread_id(), created_meanwhile.thread_id()];
+        expected.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        assert_eq!(ids, expected);
+        assert_eq!(
+            model.selected_thread, None,
+            "the deleted selection is cleared"
+        );
+
+        // Later lists merge again.
+        model.apply(ClientUpdate::Threads(vec![]));
+        assert_eq!(model.threads.len(), 2);
     }
 
     #[test]

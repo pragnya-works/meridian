@@ -53,7 +53,7 @@ pub fn prepare(
     let _ = git(&repo_root, &["worktree", "prune"]);
 
     let branch = format!("meridian/{thread_id}");
-    let path = worktree_root.join(thread_id.to_string());
+    let path = managed_path(worktree_root, thread_id);
     if path.exists() {
         if git(&path, &["rev-parse", "--is-inside-work-tree"]).is_ok() {
             let current = git(&path, &["branch", "--show-current"])?;
@@ -94,6 +94,71 @@ pub fn prepare(
     };
     git(&repo_root, &args)?;
     Ok(PreparedWorktree { branch, path })
+}
+
+/// Where Meridian keeps a thread's worktree. Only this path is ever removed;
+/// a worktree the client named is the user's checkout and stays.
+pub(crate) fn managed_path(worktree_root: &Path, thread_id: &ThreadId) -> PathBuf {
+    worktree_root.join(thread_id.as_str())
+}
+
+/// Whether removing the worktree would lose work: uncommitted or untracked
+/// files, or a checkout Git cannot read. A missing worktree has nothing to lose.
+pub(crate) fn has_unsaved_work(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Ok(info) if info.is_dir() => {
+            !git(path, &["status", "--porcelain", "--ignore-submodules=none"])
+                .is_ok_and(|status| status.trim().is_empty())
+        }
+        _ => true,
+    }
+}
+
+/// Removes a managed worktree and its Git registration. The thread's branch
+/// stays in the repository, so committed work is never lost.
+pub(crate) fn remove(path: &Path) -> Result<(), String> {
+    let info = match std::fs::symlink_metadata(path) {
+        Ok(info) => info,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("failed to inspect {}: {error}", path.display())),
+    };
+    if !info.is_dir() {
+        return Err(format!("{} is not a worktree directory", path.display()));
+    }
+    let common_dir = git(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .ok()
+    .map(|dir| PathBuf::from(dir.trim()));
+    let path_arg = path.to_string_lossy();
+    if let Some(common_dir) = &common_dir
+        && git_in(
+            common_dir,
+            &["worktree", "remove", "--force", "--force", &path_arg],
+        )
+        .is_ok()
+    {
+        return Ok(());
+    }
+    // The repository moved or the registration is broken: delete the files
+    // and let Git drop the stale registration.
+    std::fs::remove_dir_all(path)
+        .map_err(|error| format!("failed to remove {}: {error}", path.display()))?;
+    if let Some(common_dir) = &common_dir {
+        let _ = git_in(common_dir, &["worktree", "prune"]);
+    }
+    Ok(())
+}
+
+fn git_in(git_dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut full = vec![
+        "--git-dir",
+        git_dir.to_str().ok_or("git directory is not UTF-8")?,
+    ];
+    full.extend_from_slice(args);
+    git(git_dir, &full)
 }
 
 fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
@@ -169,5 +234,41 @@ mod tests {
             Some(format!("detached @ {}", head.trim()))
         );
         assert_eq!(current_branch(temp.path().to_str().unwrap()).await, None);
+    }
+
+    #[test]
+    fn removal_keeps_the_branch_and_survives_a_moved_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git_ok(&repo, &["init", "-q"]);
+        git_ok(&repo, &["config", "user.email", "test@example.com"]);
+        git_ok(&repo, &["config", "user.name", "Test"]);
+        std::fs::write(repo.join("file.txt"), "base").unwrap();
+        git_ok(&repo, &["add", "file.txt"]);
+        git_ok(&repo, &["commit", "-qm", "base"]);
+        let roots = temp.path().join("worktrees");
+
+        let missing = managed_path(&roots, &ThreadId::new());
+        assert!(!has_unsaved_work(&missing));
+        remove(&missing).unwrap();
+
+        let clean = prepare(repo.to_str().unwrap(), &ThreadId::new(), &roots).unwrap();
+        assert!(!has_unsaved_work(&clean.path));
+        std::fs::write(clean.path.join("untracked.txt"), "new").unwrap();
+        assert!(has_unsaved_work(&clean.path));
+        remove(&clean.path).unwrap();
+        assert!(!clean.path.exists());
+        assert!(git_ok(&repo, &["branch", "--list", &clean.branch]).contains(&clean.branch));
+
+        // A repository moved away leaves a checkout Git cannot resolve.
+        let stranded = prepare(repo.to_str().unwrap(), &ThreadId::new(), &roots).unwrap();
+        std::fs::rename(&repo, temp.path().join("moved")).unwrap();
+        assert!(
+            has_unsaved_work(&stranded.path),
+            "unreadable checkouts count as unsaved"
+        );
+        remove(&stranded.path).unwrap();
+        assert!(!stranded.path.exists());
     }
 }

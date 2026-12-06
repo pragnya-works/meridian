@@ -972,6 +972,109 @@ fn the_thread_menu_archives_the_thread() {
     );
 }
 
+fn archived_shell(title: &str) -> (Shell, Thread) {
+    let (mut shell, _, mut thread) = shell_with_thread(title);
+    thread.archived_at = Some(now() - chrono::TimeDelta::days(3));
+    thread.updated_at = now();
+    thread.worktree_path = Some("/data/worktrees/thread".to_owned());
+    thread.branch = Some(format!("meridian/{}", thread.id));
+    shell.apply(ClientUpdate::Threads(vec![thread.clone()]));
+    (shell, thread)
+}
+
+fn deleted(thread: &Thread) -> ClientUpdate {
+    ClientUpdate::Events(vec![meridian_store::StoredEvent {
+        sequence: 9,
+        event: meridian_core::orchestration::DomainEvent {
+            id: meridian_core::ids::EventId::new(),
+            thread_id: thread.id.clone(),
+            run_id: None,
+            occurred_at: now(),
+            kind: meridian_core::orchestration::DomainEventKind::ThreadDeleted,
+        },
+    }])
+}
+
+#[test]
+fn only_archived_threads_offer_delete_and_it_needs_confirmation() {
+    let (shell, _, _) = shell_with_thread("Still active");
+    let mut active = harness(shell);
+    active.get_by_label("Thread actions").click();
+    steps(&mut active, 5);
+    active.get_by_label("Archive thread");
+    assert!(active.query_by_label("Delete thread…").is_none());
+
+    let (shell, thread) = archived_shell("Old experiment");
+    let mut harness = harness(shell);
+    harness.get_by_label("Thread actions").click();
+    steps(&mut harness, 5);
+    harness.get_by_label("Delete thread…").click();
+    steps(&mut harness, 5);
+    harness.get_by_label("Delete this thread?");
+    harness.get_by_label_contains("including uncommitted changes");
+    harness.get_by_label_contains(&format!("meridian/{}", thread.id));
+    assert!(!sent_delete(&mut harness));
+
+    harness.get_by_label("Cancel").click();
+    steps(&mut harness, 5);
+    assert!(harness.query_by_label("Delete this thread?").is_none());
+    assert!(!sent_delete(&mut harness));
+
+    harness.get_by_label("Thread actions").click();
+    steps(&mut harness, 5);
+    harness.get_by_label("Delete thread…").click();
+    steps(&mut harness, 5);
+    harness
+        .get_by_role_and_label(Role::Button, "Delete")
+        .click();
+    steps(&mut harness, 5);
+    let commands = harness.state_mut().take_commands();
+    let deletes = commands
+        .iter()
+        .filter_map(|command| match command {
+            ClientCommand::DeleteThread { thread_id } => Some(thread_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        deletes,
+        vec![&thread.id],
+        "unexpected commands: {commands:?}"
+    );
+    assert!(harness.query_by_label("Delete this thread?").is_none());
+}
+
+#[test]
+fn a_thread_deleted_elsewhere_leaves_the_view_and_closes_its_dialog() {
+    let (shell, thread) = archived_shell("Gone soon");
+    let mut harness = harness(shell);
+    harness.get_by_label("Thread actions").click();
+    steps(&mut harness, 5);
+    harness.get_by_label("Delete thread…").click();
+    steps(&mut harness, 5);
+    harness.get_by_label("Delete this thread?");
+
+    harness.state_mut().apply(deleted(&thread));
+    // A list read before the deletion must not bring the thread back.
+    harness
+        .state_mut()
+        .apply(ClientUpdate::Threads(vec![thread.clone()]));
+    steps(&mut harness, 5);
+    assert!(harness.query_by_label("Delete this thread?").is_none());
+    assert!(harness.query_by_label("Gone soon").is_none());
+    assert_eq!(harness.state().model.selected_thread, None);
+    assert!(harness.state().model.thread.is_none());
+    assert!(!sent_delete(&mut harness));
+}
+
+fn sent_delete(harness: &mut Harness<'_, Shell>) -> bool {
+    harness
+        .state_mut()
+        .take_commands()
+        .iter()
+        .any(|command| matches!(command, ClientCommand::DeleteThread { .. }))
+}
+
 #[test]
 fn renaming_from_the_thread_menu_updates_the_title() {
     let (shell, _, thread) = shell_with_thread("Old name");
