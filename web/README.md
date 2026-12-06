@@ -12,7 +12,7 @@ Run `npm run build` to type-check, bundle, and prerender the site. `npm run prev
 
 The hero film lives in `src/components/product-film.tsx`, and its storyboard is in `src/components/film-script.ts`. Every frame is a function of the film time, so the film loops, pauses and jumps to a chapter like a video. The prerendered page and reduced-motion visitors see each chapter's poster frame instead of the animation.
 
-The social card at `public/og.jpg` is rendered from the built site: the prerendered app window, brand and headline, in the site's own fonts. The same script renders `public/apple-touch-icon.png` from `assets/meridian-touch-icon.svg`, which `design/brand/generate.py` writes. After changing the hero, the film's poster frame or the brand, run `npm run build && npm run og`, then rebuild. The card's address and size are declared in the `og:` and `twitter:` tags of `index.html` and `setup/index.html`. `src/site.tsx` repeats each page's title, description and canonical address so in-place navigation keeps them, and a test fails if the two drift.
+The social card at `public/og.jpg` is rendered from the built site: the prerendered app window, brand and headline, in the site's own fonts. The same script renders `public/apple-touch-icon.png` from `assets/meridian-touch-icon.svg`, which `design/brand/generate.py` writes. After changing the hero, the film's poster frame or the brand, run `npm run build && npm run og`, then rebuild. Page titles, descriptions, canonical URLs, social tags and JSON-LD live in `src/seo.ts`. The build injects that head, and `src/site.tsx` applies the same values during in-place navigation. The same module writes `sitemap.xml`, `robots.txt` and `llms.txt`.
 
 Both pages follow the system light or dark scheme, with or without JavaScript. Colors in `styles.css` are written as `light-dark(light, dark)`, so a new color needs both values. The header toggle saves a choice in `localStorage` only while it differs from the system, and `src/color-scheme.ts` injects a head script that applies the saved choice before first paint.
 
@@ -20,7 +20,7 @@ The landing page and the public setup guide at `/setup/` are prerendered as stat
 
 ### Deploying to Cloudflare Workers
 
-Connect the Git repository to the `meridian` Worker. Set the production branch to `main`, root directory to `web`, build command to `npm run build`, and deploy command to `npx wrangler deploy`. The checked-in `wrangler.jsonc` uploads the prerendered `dist` and routes `/download/macos` to the Worker. Do not enable Wrangler's automatic Vite setup: it changes the output of the Node prerender build.
+Connect the Git repository to the `meridian` Worker. Set the production branch to `main`, root directory to `web`, build command to `npm run build`, and deploy command to `npx wrangler deploy`. The checked-in `wrangler.jsonc` uploads the prerendered `dist` and routes `/download/macos` to the Worker. `/setup` redirects to `/setup/`. An unknown path returns `404.html` with status 404. Do not enable Wrangler's automatic Vite setup: it changes the output of the Node prerender build.
 
 Under **Settings → Build → Build watch paths**, set the include path to `web/*` and the exclude path to `web/README.md`. This setting lives in Cloudflare, not in the repository. Without it, every push to `main` rebuilds and redeploys the site, including commits that only touch the desktop app.
 

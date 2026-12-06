@@ -36,7 +36,7 @@ function artifact(bucket: Bucket, path: string, init?: RequestInit) {
 
 test('download links stream the newest R2 DMG without JavaScript, GitHub or a redeploy', async ({ page, baseURL }) => {
   await withBucket(async (bucket) => {
-    const resolutions: { status: number; location: string | null; cache: string | null }[] = [];
+    const resolutions: { status: number; location: string | null; cache: string | null; robots: string | null }[] = [];
     const server = createServer(async (request, response) => {
       try {
         const url = request.url!;
@@ -47,7 +47,7 @@ test('download links stream the newest R2 DMG without JavaScript, GitHub or a re
         }
         const download = url === '/download/macos' ? await latestMacosDownload(bucket) : await artifact(bucket, url, { method: request.method });
         if (url === '/download/macos') {
-          resolutions.push({ status: download.status, location: download.headers.get('Location'), cache: download.headers.get('Cache-Control') });
+          resolutions.push({ status: download.status, location: download.headers.get('Location'), cache: download.headers.get('Cache-Control'), robots: download.headers.get('X-Robots-Tag') });
         }
         response.writeHead(download.status, Object.fromEntries(download.headers)).end(Buffer.from(await download.arrayBuffer()));
       } catch {
@@ -74,7 +74,7 @@ test('download links stream the newest R2 DMG without JavaScript, GitHub or a re
         expect(download.suggestedFilename()).toBe(dmgName);
         expect(await download.failure()).toBeNull();
         expect(await readFile(await download.path(), 'utf8')).toBe(published.bytes);
-        expect(resolutions.at(-1)).toEqual({ status: 302, location: published.path, cache: 'private, no-store' });
+        expect(resolutions.at(-1)).toEqual({ status: 302, location: published.path, cache: 'private, no-store', robots: 'noindex' });
       }
     } finally {
       server.close();
@@ -89,6 +89,7 @@ test('artifacts are immutable and support HEAD, ranges and revalidation', async 
     const full = await artifact(bucket, path);
     expect(full.status).toBe(200);
     expect(full.headers.get('Cache-Control')).toBe(immutable);
+    expect(full.headers.get('X-Robots-Tag')).toBe('noindex');
     expect(full.headers.get('Content-Disposition')).toBe(`attachment; filename="${dmgName}"`);
     expect(full.headers.get('Content-Type')).toBe('application/x-apple-diskimage');
     expect(full.headers.get('Content-Length')).toBe(String(bytes.length));
@@ -152,6 +153,7 @@ test('a missing or corrupt latest pointer shows an on-site retry page', async ()
       expect(response.status).toBe(503);
       expect(response.headers.get('Location')).toBeNull();
       expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(response.headers.get('X-Robots-Tag')).toBe('noindex');
       expect(response.headers.get('Retry-After')).toBe('60');
       const page = await response.text();
       expect(page).toContain('href="/"');
@@ -168,6 +170,7 @@ test('the Worker routes downloads without exposing the rest of the site to the h
   const download = await request.get('/download/macos', { maxRedirects: 0 });
   expect(download.status()).toBe(503);
   expect(download.headers()['cache-control']).toBe('private, no-store');
+  expect(download.headers()['x-robots-tag']).toBe('noindex');
   expect(await download.text()).toContain('href="/"');
 
   const unsupported = await request.post('/download/macos');

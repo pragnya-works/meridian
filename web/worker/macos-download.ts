@@ -30,20 +30,24 @@ function dmgPath(tag: string) {
   return `${downloadRoot}/${tag}/${dmgName}`;
 }
 
+function respond(status: number, headers: HeadersInit, body?: BodyInit | null) {
+  const next = new Headers(headers);
+  next.set('X-Robots-Tag', 'noindex');
+  return new Response(body ?? null, { status, headers: next });
+}
+
 function unavailable() {
-  return new Response(
-    `<!doctype html><html lang="en"><meta charset="utf-8"><title>Meridian download unavailable</title>
+  return respond(
+    503,
+    { 'Cache-Control': noStore, 'Content-Type': 'text/html; charset=utf-8', 'Retry-After': '60' },
+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="robots" content="noindex"><title>Meridian download unavailable</title>
     <h1>Download temporarily unavailable</h1>
     <p>The macOS download could not be reached. Try again in a minute, or <a href="/">return to Meridian</a>.</p></html>`,
-    { status: 503, headers: { 'Cache-Control': noStore, 'Content-Type': 'text/html; charset=utf-8', 'Retry-After': '60' } },
   );
 }
 
 function notFound() {
-  return new Response('Not found', {
-    status: 404,
-    headers: { 'Cache-Control': noStore, 'Content-Type': 'text/plain; charset=utf-8' },
-  });
+  return respond(404, { 'Cache-Control': noStore, 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
 }
 
 function parseDmgPath(pathname: string) {
@@ -56,7 +60,7 @@ export async function latestMacosDownload(bucket: DownloadBucket) {
     const latest = await bucket.get(latestKey);
     const tag = latest ? (JSON.parse(await latest.text()) as { tag?: unknown } | null)?.tag : undefined;
     if (typeof tag === 'string' && tagPattern.test(tag)) {
-      return new Response(null, { status: 302, headers: { 'Cache-Control': noStore, Location: dmgPath(tag) } });
+      return respond(302, { 'Cache-Control': noStore, Location: dmgPath(tag) });
     }
     console.warn('Meridian download: no valid latest macOS pointer in R2.');
   } catch (error) {
@@ -98,7 +102,7 @@ export async function macosArtifactDownload(pathname: string, request: Request, 
       if (!object) return notFound();
       const headers = artifactHeaders(object);
       headers.set('Content-Length', String(object.size));
-      return new Response(null, { status: 200, headers });
+      return respond(200, headers);
     }
     let range: ByteRange | undefined;
     if (request.headers.has('Range')) {
@@ -106,7 +110,7 @@ export async function macosArtifactDownload(pathname: string, request: Request, 
       if (!stored) return notFound();
       const requested = byteRange(request.headers.get('Range'), stored.size);
       if (requested === 'unsatisfiable') {
-        return new Response(null, { status: 416, headers: { 'Cache-Control': noStore, 'Content-Range': `bytes */${stored.size}` } });
+        return respond(416, { 'Cache-Control': noStore, 'Content-Range': `bytes */${stored.size}` });
       }
       range = requested?.offset === 0 && requested.length === stored.size ? undefined : requested;
     }
@@ -115,15 +119,15 @@ export async function macosArtifactDownload(pathname: string, request: Request, 
     const headers = artifactHeaders(object);
     if (!('body' in object)) {
       const notModified = request.headers.has('If-None-Match') || request.headers.has('If-Modified-Since');
-      return new Response(null, { status: notModified ? 304 : 412, headers });
+      return respond(notModified ? 304 : 412, headers);
     }
     if (!range) {
       headers.set('Content-Length', String(object.size));
-      return new Response(object.body, { status: 200, headers });
+      return respond(200, headers, object.body);
     }
     headers.set('Content-Length', String(range.length));
     headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${object.size}`);
-    return new Response(object.body, { status: 206, headers });
+    return respond(206, headers, object.body);
   } catch (error) {
     console.warn(`Meridian download: R2 artifact read failed (${error instanceof Error ? error.name : 'unknown error'}).`);
     return unavailable();
