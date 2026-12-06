@@ -32,6 +32,11 @@ pub enum AgentOrigin {
     Launch,
 }
 
+/// What a client may see about an agent.
+///
+/// Environment values and MCP configuration stay in `providers.json` and are
+/// applied when the driver is built. They are not fields of this record,
+/// because list, reload, save, and enable return it over the API.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRecord {
     pub id: String,
@@ -43,8 +48,6 @@ pub struct AgentRecord {
     pub status: String,
     pub command: String,
     pub args: Vec<String>,
-    pub env: BTreeMap<String, String>,
-    pub mcp_servers: Vec<Value>,
     pub install_hint: String,
     pub resolved_path: Option<String>,
     pub editable: bool,
@@ -64,8 +67,6 @@ impl std::fmt::Debug for AgentRecord {
             .field("status", &self.status)
             .field("command", &self.command)
             .field("args", &self.args)
-            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
-            .field("mcp_servers", &self.mcp_servers.len())
             .field("install_hint", &self.install_hint)
             .field("resolved_path", &self.resolved_path)
             .field("editable", &self.editable)
@@ -408,8 +409,6 @@ pub fn inventory(
             status,
             command: preset.program.to_owned(),
             args: preset.args.iter().map(|arg| (*arg).to_owned()).collect(),
-            env: BTreeMap::new(),
-            mcp_servers: Vec::new(),
             install_hint: preset.install_hint.to_owned(),
             resolved_path: resolved
                 .command
@@ -511,8 +510,6 @@ fn record_from_provider(
         status,
         command: provider.command.clone(),
         args: provider.args.clone(),
-        env: provider.env.clone(),
-        mcp_servers: provider.mcp_servers.clone(),
         install_hint: install_hint.unwrap_or("").to_owned(),
         resolved_path: path.map(|path| path.display().to_string()),
         editable: false,
@@ -533,8 +530,6 @@ fn record_from_launch(catalog: &Catalog, launch: &LaunchAgent) -> AgentRecord {
         status,
         command: launch.command.clone(),
         args: launch.args.clone(),
-        env: BTreeMap::new(),
-        mcp_servers: Vec::new(),
         install_hint: String::new(),
         resolved_path: path.map(|path| path.display().to_string()),
         editable: false,

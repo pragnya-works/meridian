@@ -1944,7 +1944,6 @@ fn agents_dialog_enables_an_installed_agent() {
     use meridian_provider::agents::{AgentInventory, AgentOrigin, AgentRecord};
     use meridian_provider::catalog::Protocol;
     use meridian_ui::client::AgentChange;
-    use std::collections::BTreeMap;
 
     fn record(
         id: &str,
@@ -1965,8 +1964,6 @@ fn agents_dialog_enables_an_installed_agent() {
             status: status.into(),
             command: command.into(),
             args: vec!["acp".into()],
-            env: BTreeMap::new(),
-            mcp_servers: vec![],
             install_hint: String::new(),
             resolved_path: installed.then(|| format!("/usr/local/bin/{command}")),
             editable: false,

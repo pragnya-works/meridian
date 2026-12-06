@@ -15,7 +15,7 @@ use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemI
 use meridian_core::orchestration::TerminalRunStatus;
 use meridian_core::user_input::{Answers, InputStatus};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -331,6 +331,31 @@ pub trait ProviderDriver: Send + Sync {
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     drivers: Arc<std::sync::RwLock<BTreeMap<String, Arc<dyn ProviderDriver>>>>,
+    /// The driver that owns each in-flight turn. Removing an agent from
+    /// `drivers` hides it from new work, and this map keeps the process that
+    /// is already running reachable until that turn releases it.
+    turns: Arc<std::sync::RwLock<HashMap<RunId, TurnBinding>>>,
+}
+
+struct TurnBinding {
+    driver: Arc<dyn ProviderDriver>,
+    holders: usize,
+}
+
+/// Keeps a [`ProviderRegistry::bind_turn`] entry alive until the turn returns.
+#[must_use = "dropping the lease releases the driver before the turn finishes"]
+pub struct TurnLease {
+    registry: ProviderRegistry,
+    run_id: RunId,
+    release: bool,
+}
+
+impl Drop for TurnLease {
+    fn drop(&mut self) {
+        if self.release {
+            self.registry.release_turn(&self.run_id);
+        }
+    }
 }
 
 impl ProviderRegistry {
@@ -356,6 +381,100 @@ impl ProviderRegistry {
             .expect("provider registry poisoned")
             .remove(instance_id)
             .is_some()
+    }
+
+    /// Remembers `driver` as the process that owns `run_id`.
+    ///
+    /// A later [`Self::unregister`] or [`Self::register`] of a different
+    /// driver does not drop this one. Interrupt, steer, and close look it up
+    /// with [`Self::driver_for_turn`] until every lease for the run is gone.
+    /// Binding the same driver again only adds a holder. Binding a different
+    /// driver while one is live leaves the live one in place: the returned
+    /// lease then releases nothing.
+    pub fn bind_turn(&self, run_id: RunId, driver: Arc<dyn ProviderDriver>) -> TurnLease {
+        let mut turns = self.turns.write().expect("provider registry poisoned");
+        match turns.get_mut(&run_id) {
+            Some(binding) if Arc::ptr_eq(&binding.driver, &driver) => {
+                binding.holders = binding.holders.saturating_add(1);
+                TurnLease {
+                    registry: self.clone(),
+                    run_id,
+                    release: true,
+                }
+            }
+            Some(_) => TurnLease {
+                registry: self.clone(),
+                run_id,
+                release: false,
+            },
+            None => {
+                turns.insert(run_id.clone(), TurnBinding { driver, holders: 1 });
+                TurnLease {
+                    registry: self.clone(),
+                    run_id,
+                    release: true,
+                }
+            }
+        }
+    }
+
+    fn release_turn(&self, run_id: &RunId) {
+        let mut turns = match self.turns.write() {
+            Ok(turns) => turns,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(binding) = turns.get_mut(run_id) else {
+            return;
+        };
+        binding.holders = binding.holders.saturating_sub(1);
+        if binding.holders == 0 {
+            turns.remove(run_id);
+        }
+    }
+
+    /// The driver that started `run_id`, or the one currently registered
+    /// when that turn never took a lease.
+    pub fn driver_for_turn(
+        &self,
+        run_id: &RunId,
+        instance_id: &str,
+    ) -> Result<Arc<dyn ProviderDriver>, ProviderError> {
+        let leased = self
+            .turns
+            .read()
+            .expect("provider registry poisoned")
+            .get(run_id)
+            .map(|binding| Arc::clone(&binding.driver));
+        if let Some(driver) = leased {
+            return Ok(driver);
+        }
+        self.get(instance_id)
+    }
+
+    /// True when `driver` is the Arc currently registered for `instance_id`.
+    pub fn is_current(&self, instance_id: &str, driver: &Arc<dyn ProviderDriver>) -> bool {
+        self.drivers
+            .read()
+            .expect("provider registry poisoned")
+            .get(instance_id)
+            .is_some_and(|current| Arc::ptr_eq(current, driver))
+    }
+
+    /// Distinct drivers that still own a turn for `instance_id` after the
+    /// registered one was removed or replaced.
+    pub fn leased_drivers(&self, instance_id: &str) -> Vec<Arc<dyn ProviderDriver>> {
+        let turns = self.turns.read().expect("provider registry poisoned");
+        let mut drivers = Vec::new();
+        for binding in turns.values() {
+            if binding.driver.instance_id() == instance_id
+                && !drivers
+                    .iter()
+                    .any(|driver| Arc::ptr_eq(driver, &binding.driver))
+            {
+                drivers.push(Arc::clone(&binding.driver));
+            }
+        }
+        drivers
     }
 
     pub fn instance_ids(&self) -> Vec<String> {
@@ -474,5 +593,88 @@ impl ProviderDriver for ReplayProvider {
             .await
             .map_err(|_| ProviderError::EventConsumerStopped)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn driver(id: &str) -> Arc<dyn ProviderDriver> {
+        Arc::new(ReplayProvider::with_instance_id(id))
+    }
+
+    #[test]
+    fn a_turn_keeps_its_driver_after_the_agent_is_removed() {
+        let mut registry = ProviderRegistry::default();
+        let goose = driver("goose");
+        registry.register(Arc::clone(&goose));
+        let run_id = RunId::new();
+        let lease = registry.bind_turn(run_id.clone(), Arc::clone(&goose));
+        assert!(registry.unregister("goose"));
+
+        let found = registry.driver_for_turn(&run_id, "goose").unwrap();
+        assert!(Arc::ptr_eq(&found, &goose));
+        assert!(matches!(
+            registry.get("goose"),
+            Err(ProviderError::NotRegistered(_))
+        ));
+        assert_eq!(registry.leased_drivers("goose").len(), 1);
+
+        drop(lease);
+        assert!(matches!(
+            registry.driver_for_turn(&run_id, "goose"),
+            Err(ProviderError::NotRegistered(_))
+        ));
+        assert!(registry.leased_drivers("goose").is_empty());
+    }
+
+    #[test]
+    fn releasing_one_holder_leaves_the_other_bound() {
+        let registry = ProviderRegistry::default();
+        let goose = driver("goose");
+        let run_id = RunId::new();
+        let first = registry.bind_turn(run_id.clone(), Arc::clone(&goose));
+        let second = registry.bind_turn(run_id.clone(), Arc::clone(&goose));
+        drop(first);
+        assert!(Arc::ptr_eq(
+            &registry.driver_for_turn(&run_id, "goose").unwrap(),
+            &goose
+        ));
+        drop(second);
+        assert!(registry.driver_for_turn(&run_id, "goose").is_err());
+    }
+
+    #[test]
+    fn a_second_driver_cannot_steal_a_live_turn() {
+        let mut registry = ProviderRegistry::default();
+        let original = driver("goose");
+        let replacement = driver("goose");
+        registry.register(Arc::clone(&original));
+        let run_id = RunId::new();
+        let live = registry.bind_turn(run_id.clone(), Arc::clone(&original));
+        registry.register(Arc::clone(&replacement));
+        let ignored = registry.bind_turn(run_id.clone(), Arc::clone(&replacement));
+
+        assert!(registry.is_current("goose", &replacement));
+        assert!(!registry.is_current("goose", &original));
+        assert!(Arc::ptr_eq(
+            &registry.driver_for_turn(&run_id, "goose").unwrap(),
+            &original
+        ));
+        drop(ignored);
+        assert!(Arc::ptr_eq(
+            &registry.driver_for_turn(&run_id, "goose").unwrap(),
+            &original
+        ));
+        let leased = registry.leased_drivers("goose");
+        assert_eq!(leased.len(), 1);
+        assert!(Arc::ptr_eq(&leased[0], &original));
+        drop(live);
+        assert!(Arc::ptr_eq(
+            &registry.driver_for_turn(&run_id, "goose").unwrap(),
+            &replacement
+        ));
+        assert!(registry.leased_drivers("goose").is_empty());
     }
 }

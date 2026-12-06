@@ -1441,12 +1441,26 @@ async fn execute_effect(
         EffectIntent::CloseProviderSession {
             thread_id,
             provider_instance_id,
-        } => match providers.get(&provider_instance_id) {
-            Ok(provider) => Ok(provider.close_thread(thread_id).await?),
-            // A provider removed from the configuration holds no session.
-            Err(meridian_provider::ProviderError::NotRegistered(_)) => Ok(()),
-            Err(error) => Err(error.into()),
-        },
+        } => {
+            // The registered driver is the one a new turn would use. A turn
+            // that already started keeps its own driver through the turn
+            // lease, including after that driver was removed or replaced.
+            // Closing only the registered one would leave the old child up.
+            let mut drivers = match providers.get(&provider_instance_id) {
+                Ok(provider) => vec![provider],
+                Err(meridian_provider::ProviderError::NotRegistered(_)) => Vec::new(),
+                Err(error) => return Err(error.into()),
+            };
+            for leased in providers.leased_drivers(&provider_instance_id) {
+                if !drivers.iter().any(|driver| Arc::ptr_eq(driver, &leased)) {
+                    drivers.push(leased);
+                }
+            }
+            for driver in drivers {
+                driver.close_thread(thread_id.clone()).await?;
+            }
+            Ok(())
+        }
         EffectIntent::DeleteThreadFiles {
             thread_id,
             project_id,
@@ -1475,7 +1489,16 @@ async fn execute_effect(
                 return Ok(());
             }
             let thread = state.thread.ok_or(RuntimeError::ProjectMissing)?;
-            let provider = providers.get(&thread.model_selection.provider_instance_id)?;
+            let provider = match providers
+                .driver_for_turn(&run_id, &thread.model_selection.provider_instance_id)
+            {
+                Ok(provider) => provider,
+                // Nothing has this turn. A start that has not bound a driver
+                // yet observes Interrupting and finishes the run itself.
+                // Failing the effect here would leave it failed forever.
+                Err(meridian_provider::ProviderError::NotRegistered(_)) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
             provider.interrupt_turn(thread_id, run_id).await?;
             Ok(())
         }
@@ -1506,7 +1529,27 @@ async fn execute_effect(
                     .iter()
                     .find(|message| message.id == message_id)
                     .ok_or(RuntimeError::MessageMissing)?;
-                let provider = providers.get(&thread.model_selection.provider_instance_id)?;
+                let provider = match providers
+                    .driver_for_turn(&target_run_id, &thread.model_selection.provider_instance_id)
+                {
+                    Ok(provider) => provider,
+                    Err(meridian_provider::ProviderError::NotRegistered(_)) => {
+                        return submit_command(
+                            tx,
+                            OrchestrationCommand::ProviderSteerSettled {
+                                command_id: CommandId::new(),
+                                thread_id,
+                                run_id,
+                                target_run_id,
+                                outcome: SteerOutcome::Failed(
+                                    "The agent is no longer running this turn.".into(),
+                                ),
+                            },
+                        )
+                        .await;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 if !provider.descriptor().capabilities.steer {
                     return Ok(());
                 }
@@ -1697,71 +1740,116 @@ async fn execute_effect(
             }
             let provider_instance_id = thread.model_selection.provider_instance_id.clone();
             let provider = providers.get(&provider_instance_id)?;
-            let attachments = attachment_cache
-                .materialize(&store, &prompt)
-                .await
-                .map_err(RuntimeError::Attachment)?;
-            let workspace_root = thread
-                .worktree_path
-                .clone()
-                .unwrap_or_else(|| project.workspace_root.clone());
-            let request = ProviderTurnRequest {
-                thread,
-                run,
-                prompt,
-                attachments,
-                workspace_root,
-                permission_handler: Arc::new(permissions),
-            };
-
-            let (provider_events, mut provider_rx) = mpsc::channel(256);
-            let forwarder = tokio::spawn(async move {
-                let mut carry = None;
-                let mut finished = false;
-                loop {
-                    let event = match carry.take() {
-                        Some(event) => event,
-                        None => match provider_rx.recv().await {
-                            Some(event) => event,
-                            None => break,
+            // Bound before the next await. A disable that lands while
+            // attachments are prepared, or while the turn is running, removes
+            // the driver from the registry. Interrupt and steer still find
+            // this Arc. A new turn calls `get` and cannot start on it.
+            let lease = providers.bind_turn(run_id.clone(), Arc::clone(&provider));
+            let turn_provider = Arc::clone(&provider);
+            let turn_instance_id = provider_instance_id.clone();
+            let thread_to_close = thread_id.clone();
+            let turn_result: RuntimeResult<()> = async move {
+                let attachments = attachment_cache
+                    .materialize(&store, &prompt)
+                    .await
+                    .map_err(RuntimeError::Attachment)?;
+                let stopping =
+                    store
+                        .load_thread(thread_id.clone())
+                        .await?
+                        .runs
+                        .iter()
+                        .any(|candidate| {
+                            candidate.id == run_id && candidate.status == RunStatus::Interrupting
+                        });
+                if stopping {
+                    return submit_command(
+                        tx,
+                        OrchestrationCommand::ProviderTurnFinished {
+                            command_id: CommandId::new(),
+                            thread_id,
+                            run_id,
+                            status: TerminalRunStatus::Interrupted,
+                            error: None,
                         },
-                    };
-                    let (event, next) = coalesce(event, &mut provider_rx);
-                    carry = next;
-                    let Some(command) = provider_event_command(event, &provider_instance_id) else {
-                        continue;
-                    };
-                    let terminal =
-                        matches!(command, OrchestrationCommand::ProviderTurnFinished { .. });
-                    let (reply, rx) = oneshot::channel();
-                    if tx
-                        .send(RuntimeRequest::Submit {
-                            command: Box::new(command),
-                            files: vec![],
-                            reply,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    if matches!(rx.await, Ok(Ok(_))) && terminal {
-                        finished = true;
-                    }
+                    )
+                    .await;
                 }
-                finished
-            });
+                let workspace_root = thread
+                    .worktree_path
+                    .clone()
+                    .unwrap_or_else(|| project.workspace_root.clone());
+                let request = ProviderTurnRequest {
+                    thread,
+                    run,
+                    prompt,
+                    attachments,
+                    workspace_root,
+                    permission_handler: Arc::new(permissions),
+                };
 
-            let result = provider.start_turn(request, provider_events).await;
-            let finished = forwarder.await.map_err(|_| RuntimeError::WorkerStopped)?;
-            result?;
-            if !finished {
-                return Err(meridian_provider::ProviderError::Runtime(
-                    "Agent ended without reporting a turn outcome.".into(),
-                )
-                .into());
+                let (provider_events, mut provider_rx) = mpsc::channel(256);
+                let forwarder = tokio::spawn(async move {
+                    let mut carry = None;
+                    let mut finished = false;
+                    loop {
+                        let event = match carry.take() {
+                            Some(event) => event,
+                            None => match provider_rx.recv().await {
+                                Some(event) => event,
+                                None => break,
+                            },
+                        };
+                        let (event, next) = coalesce(event, &mut provider_rx);
+                        carry = next;
+                        let Some(command) = provider_event_command(event, &turn_instance_id) else {
+                            continue;
+                        };
+                        let terminal =
+                            matches!(command, OrchestrationCommand::ProviderTurnFinished { .. });
+                        let (reply, rx) = oneshot::channel();
+                        if tx
+                            .send(RuntimeRequest::Submit {
+                                command: Box::new(command),
+                                files: vec![],
+                                reply,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        if matches!(rx.await, Ok(Ok(_))) && terminal {
+                            finished = true;
+                        }
+                    }
+                    finished
+                });
+
+                let result = turn_provider.start_turn(request, provider_events).await;
+                let finished = forwarder.await.map_err(|_| RuntimeError::WorkerStopped)?;
+                result?;
+                if !finished {
+                    return Err(meridian_provider::ProviderError::Runtime(
+                        "Agent ended without reporting a turn outcome.".into(),
+                    )
+                    .into());
+                }
+                Ok(())
             }
-            Ok(())
+            .await;
+            // The turn kept the driver it started with. If that driver is no
+            // longer the registered one, its session is not the next turn's
+            // session, so close it before the lease drops the last Arc.
+            // Acp and Codex drivers do not kill the child on drop.
+            if !providers.is_current(&provider_instance_id, &provider) {
+                let closed = provider.close_thread(thread_to_close).await;
+                if turn_result.is_ok() {
+                    closed?;
+                }
+            }
+            drop(lease);
+            turn_result
         }
     }
 }

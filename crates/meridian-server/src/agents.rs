@@ -68,8 +68,12 @@ impl Agents {
     }
 
     pub async fn reload(&self) -> Result<AgentInventory, String> {
-        let file = read_file(&self.path).await?;
+        // The read stays inside the lock. A save holds the same lock across
+        // its write, so a reload that waited cannot apply a snapshot older
+        // than that write. Reading first would let the reload overwrite the
+        // newer settings, and the next save would persist the stale copy.
         let mut state = self.inner.lock().await;
+        let file = read_file(&self.path).await?;
         self.reconcile(&mut state, &file);
         state.file = file;
         Ok(self.view(&state))
@@ -377,10 +381,14 @@ mod tests {
                 command: program.display().to_string(),
                 args: vec!["acp".into()],
                 env: BTreeMap::from([("TOKEN".into(), "secret-value".into())]),
+                mcp_servers: vec![serde_json::json!({"token": "mcp-token"})],
                 ..AgentDraft::default()
             })
             .await
             .unwrap();
+        let saved_body = serde_json::to_string(&saved).unwrap();
+        assert!(!saved_body.contains("secret-value"));
+        assert!(!saved_body.contains("mcp-token"));
         assert!(
             saved
                 .agents
@@ -398,21 +406,17 @@ mod tests {
                 command: program.display().to_string(),
                 args: vec!["acp".into()],
                 env: BTreeMap::from([("TOKEN".into(), "secret-value".into())]),
+                mcp_servers: vec![serde_json::json!({"token": "mcp-token"})],
                 ..AgentDraft::default()
             })
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&first, &registry.get("mine").unwrap()));
-        let mine = again
-            .agents
-            .iter()
-            .find(|agent| agent.id == "mine")
-            .unwrap();
-        assert_eq!(
-            mine.env.get("TOKEN").map(String::as_str),
-            Some("secret-value")
-        );
+        let again_body = serde_json::to_string(&again).unwrap();
+        assert!(!again_body.contains("secret-value"));
+        assert!(!again_body.contains("mcp-token"));
         assert!(!format!("{again:?}").contains("secret-value"));
+        assert!(!format!("{again:?}").contains("mcp-token"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -428,12 +432,17 @@ mod tests {
             )
             .unwrap();
             let exposed = agents.list().await;
+            let exposed_body = serde_json::to_string(&exposed).unwrap();
+            assert!(!exposed_body.contains("secret-value"));
+            assert!(!exposed_body.contains("mcp-token"));
             let warning = exposed.warning.unwrap();
             assert!(warning.contains("other accounts"));
             assert!(!warning.contains("secret-value"));
+            assert!(!warning.contains("mcp-token"));
         }
         let stored = std::fs::read_to_string(dir.path().join("providers.json")).unwrap();
         assert!(stored.contains("secret-value"));
+        assert!(stored.contains("mcp-token"));
 
         agents
             .save(AgentDraft {
@@ -466,6 +475,40 @@ mod tests {
         assert!(registry.get("mine").is_err());
         let file = std::fs::read_to_string(dir.path().join("providers.json")).unwrap();
         assert!(!file.contains("secret-value"));
+        assert!(!file.contains("mcp-token"));
+    }
+
+    #[tokio::test]
+    async fn reload_waits_for_an_in_flight_save() {
+        let dir = tempfile::tempdir().unwrap();
+        executable(dir.path(), "goose");
+        let registry = ProviderRegistry::default();
+        let agents = Arc::new(open(dir.path(), registry.clone()).await);
+        let writer = Arc::clone(&agents);
+        let reader = Arc::clone(&agents);
+        let written = tokio::spawn(async move {
+            for enabled in [true, false, true, false, true, false] {
+                writer.set_enabled("goose", enabled).await.unwrap();
+            }
+        });
+        let read = tokio::spawn(async move {
+            for _ in 0..6 {
+                reader.reload().await.unwrap();
+            }
+        });
+        written.await.unwrap();
+        read.await.unwrap();
+        let file = std::fs::read_to_string(dir.path().join("providers.json")).unwrap();
+        let disabled = file.contains("\"goose\"");
+        let view = agents.list().await;
+        let enabled = view
+            .agents
+            .iter()
+            .find(|agent| agent.id == "goose")
+            .unwrap()
+            .enabled;
+        assert_eq!(enabled, !disabled);
+        assert_eq!(registry.get("goose").is_ok(), enabled);
     }
 
     #[tokio::test]
