@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img"><title>Meridian</title>
+  <defs>
+    <linearGradient id="tile" x2="0" y2="1">
+      <stop stop-color="#2a2b30"/>
+      <stop offset="1" stop-color="#131416"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#tile)"/>
+  <path fill="#ededef" d="M499.45 805.28C353.53 805.28 235.23 686.99 235.23 541.06C235.23 395.14 353.53 276.85 499.45 276.85Z"/>
+  <path fill="#8d93f5" d="M524.55 218.72C670.47 218.72 788.77 337.01 788.77 482.94C788.77 628.86 670.47 747.15 524.55 747.15Z"/>
+</svg>

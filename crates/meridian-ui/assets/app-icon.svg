@@ -1,16 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img"><title>Meridian</title>
   <defs>
-    <linearGradient id="tile" x2="0" y2="1" gradientUnits="objectBoundingBox">
-      <stop stop-color="#292e50"/>
-      <stop offset="1" stop-color="#141627"/>
+    <linearGradient id="tile" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2a2b30"/>
+      <stop offset="1" stop-color="#131416"/>
     </linearGradient>
+    <linearGradient id="rim" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff" stop-opacity=".14"/>
+      <stop offset=".22" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".03"/>
+    </linearGradient>
+    <filter id="shadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feDropShadow dy="12" stdDeviation="14" flood-color="#000" flood-opacity=".3"/>
+    </filter>
+    <clipPath id="clip"><path d="M383.41 100L640.59 100C722.19 100 763 104.79 806.92 113.89C854.88 131.34 892.66 169.12 910.11 217.08C919.21 261 924 301.81 924 383.41L924 640.59C924 722.19 919.21 763 910.11 806.92C892.66 854.88 854.88 892.66 806.92 910.11C763 919.21 722.19 924 640.59 924L383.41 924C301.81 924 261 919.21 217.08 910.11C169.12 892.66 131.34 854.88 113.89 806.92C104.79 763 100 722.19 100 640.59L100 383.41C100 301.81 104.79 261 113.89 217.08C131.34 169.12 169.12 131.34 217.08 113.89C261 104.79 301.81 100 383.41 100Z"/></clipPath>
   </defs>
-  <rect x="47" y="55" width="418" height="418" rx="99" fill="#0a0b15" opacity=".45"/>
-  <rect x="47" y="44" width="418" height="418" rx="99" fill="url(#tile)"/>
-  <rect x="49" y="46" width="414" height="414" rx="97" fill="none" stroke="#51597e" stroke-width="4"/>
-  <g fill="none" stroke-width="21">
-    <circle cx="256" cy="253" r="129" stroke="#8b93ff"/>
-    <ellipse cx="256" cy="253" rx="54" ry="129" stroke="#a5abff"/>
-  </g>
-  <circle cx="310" cy="253" r="20" fill="#f6f7f9"/>
+  <path filter="url(#shadow)" fill="url(#tile)" d="M383.41 100L640.59 100C722.19 100 763 104.79 806.92 113.89C854.88 131.34 892.66 169.12 910.11 217.08C919.21 261 924 301.81 924 383.41L924 640.59C924 722.19 919.21 763 910.11 806.92C892.66 854.88 854.88 892.66 806.92 910.11C763 919.21 722.19 924 640.59 924L383.41 924C301.81 924 261 919.21 217.08 910.11C169.12 892.66 131.34 854.88 113.89 806.92C104.79 763 100 722.19 100 640.59L100 383.41C100 301.81 104.79 261 113.89 217.08C131.34 169.12 169.12 131.34 217.08 113.89C261 104.79 301.81 100 383.41 100Z"/>
+  <path clip-path="url(#clip)" fill="none" stroke="url(#rim)" stroke-width="4" d="M383.41 100L640.59 100C722.19 100 763 104.79 806.92 113.89C854.88 131.34 892.66 169.12 910.11 217.08C919.21 261 924 301.81 924 383.41L924 640.59C924 722.19 919.21 763 910.11 806.92C892.66 854.88 854.88 892.66 806.92 910.11C763 919.21 722.19 924 640.59 924L383.41 924C301.81 924 261 919.21 217.08 910.11C169.12 892.66 131.34 854.88 113.89 806.92C104.79 763 100 722.19 100 640.59L100 383.41C100 301.81 104.79 261 113.89 217.08C131.34 169.12 169.12 131.34 217.08 113.89C261 104.79 301.81 100 383.41 100Z"/>
+  <path fill="#ededef" d="M501.9 748C384.48 748 289.29 652.81 289.29 535.39C289.29 417.96 384.48 322.77 501.9 322.77Z"/>
+  <path fill="#8d93f5" d="M522.1 276C639.52 276 734.71 371.19 734.71 488.61C734.71 606.04 639.52 701.23 522.1 701.23Z"/>
 </svg>

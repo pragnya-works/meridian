@@ -154,8 +154,12 @@ mod tests {
     #[test]
     fn native_window_uses_the_embedded_meridian_icon() {
         let icon = super::native_options().viewport.icon.unwrap();
-        assert_eq!((icon.width, icon.height), (512, 512));
+        assert_eq!(
+            (icon.width, icon.height),
+            (1024, 1024),
+            "the 512 pt @2x master"
+        );
         assert_eq!(icon.rgba[3], 0, "transparent corner");
-        assert_eq!(icon.rgba[(256 * 512 + 256) * 4 + 3], 255, "opaque tile");
+        assert_eq!(icon.rgba[(512 * 1024 + 512) * 4 + 3], 255, "opaque tile");
     }
 }
