@@ -51,7 +51,7 @@ test('setup guide navigation makes no document request and restores history', as
   await expect(page).toHaveURL('/#download');
   await expect(page.getByRole('heading', { name: 'Get Meridian for macOS.' })).toBeInViewport();
   await expect(page.locator('#download')).toBeFocused();
-  await expect(page).toHaveTitle('Meridian, a local workspace for coding agents on macOS');
+  await expect(page).toHaveTitle('Meridian | a local workspace for coding agents on macOS');
   expect(documents).toEqual([]);
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
 });
