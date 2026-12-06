@@ -23,7 +23,7 @@ pub mod widgets;
 
 use client::{ClientUpdate, UiClient};
 use shell::Shell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Where the UI finds its server. `meridian ui` starts one in-process and
@@ -109,6 +109,14 @@ struct MeridianApp {
     appearance_file: PathBuf,
 }
 
+fn save_changed_appearance(shell: &mut Shell, path: &Path) -> std::io::Result<bool> {
+    let Some(appearance) = shell.take_appearance() else {
+        return Ok(false);
+    };
+    appearance::save(path, &appearance)?;
+    Ok(true)
+}
+
 impl MeridianApp {
     fn drain_updates(&mut self) {
         while let Ok(update) = self.client.updates.try_recv() {
@@ -123,10 +131,7 @@ impl MeridianApp {
     }
 
     fn save_appearance(&mut self) {
-        let Some(appearance) = self.shell.take_appearance() else {
-            return;
-        };
-        if let Err(error) = appearance::save(&self.appearance_file, &appearance) {
+        if let Err(error) = save_changed_appearance(&mut self.shell, &self.appearance_file) {
             tracing::warn!(%error, path = %self.appearance_file.display(), "appearance not saved");
             self.shell.apply(ClientUpdate::Error(format!(
                 "Couldn’t save appearance settings: {error}"
@@ -151,6 +156,34 @@ impl eframe::App for MeridianApp {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn a_settings_change_is_saved_through_the_app_boundary() {
+        let shell = Shell::default();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 820.0))
+            .build_ui_state(|ui, shell| shell.ui(ui), shell);
+        harness
+            .get_by_role_and_label(Role::Button, "Settings")
+            .click();
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "Dark").click();
+        harness.run();
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("appearance.json");
+        assert!(save_changed_appearance(harness.state_mut(), &path).unwrap());
+        assert_eq!(
+            appearance::load(&path).map(|saved| saved.mode),
+            Ok(appearance::Mode::Dark)
+        );
+        assert!(!save_changed_appearance(harness.state_mut(), &path).unwrap());
+    }
+
     #[test]
     fn native_window_uses_the_embedded_meridian_icon() {
         let icon = super::native_options().viewport.icon.unwrap();
