@@ -2,6 +2,7 @@
 //! turns user intent into client commands. It never talks to the network
 //! itself, so tests can drive it with a model and inspect the commands.
 
+use crate::agents::AgentsUi;
 use crate::appearance::{Appearance, Mode};
 use crate::attachments::{ImageJobs, SelectedAttachment};
 use crate::client::{ClientCommand, ClientUpdate};
@@ -72,6 +73,7 @@ pub struct ViewState {
     focus_composer: bool,
     pub(crate) add_project: Option<ProjectForm>,
     custom_model: Option<CustomModelDialog>,
+    agents: Option<AgentsUi>,
     settings: Option<Settings>,
     pub(crate) show_archived: bool,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
@@ -228,6 +230,14 @@ impl Shell {
                 self.model.apply(ClientUpdate::Error("Delivery could not be confirmed. Check the thread before resending the restored draft.".into()));
             }
         }
+        if let Some(agents) = &mut self.view.agents {
+            if matches!(update, ClientUpdate::Connected) {
+                agents.on_connected();
+                self.outbox.push(ClientCommand::ReloadAgents);
+            } else if agents.apply(&update) {
+                return;
+            }
+        }
         if let Some(CustomModelDialog::List(list)) = &mut self.view.custom_model {
             match &update {
                 ClientUpdate::CustomModelsListed(result) => {
@@ -376,6 +386,7 @@ impl Shell {
 
     fn accepts_file_drop(&self) -> bool {
         self.view.custom_model.is_none()
+            && self.view.agents.is_none()
             && self.view.settings.is_none()
             && self.view.add_project.is_none()
             && self.view.preview.is_none()
@@ -463,6 +474,13 @@ impl Shell {
                 }
             }
             None => {}
+        }
+        if let Some(agents) = self.view.agents.as_mut() {
+            let outcome = agents.show(&context, connected);
+            self.outbox.extend(outcome.commands);
+            if outcome.close {
+                self.view.agents = None;
+            }
         }
         if let Some(settings) = self.view.settings.as_mut() {
             let mode = self.appearance.effective_mode(context.system_theme());
@@ -571,6 +589,7 @@ impl Shell {
         if self.view.settings.is_none() && self.view.preview.is_none() {
             self.view.settings = Some(Settings::default());
             self.view.custom_model = None;
+            self.view.agents = None;
             self.view.add_project = None;
         }
     }
@@ -580,6 +599,20 @@ impl Shell {
             SidebarAction::Settings => self.open_settings(),
             SidebarAction::NewThread(project) => self.start_draft(project),
             SidebarAction::AddProject => self.add_project(),
+            SidebarAction::Agents => {
+                if self.view.agents.is_none() {
+                    let connected = self.model.connection == ConnectionState::Connected;
+                    self.view.agents = Some(AgentsUi::loading());
+                    if connected {
+                        self.outbox.push(ClientCommand::ReloadAgents);
+                    } else if let Some(agents) = &mut self.view.agents {
+                        agents.apply(&ClientUpdate::Disconnected);
+                    }
+                }
+                self.view.custom_model = None;
+                self.view.settings = None;
+                self.view.add_project = None;
+            }
             SidebarAction::CustomModels => {
                 if self.view.custom_model.is_none() {
                     let connected = self.model.connection == ConnectionState::Connected;
@@ -593,6 +626,7 @@ impl Shell {
                 }
                 self.view.add_project = None;
                 self.view.settings = None;
+                self.view.agents = None;
             }
             SidebarAction::BrowseForProject => {
                 if let Some(form) = &mut self.view.add_project {
@@ -1402,10 +1436,17 @@ impl Shell {
                 .iter()
                 .filter(|provider| provider.instance_id != "replay")
                 .collect::<Vec<_>>();
+            ui.add_space(40.0);
+            widgets::caption(
+                ui,
+                if agents.is_empty() {
+                    "No agents turned on"
+                } else {
+                    "Agents found on this machine"
+                },
+            );
+            ui.add_space(8.0);
             if !agents.is_empty() {
-                ui.add_space(40.0);
-                widgets::caption(ui, "Agents found on this machine");
-                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(16.0, 8.0);
                     for provider in agents {
@@ -1428,6 +1469,12 @@ impl Shell {
                         });
                     }
                 });
+                ui.add_space(12.0);
+            }
+            if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Robot), "Manage agents").clicked()
+            {
+                self.handle_sidebar(SidebarAction::Agents);
+                ui.ctx().request_repaint();
             }
         });
     }

@@ -719,6 +719,58 @@ async fn dispatch_request(
             })
         }
         "provider.list" => to_value(runtime.providers()),
+        "provider.listAgents" => {
+            to_value(runtime.list_agents().await.map_err(WireError::internal)?)
+        }
+        "provider.reloadAgents" => {
+            to_value(runtime.reload_agents().await.map_err(WireError::internal)?)
+        }
+        "provider.saveAgent" => {
+            let draft = serde_json::from_value(params).map_err(|_| WireError {
+                code: -32602,
+                message: "Invalid agent settings.".into(),
+            })?;
+            to_value(
+                runtime
+                    .save_agent(draft)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "provider.setAgentEnabled" => {
+            let input: meridian_provider::agents::SetAgentEnabled = serde_json::from_value(params)
+                .map_err(|_| WireError {
+                    code: -32602,
+                    message: "Invalid agent settings.".into(),
+                })?;
+            to_value(
+                runtime
+                    .set_agent_enabled(&input.id, input.enabled)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "provider.removeAgent" => {
+            let input: meridian_provider::agents::RemoveAgent = serde_json::from_value(params)
+                .map_err(|_| WireError {
+                    code: -32602,
+                    message: "Invalid agent settings.".into(),
+                })?;
+            to_value(
+                runtime
+                    .remove_agent(&input.id)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "provider.probeAgent" => {
+            let input: meridian_provider::agents::AgentProbeInput = serde_json::from_value(params)
+                .map_err(|_| WireError {
+                    code: -32602,
+                    message: "Invalid agent settings.".into(),
+                })?;
+            to_value(runtime.probe_agent(&input).map_err(WireError::internal)?)
+        }
         "provider.listCustomModels" => to_value(
             runtime
                 .list_custom_models()

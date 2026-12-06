@@ -1,5 +1,6 @@
 //! Native Meridian desktop UI.
 
+mod agents;
 pub mod appearance;
 pub mod attachments;
 pub mod client;
