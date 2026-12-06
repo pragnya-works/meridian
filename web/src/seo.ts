@@ -13,7 +13,7 @@ const setupDescription = 'Install the Meridian preview for macOS 13 or later, on
 export const pages = {
   landing: {
     path: '/',
-    title: 'Meridian | a local workspace for coding agents on macOS',
+    title: 'Meridian | A local workspace for coding agents on macOS',
     description: 'Meridian is a local-first workspace for coding agents. Run Codex, Claude Code, OpenCode, and more in persistent threads on the machine that holds your code.',
     social: 'Run coding agents side by side and pick up threads later. macOS preview for Apple Silicon and Intel.',
     updated: '2026-12-06',
