@@ -270,7 +270,7 @@ main:focus { outline: none; }
 .film-lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.3); }
 .film-lights i:nth-child(2) { background: #febc2e; }
 .film-lights i:nth-child(3) { background: #28c840; }
-.film-brand { display: flex; align-items: center; gap: 8px; margin: 22px 8px 0; color: var(--f-strong); font-size: 15px; font-weight: 500; letter-spacing: -0.01em; }
+.film-brand { --mark-accent: var(--f-accent); display: flex; align-items: center; gap: 8px; margin: 22px 8px 0; color: var(--f-strong); font-size: 15px; font-weight: 500; letter-spacing: -0.01em; }
 .film-new { display: flex; align-items: center; gap: 8px; height: 32px; margin-top: 16px; padding: 0 10px; border: 1px solid var(--f-border); border-radius: 8px; background: var(--f-surface); color: var(--f-text); font-weight: 500; transition: background-color 200ms var(--ease), border-color 200ms var(--ease); }
 .film-new[data-on="true"] { border-color: var(--f-border-strong); background: var(--f-hover); color: var(--f-strong); }
 .film-caption { display: flex; align-items: center; justify-content: space-between; height: 24px; margin-top: 24px; padding: 0 8px; color: var(--f-faint); font-size: 12px; font-weight: 500; }
@@ -1186,7 +1186,7 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 .how-stack > span { display: grid; place-items: center; width: 17px; height: 17px; margin-left: -5px; border-radius: 999px; background: var(--card); box-shadow: 0 0 0 1px color-mix(in srgb, var(--edge) 12%, transparent); }
 .how-stack > span:first-child { margin-left: 0; }
 .how-runtime { display: grid; align-content: center; gap: 14px; height: 144px; padding: 16px 18px; border-radius: 12px; background: linear-gradient(180deg, #1a1b1f 0%, #131416 100%); color: #d4d5d9; box-shadow: 0 0 0 1px light-dark(#0e0f11, #303136), 0 14px 32px rgba(17, 18, 20, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
-.how-runtime-head { display: flex; align-items: center; gap: 10px; }
+.how-runtime-head { --mark-accent: #8d93f5; display: flex; align-items: center; gap: 10px; color: #f2f2f3; }
 .how-runtime-head > span { display: grid; line-height: 1.3; }
 .how-runtime-head strong { font-size: 13.5px; font-weight: 500; color: #f2f2f3; }
 .how-runtime-head small { font-size: 11.5px; color: #9e9fa6; }

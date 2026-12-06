@@ -1,7 +1,7 @@
 // Renders the social card from the built site: the real prerendered app window,
 // brand and headline, set in the site's own stylesheet and fonts at 1200 by 630.
-// Also renders the PNG touch icon from the Meridian mark, as a full-bleed tile
-// that iOS and link unfurlers round themselves.
+// Also renders the PNG touch icon from the full-bleed tile that
+// `design/brand/generate.py` writes; iOS and link unfurlers round it themselves.
 // Run `npm run build` first, then `npm run og`.
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -9,21 +9,7 @@ import { chromium } from '@playwright/test';
 import { preview } from 'vite';
 
 const file = (path) => fileURLToPath(new URL(path, import.meta.url));
-const mark = await readFile(file('../assets/meridian-mark.svg'), 'utf8');
-
-/** The mark's tile without its shadow, outline or corner radius, cropped to the tile. */
-function tileIcon(svg) {
-  const edits = [
-    [/viewBox="[^"]*"/, 'viewBox="47 44 418 418"'],
-    [/<rect[^>]*opacity="[^"]*"\/>\s*/, ''],
-    [/<rect[^>]*stroke="[^"]*"[^>]*\/>\s*/, ''],
-    [/(<rect[^>]*fill="url\(#tile\)")/, (tile) => tile.replace(/rx="[^"]*"/, 'rx="0"')],
-  ];
-  return edits.reduce((text, [pattern, replace]) => {
-    if (!pattern.test(text)) throw new Error(`The Meridian mark no longer matches ${pattern}`);
-    return text.replace(pattern, replace);
-  }, svg);
-}
+const touchIcon = await readFile(file('../assets/meridian-touch-icon.svg'), 'utf8');
 const marks = ['Codex', 'Claude Code', 'OpenCode', 'Gemini CLI', 'Devin', 'Factory Droid'];
 
 const css = /* css */ `
@@ -125,7 +111,7 @@ try {
   await page.screenshot({ path: file('../public/og.jpg'), type: 'jpeg', quality: 92 });
 
   const icon = await browser.newPage({ viewport: { width: 180, height: 180 } });
-  await icon.setContent(`<style>body{margin:0}svg{display:block;width:180px;height:180px}</style>${tileIcon(mark)}`);
+  await icon.setContent(`<style>body{margin:0}svg{display:block;width:180px;height:180px}</style>${touchIcon}`);
   await icon.screenshot({ path: file('../public/apple-touch-icon.png') });
 } finally {
   await browser.close();

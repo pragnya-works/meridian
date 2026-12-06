@@ -18,8 +18,7 @@ function smoothstep(edge0: number, edge1: number, value: number) {
 
 /**
  * A rotating globe drawn as halftone dots: dot size carries the shading, and the
- * meridians read as rows of larger, brighter dots. The marker riding the equator
- * is the dot from the Meridian mark.
+ * meridians read as rows of larger, brighter dots, and a marker rides the equator.
  */
 export function HalftoneGlobe({ className }: { className?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
