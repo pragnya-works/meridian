@@ -38,8 +38,11 @@ pub fn code_job(
     );
     for section in &mut job.sections {
         section.format.font_id = font.clone();
-        // egui renders languages it cannot parse as one light gray run.
-        if section.format.color == Color32::LIGHT_GRAY {
+        // egui renders languages it cannot parse as one gray run.
+        if matches!(
+            section.format.color,
+            Color32::LIGHT_GRAY | Color32::DARK_GRAY
+        ) {
             section.format.color = color;
         }
     }
@@ -48,8 +51,8 @@ pub fn code_job(
 
 pub fn input_bar() -> Frame {
     Frame::new()
-        .fill(theme::CODE)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::code())
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::symmetric(10, 4))
 }
@@ -59,7 +62,7 @@ pub fn bar_text<'a>(value: &'a mut String, hint: &str) -> TextEdit<'a> {
         .frame(Frame::NONE)
         .margin(Margin::ZERO)
         .font(theme::body(13.0))
-        .hint_text(RichText::new(hint).color(theme::TEXT_MUTED))
+        .hint_text(RichText::new(hint).color(theme::text_muted()))
         .min_size(vec2(0.0, 24.0))
         .align(Align2::LEFT_CENTER)
 }
@@ -102,6 +105,10 @@ pub enum Icon {
     Undo,
     Command,
     Trash,
+    Gear,
+    Sun,
+    Moon,
+    Monitor,
 }
 
 pub(crate) const ICON_INDICATOR: f32 = 12.0;
@@ -153,6 +160,10 @@ pub(crate) fn icon_image(icon: Icon) -> egui::Image<'static> {
         Icon::Undo => egui::include_image!("../assets/phosphor/arrow-counter-clockwise.svg"),
         Icon::Command => egui::include_image!("../assets/phosphor/command.svg"),
         Icon::Trash => egui::include_image!("../assets/phosphor/trash.svg"),
+        Icon::Gear => egui::include_image!("../assets/phosphor/gear-six.svg"),
+        Icon::Sun => egui::include_image!("../assets/phosphor/sun.svg"),
+        Icon::Moon => egui::include_image!("../assets/phosphor/moon.svg"),
+        Icon::Monitor => egui::include_image!("../assets/phosphor/monitor.svg"),
     })
 }
 
@@ -270,8 +281,8 @@ fn card_text(
 ) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
     let width = row.min(CARD_MAX_WIDTH) - CARD_PADDING - CARD_WELL - CARD_GAP - CARD_TRAILING;
     (
-        single_line(ui, name, theme::medium(13.0), theme::TEXT_STRONG, width),
-        single_line(ui, detail, theme::body(12.0), theme::TEXT_FAINT, width),
+        single_line(ui, name, theme::medium(13.0), theme::text_strong(), width),
+        single_line(ui, detail, theme::body(12.0), theme::text_faint(), width),
     )
 }
 
@@ -292,7 +303,7 @@ fn allocate_tile(ui: &mut Ui, id: egui::Id, size: Vec2) -> Response {
 fn tile_border(hover: f32) -> Stroke {
     Stroke::new(
         1.0,
-        theme::BORDER_STRONG.lerp_to_gamma(theme::TEXT_FAINT, hover * 0.6),
+        theme::border_strong().lerp_to_gamma(theme::text_faint(), hover * 0.6),
     )
 }
 
@@ -308,7 +319,7 @@ fn image_tile(
     if ui.is_rect_visible(rect) {
         let hover = ease(ui, response.id.with("hover"), response.hovered());
         let radius = CornerRadius::same(theme::RADIUS_LG);
-        ui.painter().rect_filled(rect, radius, theme::RAISED);
+        ui.painter().rect_filled(rect, radius, theme::raised());
         match texture {
             // Inset by the border so the image's antialiased edge stays
             // inside the tile and under its hairline.
@@ -323,7 +334,7 @@ fn image_tile(
                 ui,
                 Rect::from_center_size(rect.center(), Vec2::splat(ICON_TOOLBAR)),
                 Icon::Image,
-                theme::TEXT_FAINT,
+                theme::text_faint(),
             ),
         }
         ui.painter()
@@ -352,7 +363,7 @@ fn file_card(
         ui.painter().rect(
             rect,
             radius,
-            theme::RAISED.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+            theme::raised().lerp_to_gamma(theme::surface_hover(), hover),
             tile_border(hover),
             StrokeKind::Inside,
         );
@@ -372,23 +383,23 @@ fn file_card(
         ui.painter().rect(
             well,
             CornerRadius::same(theme::RADIUS_SM),
-            theme::SURFACE,
-            Stroke::new(1.0, theme::BORDER),
+            theme::surface(),
+            Stroke::new(1.0, theme::border()),
             StrokeKind::Inside,
         );
         paint_icon(
             ui,
             Rect::from_center_size(well.center(), Vec2::splat(ICON_TOOLBAR)),
             icon,
-            theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT, hover),
+            theme::text_muted().lerp_to_gamma(theme::text(), hover),
         );
         let painter = ui.painter_at(rect);
         let gap = 2.0;
         let top = rect.center().y - (name_text.size().y + gap + detail_text.size().y) / 2.0;
         let left = well.right() + CARD_GAP;
         let detail_top = top + name_text.size().y + gap;
-        painter.galley(pos2(left, top), name_text, theme::TEXT_STRONG);
-        painter.galley(pos2(left, detail_top), detail_text, theme::TEXT_FAINT);
+        painter.galley(pos2(left, top), name_text, theme::text_strong());
+        painter.galley(pos2(left, detail_top), detail_text, theme::text_faint());
         focus_ring(ui, &response, theme::RADIUS_LG);
     }
     if elided {
@@ -430,18 +441,18 @@ pub(crate) fn remove_badge(ui: &mut Ui, tile: &Response, label: &str) -> Respons
         painter.circle_filled(
             center + vec2(0.0, 1.0),
             radius + 1.0,
-            Color32::from_black_alpha(80).gamma_multiply(reveal),
+            theme::shadow(80).gamma_multiply(reveal),
         );
         painter.circle(
             center,
             radius,
-            theme::SURFACE_HOVER
-                .lerp_to_gamma(theme::BORDER_STRONG, hover)
+            theme::surface_hover()
+                .lerp_to_gamma(theme::border_strong(), hover)
                 .gamma_multiply(reveal),
             Stroke::new(
                 1.0,
-                theme::BORDER_STRONG
-                    .lerp_to_gamma(theme::TEXT_FAINT, hover)
+                theme::border_strong()
+                    .lerp_to_gamma(theme::text_faint(), hover)
                     .gamma_multiply(reveal),
             ),
         );
@@ -449,12 +460,12 @@ pub(crate) fn remove_badge(ui: &mut Ui, tile: &Response, label: &str) -> Respons
             ui,
             Rect::from_center_size(center, Vec2::splat(ICON_INDICATOR)),
             Icon::Cross,
-            theme::TEXT_MUTED
-                .lerp_to_gamma(theme::TEXT_STRONG, hover)
+            theme::text_muted()
+                .lerp_to_gamma(theme::text_strong(), hover)
                 .gamma_multiply(reveal),
         );
         if response.has_focus() {
-            painter.circle_stroke(center, radius + 2.0, Stroke::new(1.0, theme::ACCENT));
+            painter.circle_stroke(center, radius + 2.0, Stroke::new(1.0, theme::accent()));
         }
     }
     hand_on_hover(ui, &response);
@@ -470,14 +481,14 @@ pub(crate) fn preparing_tile(ui: &mut Ui, label: &str) -> Response {
         ui.painter().rect(
             rect,
             CornerRadius::same(theme::RADIUS_LG),
-            theme::RAISED,
+            theme::raised(),
             tile_border(0.0),
             StrokeKind::Inside,
         );
         paint_spinner(
             ui,
             Rect::from_center_size(rect.center(), Vec2::splat(ICON_LABEL)),
-            theme::TEXT_MUTED,
+            theme::text_muted(),
         );
     }
     response.on_hover_text(label)
@@ -502,7 +513,7 @@ fn focus_ring(ui: &Ui, response: &Response, radius: impl Into<CornerRadius>) {
         ui.painter().rect_stroke(
             response.rect,
             radius,
-            Stroke::new(1.0, theme::ACCENT),
+            Stroke::new(1.0, theme::accent()),
             StrokeKind::Inside,
         );
     }
@@ -524,9 +535,9 @@ pub fn row<R>(
     let hovered = ui.is_enabled() && ui.rect_contains_pointer(rect);
     let hover = ease(ui, response.id.with("hover"), hovered);
     let fill = if selected {
-        theme::SURFACE_HOVER
+        theme::surface_hover()
     } else {
-        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE, hover)
+        Color32::TRANSPARENT.lerp_to_gamma(theme::surface(), hover)
     };
     // Rows sit flush on the grid; the plate leaves a hairline between them.
     let plate = rect.shrink2(vec2(0.0, 1.0));
@@ -536,7 +547,7 @@ pub fn row<R>(
         ui.painter().rect_stroke(
             plate,
             CornerRadius::same(theme::RADIUS),
-            Stroke::new(1.0, theme::ACCENT),
+            Stroke::new(1.0, theme::accent()),
             StrokeKind::Inside,
         );
     }
@@ -573,17 +584,46 @@ pub(crate) fn single_line(
 pub(crate) fn dialog(id: &str) -> egui::Modal {
     egui::Modal::new(egui::Id::unique(id)).frame(
         Frame::new()
-            .fill(theme::RAISED)
-            .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
+            .fill(theme::raised())
+            .stroke(Stroke::new(1.0, theme::border_strong()))
             .corner_radius(theme::RADIUS_XL)
             .inner_margin(Margin::same(24))
             .shadow(egui::epaint::Shadow {
                 offset: [0, 16],
                 blur: 48,
                 spread: 0,
-                color: Color32::from_black_alpha(120),
+                color: theme::shadow(120),
             }),
     )
+}
+
+/// Icon, title and close button across the top of a [`dialog`]. Returns
+/// whether the close button was clicked.
+pub(crate) fn dialog_header(
+    ui: &mut Ui,
+    icon: Icon,
+    title: &str,
+    close_label: &str,
+    can_close: bool,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        self::icon(ui, icon, ICON_LABEL, theme::text_muted());
+        ui.label(
+            RichText::new(title)
+                .font(theme::medium(17.0))
+                .color(theme::text_strong()),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_enabled_ui(can_close, |ui| {
+                icon_button(ui, Icon::Cross, 28.0, close_label)
+            })
+            .inner
+            .clicked()
+        })
+        .inner
+    })
+    .inner
 }
 
 pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
@@ -623,14 +663,14 @@ pub(crate) fn paint_keycap(ui: &Ui, rect: Rect, keys: &str) {
     ui.painter().rect(
         rect,
         CornerRadius::same(4),
-        theme::SURFACE,
-        Stroke::new(1.0, theme::BORDER_STRONG),
+        theme::surface(),
+        Stroke::new(1.0, theme::border_strong()),
         StrokeKind::Inside,
     );
     ui.painter().hline(
         rect.x_range().shrink(3.0),
         rect.bottom() - 1.5,
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
     let (parts, width) = key_parts(ui, keys);
     let ppp = ui.pixels_per_point();
@@ -645,7 +685,7 @@ pub(crate) fn paint_keycap(ui: &Ui, rect: Rect, keys: &str) {
                     ui,
                     Rect::from_min_size(min, Vec2::splat(COMMAND_GLYPH)),
                     Icon::Command,
-                    theme::TEXT_MUTED,
+                    theme::text_muted(),
                 );
                 x += COMMAND_GLYPH + COMMAND_GAP;
             }
@@ -654,7 +694,7 @@ pub(crate) fn paint_keycap(ui: &Ui, rect: Rect, keys: &str) {
                 ui.painter().galley(
                     pos2(x, y - galley.size().y / 2.0),
                     galley,
-                    theme::TEXT_MUTED,
+                    theme::text_muted(),
                 );
                 x += advance;
             }
@@ -690,7 +730,7 @@ fn key_parts(ui: &Ui, keys: &str) -> (Vec<KeyPart>, f32) {
             let galley = ui.painter().layout_no_wrap(
                 text.to_owned(),
                 theme::medium(11.0),
-                theme::TEXT_MUTED,
+                theme::text_muted(),
             );
             width += galley.size().x;
             parts.push(KeyPart::Text(galley));
@@ -956,7 +996,7 @@ pub fn shimmer_text(
     let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     if ui.is_rect_visible(rect) {
-        let swept = shimmer_galley(&galley, shimmer_progress(clock), base, theme::TEXT_STRONG);
+        let swept = shimmer_galley(&galley, shimmer_progress(clock), base, theme::text_strong());
         ui.painter()
             .galley(rect.min, std::sync::Arc::new(swept), base);
         if !clock.still {
@@ -1103,28 +1143,28 @@ pub(crate) const BUTTON_HEIGHT: f32 = 32.0;
 pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str) -> Response {
     let (fg, bg, hover_bg, border) = match kind {
         ButtonKind::Primary => (
-            theme::ON_PRIMARY,
-            theme::PRIMARY,
-            theme::PRIMARY_HOVER,
+            theme::on_primary(),
+            theme::primary(),
+            theme::primary_hover(),
             None,
         ),
         ButtonKind::Secondary => (
-            theme::TEXT_STRONG,
-            theme::RAISED,
-            theme::SURFACE_HOVER,
-            Some(theme::BORDER_STRONG),
+            theme::text_strong(),
+            theme::raised(),
+            theme::surface_hover(),
+            Some(theme::border_strong()),
         ),
         ButtonKind::Ghost => (
-            theme::TEXT_MUTED,
+            theme::text_muted(),
             Color32::TRANSPARENT,
-            theme::SURFACE_HOVER,
+            theme::surface_hover(),
             None,
         ),
         ButtonKind::Danger => (
-            theme::DANGER,
+            theme::danger(),
             Color32::TRANSPARENT,
-            theme::DANGER_WASH,
-            Some(theme::DANGER.gamma_multiply(0.32)),
+            theme::danger_wash(),
+            Some(theme::danger().gamma_multiply(0.32)),
         ),
     };
     let galley = ui
@@ -1145,7 +1185,7 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str)
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let hover = ease(ui, response.id.with("hover"), response.hovered());
     let fg = if kind == ButtonKind::Ghost {
-        fg.lerp_to_gamma(theme::TEXT_STRONG, hover)
+        fg.lerp_to_gamma(theme::text_strong(), hover)
     } else {
         fg
     };
@@ -1217,7 +1257,7 @@ pub(crate) fn icon_button_with(
     ui.painter().rect_filled(
         rect,
         radius,
-        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover),
     );
     focus_ring(ui, &response, radius);
     let glyph = glyph_size(size);
@@ -1225,7 +1265,7 @@ pub(crate) fn icon_button_with(
         ui,
         Rect::from_center_size(rect.center(), Vec2::splat(glyph)),
         icon,
-        theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT_STRONG, hover),
+        theme::text_muted().lerp_to_gamma(theme::text_strong(), hover),
     );
     hand_on_hover(ui, &response);
     match tooltip {
@@ -1260,14 +1300,14 @@ pub(crate) fn icon_button_at(
     ui.painter().rect_filled(
         rect,
         radius,
-        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover),
     );
     focus_ring(ui, &response, radius);
     paint_icon(
         ui,
         Rect::from_center_size(center, Vec2::splat(glyph_size(size))),
         icon,
-        theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT_STRONG, hover),
+        theme::text_muted().lerp_to_gamma(theme::text_strong(), hover),
     );
     hand_on_hover(ui, &response);
     response.on_hover_text(label)
@@ -1329,11 +1369,15 @@ pub(crate) fn copy_label_button(
     };
     let galley =
         ui.painter()
-            .layout_no_wrap(caption.to_owned(), theme::medium(12.0), theme::TEXT_MUTED);
+            .layout_no_wrap(caption.to_owned(), theme::medium(12.0), theme::text_muted());
     // The width fits the longer caption so the button never shifts.
     let width = ui
         .painter()
-        .layout_no_wrap("Copied".to_owned(), theme::medium(12.0), theme::TEXT_MUTED)
+        .layout_no_wrap(
+            "Copied".to_owned(),
+            theme::medium(12.0),
+            theme::text_muted(),
+        )
         .size()
         .x
         + ICON_INLINE
@@ -1346,13 +1390,13 @@ pub(crate) fn copy_label_button(
     ui.painter().rect_filled(
         rect,
         radius,
-        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover),
     );
     focus_ring(ui, &response, radius);
     let color = if copied {
-        theme::SUCCESS
+        theme::success()
     } else {
-        theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT_STRONG, hover)
+        theme::text_muted().lerp_to_gamma(theme::text_strong(), hover)
     };
     let content = ICON_INLINE + 5.0 + galley.size().x;
     let left = rect.center().x - content / 2.0;
@@ -1383,7 +1427,7 @@ pub fn caption(ui: &mut Ui, text: &str) {
     ui.label(
         egui::RichText::new(text)
             .font(theme::medium(12.0))
-            .color(theme::TEXT_FAINT),
+            .color(theme::text_faint()),
     );
 }
 
@@ -1407,7 +1451,8 @@ pub fn centered_text(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, color:
         .text(rect.center(), Align2::CENTER_CENTER, text, font, color);
 }
 
-/// Meridian mark: a globe outline crossed by one meridian arc.
+/// Meridian mark: a disc split along a meridian, its accent half raised ahead.
+/// Proportions match `design/brand/generate.py`.
 pub fn logomark(ui: &mut Ui, size: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     paint_logomark(ui, rect);
@@ -1415,22 +1460,58 @@ pub fn logomark(ui: &mut Ui, size: f32) -> Response {
 }
 
 pub(crate) fn paint_logomark(ui: &Ui, rect: Rect) {
+    let [primary, accent] = logomark_halves(rect, ui.pixels_per_point());
     let painter = ui.painter();
+    painter.add(primary.shape(theme::text_strong()));
+    painter.add(accent.shape(theme::accent()));
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HalfDisc {
+    /// Middle of the flat edge.
+    center: Pos2,
+    radius: f32,
+    /// -1 bulges left, 1 bulges right.
+    side: f32,
+}
+
+impl HalfDisc {
+    fn shape(self, color: Color32) -> Shape {
+        const SEGMENTS: usize = 32;
+        let points = (0..=SEGMENTS)
+            .map(|i| {
+                let angle = std::f32::consts::PI * (i as f32 / SEGMENTS as f32 - 0.5);
+                self.center + vec2(self.side * angle.cos(), angle.sin()) * self.radius
+            })
+            .collect();
+        Shape::convex_polygon(points, color, Stroke::NONE)
+    }
+}
+
+/// The two halves of the mark in `rect`. Marks 32 points and smaller use the
+/// wider small seam, and the flat edges land on physical pixels.
+fn logomark_halves(rect: Rect, pixels_per_point: f32) -> [HalfDisc; 2] {
+    let (step, gap) = if rect.height() <= 32.0 {
+        (0.26, 0.17)
+    } else {
+        (0.22, 0.095)
+    };
+    let radius = rect.height() / (2.0 + step);
     let center = rect.center();
-    let size = rect.width();
-    let radius = size * 0.42;
-    let width = (size / 11.0).max(1.4);
-    painter.circle_stroke(center, radius, Stroke::new(width, theme::ACCENT));
-    painter.add(Shape::ellipse_stroke(
-        center,
-        vec2(radius * 0.42, radius),
-        Stroke::new(width, theme::ACCENT_STRONG),
-    ));
-    painter.circle_filled(
-        center + vec2(radius * 0.42, 0.0),
-        width * 1.25,
-        theme::TEXT_STRONG,
-    );
+    let half_gap = (radius * gap / 2.0).max(0.5 / pixels_per_point);
+    let edge = |x: f32| x.round_to_pixels(pixels_per_point);
+    [
+        HalfDisc {
+            center: pos2(edge(center.x - half_gap), center.y + radius * step / 2.0),
+            radius,
+            side: -1.0,
+        },
+        HalfDisc {
+            center: pos2(edge(center.x + half_gap), center.y - radius * step / 2.0),
+            radius,
+            side: 1.0,
+        },
+    ]
 }
 
 /// A row of mutually exclusive options. The highlight slides to the chosen
@@ -1452,7 +1533,7 @@ pub(crate) fn segmented_sized(
         .iter()
         .map(|label| {
             ui.painter()
-                .layout_no_wrap((*label).to_owned(), theme::medium(12.5), theme::TEXT)
+                .layout_no_wrap((*label).to_owned(), theme::medium(12.5), theme::text())
         })
         .collect::<Vec<_>>();
     let segment = galleys
@@ -1466,8 +1547,8 @@ pub(crate) fn segmented_sized(
     ui.painter().rect(
         rect,
         CornerRadius::same(theme::RADIUS),
-        theme::CODE,
-        Stroke::new(1.0, theme::BORDER),
+        theme::code(),
+        Stroke::new(1.0, theme::border()),
         StrokeKind::Inside,
     );
     let slot = |index: usize| {
@@ -1486,8 +1567,8 @@ pub(crate) fn segmented_sized(
     ui.painter().rect(
         indicator,
         CornerRadius::same(theme::RADIUS - INSET as u8 + 1),
-        theme::SURFACE_HOVER,
-        Stroke::new(1.0, theme::BORDER_STRONG),
+        theme::surface_hover(),
+        Stroke::new(1.0, theme::border_strong()),
         StrokeKind::Inside,
     );
     ui.painter().hline(
@@ -1508,9 +1589,9 @@ pub(crate) fn segmented_sized(
         });
         let hover = ease(ui, response.id.with("hover"), response.hovered());
         let active = ease(ui, response.id.with("active"), index == selected);
-        let color = theme::TEXT_MUTED
-            .lerp_to_gamma(theme::TEXT, hover)
-            .lerp_to_gamma(theme::TEXT_STRONG, active);
+        let color = theme::text_muted()
+            .lerp_to_gamma(theme::text(), hover)
+            .lerp_to_gamma(theme::text_strong(), active);
         ui.painter()
             .galley(slot(index).center() - galley.size() / 2.0, galley, color);
         focus_ring(ui, &response, theme::RADIUS - INSET as u8);
@@ -1525,8 +1606,8 @@ pub(crate) fn segmented_sized(
 /// Floating surface for menus and popovers.
 pub fn menu_frame() -> Frame {
     Frame::new()
-        .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+        .fill(theme::raised())
+        .stroke(Stroke::new(1.0_f32, theme::border_strong()))
         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .inner_margin(Margin::same(4))
         .shadow(theme::popup_shadow())
@@ -1544,7 +1625,7 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, color: Color32) -
     ui.painter().rect_filled(
         rect,
         CornerRadius::same(theme::RADIUS),
-        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover),
     );
     let mut x = rect.left() + 10.0;
     if let Some(icon) = icon {
@@ -1555,7 +1636,7 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, color: Color32) -
                 Vec2::splat(ICON_INLINE),
             ),
             icon,
-            theme::TEXT_MUTED.lerp_to_gamma(color, hover),
+            theme::text_muted().lerp_to_gamma(color, hover),
         );
         x += ICON_INLINE + 10.0;
     }
@@ -1603,6 +1684,41 @@ mod tests {
     use chrono::{Duration, TimeZone, Utc};
 
     #[test]
+    fn logomark_keeps_a_visible_seam_inside_its_rect() {
+        for size in [16.0, 18.0, 24.0, 32.0, 40.0, 64.0] {
+            for pixels_per_point in [1.0, 1.5, 2.0] {
+                let rect = Rect::from_min_size(pos2(10.3, 20.7), Vec2::splat(size));
+                let [left, right] = logomark_halves(rect, pixels_per_point);
+                let seam = (right.center.x - left.center.x) * pixels_per_point;
+                assert!(
+                    seam > 0.999,
+                    "{size}pt at {pixels_per_point}x: seam {seam}px"
+                );
+                assert!(
+                    right.center.y < left.center.y,
+                    "the accent half sits higher"
+                );
+                for half in [left, right] {
+                    let bounds = Rect::from_min_max(
+                        pos2(
+                            half.center.x.min(half.center.x + half.side * half.radius),
+                            half.center.y - half.radius,
+                        ),
+                        pos2(
+                            half.center.x.max(half.center.x + half.side * half.radius),
+                            half.center.y + half.radius,
+                        ),
+                    );
+                    assert!(
+                        rect.expand(0.5 / pixels_per_point).contains_rect(bounds),
+                        "{size}pt at {pixels_per_point}x: {bounds:?} leaves {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn code_without_a_known_language_keeps_the_callers_color_and_font() {
         let ctx = egui::Context::default();
         let font = theme::mono(12.0);
@@ -1612,12 +1728,18 @@ mod tests {
                 ("Makefile", "all: build"),
                 ("a.rs", "   "),
             ] {
-                let job = code_job(ui, text, code_language(path), font.clone(), theme::DIFF_ADD);
+                let job = code_job(
+                    ui,
+                    text,
+                    code_language(path),
+                    font.clone(),
+                    theme::diff_add(),
+                );
                 assert_eq!(job.text, text);
                 assert!(
                     job.sections
                         .iter()
-                        .all(|section| section.format.color == theme::DIFF_ADD
+                        .all(|section| section.format.color == theme::diff_add()
                             && section.format.font_id == font),
                     "{path} must not be highlighted"
                 );
@@ -1627,7 +1749,7 @@ mod tests {
                 "fn main() {}",
                 code_language("src/main.rs"),
                 font.clone(),
-                theme::DIFF_ADD,
+                theme::diff_add(),
             );
             assert!(
                 job.sections
@@ -1637,7 +1759,7 @@ mod tests {
             assert!(
                 job.sections
                     .iter()
-                    .any(|section| section.format.color == theme::SYNTAX_KEYWORD)
+                    .any(|section| section.format.color == theme::syntax_keyword())
             );
         });
         output.textures_delta.clear();
@@ -1741,6 +1863,10 @@ mod tests {
             Icon::Undo,
             Icon::Command,
             Icon::Trash,
+            Icon::Gear,
+            Icon::Sun,
+            Icon::Moon,
+            Icon::Monitor,
         ];
         for scale in [1.0, 2.0] {
             let ctx = egui::Context::default();
@@ -2125,7 +2251,7 @@ mod tests {
 
     #[test]
     fn shimmer_sweeps_left_to_right_and_rests_where_css_leaves_it() {
-        let (base, highlight) = (theme::TEXT_MUTED, theme::TEXT_STRONG);
+        let (base, highlight) = (theme::text_muted(), theme::text_strong());
         let width = 80.0;
         let color = |x: f32, progress: f32| {
             shimmer_color(shimmer_stop(x, width, progress), base, highlight)
@@ -2161,7 +2287,7 @@ mod tests {
             laid_out = Some(ui.painter().layout_no_wrap(
                 "Working".to_owned(),
                 egui::FontId::proportional(13.0),
-                theme::TEXT_MUTED,
+                theme::text_muted(),
             ));
         });
         output.textures_delta.clear();
@@ -2169,7 +2295,8 @@ mod tests {
         let width = galley.size().x;
         let mut cut_any = false;
         for progress in [0.0, 0.3, 0.5, 0.62, 0.75, 0.9] {
-            let swept = shimmer_galley(&galley, progress, theme::TEXT_MUTED, theme::TEXT_STRONG);
+            let swept =
+                shimmer_galley(&galley, progress, theme::text_muted(), theme::text_strong());
             for (placed, original) in swept.rows.iter().zip(&galley.rows) {
                 let origin = placed.pos.x - galley.rect.left();
                 let mesh = &placed.visuals.mesh;
@@ -2190,7 +2317,7 @@ mod tests {
                     let stop = shimmer_stop(origin + vertex.pos.x, width, progress);
                     assert_eq!(
                         vertex.color,
-                        shimmer_color(stop, theme::TEXT_MUTED, theme::TEXT_STRONG)
+                        shimmer_color(stop, theme::text_muted(), theme::text_strong())
                     );
                 }
                 for piece in mesh.vertices.as_chunks::<4>().0 {

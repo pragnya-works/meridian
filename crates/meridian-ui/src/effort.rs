@@ -128,7 +128,7 @@ pub(crate) fn popover(
     ui.painter().hline(
         rule.x_range(),
         rule.top() + 0.5,
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
     egui::Frame::new()
         .inner_margin(egui::Margin::same(4))
@@ -160,12 +160,12 @@ fn header(ui: &mut Ui, levels: &[Level<'_>], explicit: Option<usize>, shown: usi
         ui.label(
             egui::RichText::new("Reasoning effort")
                 .font(theme::medium(13.0))
-                .color(theme::TEXT_STRONG),
+                .color(theme::text_strong()),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (text, color) = match explicit {
-                Some(_) => (levels[shown].label, theme::ACCENT_STRONG),
-                None => ("Model default", theme::TEXT_FAINT),
+                Some(_) => (levels[shown].label, theme::accent_strong()),
+                None => ("Model default", theme::text_faint()),
             };
             ui.label(
                 egui::RichText::new(text)
@@ -320,7 +320,7 @@ fn slider(
         ui.painter().rect_stroke(
             rect.expand(2.0),
             CornerRadius::same((TRACK_HEIGHT / 2.0 + 2.0) as u8),
-            Stroke::new(1.0, theme::ACCENT),
+            Stroke::new(1.0, theme::accent()),
             StrokeKind::Outside,
         );
     }
@@ -344,8 +344,8 @@ fn paint_track(
     painter.rect(
         rect,
         radius,
-        theme::CODE,
-        Stroke::new(1.0, theme::BORDER),
+        theme::code(),
+        Stroke::new(1.0, theme::border()),
         StrokeKind::Inside,
     );
     let centre = rect.left() + thumb_x;
@@ -355,9 +355,9 @@ fn paint_track(
     let fill = Rect::from_min_max(rect.min, pos2(fill_right, rect.bottom()));
     // A model default reads as a suggestion, so its fill stays dim.
     let base = if explicit {
-        theme::ACCENT.lerp_to_gamma(theme::ACCENT_WASH, 0.18)
+        theme::accent().lerp_to_gamma(theme::accent_wash(), 0.18)
     } else {
-        theme::ACCENT_WASH.lerp_to_gamma(theme::ACCENT, 0.32)
+        theme::accent_wash().lerp_to_gamma(theme::accent(), 0.32)
     };
     painter.rect_filled(fill, radius, base);
     painter.hline(
@@ -376,7 +376,7 @@ fn paint_track(
         let color = if x < fill_right {
             Color32::from_white_alpha(if explicit { 90 } else { 56 })
         } else {
-            theme::TEXT_FAINT.gamma_multiply(0.6)
+            theme::text_faint().gamma_multiply(0.6)
         };
         painter.rect_filled(
             Rect::from_center_size(pos2(x, rect.center().y), vec2(1.5, 8.0)),
@@ -390,10 +390,10 @@ fn paint_track(
     painter.rect_filled(
         thumb.translate(vec2(0.0, 1.0)).expand(0.5),
         round,
-        Color32::from_black_alpha(90),
+        theme::shadow(90),
     );
-    painter.rect_filled(thumb, round, theme::PRIMARY);
-    let grip = theme::ON_PRIMARY.gamma_multiply(0.45);
+    painter.rect_filled(thumb, round, theme::primary());
+    let grip = theme::on_primary().gamma_multiply(0.45);
     let spread = 3.0 * press;
     for offset in [-spread, spread] {
         painter.rect_filled(
@@ -410,7 +410,7 @@ fn paint_bubble(ui: &Ui, track: Rect, x: f32, label: &str, press: f32) {
     let galley = painter.layout_no_wrap(
         label.to_owned(),
         theme::medium(12.0),
-        theme::TEXT_STRONG.gamma_multiply(press),
+        theme::text_strong().gamma_multiply(press),
     );
     let size = vec2(galley.size().x + 16.0, 24.0);
     let bounds = ui.clip_rect();
@@ -426,8 +426,8 @@ fn paint_bubble(ui: &Ui, track: Rect, x: f32, label: &str, press: f32) {
     painter.rect(
         bubble,
         CornerRadius::same(theme::RADIUS),
-        theme::SURFACE_HOVER.gamma_multiply(press),
-        Stroke::new(1.0, theme::BORDER_STRONG.gamma_multiply(press)),
+        theme::surface_hover().gamma_multiply(press),
+        Stroke::new(1.0, theme::border_strong().gamma_multiply(press)),
         StrokeKind::Inside,
     );
     let tip = pos2(x, bubble.bottom() + 4.0);
@@ -437,13 +437,13 @@ fn paint_bubble(ui: &Ui, track: Rect, x: f32, label: &str, press: f32) {
             pos2(x + 4.0, bubble.bottom() - 0.5),
             tip,
         ],
-        theme::SURFACE_HOVER.gamma_multiply(press),
+        theme::surface_hover().gamma_multiply(press),
         Stroke::NONE,
     ));
     painter.galley(
         bubble.center() - galley.size() / 2.0,
         galley,
-        theme::TEXT_STRONG,
+        theme::text_strong(),
     );
 }
 
@@ -464,7 +464,7 @@ fn step_labels(
         .iter()
         .map(|level| {
             ui.painter()
-                .layout_no_wrap(level.label.to_owned(), font.clone(), theme::TEXT_FAINT)
+                .layout_no_wrap(level.label.to_owned(), font.clone(), theme::text_faint())
         })
         .collect::<Vec<_>>();
     let place = |index: usize| {
@@ -517,9 +517,9 @@ fn step_labels(
         let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
         let active = widgets::ease(ui, response.id.with("active"), index == shown);
         if visible(index) {
-            let color = theme::TEXT_FAINT
-                .lerp_to_gamma(theme::TEXT, hover)
-                .lerp_to_gamma(theme::TEXT_STRONG, active);
+            let color = theme::text_faint()
+                .lerp_to_gamma(theme::text(), hover)
+                .lerp_to_gamma(theme::text_strong(), active);
             ui.painter()
                 .galley(place(index).min, galleys[index].clone(), color);
         }
@@ -542,7 +542,7 @@ fn description(ui: &mut Ui, levels: &[Level<'_>], shown: usize, explicit: bool) 
                 .layout(
                     level.description.to_owned(),
                     font.clone(),
-                    theme::TEXT_MUTED,
+                    theme::text_muted(),
                     width,
                 )
                 .size()
@@ -560,7 +560,7 @@ fn description(ui: &mut Ui, levels: &[Level<'_>], shown: usize, explicit: bool) 
             egui::Label::new(
                 egui::RichText::new(text)
                     .font(font)
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::text_muted()),
             )
             .wrap(),
         );

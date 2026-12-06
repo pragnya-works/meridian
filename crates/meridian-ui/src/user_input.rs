@@ -111,8 +111,8 @@ impl Drafts {
 
         ui.push_id(&request.id, |ui| {
             Frame::new()
-                .fill(theme::SURFACE)
-                .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0, theme::border_strong()))
                 .corner_radius(CornerRadius::same(theme::RADIUS_LG))
                 .inner_margin(Margin::symmetric(15, 10))
                 .show(ui, |ui| {
@@ -137,7 +137,7 @@ impl Drafts {
                                         Label::new(
                                             RichText::new(intro)
                                                 .font(theme::body(13.0))
-                                                .color(theme::TEXT_MUTED),
+                                                .color(theme::text_muted()),
                                         )
                                         .wrap(),
                                     );
@@ -155,9 +155,9 @@ impl Drafts {
                     });
                     rule(ui);
                     if let Some(error) = draft.error.as_deref() {
-                        footer_notice(ui, error, theme::DANGER);
+                        footer_notice(ui, error, theme::danger());
                     } else if !connected {
-                        footer_notice(ui, "Reconnect to answer.", theme::TEXT_MUTED);
+                        footer_notice(ui, "Reconnect to answer.", theme::text_muted());
                     }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -166,11 +166,11 @@ impl Drafts {
                             ui.spacing_mut().item_spacing.x = 7.0;
                             ui.set_min_height(30.0);
                             ui.add_space(7.0);
-                            widgets::spinner(ui, 12.0, theme::TEXT_MUTED);
+                            widgets::spinner(ui, 12.0, theme::text_muted());
                             ui.label(
                                 RichText::new("Sending response…")
                                     .font(theme::body(12.5))
-                                    .color(theme::TEXT_MUTED),
+                                    .color(theme::text_muted()),
                             );
                         } else {
                             ui.add_enabled_ui(allow_edit, |ui| {
@@ -253,22 +253,22 @@ fn card_header(ui: &mut Ui, page: usize, total: usize, queued: usize) {
             ui,
             Icon::Question,
             widgets::ICON_INLINE,
-            theme::ACCENT_STRONG,
+            theme::accent_strong(),
         );
         ui.label(
             RichText::new("Agent question")
                 .font(theme::medium(12.5))
-                .color(theme::TEXT),
+                .color(theme::text()),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if total > 1 {
                 ui.label(
                     RichText::new(format!("{} of {total}", page + 1))
                         .font(theme::mono(11.0))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 );
                 let (track, _) = ui.allocate_exact_size(vec2(44.0, 3.0), Sense::hover());
-                ui.painter().rect_filled(track, 2.0, theme::BORDER_STRONG);
+                ui.painter().rect_filled(track, 2.0, theme::border_strong());
                 let filled = Rect::from_min_size(
                     track.min,
                     vec2(
@@ -276,13 +276,13 @@ fn card_header(ui: &mut Ui, page: usize, total: usize, queued: usize) {
                         track.height(),
                     ),
                 );
-                ui.painter().rect_filled(filled, 2.0, theme::ACCENT);
+                ui.painter().rect_filled(filled, 2.0, theme::accent());
             }
             if queued > 0 {
                 ui.label(
                     RichText::new(format!("{queued} more waiting"))
                         .font(theme::body(11.5))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 );
             }
         });
@@ -294,7 +294,7 @@ fn rule(ui: &mut Ui) {
     ui.painter().hline(
         rect.x_range(),
         rect.center().y,
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
 }
 
@@ -311,7 +311,7 @@ fn question_heading(ui: &mut Ui, question: &Question) {
             Label::new(
                 RichText::new(header)
                     .font(theme::medium(11.5))
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::text_muted()),
             )
             .wrap(),
         );
@@ -320,7 +320,7 @@ fn question_heading(ui: &mut Ui, question: &Question) {
         Label::new(
             RichText::new(&question.prompt)
                 .font(theme::medium(17.0))
-                .color(theme::TEXT_STRONG),
+                .color(theme::text_strong()),
         )
         .wrap(),
     );
@@ -342,7 +342,7 @@ fn question_heading(ui: &mut Ui, question: &Question) {
         ui.label(
             RichText::new(hint)
                 .font(theme::body(12.0))
-                .color(theme::TEXT_MUTED),
+                .color(theme::text_muted()),
         );
     }
     ui.add_space(4.0);
@@ -362,8 +362,8 @@ fn command(request: &RuntimeRequest, response: UserInputResponse, secret: bool) 
 fn render_answer(ui: &mut Ui, question: &Question, answer: &mut Answer) {
     if !question.options.is_empty() {
         Frame::new()
-            .fill(theme::CODE)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .fill(theme::code())
+            .stroke(Stroke::new(1.0, theme::border()))
             .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(Margin::same(2))
             .show(ui, |ui| {
@@ -424,22 +424,22 @@ fn render_answer(ui: &mut Ui, question: &Question, answer: &mut Answer) {
                 } else {
                     "Write here…"
                 })
-                .color(theme::TEXT_MUTED),
+                .color(theme::text_muted()),
             )
             .char_limit(MAX_ANSWER_CHARS)
             .desired_width(ui.available_width())
             .margin(Margin::symmetric(10, 6))
-            .background_color(theme::CODE)
+            .background_color(theme::code())
             .font(theme::body(13.0));
         let label = ui
             .horizontal(|ui| {
                 if question.secret {
-                    widgets::icon(ui, Icon::Shield, widgets::ICON_INLINE, theme::TEXT_MUTED);
+                    widgets::icon(ui, Icon::Shield, widgets::ICON_INLINE, theme::text_muted());
                 }
                 ui.label(
                     RichText::new(hint)
                         .font(theme::medium(11.5))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 )
             })
             .inner;
@@ -460,14 +460,14 @@ fn choice_row(ui: &mut Ui, option: &QuestionOption, multiple: bool, selected: bo
     let title = ui.painter().layout(
         option.label.clone(),
         theme::medium(13.5),
-        theme::TEXT_STRONG,
+        theme::text_strong(),
         text_width,
     );
     let description = option.description.as_ref().map(|text| {
         ui.painter().layout(
             text.clone(),
             theme::body(12.0),
-            theme::TEXT_MUTED,
+            theme::text_muted(),
             text_width,
         )
     });
@@ -489,16 +489,16 @@ fn choice_row(ui: &mut Ui, option: &QuestionOption, multiple: bool, selected: bo
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let fill = if selected && row.hovered() {
-        theme::ACCENT_WASH.lerp_to_gamma(theme::ACCENT, 0.08)
+        theme::accent_wash().lerp_to_gamma(theme::accent(), 0.08)
     } else if selected {
-        theme::ACCENT_WASH
+        theme::accent_wash()
     } else if row.hovered() || row.is_pointer_button_down_on() {
-        theme::SURFACE_HOVER
+        theme::surface_hover()
     } else {
         Color32::TRANSPARENT
     };
     let outline = if row.has_focus() {
-        Stroke::new(1.0, theme::ACCENT_STRONG)
+        Stroke::new(1.0, theme::accent_strong())
     } else {
         Stroke::NONE
     };
@@ -506,9 +506,9 @@ fn choice_row(ui: &mut Ui, option: &QuestionOption, multiple: bool, selected: bo
         .rect(rect, theme::RADIUS_SM, fill, outline, StrokeKind::Inside);
     let center = pos2(rect.left() + 18.0, rect.center().y);
     let mark = if selected {
-        theme::ACCENT_STRONG
+        theme::accent_strong()
     } else {
-        theme::TEXT_FAINT
+        theme::text_faint()
     };
     if multiple {
         let box_rect = Rect::from_center_size(center, vec2(13.0, 13.0));
@@ -529,10 +529,10 @@ fn choice_row(ui: &mut Ui, option: &QuestionOption, multiple: bool, selected: bo
         ui.painter().galley(
             text_pos + vec2(0.0, title.size().y + 1.0),
             description,
-            theme::TEXT_MUTED,
+            theme::text_muted(),
         );
     }
-    ui.painter().galley(text_pos, title, theme::TEXT_STRONG);
+    ui.painter().galley(text_pos, title, theme::text_strong());
     row.clicked()
 }
 

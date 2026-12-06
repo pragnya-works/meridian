@@ -207,7 +207,7 @@ fn connect(ui: &Ui, previous: Option<Rect>, node: Option<Rect>) -> Option<Rect> 
         ui.painter().vline(
             node.center().x,
             (previous.bottom() + 5.0)..=(node.top() - 5.0),
-            Stroke::new(1.0, theme::BORDER_STRONG),
+            Stroke::new(1.0, theme::border_strong()),
         );
     }
     node
@@ -233,13 +233,13 @@ fn rail_hover(ui: &Ui, rect: Rect, response: &egui::Response, active: bool) {
     ui.painter().rect_filled(
         rect,
         theme::RADIUS,
-        egui::Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE, hover),
+        egui::Color32::TRANSPARENT.lerp_to_gamma(theme::surface(), hover),
     );
     if active && response.has_focus() {
         ui.painter().rect_stroke(
             rect,
             theme::RADIUS,
-            Stroke::new(1.0, theme::ACCENT),
+            Stroke::new(1.0, theme::accent()),
             egui::StrokeKind::Inside,
         );
     }
@@ -298,7 +298,7 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     rail_hover(ui, rect, &response, has_text);
-    widgets::paint_icon(ui, node, Icon::Brain, theme::TEXT_FAINT);
+    widgets::paint_icon(ui, node, Icon::Brain, theme::text_faint());
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_max(
@@ -310,16 +310,21 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
             ui.spacing_mut().item_spacing.x = 6.0;
             if streaming {
                 let clock = widgets::live_clock(ui, egui::Id::unique(("thinking", &item.id)));
-                widgets::shimmer_text(ui, &label, theme::medium(13.0), theme::TEXT_FAINT, clock);
+                widgets::shimmer_text(ui, &label, theme::medium(13.0), theme::text_faint(), clock);
             } else {
                 ui.label(
                     RichText::new(&label)
                         .font(theme::medium(13.0))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 );
             }
             if has_text {
-                widgets::icon(ui, caret(open), widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+                widgets::icon(
+                    ui,
+                    caret(open),
+                    widgets::ICON_INDICATOR,
+                    theme::text_faint(),
+                );
             }
         },
     );
@@ -334,8 +339,8 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
             style
                 .text_styles
                 .insert(egui::TextStyle::Body, theme::body(13.0));
-            style.visuals.widgets.noninteractive.fg_stroke.color = theme::TEXT_MUTED;
-            style.visuals.widgets.active.fg_stroke.color = theme::TEXT;
+            style.visuals.widgets.noninteractive.fg_stroke.color = theme::text_muted();
+            style.visuals.widgets.active.fg_stroke.color = theme::text();
             crate::markdown::show(ui, cx.markdown, &item.id, text);
         });
     }
@@ -423,9 +428,9 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
         _ => "Tool call",
     };
     let status = match item.status {
-        TurnItemStatus::Pending => Some(("Queued", theme::TEXT_FAINT)),
-        TurnItemStatus::Failed => Some(("Failed", theme::DANGER)),
-        TurnItemStatus::Cancelled => Some(("Skipped", theme::TEXT_FAINT)),
+        TurnItemStatus::Pending => Some(("Queued", theme::text_faint())),
+        TurnItemStatus::Failed => Some(("Failed", theme::danger())),
+        TurnItemStatus::Cancelled => Some(("Skipped", theme::text_faint())),
         TurnItemStatus::Streaming | TurnItemStatus::Completed => None,
     };
 
@@ -462,9 +467,9 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     }
     rail_hover(ui, rect, &response, can_expand);
     match item.status {
-        TurnItemStatus::Streaming => widgets::paint_spinner(ui, node.shrink(0.5), theme::ACCENT),
-        TurnItemStatus::Failed => widgets::paint_icon(ui, node, tool_icon(kind), theme::DANGER),
-        _ => widgets::paint_icon(ui, node, tool_icon(kind), theme::TEXT_FAINT),
+        TurnItemStatus::Streaming => widgets::paint_spinner(ui, node.shrink(0.5), theme::accent()),
+        TurnItemStatus::Failed => widgets::paint_icon(ui, node, tool_icon(kind), theme::danger()),
+        _ => widgets::paint_icon(ui, node, tool_icon(kind), theme::text_faint()),
     }
     let meta = ui
         .scope_builder(
@@ -474,7 +479,12 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
             |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if can_expand {
-                    widgets::icon(ui, caret(open), widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+                    widgets::icon(
+                        ui,
+                        caret(open),
+                        widgets::ICON_INDICATOR,
+                        theme::text_faint(),
+                    );
                 }
                 if let Some((label, color)) = status {
                     ui.label(RichText::new(label).font(theme::medium(12.0)).color(color));
@@ -483,7 +493,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
                     ui.label(
                         RichText::new(widgets::duration_label(millis))
                             .font(theme::mono(11.5))
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::text_faint()),
                     );
                 }
             },
@@ -499,14 +509,14 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
             ui,
             verb,
             theme::medium(13.0),
-            theme::TEXT_MUTED,
+            theme::text_muted(),
             (right - x).max(0.0),
         );
         let width = galley.size().x;
         painter.galley(
             pos2(x, rect.center().y - galley.size().y / 2.0),
             galley,
-            theme::TEXT_MUTED,
+            theme::text_muted(),
         );
         x += width + 6.0;
     }
@@ -515,13 +525,19 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     } else {
         theme::body(13.0)
     };
-    let galley = widgets::single_line(ui, &summary.target, font, theme::TEXT, (right - x).max(0.0));
+    let galley = widgets::single_line(
+        ui,
+        &summary.target,
+        font,
+        theme::text(),
+        (right - x).max(0.0),
+    );
     // The details repeat the command only when the row had to cut it short.
     let command = command.filter(|_| galley.elided);
     painter.galley(
         pos2(x, rect.center().y - galley.size().y / 2.0),
         galley,
-        theme::TEXT,
+        theme::text(),
     );
     let response = response.on_hover_text(&title);
     if response.clicked() {
@@ -542,9 +558,9 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
                             RichText::new(format!("Exit code {code}"))
                                 .font(theme::mono(11.5))
                                 .color(if code == 0 {
-                                    theme::TEXT_FAINT
+                                    theme::text_faint()
                                 } else {
-                                    theme::DANGER
+                                    theme::danger()
                                 }),
                         );
                     }
@@ -553,7 +569,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
                             ui,
                             RichText::new(cwd)
                                 .font(theme::mono(11.5))
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::text_faint()),
                         )
                         .on_hover_text(cwd);
                     }
@@ -571,7 +587,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
                 ui.label(
                     RichText::new("Output")
                         .font(theme::medium(12.0))
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::text_faint()),
                 );
                 code_block(
                     ui,
@@ -622,7 +638,7 @@ fn show_item(
         }
         TurnItemKind::AssistantMessage => {
             if text.is_empty() && item.status == TurnItemStatus::Streaming {
-                ui.label(RichText::new("…").color(theme::TEXT_MUTED));
+                ui.label(RichText::new("…").color(theme::text_muted()));
             } else {
                 crate::markdown::show(ui, cx.markdown, &item.id, text);
             }
@@ -636,23 +652,23 @@ fn show_item(
             }
         }
         TurnItemKind::Plan => plan(ui, item),
-        TurnItemKind::ProposedPlan => card(ui, theme::BORDER, |ui| {
-            header(ui, Icon::List, theme::TEXT_MUTED, "Proposed plan");
+        TurnItemKind::ProposedPlan => card(ui, theme::border(), |ui| {
+            header(ui, Icon::List, theme::text_muted(), "Proposed plan");
             ui.add_space(6.0);
             crate::markdown::show(ui, cx.markdown, &item.id, text);
             if !text.is_empty() {
                 copy_message(ui, item, text, "Copy plan");
             }
         }),
-        TurnItemKind::Error => card(ui, theme::DANGER.gamma_multiply(0.38), |ui| {
+        TurnItemKind::Error => card(ui, theme::danger().gamma_multiply(0.38), |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                widgets::icon(ui, Icon::Alert, widgets::ICON_LABEL, theme::DANGER);
+                widgets::icon(ui, Icon::Alert, widgets::ICON_LABEL, theme::danger());
                 ui.add(
                     Label::new(
                         RichText::new(text)
                             .font(theme::body(13.5))
-                            .color(theme::TEXT),
+                            .color(theme::text()),
                     )
                     .wrap(),
                 );
@@ -703,7 +719,7 @@ fn show_response_rate(ui: &mut Ui, state: &ThreadState, item: &TurnItem, text: &
     ui.label(
         RichText::new(label)
             .font(theme::mono(11.5))
-            .color(theme::TEXT_MUTED),
+            .color(theme::text_muted()),
     )
     .on_hover_text(tooltip);
 }
@@ -746,7 +762,7 @@ fn user_message(
         ui.painter().layout(
             text.to_owned(),
             theme::body(14.0),
-            theme::TEXT_STRONG,
+            theme::text_strong(),
             max_width,
         )
     });
@@ -759,7 +775,7 @@ fn user_message(
         .map_or(0.0, |galley| galley.size().x)
         .max(tiles.unwrap_or(0.0));
     let frame = Frame::new()
-        .fill(theme::SURFACE_HOVER)
+        .fill(theme::surface_hover())
         .corner_radius(CornerRadius {
             nw: 16,
             ne: 16,
@@ -820,8 +836,8 @@ fn tool_icon(kind: &str) -> Icon {
 
 fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32, follow_tail: bool) {
     Frame::new()
-        .fill(theme::CODE)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::code())
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -836,7 +852,7 @@ fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32, follow_tail: b
                         Label::new(
                             RichText::new(text)
                                 .font(theme::mono(12.0))
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::text_muted()),
                         )
                         .wrap(),
                     );
@@ -882,7 +898,7 @@ fn diff_view(
                         sw: 0,
                         se: 0,
                     },
-                    theme::SURFACE_HOVER.gamma_multiply(0.4),
+                    theme::surface_hover().gamma_multiply(0.4),
                 );
             }
         }
@@ -896,7 +912,7 @@ fn diff_view(
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
-            Stroke::new(1.0, theme::BORDER),
+            Stroke::new(1.0, theme::border()),
         );
         diff_lines(
             ui,
@@ -909,8 +925,8 @@ fn diff_view(
 
 fn diff_frame() -> Frame {
     Frame::new()
-        .fill(theme::CODE)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::code())
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS))
 }
 
@@ -919,8 +935,8 @@ fn file_heading(ui: &Ui, rect: Rect, path: &str, added: usize, removed: usize) {
     let painter = ui.painter().with_clip_rect(rect);
     let mut right = rect.right();
     let counts = [
-        (removed, format!("−{removed}"), theme::DIFF_DEL),
-        (added, format!("+{added}"), theme::DIFF_ADD),
+        (removed, format!("−{removed}"), theme::diff_del()),
+        (added, format!("+{added}"), theme::diff_add()),
     ];
     for (_, text, color) in counts.into_iter().filter(|(count, ..)| *count > 0) {
         let galley = painter.layout_no_wrap(text, theme::mono(11.5), color);
@@ -939,7 +955,7 @@ fn file_heading(ui: &Ui, rect: Rect, path: &str, added: usize, removed: usize) {
             Vec2::splat(widgets::ICON_INLINE),
         ),
         Icon::File,
-        theme::TEXT_FAINT,
+        theme::text_faint(),
     );
     let (dir, name) = match path.rfind('/') {
         Some(index) => path.split_at(index + 1),
@@ -949,12 +965,12 @@ fn file_heading(ui: &Ui, rect: Rect, path: &str, added: usize, removed: usize) {
     job.append(
         dir,
         0.0,
-        egui::TextFormat::simple(theme::mono(12.0), theme::TEXT_FAINT),
+        egui::TextFormat::simple(theme::mono(12.0), theme::text_faint()),
     );
     job.append(
         name,
         0.0,
-        egui::TextFormat::simple(theme::mono(12.0), theme::TEXT),
+        egui::TextFormat::simple(theme::mono(12.0), theme::text()),
     );
     let left = rect.left() + widgets::ICON_INLINE + 8.0;
     job.wrap.max_width = (right - 12.0 - left).max(0.0);
@@ -964,7 +980,7 @@ fn file_heading(ui: &Ui, rect: Rect, path: &str, added: usize, removed: usize) {
     painter.galley(
         pos2(left, rect.center().y - galley.size().y / 2.0),
         galley,
-        theme::TEXT,
+        theme::text(),
     );
 }
 
@@ -974,11 +990,11 @@ fn diff_lines(ui: &mut Ui, lines: &[DiffLine], max_lines: usize, language: Optio
     ui.spacing_mut().interact_size.y = 0.0;
     for line in lines.iter().take(max_lines) {
         let (fg, bg, sign, language) = match line.kind {
-            DiffLineKind::Add => (theme::DIFF_ADD, theme::DIFF_ADD_BG, "+", language),
-            DiffLineKind::Remove => (theme::DIFF_DEL, theme::DIFF_DEL_BG, "−", language),
-            DiffLineKind::Hunk => (theme::TEXT_FAINT, theme::CODE, "", None),
-            DiffLineKind::Note => (theme::TEXT_FAINT, theme::CODE, "", None),
-            DiffLineKind::Context => (theme::TEXT_MUTED, theme::CODE, " ", language),
+            DiffLineKind::Add => (theme::diff_add(), theme::diff_add_bg(), "+", language),
+            DiffLineKind::Remove => (theme::diff_del(), theme::diff_del_bg(), "−", language),
+            DiffLineKind::Hunk => (theme::text_faint(), theme::code(), "", None),
+            DiffLineKind::Note => (theme::text_faint(), theme::code(), "", None),
+            DiffLineKind::Context => (theme::text_muted(), theme::code(), " ", language),
         };
         let font = theme::mono(12.0);
         let mut job = egui::text::LayoutJob::default();
@@ -1001,7 +1017,7 @@ fn diff_lines(ui: &mut Ui, lines: &[DiffLine], max_lines: usize, language: Optio
             })
             .response
             .rect;
-        if bg != theme::CODE {
+        if bg != theme::code() {
             ui.painter().set(
                 background,
                 egui::Shape::rect_filled(
@@ -1019,7 +1035,7 @@ fn diff_lines(ui: &mut Ui, lines: &[DiffLine], max_lines: usize, language: Optio
             ui.label(
                 RichText::new(format!("{} more lines", lines.len() - max_lines))
                     .font(theme::body(12.0))
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::text_faint()),
             );
         });
     }
@@ -1033,19 +1049,19 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    card(ui, theme::BORDER, |ui| {
+    card(ui, theme::border(), |ui| {
         let done = entries
             .iter()
             .filter(|entry| entry.get("status").and_then(Value::as_str) == Some("completed"))
             .count();
         ui.horizontal(|ui| {
-            header(ui, Icon::List, theme::TEXT_MUTED, "Plan");
+            header(ui, Icon::List, theme::text_muted(), "Plan");
             if !entries.is_empty() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{done} of {}", entries.len()))
                             .font(theme::mono(11.5))
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::text_faint()),
                     );
                 });
             }
@@ -1055,7 +1071,7 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
                 Label::new(
                     RichText::new(explanation)
                         .font(theme::body(13.0))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 )
                 .wrap(),
             );
@@ -1077,35 +1093,35 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
                 let center = rect.center();
                 match status {
                     "completed" => {
-                        ui.painter().circle_filled(center, 7.0, theme::TEXT_FAINT);
+                        ui.painter().circle_filled(center, 7.0, theme::text_faint());
                         widgets::paint_icon(
                             ui,
                             Rect::from_center_size(center, Vec2::splat(10.0)),
                             Icon::Check,
-                            theme::SURFACE,
+                            theme::surface(),
                         );
                     }
                     "in_progress" => {
                         ui.painter().circle_stroke(
                             center,
                             6.5,
-                            Stroke::new(1.5_f32, theme::ACCENT),
+                            Stroke::new(1.5_f32, theme::accent()),
                         );
-                        ui.painter().circle_filled(center, 2.5, theme::ACCENT);
+                        ui.painter().circle_filled(center, 2.5, theme::accent());
                     }
                     _ => {
                         ui.painter().circle_stroke(
                             center,
                             6.5,
-                            Stroke::new(1.25_f32, theme::BORDER_STRONG),
+                            Stroke::new(1.25_f32, theme::border_strong()),
                         );
                     }
                 }
                 let text = RichText::new(content).font(theme::body(13.5));
                 let text = match status {
-                    "completed" => text.color(theme::TEXT_FAINT).strikethrough(),
-                    "in_progress" => text.color(theme::TEXT_STRONG),
-                    _ => text.color(theme::TEXT_MUTED),
+                    "completed" => text.color(theme::text_faint()).strikethrough(),
+                    "in_progress" => text.color(theme::text_strong()),
+                    _ => text.color(theme::text_muted()),
                 };
                 ui.add(Label::new(text).wrap());
             });
@@ -1130,7 +1146,7 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
             count => format!("{count} files changed"),
         }
     };
-    diff_frame().fill(theme::SURFACE).show(ui, |ui| {
+    diff_frame().fill(theme::surface()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         let (rect, response) =
@@ -1140,7 +1156,7 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
         ui.painter().rect_filled(
             rect,
             theme::RADIUS,
-            egui::Color32::TRANSPARENT.lerp_to_gamma(theme::RAISED, hover),
+            egui::Color32::TRANSPARENT.lerp_to_gamma(theme::raised(), hover),
         );
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1152,14 +1168,14 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
             |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if failed {
-                    widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::WARNING);
+                    widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::warning());
                 } else {
-                    widgets::icon(ui, Icon::Pencil, widgets::ICON_INLINE, theme::TEXT_MUTED);
+                    widgets::icon(ui, Icon::Pencil, widgets::ICON_INLINE, theme::text_muted());
                 }
                 ui.label(
                     RichText::new(&title)
                         .font(theme::medium(13.0))
-                        .color(theme::TEXT_STRONG),
+                        .color(theme::text_strong()),
                 );
                 if !failed {
                     let added = checkpoint.added_lines();
@@ -1168,17 +1184,22 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
                         ui.label(
                             RichText::new(format!("+{added}"))
                                 .font(theme::mono(12.0))
-                                .color(theme::DIFF_ADD),
+                                .color(theme::diff_add()),
                         );
                         ui.label(
                             RichText::new(format!("−{removed}"))
                                 .font(theme::mono(12.0))
-                                .color(theme::DIFF_DEL),
+                                .color(theme::diff_del()),
                         );
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::icon(ui, caret(open), widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+                    widgets::icon(
+                        ui,
+                        caret(open),
+                        widgets::ICON_INDICATOR,
+                        theme::text_faint(),
+                    );
                 });
             },
         );
@@ -1191,7 +1212,7 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
-            Stroke::new(1.0, theme::BORDER),
+            Stroke::new(1.0, theme::border()),
         );
         if failed {
             Frame::new()
@@ -1203,7 +1224,7 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
                                 "Meridian could not capture file changes for this turn.",
                             ))
                             .font(theme::body(13.0))
-                            .color(theme::DANGER),
+                            .color(theme::danger()),
                         )
                         .wrap(),
                     );
@@ -1229,7 +1250,7 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
                     ui.label(
                         RichText::new(format!("{} more files", checkpoint.files.len() - 12))
                             .font(theme::body(12.0))
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::text_faint()),
                     );
                 });
             }
@@ -1241,7 +1262,7 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
             ui.painter().hline(
                 rule.x_range(),
                 rule.top() + 0.5,
-                Stroke::new(1.0, theme::BORDER),
+                Stroke::new(1.0, theme::border()),
             );
             let lines = parse_unified(diff, false);
             if lines.is_empty() {
@@ -1251,7 +1272,7 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
                         ui.label(
                             RichText::new(diff)
                                 .font(theme::mono(12.0))
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::text_muted()),
                         );
                     });
             } else {
@@ -1264,13 +1285,15 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
 fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<'_>) {
     if request.kind == ProviderRequestKind::UserInput {
         let (label, color, icon) = match request.input_status {
-            None => ("Question closed", theme::TEXT_MUTED, Icon::Question),
-            Some(InputStatus::Sending) => ("Sending response…", theme::TEXT_MUTED, Icon::Question),
-            Some(InputStatus::Sent) => ("Answers sent", theme::TEXT_MUTED, Icon::Check),
-            Some(InputStatus::Skipped) => ("Question skipped", theme::TEXT_MUTED, Icon::Cross),
-            Some(InputStatus::Closed) => ("Question closed", theme::TEXT_MUTED, Icon::Cross),
+            None => ("Question closed", theme::text_muted(), Icon::Question),
+            Some(InputStatus::Sending) => {
+                ("Sending response…", theme::text_muted(), Icon::Question)
+            }
+            Some(InputStatus::Sent) => ("Answers sent", theme::text_muted(), Icon::Check),
+            Some(InputStatus::Skipped) => ("Question skipped", theme::text_muted(), Icon::Cross),
+            Some(InputStatus::Closed) => ("Question closed", theme::text_muted(), Icon::Cross),
             Some(InputStatus::Unconfirmed) => {
-                ("Answer delivery unconfirmed", theme::WARNING, Icon::Alert)
+                ("Answer delivery unconfirmed", theme::warning(), Icon::Alert)
             }
         };
         let summary = request
@@ -1287,7 +1310,7 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
                     ui,
                     RichText::new(prompt)
                         .font(theme::body(13.0))
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::text_faint()),
                 )
                 .on_hover_text(prompt);
             }
@@ -1299,13 +1322,13 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
         return;
     }
     let payload = request.payload.as_ref().unwrap_or(&Value::Null);
-    card(ui, theme::WARNING.gamma_multiply(0.38), |ui| {
+    card(ui, theme::warning().gamma_multiply(0.38), |ui| {
         ui.horizontal(|ui| {
-            header(ui, Icon::ShieldCheck, theme::WARNING, "Approval needed");
+            header(ui, Icon::ShieldCheck, theme::warning(), "Approval needed");
             ui.label(
                 RichText::new(request_kind_label(&request.kind))
                     .font(theme::body(12.5))
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::text_faint()),
             );
         });
         ui.add_space(10.0);
@@ -1322,7 +1345,7 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
                 Label::new(
                     RichText::new(&request.prompt)
                         .font(theme::body(14.0))
-                        .color(theme::TEXT_STRONG),
+                        .color(theme::text_strong()),
                 )
                 .wrap(),
             );
@@ -1373,15 +1396,15 @@ fn offers_always(payload: &Value) -> bool {
 
 fn resolved_request(ui: &mut Ui, request: &RuntimeRequest) {
     let (icon, color, label) = match request.decision {
-        Some(PermissionDecision::Accept) => (Icon::Check, theme::TEXT_MUTED, "Allowed"),
+        Some(PermissionDecision::Accept) => (Icon::Check, theme::text_muted(), "Allowed"),
         Some(PermissionDecision::AcceptForSession) => {
-            (Icon::Check, theme::TEXT_MUTED, "Allowed for session")
+            (Icon::Check, theme::text_muted(), "Allowed for session")
         }
         Some(PermissionDecision::AcceptAlways) => {
-            (Icon::Check, theme::TEXT_MUTED, "Always allowed")
+            (Icon::Check, theme::text_muted(), "Always allowed")
         }
-        Some(PermissionDecision::Decline) => (Icon::Cross, theme::DANGER, "Declined"),
-        Some(PermissionDecision::Cancel) | None => (Icon::Cross, theme::TEXT_FAINT, "Cancelled"),
+        Some(PermissionDecision::Decline) => (Icon::Cross, theme::danger(), "Declined"),
+        Some(PermissionDecision::Cancel) | None => (Icon::Cross, theme::text_faint(), "Cancelled"),
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -1391,7 +1414,7 @@ fn resolved_request(ui: &mut Ui, request: &RuntimeRequest) {
             ui,
             RichText::new(display_command(&request.prompt))
                 .font(theme::mono(12.0))
-                .color(theme::TEXT_FAINT),
+                .color(theme::text_faint()),
         );
     });
 }
@@ -1410,17 +1433,17 @@ fn request_kind_label(kind: &ProviderRequestKind) -> &'static str {
 fn show_outcome(ui: &mut Ui, run: &Run) {
     let (color, text) = match run.status {
         RunStatus::Failed => (
-            theme::DANGER,
+            theme::danger(),
             run.error.as_deref().map_or_else(
                 || "Run failed".to_owned(),
                 |error| format!("Run failed: {error}"),
             ),
         ),
         RunStatus::Interrupted => (
-            theme::TEXT_FAINT,
+            theme::text_faint(),
             run.error.as_deref().unwrap_or("Stopped").to_owned(),
         ),
-        _ => (theme::TEXT_FAINT, "Cancelled".to_owned()),
+        _ => (theme::text_faint(), "Cancelled".to_owned()),
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1454,9 +1477,9 @@ fn show_working(
             ui.spacing_mut().item_spacing.x = 10.0;
             if let Some(kind) = waiting {
                 let (text, color) = if *kind == ProviderRequestKind::UserInput {
-                    ("Waiting for your answer", theme::TEXT_MUTED)
+                    ("Waiting for your answer", theme::text_muted())
                 } else {
-                    ("Waiting for your approval", theme::WARNING)
+                    ("Waiting for your approval", theme::warning())
                 };
                 let dot = ui.painter();
                 dot.circle_filled(node.center(), 3.5, color);
@@ -1467,7 +1490,7 @@ fn show_working(
                     ui,
                     node.center(),
                     PixelLoader::Drive,
-                    theme::TEXT_STRONG,
+                    theme::text_strong(),
                     clock,
                 );
                 let label = match run.status {
@@ -1478,13 +1501,13 @@ fn show_working(
                     _ if !has_activity => "Waiting for agent response",
                     _ => "Working",
                 };
-                widgets::shimmer_text(ui, label, theme::medium(13.0), theme::TEXT_MUTED, clock);
+                widgets::shimmer_text(ui, label, theme::medium(13.0), theme::text_muted(), clock);
             }
             if waiting != Some(&ProviderRequestKind::UserInput) {
                 ui.label(
                     RichText::new(format_elapsed(elapsed))
                         .font(theme::mono(12.0))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 );
                 if ui.is_rect_visible(rect) {
                     // Wake for the next tenth even when nothing else is moving.
@@ -1515,13 +1538,13 @@ fn header(ui: &mut Ui, icon: Icon, color: egui::Color32, title: &str) {
     ui.label(
         RichText::new(title)
             .font(theme::medium(13.5))
-            .color(theme::TEXT_STRONG),
+            .color(theme::text_strong()),
     );
 }
 
 fn card(ui: &mut Ui, border: egui::Color32, add: impl FnOnce(&mut Ui)) {
     Frame::new()
-        .fill(theme::SURFACE)
+        .fill(theme::surface())
         .stroke(Stroke::new(1.0_f32, border))
         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .inner_margin(Margin::same(16))
@@ -1537,7 +1560,7 @@ fn notice(ui: &mut Ui, text: &str) {
             ui,
             RichText::new(text)
                 .font(theme::body(12.0))
-                .color(theme::TEXT_MUTED),
+                .color(theme::text_muted()),
         )
         .on_hover_text(text);
     });
@@ -1754,14 +1777,14 @@ mod tests {
         let [hunk, context, removed, added] = rows.as_slice() else {
             panic!("expected four diff rows, got {rows:?}");
         };
-        assert_eq!(hunk, &[("@@ -1,2 +1,2 @@".to_owned(), theme::TEXT_FAINT)]);
-        assert_eq!(color(context, "import"), Some(theme::SYNTAX_KEYWORD));
-        assert_eq!(color(removed, "−"), Some(theme::DIFF_DEL));
-        assert_eq!(color(removed, "'old'"), Some(theme::SYNTAX_STRING));
-        assert_eq!(color(added, "+"), Some(theme::DIFF_ADD));
-        assert_eq!(color(added, "print"), Some(theme::SYNTAX_FUNCTION));
-        assert_eq!(color(added, "\"new\""), Some(theme::SYNTAX_STRING));
-        assert_eq!(color(added, "# done"), Some(theme::SYNTAX_COMMENT));
+        assert_eq!(hunk, &[("@@ -1,2 +1,2 @@".to_owned(), theme::text_faint())]);
+        assert_eq!(color(context, "import"), Some(theme::syntax_keyword()));
+        assert_eq!(color(removed, "−"), Some(theme::diff_del()));
+        assert_eq!(color(removed, "'old'"), Some(theme::syntax_string()));
+        assert_eq!(color(added, "+"), Some(theme::diff_add()));
+        assert_eq!(color(added, "print"), Some(theme::syntax_function()));
+        assert_eq!(color(added, "\"new\""), Some(theme::syntax_string()));
+        assert_eq!(color(added, "# done"), Some(theme::text_faint()));
     }
 
     #[test]

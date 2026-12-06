@@ -473,8 +473,8 @@ impl Preview {
         let modal = Modal::new(egui::Id::unique("attachment-preview"))
             .frame(
                 Frame::new()
-                    .fill(theme::RAISED)
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER_STRONG))
+                    .fill(theme::raised())
+                    .stroke(egui::Stroke::new(1.0, theme::border_strong()))
                     .corner_radius(theme::RADIUS_XL)
                     .inner_margin(Margin::same(16))
                     .shadow(theme::popup_shadow()),
@@ -493,7 +493,7 @@ impl Preview {
                                 ui,
                                 RichText::new(name)
                                     .font(theme::medium(16.0))
-                                    .color(theme::TEXT_STRONG),
+                                    .color(theme::text_strong()),
                             )
                             .on_hover_text(name);
                         });
@@ -502,7 +502,7 @@ impl Preview {
                     .inner;
                 ui.add_space(8.0);
                 Frame::new()
-                    .fill(theme::CODE)
+                    .fill(theme::code())
                     .corner_radius(10)
                     .show(ui, |ui| {
                         ui.allocate_ui_with_layout(
@@ -569,7 +569,7 @@ impl Preview {
                         });
                         ui.label(
                             RichText::new(format!("{} of {length}", self.index + 1))
-                                .color(theme::TEXT_STRONG),
+                                .color(theme::text_strong()),
                         );
                         ui.add_enabled_ui(self.index + 1 < length, |ui| {
                             if widgets::icon_button(ui, Icon::ChevronRight, 36.0, "Next attachment")
@@ -597,7 +597,7 @@ impl Preview {
                             self.save(context, &name, bytes.clone());
                         }
                         if let Some(note) = self.save_note {
-                            ui.label(RichText::new(note).color(theme::TEXT_MUTED));
+                            ui.label(RichText::new(note).color(theme::text_muted()));
                         }
                     });
                 });
@@ -694,7 +694,7 @@ impl Preview {
                     ui.label("Loading attachment…");
                 } else {
                     ui.add_space((height - 88.0) / 2.0);
-                    widgets::icon(ui, Icon::File, 32.0, theme::TEXT_MUTED);
+                    widgets::icon(ui, Icon::File, 32.0, theme::text_muted());
                     let text = match status {
                         Status::Error(text) => text.as_str(),
                         Status::Ready {
@@ -709,7 +709,7 @@ impl Preview {
                         }
                         _ => unreachable!(),
                     };
-                    ui.label(RichText::new(text).color(theme::TEXT_MUTED));
+                    ui.label(RichText::new(text).color(theme::text_muted()));
                 }
             }
         }

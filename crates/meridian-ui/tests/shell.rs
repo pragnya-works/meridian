@@ -259,7 +259,7 @@ fn tool_output_scrollbar_sits_on_the_card_edge_for_narrow_text() {
             })
     };
     let card = rects()
-        .find(|rect| rect.fill == meridian_ui::theme::CODE)
+        .find(|rect| rect.fill == meridian_ui::theme::code())
         .expect("output card")
         .rect;
     let bar = rects()
@@ -524,7 +524,7 @@ fn custom_model_inputs_use_the_model_search_bar_style_and_submit() {
         );
         assert!(harness.output().shapes.iter().any(|shape| matches!(
             &shape.shape,
-            egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::CODE
+            egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::code()
                 && rect.corner_radius == egui::CornerRadius::same(meridian_ui::theme::RADIUS)
                 && rect.rect.contains_rect(input_rect)
                 && input_rect.left() - rect.rect.left() >= 9.0
@@ -1193,7 +1193,7 @@ fn model_menu_keeps_long_labels_inside_the_popup_and_searches_the_full_catalog()
     );
     assert!(harness.output().shapes.iter().any(|shape| matches!(
         &shape.shape,
-        egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::CODE
+        egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::code()
             && rect.rect.contains_rect(search_rect)
             && search_rect.left() - rect.rect.left() >= 24.0
     )));
@@ -1872,7 +1872,7 @@ fn context_meter_appears_with_the_first_report_and_follows_each_update() {
         (meter.center().y - send.center().y).abs() < 1.0,
         "the meter shares the action row"
     );
-    assert!(painted_arc(&harness, meridian_ui::theme::TEXT_MUTED));
+    assert!(painted_arc(&harness, meridian_ui::theme::text_muted()));
 
     harness
         .state_mut()
@@ -1881,7 +1881,7 @@ fn context_meter_appears_with_the_first_report_and_follows_each_update() {
     harness.get_by_role_and_label(Role::ProgressIndicator, "90% (225K / 250K) context used");
     assert!(harness.query_by_label_contains("42%").is_none());
     assert!(
-        painted_arc(&harness, meridian_ui::theme::WARNING),
+        painted_arc(&harness, meridian_ui::theme::warning()),
         "a nearly full window warns"
     );
 

@@ -1,5 +1,6 @@
 //! Native Meridian desktop UI.
 
+pub mod appearance;
 pub mod attachments;
 pub mod client;
 pub mod composer;
@@ -12,6 +13,7 @@ pub mod model;
 mod pickers;
 pub mod preview;
 mod queue_edit;
+mod settings;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;
@@ -19,8 +21,9 @@ pub mod timeline;
 mod user_input;
 pub mod widgets;
 
-use client::UiClient;
+use client::{ClientUpdate, UiClient};
 use shell::Shell;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Where the UI finds its server. `meridian ui` starts one in-process and
@@ -48,7 +51,16 @@ fn native_options() -> eframe::NativeOptions {
     }
 }
 
-pub fn run(server: ServerConnection) -> eframe::Result<()> {
+/// Opens the window. `appearance_file` holds the user's theme settings and
+/// is created on the first change.
+pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result<()> {
+    let (appearance, load_error) = match appearance::load(&appearance_file) {
+        Ok(appearance) => (appearance, None),
+        Err(error) => {
+            tracing::warn!(%error, "using the default appearance");
+            (appearance::Appearance::default(), Some(error))
+        }
+    };
     // Load the reference vocabulary while the window starts.
     std::thread::spawn(tiktoken_rs::o200k_base_singleton);
     eframe::run_native(
@@ -61,7 +73,8 @@ pub fn run(server: ServerConnection) -> eframe::Result<()> {
                 server.auth_token.clone(),
                 Arc::new(move || context.request_repaint()),
             );
-            let shell = Shell::default()
+            let mut shell = Shell::default()
+                .with_appearance(appearance)
                 .with_local_editor(true)
                 .with_attachment_server(&server.url, server.auth_token)
                 .with_top_inset(if cfg!(target_os = "macos") { 28.0 } else { 0.0 })
@@ -76,7 +89,16 @@ pub fn run(server: ServerConnection) -> eframe::Result<()> {
                         .pick_files()
                         .unwrap_or_default()
                 }));
-            Ok(Box::new(MeridianApp { client, shell }))
+            if let Some(error) = load_error {
+                shell.apply(ClientUpdate::Error(format!(
+                    "Appearance settings could not be read, so Meridian is using its defaults. {error}"
+                )));
+            }
+            Ok(Box::new(MeridianApp {
+                client,
+                shell,
+                appearance_file,
+            }))
         }),
     )
 }
@@ -84,6 +106,7 @@ pub fn run(server: ServerConnection) -> eframe::Result<()> {
 struct MeridianApp {
     client: UiClient,
     shell: Shell,
+    appearance_file: PathBuf,
 }
 
 impl MeridianApp {
@@ -98,6 +121,18 @@ impl MeridianApp {
             self.client.send(command);
         }
     }
+
+    fn save_appearance(&mut self) {
+        let Some(appearance) = self.shell.take_appearance() else {
+            return;
+        };
+        if let Err(error) = appearance::save(&self.appearance_file, &appearance) {
+            tracing::warn!(%error, path = %self.appearance_file.display(), "appearance not saved");
+            self.shell.apply(ClientUpdate::Error(format!(
+                "Couldn’t save appearance settings: {error}"
+            )));
+        }
+    }
 }
 
 impl eframe::App for MeridianApp {
@@ -110,6 +145,7 @@ impl eframe::App for MeridianApp {
         self.drain_updates();
         self.shell.ui(ui);
         self.flush_commands();
+        self.save_appearance();
     }
 }
 

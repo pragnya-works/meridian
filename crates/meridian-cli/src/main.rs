@@ -116,11 +116,18 @@ fn ui_command(
     acp_providers: Vec<String>,
     connect: Option<String>,
 ) -> CliResult {
+    let appearance = data_dir
+        .clone()
+        .unwrap_or_else(default_data_dir)
+        .join("appearance.json");
     if let Some(url) = connect {
         let auth_token = std::env::var("MERIDIAN_AUTH_TOKEN")
             .map_err(|_| "--connect needs MERIDIAN_AUTH_TOKEN set to the server's master token")?;
-        return meridian_ui::run(meridian_ui::ServerConnection { url, auth_token })
-            .map_err(|error| error.to_string().into());
+        return meridian_ui::run(
+            meridian_ui::ServerConnection { url, auth_token },
+            appearance,
+        )
+        .map_err(|error| error.to_string().into());
     }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -144,7 +151,10 @@ fn ui_command(
     })?;
     let url = format!("http://{}", transport.local_addr());
 
-    let result = meridian_ui::run(meridian_ui::ServerConnection { url, auth_token });
+    let result = meridian_ui::run(
+        meridian_ui::ServerConnection { url, auth_token },
+        appearance,
+    );
     runtime.block_on(async {
         if tokio::time::timeout(Duration::from_secs(2), transport.shutdown())
             .await

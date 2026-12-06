@@ -148,8 +148,8 @@ impl QueueEditor {
             save = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
         }
         Frame::new()
-            .fill(theme::CODE)
-            .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
+            .fill(theme::code())
+            .stroke(Stroke::new(1.0, theme::border_strong()))
             .corner_radius(theme::RADIUS)
             .inner_margin(Margin::symmetric(8, 8))
             .show(ui, |ui| {
@@ -162,9 +162,9 @@ impl QueueEditor {
                             .id(id)
                             .frame(Frame::NONE.inner_margin(Margin::symmetric(4, 2)))
                             .font(theme::body(13.0))
-                            .text_color(theme::TEXT_STRONG)
+                            .text_color(theme::text_strong())
                             .hint_text(
-                                RichText::new("Edit the queued message").color(theme::TEXT_FAINT),
+                                RichText::new("Edit the queued message").color(theme::text_faint()),
                             )
                             .desired_rows(1)
                             .desired_width(f32::INFINITY)
@@ -192,20 +192,20 @@ impl QueueEditor {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let (status, color) = if let Some(error) = &edit.error {
-                        (error.as_str(), theme::DANGER)
+                        (error.as_str(), theme::danger())
                     } else if edit.saving {
-                        ("Saving…", theme::TEXT_MUTED)
+                        ("Saving…", theme::text_muted())
                     } else if !connected {
-                        ("Reconnect to save this edit.", theme::TEXT_MUTED)
+                        ("Reconnect to save this edit.", theme::text_muted())
                     } else if edit.text.trim().is_empty() && !edit.has_attachments {
                         (
                             "A queued message needs text. Cancel it instead to drop it.",
-                            theme::TEXT_MUTED,
+                            theme::text_muted(),
                         )
                     } else if edit.has_attachments {
-                        ("Attachments stay as they were sent.", theme::TEXT_FAINT)
+                        ("Attachments stay as they were sent.", theme::text_faint())
                     } else {
-                        ("Enter to save · Esc to cancel", theme::TEXT_FAINT)
+                        ("Enter to save · Esc to cancel", theme::text_faint())
                     };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;

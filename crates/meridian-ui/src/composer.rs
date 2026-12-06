@@ -283,10 +283,10 @@ pub fn show(
     let focus = widgets::ease(ui, id.with("focus-ring"), focused);
     let tray = !input.draft.files.is_empty() || input.draft.preparing_image.is_some();
     let frame = Frame::new()
-        .fill(theme::SURFACE)
+        .fill(theme::surface())
         .stroke(Stroke::new(
             1.0_f32,
-            theme::BORDER_STRONG.lerp_to_gamma(theme::TEXT_FAINT, focus * 0.6),
+            theme::border_strong().lerp_to_gamma(theme::text_faint(), focus * 0.6),
         ))
         .corner_radius(CornerRadius::same(theme::RADIUS_XL))
         // Text and attachments inset by 16; toolbar hit targets by 8, so
@@ -308,7 +308,7 @@ pub fn show(
             offset: [0, 8],
             blur: 24,
             spread: 0,
-            color: egui::Color32::from_black_alpha(48),
+            color: theme::shadow(48),
         });
     let mut send_clicked = false;
     let mut steer_clicked = false;
@@ -333,9 +333,9 @@ pub fn show(
                     egui::TextEdit::multiline(&mut input.draft.text)
                         .id(id)
                         .frame(Frame::NONE.inner_margin(Margin::symmetric(8, 0)))
-                        .hint_text(RichText::new(input.hint).color(theme::TEXT_FAINT))
+                        .hint_text(RichText::new(input.hint).color(theme::text_faint()))
                         .font(theme::body(14.0))
-                        .text_color(theme::TEXT_STRONG)
+                        .text_color(theme::text_strong())
                         .desired_rows(if input.compact { 1 } else { 2 })
                         .desired_width(f32::INFINITY)
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
@@ -352,7 +352,7 @@ pub fn show(
                     ui.label(
                         RichText::new("Sending…")
                             .font(theme::body(12.0))
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -486,11 +486,16 @@ fn context_row(
                         ui,
                         RichText::new(branch)
                             .font(theme::mono(11.5))
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::text_faint()),
                     )
                     .on_hover_text(branch);
                 });
-                widgets::icon(ui, Icon::Branch, widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+                widgets::icon(
+                    ui,
+                    Icon::Branch,
+                    widgets::ICON_INDICATOR,
+                    theme::text_faint(),
+                );
                 ui.add_space(8.0);
             }
             if ui.available_width() < MIN_PATH {
@@ -502,11 +507,16 @@ fn context_row(
                     ui,
                     RichText::new(widgets::shorten_home(cwd))
                         .font(theme::mono(11.5))
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::text_faint()),
                 )
                 .on_hover_text(cwd);
             });
-            widgets::icon(ui, Icon::Folder, widgets::ICON_INDICATOR, theme::TEXT_FAINT);
+            widgets::icon(
+                ui,
+                Icon::Folder,
+                widgets::ICON_INDICATOR,
+                theme::text_faint(),
+            );
         });
     });
 }
@@ -585,14 +595,14 @@ fn edge_fade(ui: &Ui, rect: Rect, top: bool) {
     let (band, inner, outer) = if top {
         (
             Rect::from_min_size(rect.min, vec2(rect.width(), HEIGHT)),
-            theme::SURFACE,
+            theme::surface(),
             Color32::TRANSPARENT,
         )
     } else {
         (
             Rect::from_min_max(pos2(rect.left(), rect.bottom() - HEIGHT), rect.max),
             Color32::TRANSPARENT,
-            theme::SURFACE,
+            theme::surface(),
         )
     };
     let mut mesh = egui::Mesh::default();
@@ -612,12 +622,12 @@ fn show_draft_error(ui: &mut Ui, draft: &Draft) {
     ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_space(1.0);
-        widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::DANGER);
+        widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::danger());
         ui.add(
             egui::Label::new(
                 RichText::new(error)
                     .font(theme::body(12.0))
-                    .color(theme::DANGER),
+                    .color(theme::danger()),
             )
             .wrap(),
         );
@@ -639,7 +649,7 @@ pub(crate) fn show_queue(
     pending.clone().next()?;
     if let Some(thread) = state.thread.as_ref().filter(|thread| thread.queue_paused) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Queue paused").color(theme::TEXT_MUTED));
+            ui.label(RichText::new("Queue paused").color(theme::text_muted()));
             let can_resume = state
                 .active_run()
                 .is_some_and(|run| run.status == RunStatus::Queued);
@@ -665,8 +675,8 @@ pub(crate) fn show_queue(
     // The editor needs room for a few lines and its actions.
     let list_height = if editing { 96.0 + 176.0 } else { 96.0 };
     Frame::new()
-        .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .inner_margin(Margin::symmetric(4, 4))
         .show(ui, |ui| {
@@ -813,17 +823,17 @@ fn queued_row(
             ui.label(
                 RichText::new(label)
                     .font(theme::body(12.0))
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::text_faint()),
             );
             ui.add_space(12.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                widgets::icon(ui, Icon::Queue, widgets::ICON_INLINE, theme::TEXT_FAINT);
+                widgets::icon(ui, Icon::Queue, widgets::ICON_INLINE, theme::text_faint());
                 widgets::truncated(
                     ui,
                     RichText::new(&preview)
                         .font(theme::body(13.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
             });
         },
@@ -858,18 +868,18 @@ fn round_button(
     let ready = widgets::ease(ui, response.id.with("ready"), enabled);
     let (fill, fg) = if primary {
         (
-            theme::SURFACE_HOVER
-                .lerp_to_gamma(theme::PRIMARY, ready)
-                .lerp_to_gamma(theme::PRIMARY_HOVER, hover),
-            theme::TEXT_FAINT.lerp_to_gamma(theme::ON_PRIMARY, ready),
+            theme::surface_hover()
+                .lerp_to_gamma(theme::primary(), ready)
+                .lerp_to_gamma(theme::primary_hover(), hover),
+            theme::text_faint().lerp_to_gamma(theme::on_primary(), ready),
         )
     } else {
         (
-            theme::RAISED.lerp_to_gamma(theme::BORDER_STRONG, hover),
+            theme::raised().lerp_to_gamma(theme::border_strong(), hover),
             if enabled {
-                theme::TEXT_STRONG
+                theme::text_strong()
             } else {
-                theme::TEXT_FAINT
+                theme::text_faint()
             },
         )
     };
@@ -878,7 +888,7 @@ fn round_button(
         ui.painter().circle_stroke(
             rect.center(),
             SIZE / 2.0 - 0.5,
-            Stroke::new(1.0, theme::BORDER_STRONG),
+            Stroke::new(1.0, theme::border_strong()),
         );
     }
     match glyph {
@@ -903,7 +913,7 @@ fn round_button(
         ui.painter().circle_stroke(
             rect.center(),
             SIZE / 2.0 + 1.5,
-            Stroke::new(1.0, theme::ACCENT),
+            Stroke::new(1.0, theme::accent()),
         );
     }
     response

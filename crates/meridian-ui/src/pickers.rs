@@ -111,7 +111,7 @@ impl Leading {
         match self {
             Self::None => {}
             Self::Mark(mark) => mark.paint(ui, rect, color),
-            Self::Caution(mark) => mark.paint(ui, rect, theme::WARNING),
+            Self::Caution(mark) => mark.paint(ui, rect, theme::warning()),
             Self::Meter(filled) => paint_meter(ui, rect, filled, color),
         }
     }
@@ -128,7 +128,7 @@ fn paint_meter(ui: &Ui, rect: Rect, filled: usize, color: Color32) {
         let fill = if bar < filled {
             color
         } else {
-            theme::BORDER_STRONG
+            theme::border_strong()
         };
         painter.rect_filled(bar_rect, CornerRadius::same(1), fill);
     }
@@ -168,9 +168,9 @@ fn trigger_with(
     enabled: bool,
 ) -> Response {
     let base = if enabled {
-        theme::TEXT_MUTED
+        theme::text_muted()
     } else {
-        theme::TEXT_FAINT
+        theme::text_faint()
     };
     let shown = label_width.map_or("", |_| label);
     let galley = widgets::single_line(
@@ -211,17 +211,17 @@ fn trigger_with(
     ui.painter().rect_filled(
         rect,
         CornerRadius::same(theme::RADIUS),
-        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, lit),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), lit),
     );
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(theme::RADIUS),
-            Stroke::new(1.0, theme::ACCENT),
+            Stroke::new(1.0, theme::accent()),
             StrokeKind::Inside,
         );
     }
-    let color = base.lerp_to_gamma(theme::TEXT_STRONG, lit);
+    let color = base.lerp_to_gamma(theme::text_strong(), lit);
     let mut x = rect.left() + PADDING;
     leading.paint(
         ui,
@@ -309,7 +309,7 @@ pub(crate) fn choice(ui: &mut Ui, choice: Choice<'_>) -> bool {
     ui.painter().rect_filled(
         rect,
         CornerRadius::same(theme::RADIUS),
-        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+        Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover),
     );
     let painter = ui.painter().with_clip_rect(rect);
     let mut text_x = rect.left() + 10.0;
@@ -334,9 +334,9 @@ pub(crate) fn choice(ui: &mut Ui, choice: Choice<'_>) -> bool {
     let check_width = 12.0 + widgets::ICON_INLINE + 8.0;
     let text_width = (rect.right() - text_x - check_width).max(0.0);
     let title_color = if selected {
-        theme::TEXT_STRONG
+        theme::text_strong()
     } else {
-        theme::TEXT.lerp_to_gamma(theme::TEXT_STRONG, hover)
+        theme::text().lerp_to_gamma(theme::text_strong(), hover)
     };
     let galley = title_galley(ui, title, highlight, title_color, text_width);
     let mut elided = galley.elided;
@@ -347,13 +347,18 @@ pub(crate) fn choice(ui: &mut Ui, choice: Choice<'_>) -> bool {
     };
     painter.galley(pos2(text_x, title_y), galley, title_color);
     if let Some(detail) = detail {
-        let galley =
-            widgets::single_line(ui, detail, theme::body(12.0), theme::TEXT_FAINT, text_width);
+        let galley = widgets::single_line(
+            ui,
+            detail,
+            theme::body(12.0),
+            theme::text_faint(),
+            text_width,
+        );
         elided |= galley.elided;
         painter.galley(
             pos2(text_x, rect.bottom() - 9.0 - galley.size().y),
             galley,
-            theme::TEXT_FAINT,
+            theme::text_faint(),
         );
     }
     if selected {
@@ -367,7 +372,7 @@ pub(crate) fn choice(ui: &mut Ui, choice: Choice<'_>) -> bool {
                 Vec2::splat(widgets::ICON_INLINE),
             ),
             Icon::Check,
-            theme::ACCENT_STRONG,
+            theme::accent_strong(),
         );
     }
     if response.hovered() {
@@ -396,8 +401,8 @@ fn title_galley(
     };
     let mut job = egui::text::LayoutJob::default();
     let plain = egui::TextFormat::simple(font.clone(), color);
-    let mut matched = egui::TextFormat::simple(font, theme::ACCENT_STRONG);
-    matched.underline = Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.6));
+    let mut matched = egui::TextFormat::simple(font, theme::accent_strong());
+    matched.underline = Stroke::new(1.0, theme::accent().gamma_multiply(0.6));
     job.append(&title[..start], 0.0, plain.clone());
     job.append(&title[start..end], 0.0, matched);
     job.append(&title[end..], 0.0, plain);
@@ -437,7 +442,7 @@ fn menu_heading(ui: &mut Ui, text: &str) {
             ui.label(
                 RichText::new(text)
                     .font(theme::medium(11.5))
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::text_faint()),
             );
         });
 }
@@ -467,7 +472,7 @@ pub(crate) fn agent_and_model(
     provider(ui, model, settings, agent, !repeated, output);
     if model_label.is_some() {
         let (rect, _) = ui.allocate_exact_size(vec2(6.0, TRIGGER_HEIGHT), Sense::hover());
-        widgets::centered_text(ui, rect, "/", theme::body(13.0), theme::TEXT_FAINT);
+        widgets::centered_text(ui, rect, "/", theme::body(13.0), theme::text_faint());
         self::model(ui, model, settings, output);
     }
 }
@@ -524,7 +529,7 @@ fn provider(
                         ui,
                         Choice {
                             detail: Some(&provider.driver),
-                            mark: Some((provider_mark(&provider.instance_id), theme::TEXT_MUTED)),
+                            mark: Some((provider_mark(&provider.instance_id), theme::text_muted())),
                             ..Choice::new(selected, &provider.display_name)
                         },
                     ) && !selected
@@ -648,14 +653,14 @@ fn no_matches(ui: &mut Ui) {
         ui,
         Rect::from_center_size(rect.center() - vec2(0.0, 12.0), Vec2::splat(18.0)),
         Icon::Search,
-        theme::TEXT_FAINT,
+        theme::text_faint(),
     );
     ui.put(
         Rect::from_center_size(rect.center() + vec2(0.0, 14.0), vec2(rect.width(), 20.0)),
         egui::Label::new(
             RichText::new("No matching models")
                 .font(theme::body(13.0))
-                .color(theme::TEXT_MUTED),
+                .color(theme::text_muted()),
         ),
     );
 }
@@ -673,9 +678,9 @@ fn model_search(ui: &mut Ui, query: &mut String, autofocus: bool) -> bool {
                     Icon::Search,
                     widgets::ICON_INLINE,
                     if focused {
-                        theme::TEXT
+                        theme::text()
                     } else {
-                        theme::TEXT_FAINT
+                        theme::text_faint()
                     },
                 );
                 let clear_space = if query.is_empty() {
@@ -774,9 +779,9 @@ pub(crate) fn access(ui: &mut Ui, settings: &TurnSettings, output: &mut Composer
         for (mode, title, detail) in MODES {
             let selected = mode == settings.runtime_mode;
             let tint = if mode == RuntimeMode::FullAccess {
-                theme::WARNING
+                theme::warning()
             } else {
-                theme::TEXT_MUTED
+                theme::text_muted()
             };
             if choice(
                 ui,
@@ -839,7 +844,7 @@ fn toggle_chip(
 ) -> Response {
     let galley =
         ui.painter()
-            .layout_no_wrap(text.to_owned(), theme::medium(12.5), theme::TEXT_MUTED);
+            .layout_no_wrap(text.to_owned(), theme::medium(12.5), theme::text_muted());
     let (rect, response) = ui.allocate_exact_size(
         vec2(
             galley.size().x + widgets::ICON_INLINE + 6.0 + 16.0,
@@ -857,13 +862,13 @@ fn toggle_chip(
     let hover = widgets::ease(ui, response.id.with("hover"), enabled && response.hovered());
     let active = widgets::ease(ui, response.id.with("on"), on);
     let fill = Color32::TRANSPARENT
-        .lerp_to_gamma(theme::SURFACE_HOVER, hover)
-        .lerp_to_gamma(theme::ACCENT_WASH, active);
+        .lerp_to_gamma(theme::surface_hover(), hover)
+        .lerp_to_gamma(theme::accent_wash(), active);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
-    let color = theme::TEXT_MUTED
-        .lerp_to_gamma(theme::TEXT_STRONG, hover * (1.0 - active))
-        .lerp_to_gamma(theme::ACCENT_STRONG, active);
+    let color = theme::text_muted()
+        .lerp_to_gamma(theme::text_strong(), hover * (1.0 - active))
+        .lerp_to_gamma(theme::accent_strong(), active);
     widgets::paint_icon(
         ui,
         Rect::from_center_size(

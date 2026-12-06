@@ -21,19 +21,25 @@ pub(crate) fn show_list(
 ) -> Option<ListAction> {
     let modal = widgets::dialog("custom-model-list").show(context, |ui| {
         ui.set_width(ui.ctx().content_rect().width().min(440.0) - 40.0);
-        if title(ui, "Custom models", true) {
+        if widgets::dialog_header(
+            ui,
+            Icon::Sliders,
+            "Custom models",
+            "Close custom model",
+            true,
+        ) {
             return Some(ListAction::Close);
         }
         let mut action = None;
         match models {
             None => {
-                ui.label(RichText::new("Loading saved models…").color(theme::TEXT_MUTED));
+                ui.label(RichText::new("Loading saved models…").color(theme::text_muted()));
             }
             Some(Err(error)) => {
-                ui.label(RichText::new(error).color(theme::DANGER));
+                ui.label(RichText::new(error).color(theme::danger()));
             }
             Some(Ok(models)) if models.is_empty() => {
-                ui.label(RichText::new("No custom models saved yet.").color(theme::TEXT_MUTED));
+                ui.label(RichText::new("No custom models saved yet.").color(theme::text_muted()));
             }
             Some(Ok(models)) => {
                 egui::ScrollArea::vertical()
@@ -62,11 +68,11 @@ pub(crate) fn show_list(
                                     ui.vertical(|ui| {
                                         widgets::truncated(
                                             ui,
-                                            RichText::new(&model.name).color(theme::TEXT),
+                                            RichText::new(&model.name).color(theme::text()),
                                         );
                                         widgets::truncated(
                                             ui,
-                                            RichText::new(&model.id).color(theme::TEXT_MUTED),
+                                            RichText::new(&model.id).color(theme::text_muted()),
                                         );
                                     });
                                 });
@@ -217,7 +223,7 @@ impl CustomModelForm {
     }
 
     fn reasoning_fields(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Enter the values your endpoint supports, separated by commas. Leave blank to use its default.").color(theme::TEXT_MUTED));
+        ui.label(RichText::new("Enter the values your endpoint supports, separated by commas. Leave blank to use its default.").color(theme::text_muted()));
         let effort = match self.input.protocol {
             ModelProtocol::OpenAi => field(
                 ui,
@@ -287,13 +293,15 @@ impl CustomModelForm {
         })
         .show(context, |ui| {
             ui.set_width(ui.ctx().content_rect().width().min(512.0) - 40.0);
-            let dismiss = title(
+            let dismiss = widgets::dialog_header(
                 ui,
+                Icon::Sliders,
                 if self.editing {
                     "Edit reasoning"
                 } else {
                     "Add custom model"
                 },
+                "Close custom model",
                 self.pending.is_none(),
             );
 
@@ -309,9 +317,9 @@ impl CustomModelForm {
                             "was saved. Select it in the agent picker."
                         }
                     ))
-                    .color(theme::TEXT),
+                    .color(theme::text()),
                 );
-                ui.label(RichText::new(format!("Custom ID: {id}")).color(theme::TEXT_MUTED));
+                ui.label(RichText::new(format!("Custom ID: {id}")).color(theme::text_muted()));
                 ui.add_space(8.0);
                 return FormResult {
                     close: widgets::button(ui, ButtonKind::Primary, None, "Done").clicked()
@@ -323,13 +331,13 @@ impl CustomModelForm {
             if self.editing {
                 ui.label(
                     RichText::new(format!("{} ({})", self.input.name, self.input.id))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_enabled_ui(self.pending.is_none(), |ui| self.reasoning_fields(ui));
             } else {
                 ui.label(
                     RichText::new("Runs through OpenCode on the Meridian host.")
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 );
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical()
@@ -428,20 +436,20 @@ impl CustomModelForm {
                     });
             }
             if let Some(error) = &self.error {
-                ui.add(egui::Label::new(RichText::new(error).color(theme::DANGER)).wrap());
+                ui.add(egui::Label::new(RichText::new(error).color(theme::danger())).wrap());
             } else if !connected {
                 ui.label(
                     RichText::new("Connect to Meridian before testing or saving.")
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 );
             }
             if let Some(result) = &self.test_result {
                 let (message, color) = match result {
                     Ok(()) => (
                         "Connection works. The model answered the test request.",
-                        theme::SUCCESS,
+                        theme::success(),
                     ),
-                    Err(message) => (message.as_str(), theme::DANGER),
+                    Err(message) => (message.as_str(), theme::danger()),
                 };
                 ui.add(egui::Label::new(RichText::new(message).color(color)).wrap());
             }
@@ -526,32 +534,11 @@ impl CustomModelForm {
     }
 }
 
-fn title(ui: &mut Ui, title: &str, can_close: bool) -> bool {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        widgets::icon(ui, Icon::Sliders, widgets::ICON_LABEL, theme::TEXT_MUTED);
-        ui.label(
-            RichText::new(title)
-                .font(theme::medium(17.0))
-                .color(theme::TEXT_STRONG),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_enabled_ui(can_close, |ui| {
-                widgets::icon_button(ui, Icon::Cross, 28.0, "Close custom model")
-            })
-            .inner
-            .clicked()
-        })
-        .inner
-    })
-    .inner
-}
-
 fn label(ui: &mut Ui, text: &str) -> egui::Response {
     ui.label(
         RichText::new(text)
             .font(theme::medium(12.0))
-            .color(theme::TEXT),
+            .color(theme::text()),
     )
 }
 

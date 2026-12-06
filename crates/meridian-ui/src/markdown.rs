@@ -205,7 +205,7 @@ pub(crate) fn show(
     ui.push_id(("markdown", id), |ui| {
         ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
         // Inline code reads as a raised chip.
-        ui.style_mut().visuals.code_bg_color = theme::SURFACE_HOVER;
+        ui.style_mut().visuals.code_bg_color = theme::surface_hover();
         let document = ui.memory_mut(|m| m.caches.cache::<DocumentCache>().get(source).clone());
         let viewer = CommonMarkViewer::new();
         if let Some(document) = document {
@@ -246,8 +246,8 @@ fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool) {
     let width = ui.available_width();
     ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
         Frame::new()
-            .fill(theme::CODE)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .fill(theme::code())
+            .stroke(Stroke::new(1.0, theme::border()))
             .corner_radius(theme::RADIUS_LG)
             .show(ui, |ui| {
                 ui.set_width(width - 2.0);
@@ -257,7 +257,7 @@ fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool) {
                 ui.painter().hline(
                     rule.x_range(),
                     rule.top() + 0.5,
-                    Stroke::new(1.0, theme::BORDER),
+                    Stroke::new(1.0, theme::border()),
                 );
                 Frame::new()
                     .inner_margin(Margin::symmetric(14, 12))
@@ -267,7 +267,7 @@ fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool) {
                             text,
                             Some(language),
                             egui::TextStyle::Monospace.resolve(ui.style()),
-                            theme::TEXT,
+                            theme::text(),
                         );
                         job.wrap.max_width = ui.available_width();
                         ui.add(Label::new(job).wrap().selectable(true));
@@ -292,12 +292,12 @@ fn code_header(ui: &mut Ui, language: &str, text: &str) {
             widgets::copy_label_button(ui, id, text, "Copy code", "Code copied");
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                widgets::icon(ui, Icon::Code, widgets::ICON_INLINE, theme::TEXT_FAINT);
+                widgets::icon(ui, Icon::Code, widgets::ICON_INLINE, theme::text_faint());
                 widgets::truncated(
                     ui,
                     RichText::new(language_label(language))
                         .font(theme::medium(12.0))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::text_muted()),
                 );
             });
         },
@@ -340,7 +340,7 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool) {
     let total = widths.iter().sum::<f32>();
     ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
         Frame::new()
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .stroke(Stroke::new(1.0, theme::border()))
             .corner_radius(theme::RADIUS_LG)
             .show(ui, |ui| {
                 ui.set_max_width(width - 2.0);
@@ -356,7 +356,7 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool) {
                             &widths,
                             &table.alignments,
                             &head,
-                            theme::TEXT_MUTED,
+                            theme::text_muted(),
                             row_width,
                             true,
                         );
@@ -368,7 +368,7 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool) {
                                 &widths,
                                 &table.alignments,
                                 &body,
-                                theme::TEXT,
+                                theme::text(),
                                 row_width,
                                 false,
                             );
@@ -376,7 +376,7 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool) {
                                 ui.painter().hline(
                                     ui.min_rect().left()..=ui.min_rect().left() + row_width,
                                     top,
-                                    Stroke::new(1.0, theme::BORDER),
+                                    Stroke::new(1.0, theme::border()),
                                 );
                             }
                         }
@@ -400,7 +400,7 @@ fn cell_width(ui: &Ui, cell: &Cell, font: &egui::FontId) -> f32 {
             };
             let padding = if span.code { 8.0 } else { 0.0 };
             ui.painter()
-                .layout_no_wrap(span.text.clone(), font, theme::TEXT)
+                .layout_no_wrap(span.text.clone(), font, theme::text())
                 .size()
                 .x
                 + padding
@@ -425,7 +425,7 @@ fn table_row(
     let height = ui.text_style_height(&egui::TextStyle::Body) + CELL_Y * 2.0;
     let (rect, _) = ui.allocate_exact_size(vec2(row_width, height), Sense::hover());
     if header {
-        ui.painter().rect_filled(rect, 0.0, theme::SURFACE);
+        ui.painter().rect_filled(rect, 0.0, theme::surface());
     }
     let mut x = rect.left();
     for (index, cell) in cells.iter().enumerate() {
@@ -459,12 +459,12 @@ fn inline_span(ui: &mut Ui, span: &Span, font: &egui::FontId, color: egui::Color
     let mut text = RichText::new(&span.text).color(color);
     text = if span.code {
         text.font(theme::mono(12.5))
-            .background_color(theme::SURFACE_HOVER)
+            .background_color(theme::surface_hover())
     } else {
         text.font(font.clone())
     };
     if span.strong {
-        text = text.color(theme::TEXT_STRONG);
+        text = text.color(theme::text_strong());
     }
     if span.emphasis {
         text = text.italics();
@@ -474,7 +474,7 @@ fn inline_span(ui: &mut Ui, span: &Span, font: &egui::FontId, color: egui::Color
     }
     match &span.link {
         Some(url) => {
-            ui.hyperlink_to(text.color(theme::ACCENT_STRONG), url);
+            ui.hyperlink_to(text.color(theme::accent_strong()), url);
         }
         None => {
             ui.add(Label::new(text).extend());

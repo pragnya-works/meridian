@@ -35,12 +35,12 @@ pub(crate) fn meter(ui: &mut Ui, usage: &ContextUsage) -> Response {
         painter.rect_filled(
             rect,
             CornerRadius::same(theme::RADIUS),
-            egui::Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+            egui::Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover),
         );
         let center = rect.center();
         let radius = (RING - STROKE) / 2.0;
-        painter.circle_stroke(center, radius, Stroke::new(STROKE, theme::BORDER_STRONG));
-        let color = fraction.map_or(theme::TEXT_FAINT, level_color);
+        painter.circle_stroke(center, radius, Stroke::new(STROKE, theme::border_strong()));
+        let color = fraction.map_or(theme::text_faint(), level_color);
         let sweep = visible_sweep(shown, usage.used_tokens > 0 && fraction.is_some());
         if sweep >= 1.0 {
             painter.circle_stroke(center, radius, Stroke::new(STROKE, color));
@@ -70,11 +70,11 @@ fn visible_sweep(fraction: f32, nonzero: bool) -> f32 {
 
 fn level_color(fraction: f64) -> egui::Color32 {
     if fraction >= DANGER_AT {
-        theme::DANGER
+        theme::danger()
     } else if fraction >= WARN_AT {
-        theme::WARNING
+        theme::warning()
     } else {
-        theme::TEXT_MUTED
+        theme::text_muted()
     }
 }
 
@@ -193,9 +193,9 @@ mod tests {
 
     #[test]
     fn color_warns_before_the_window_fills() {
-        assert_eq!(level_color(0.5), theme::TEXT_MUTED);
-        assert_eq!(level_color(0.8), theme::WARNING);
-        assert_eq!(level_color(0.95), theme::DANGER);
+        assert_eq!(level_color(0.5), theme::text_muted());
+        assert_eq!(level_color(0.8), theme::warning());
+        assert_eq!(level_color(0.95), theme::danger());
     }
 
     #[test]
