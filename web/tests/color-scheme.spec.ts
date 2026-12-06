@@ -95,6 +95,16 @@ test.describe('with motion', () => {
   });
 });
 
+test('the brand mark follows the accent in both schemes', async ({ page }) => {
+  await page.goto('/');
+  const accentFill = () => page.locator('.site-header .brand svg path').nth(1).evaluate((path) => getComputedStyle(path).fill);
+
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect.poll(accentFill).toBe('rgb(91, 96, 230)');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect.poll(accentFill).toBe('rgb(141, 147, 245)');
+});
+
 test('dark surfaces stay dark and keep readable text', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/');
