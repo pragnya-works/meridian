@@ -210,6 +210,64 @@ test('the download artwork fades in from the copy seam', async ({ page }) => {
   expect(metrics.full.mean).toBeGreaterThan(metrics.copy.mean + 3);
 });
 
+async function seamMarkPose(art: Locator) {
+  return art.evaluate((element) => {
+    const canvas = element as HTMLCanvasElement;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('The download artwork has no 2D context');
+    const scale = canvas.width / canvas.getBoundingClientRect().width;
+    const { width, height } = canvas;
+    const pixels = context.getImageData(0, 0, width, height).data;
+    const band = (from: number, to: number) => {
+      let top = Infinity;
+      let red = 0;
+      let blue = 0;
+      let count = 0;
+      for (let y = 0; y < height; y += 1) {
+        for (let x = Math.round(width / 2 + from * scale); x <= Math.round(width / 2 + to * scale); x += 1) {
+          const index = (y * width + x) * 4;
+          if (pixels[index + 3] < 220) continue;
+          top = Math.min(top, y / scale);
+          red += pixels[index];
+          blue += pixels[index + 2];
+          count += 1;
+        }
+      }
+      return { top, tint: count ? (blue - red) / count : 0 };
+    };
+    const box = Math.min((width / scale) * 0.82, (height / scale) * 0.8);
+    return { left: band(-40, -10), right: band(10, 40), rise: box * 0.099, state: canvas.dataset.state };
+  });
+}
+
+test('the download artwork splits into the Seam mark when it comes into view', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  const art = page.locator('.download-art');
+  const closed = await seamMarkPose(art);
+  expect(closed.state).toBeUndefined();
+  expect(Math.abs(closed.right.top - closed.left.top)).toBeLessThan(closed.rise * 0.25);
+
+  await art.scrollIntoViewIfNeeded();
+  await expect(art).toHaveAttribute('data-state', 'settled', { timeout: 5000 });
+  const settled = await seamMarkPose(art);
+  expect(settled.left.top - settled.right.top).toBeGreaterThan(settled.rise * 0.7);
+  expect(settled.left.top - settled.right.top).toBeLessThan(settled.rise * 1.3);
+  expect(settled.right.tint).toBeGreaterThan(40);
+  expect(Math.abs(settled.left.tint)).toBeLessThan(24);
+});
+
+test('with motion off the download artwork shows the settled Seam mark', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  const art = page.locator('.download-art');
+  await art.scrollIntoViewIfNeeded();
+  await expect(art).toHaveAttribute('data-state', 'settled');
+  const pose = await seamMarkPose(art);
+  expect(pose.left.top - pose.right.top).toBeGreaterThan(pose.rise * 0.7);
+});
+
 test('indexable copy avoids decorative AI-style punctuation', async ({ page, request }) => {
   const punctuation = /[\u2014\u2013\u2026\u00b7\u2212\u2018\u2019\u201c\u201d]/;
   for (const path of ['/', '/setup/']) {

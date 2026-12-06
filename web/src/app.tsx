@@ -5,7 +5,7 @@ import { BrandMark } from './components/brand';
 import { ColorSchemeToggle } from './components/color-scheme-toggle';
 import { FaqList } from './components/faq-list';
 import { FeatureGallery, DemoDialog, type DemoSelection } from './components/feed';
-import { HalftoneGlobe } from './components/halftone';
+import { HalftoneMark } from './components/halftone';
 import { HeaderDownload } from './components/header-download';
 import { HowItWorks } from './components/how-it-works';
 import { Icon } from './components/icons';
@@ -100,7 +100,7 @@ function Download() {
             </div>
             <p className="download-note">Preview builds aren't notarized by Apple, so macOS may ask you to confirm the first open.</p>
           </div>
-          <HalftoneGlobe className="download-art" />
+          <HalftoneMark className="download-art" />
         </div>
       </div>
     </section>

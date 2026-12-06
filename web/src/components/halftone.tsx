@@ -1,27 +1,51 @@
 import { useEffect, useRef } from 'react';
-import { useLive } from './motion';
+import { prefersReducedMotion, useLive } from './motion';
 
 const spacing = 7;
-const tilt = 0.4;
-const meridianStep = Math.PI / 6;
-const parallelStep = Math.PI / 8;
-const light = (() => {
-  const [x, y, z] = [-0.45, 0.55, 0.7];
-  const length = Math.hypot(x, y, z);
-  return [x / length, y / length, z / length];
-})();
+// Seam proportions from design/brand/generate.py, as fractions of the mark's box.
+const radiusRatio = 0.4504;
+const riseRatio = 0.0495;
+const halfGapRatio = 0.0214;
+const splitDelay = 220;
+const splitDuration = 1500;
+const pulsePeriod = 6400;
+const pulseTravel = 2600;
+const shades = 12;
 
-function smoothstep(edge0: number, edge1: number, value: number) {
-  const t = Math.min(1, Math.max(0, (value - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
+type Rgb = readonly [number, number, number];
+const paperRamp: readonly Rgb[] = [[58, 60, 68], [138, 140, 149], [228, 229, 233], [255, 255, 255]];
+const accentRamp: readonly Rgb[] = [[46, 49, 128], [92, 98, 208], [141, 147, 245], [218, 220, 255]];
+
+function sampleRamp(ramp: readonly Rgb[], t: number) {
+  const scaled = Math.min(1, Math.max(0, t)) * (ramp.length - 1);
+  const index = Math.min(ramp.length - 2, Math.floor(scaled));
+  const mix = scaled - index;
+  const [a, b] = [ramp[index], ramp[index + 1]];
+  return `rgb(${a.map((channel, i) => Math.round(channel + (b[i] - channel) * mix)).join(', ')})`;
+}
+
+const palettes = [paperRamp, accentRamp].map((ramp) => Array.from({ length: shades }, (_, i) => sampleRamp(ramp, i / (shades - 1))));
+
+function clamp01(value: number) {
+  return Math.min(1, Math.max(0, value));
+}
+
+/** Ease out with a small overshoot, so the halves settle like parts with weight. */
+function settle(t: number) {
+  const overshoot = 1.15;
+  const u = t - 1;
+  return 1 + (overshoot + 1) * u * u * u + overshoot * u * u;
 }
 
 /**
- * A rotating globe drawn as halftone dots: dot size carries the shading, and the
- * meridians read as rows of larger, brighter dots, and a marker rides the equator.
+ * The Seam mark drawn as halftone dots. Each half is a lit hemisphere whose dot
+ * size carries the shading; on arrival the disc splits along its meridian and
+ * the accent half rises. A pulse of light then runs down the seam on a loop.
+ * The canvas sets `data-state="settled"` once the halves reach the mark's pose.
  */
-export function HalftoneGlobe({ className }: { className?: string }) {
+export function HalftoneMark({ className }: { className?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const revealed = useRef(false);
   const live = useLive(canvasRef);
 
   useEffect(() => {
@@ -31,71 +55,142 @@ export function HalftoneGlobe({ className }: { className?: string }) {
     let width = 0;
     let height = 0;
     let frame = 0;
-    let angle = 0.85;
-    let last = 0;
-    const pointer = { x: -1e4, y: -1e4 };
-    const cosTilt = Math.cos(tilt);
-    const sinTilt = Math.sin(tilt);
+    let started = 0;
+    // Until the visitor first sees it, the disc waits closed; reduced motion shows the settled mark.
+    const animateSplit = !revealed.current && !prefersReducedMotion();
+    const pointer = { x: -1e4, y: -1e4, inside: false };
+    const lean = { x: 0, y: 0 };
 
-    const draw = () => {
+    const draw = (time: number) => {
+      const elapsed = started ? time - started : 0;
+      const splitT = animateSplit ? (started ? clamp01((elapsed - splitDelay) / splitDuration) : 0) : 1;
+      const split = settle(splitT);
+      if (splitT >= 1 && canvas.dataset.state !== 'settled') {
+        revealed.current = true;
+        canvas.dataset.state = 'settled';
+      }
+
       context.clearRect(0, 0, width, height);
-      const radius = Math.min(width * 0.42, height * 0.44);
+      const box = Math.min(width * 0.82, height * 0.8);
+      const radius = box * radiusRatio;
+      const rise = box * riseRatio * split;
+      const halfGap = box * halfGapRatio * split;
       const cx = width * 0.5;
       const cy = height * 0.5;
-      const lines = new Path2D();
-      const body = new Path2D();
-      for (let y = spacing / 2; y < height; y += spacing) {
-        for (let x = spacing / 2; x < width; x += spacing) {
-          const vx = (x - cx) / radius;
-          const vy = (cy - y) / radius;
-          const d2 = vx * vx + vy * vy;
-          const near = Math.exp(-((x - pointer.x) ** 2 + (y - pointer.y) ** 2) / (2 * 46 * 46));
-          let tone: number;
-          let line = 0;
-          if (d2 > 1) {
-            const edge = Math.sqrt(d2) - 1;
-            tone = (edge < 0.06 ? 0.2 * (1 - edge / 0.06) : 0.07) + near * 0.25;
-          } else {
-            const vz = Math.sqrt(1 - d2);
-            const y1 = vy * cosTilt + vz * sinTilt;
-            const z1 = vz * cosTilt - vy * sinTilt;
-            const latitude = Math.asin(Math.max(-1, Math.min(1, y1)));
-            const longitude = Math.atan2(vx, z1) + angle;
-            const toMeridian = Math.abs(longitude / meridianStep - Math.round(longitude / meridianStep)) * meridianStep * Math.cos(latitude);
-            const toParallel = Math.abs(latitude / parallelStep - Math.round(latitude / parallelStep)) * parallelStep;
-            line = Math.max(1 - smoothstep(0.018, 0.07, toMeridian), 0.6 * (1 - smoothstep(0.012, 0.05, toParallel)));
-            const lambert = Math.max(0, vx * light[0] + vy * light[1] + vz * light[2]);
-            tone = 0.1 + 0.36 * lambert + 0.7 * line * (0.3 + 0.7 * vz) + near * 0.45;
-          }
-          const size = Math.min(1, tone) * spacing * 0.5;
-          if (size < 0.4) continue;
-          const target = line > 0.45 ? lines : body;
-          target.moveTo(x + size, y);
-          target.arc(x, y, size, 0, Math.PI * 2);
+
+      const drift = live ? time : 0;
+      const lx = -0.48 + 0.16 * Math.sin(drift / 5200) + lean.x;
+      const ly = 0.56 + 0.08 * Math.cos(drift / 6100) + lean.y;
+      const lz = 0.72;
+      const lightLength = Math.hypot(lx, ly, lz);
+      const light = [lx / lightLength, ly / lightLength, lz / lightLength];
+
+      // The seam pulse: a point of light travelling down the meridian, top to bottom.
+      const top = cy - rise - radius;
+      const bottom = cy + rise + radius;
+      let pulse = 0;
+      let headY = 0;
+      if (live && splitT >= 1) {
+        const phase = (((elapsed - splitDelay - splitDuration) % pulsePeriod) + pulsePeriod) % pulsePeriod;
+        const travel = phase / pulseTravel;
+        if (travel < 1) {
+          const eased = 0.5 - 0.5 * Math.cos(Math.PI * travel);
+          headY = top - 24 + (bottom - top + 48) * eased;
+          pulse = Math.sin(Math.PI * travel) ** 0.6;
         }
       }
-      context.fillStyle = 'rgba(141, 147, 245, 0.62)';
-      context.fill(body);
-      context.fillStyle = '#e4e6ff';
-      context.fill(lines);
+      const seamLight = (x: number, y: number) => {
+        if (!pulse) return 0;
+        const dy = y - headY;
+        const along = Math.exp(-(dy * dy) / (2 * (dy < 0 ? 70 : 20) ** 2));
+        return pulse * along * Math.exp(-Math.abs(x - cx) / 26);
+      };
+      const nearPointer = (x: number, y: number) => Math.exp(-((x - pointer.x) ** 2 + (y - pointer.y) ** 2) / (2 * 46 * 46));
 
-      const markerLongitude = 0.6 - angle;
-      const x1 = Math.sin(markerLongitude);
-      const z1 = Math.cos(markerLongitude);
-      const depth = z1 * cosTilt;
-      if (depth > 0) {
-        const mx = cx + x1 * radius;
-        const my = cy + z1 * sinTilt * radius;
-        const glow = context.createRadialGradient(mx, my, 0, mx, my, 18);
-        glow.addColorStop(0, 'rgba(246, 247, 249, 0.55)');
-        glow.addColorStop(1, 'rgba(246, 247, 249, 0)');
-        context.fillStyle = glow;
-        context.fillRect(mx - 18, my - 18, 36, 36);
-        context.beginPath();
-        context.arc(mx, my, 4.5, 0, Math.PI * 2);
-        context.fillStyle = '#f6f7f9';
-        context.fill();
+      const fills = [Array.from({ length: shades }, () => new Path2D()), Array.from({ length: shades }, () => new Path2D())];
+      const columns = Math.ceil(radius / spacing);
+      const rows = Math.ceil(radius / spacing) + 1;
+      for (const [palette, side] of [[0, -1], [1, 1]] as const) {
+        const hx = cx + side * halfGap;
+        const hy = cy - side * rise;
+        for (let i = 0; i < columns; i += 1) {
+          const x = hx + side * (spacing * 0.5 + i * spacing);
+          const vx = (x - hx) / radius;
+          for (let j = -rows; j < rows; j += 1) {
+            const y = hy + (j + 0.5) * spacing;
+            const vy = (hy - y) / radius;
+            const d2 = vx * vx + vy * vy;
+            if (d2 > 1) continue;
+            const vz = Math.sqrt(1 - d2);
+            const facing = vx * light[0] + vy * light[1] + vz * light[2];
+            const lambert = Math.max(0, facing);
+            const specular = Math.max(0, 2 * facing * vz - light[2]) ** 18;
+            const rim = (1 - vz) ** 3;
+            const glow = seamLight(x, y);
+            const near = nearPointer(x, y);
+            const tone = 0.2 + 0.74 * lambert + 0.22 * rim + 0.5 * glow + 0.35 * near;
+            const size = Math.min(1, tone) * spacing * 0.5;
+            if (size < 0.4) continue;
+            const shade = clamp01(0.12 + 0.62 * lambert + 0.55 * specular + 0.16 * rim + 0.9 * glow + 0.25 * near);
+            const target = fills[palette][Math.round(shade * (shades - 1))];
+            target.moveTo(x + size, y);
+            target.arc(x, y, size, 0, Math.PI * 2);
+          }
+        }
       }
+      fills.forEach((buckets, palette) => buckets.forEach((path, shade) => {
+        context.fillStyle = palettes[palette][shade];
+        context.fill(path);
+      }));
+
+      // The dotted meridian that runs through the seam.
+      const seam = new Path2D();
+      const seamBright = new Path2D();
+      if (split > 0.6) {
+        const reveal = clamp01((split - 0.6) / 0.4);
+        for (let y = top - 3.5 * spacing; y < bottom + 4 * spacing; y += spacing) {
+          const fade = Math.min(1, (y - top + 4 * spacing) / (4 * spacing), (bottom + 4 * spacing - y) / (4 * spacing));
+          const glow = seamLight(cx, y);
+          const size = 0.85 * reveal * fade + 1.5 * glow;
+          if (size < 0.3) continue;
+          const target = glow > 0.35 ? seamBright : seam;
+          target.moveTo(cx + size, y);
+          target.arc(cx, y, size, 0, Math.PI * 2);
+        }
+      }
+      context.fillStyle = 'rgba(176, 180, 250, 0.6)';
+      context.fill(seam);
+      context.fillStyle = '#e4e6ff';
+      context.fill(seamBright);
+      if (pulse > 0.05) {
+        const glow = context.createRadialGradient(cx, headY, 0, cx, headY, 16);
+        glow.addColorStop(0, `rgba(228, 230, 255, ${0.45 * pulse})`);
+        glow.addColorStop(1, 'rgba(228, 230, 255, 0)');
+        context.fillStyle = glow;
+        context.fillRect(cx - 16, headY - 16, 32, 32);
+      }
+
+      // The quiet field around the mark: a halo at the rim, and dots that wake near the pointer.
+      const field = new Path2D();
+      for (let y = spacing / 2; y < height; y += spacing) {
+        for (let x = spacing / 2; x < width; x += spacing) {
+          if (Math.abs(x - cx) < halfGap + spacing && y > top - 5 * spacing && y < bottom + 5 * spacing) continue;
+          let edge = Infinity;
+          for (const side of [-1, 1]) {
+            const hx = cx + side * halfGap;
+            if (side * (x - hx) < 0) continue;
+            edge = Math.min(edge, Math.hypot(x - hx, y - (cy - side * rise)) / radius - 1);
+          }
+          if (edge < 0.025) continue;
+          const tone = (edge < 0.08 ? 0.2 * (1 - edge / 0.08) : 0.07) + nearPointer(x, y) * 0.25;
+          const size = tone * spacing * 0.5;
+          if (size < 0.4) continue;
+          field.moveTo(x + size, y);
+          field.arc(x, y, size, 0, Math.PI * 2);
+        }
+      }
+      context.fillStyle = 'rgba(141, 147, 245, 0.5)';
+      context.fill(field);
     };
 
     const resize = () => {
@@ -106,13 +201,17 @@ export function HalftoneGlobe({ className }: { className?: string }) {
       canvas.width = Math.round(width * ratio);
       canvas.height = Math.round(height * ratio);
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
-      draw();
+      draw(performance.now());
     };
 
     const tick = (time: number) => {
-      if (last) angle += Math.min(time - last, 64) * 0.00016;
-      last = time;
-      draw();
+      if (!started) started = time;
+      const radius = Math.min(width * 0.82, height * 0.8) * radiusRatio;
+      const targetX = pointer.inside ? ((pointer.x - width * 0.5) / radius) * 0.35 : 0;
+      const targetY = pointer.inside ? ((height * 0.5 - pointer.y) / radius) * 0.35 : 0;
+      lean.x += (targetX - lean.x) * 0.06;
+      lean.y += (targetY - lean.y) * 0.06;
+      draw(time);
       frame = requestAnimationFrame(tick);
     };
 
@@ -120,10 +219,12 @@ export function HalftoneGlobe({ className }: { className?: string }) {
       const rect = canvas.getBoundingClientRect();
       pointer.x = event.clientX - rect.left;
       pointer.y = event.clientY - rect.top;
+      pointer.inside = true;
     };
     const onLeave = () => {
       pointer.x = -1e4;
       pointer.y = -1e4;
+      pointer.inside = false;
     };
 
     const observer = new ResizeObserver(resize);
