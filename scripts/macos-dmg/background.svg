@@ -1,10 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="560" viewBox="0 0 560 280">
   <rect width="560" height="280" fill="#f6f4ee"/>
-  <text x="35" y="63" fill="#25231f" font-family="Baskerville, Georgia, serif"
-        font-size="40" letter-spacing="-1.2">Install Meridian</text>
-  <text x="524" y="59" fill="#514d45" font-family="Avenir Next, sans-serif"
-        font-size="14" text-anchor="end">Drag the app to Applications.</text>
-  <path d="M36 91.5H524" stroke="#d9d4c9"/>
+  <g transform="translate(35 25) scale(1.125)">
+    <path fill="#18191c" d="M15 31C7.68 31 1.75 25.07 1.75 17.75C1.75 10.43 7.68 4.5 15 4.5Z"/>
+    <path fill="#5b60e6" d="M17 1C24.32 1 30.25 6.93 30.25 14.25C30.25 21.57 24.32 27.5 17 27.5Z"/>
+  </g>
+  <text x="80" y="58" fill="#25231f" font-family="Baskerville, Georgia, serif"
+        font-size="32" letter-spacing="-0.9">Install Meridian</text>
+  <path d="M36 88.5H524" stroke="#d9d4c9"/>
+  <text x="36" y="115" fill="#514d45" font-family="Avenir Next, sans-serif"
+        font-size="14">Drag the app to Applications.</text>
 
   <!-- Finder puts the real icons and their labels on either side of the arrow. -->
   <path d="M251 171h58m-9-9 9 9-9 9" fill="none" stroke="#6f695d"

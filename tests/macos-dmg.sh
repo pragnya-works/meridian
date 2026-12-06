@@ -45,6 +45,36 @@ artwork=$(tiffutil -info "$volume/.background.tiff")
 grep -Fq 'Image Width: 560 Image Length: 280' <<< "$artwork"
 grep -Fq 'Image Width: 1120 Image Length: 560' <<< "$artwork"
 
+"$root/target/macos-tools/bin/python" - "$volume/.background.tiff" <<'PY'
+import sys
+
+from PIL import Image
+
+with Image.open(sys.argv[1]) as image:
+    frames = []
+    for index in range(getattr(image, "n_frames", 1)):
+        image.seek(index)
+        frames.append(image.copy().convert("RGB"))
+art = max(frames, key=lambda frame: frame.width)
+assert art.size == (1120, 560), f"expected the retina DMG background, got {art.size}"
+
+def close(actual, expected):
+    return all(abs(a - b) <= 3 for a, b in zip(actual, expected))
+
+background = (246, 244, 238)
+checks = [
+    ((96, 88), (24, 25, 28), "the dark half of the Seam mark"),
+    ((116, 72), (91, 96, 230), "the accent half of the Seam mark"),
+    ((107, 86), background, "the gap between the mark halves"),
+    ((72, 52), background, "the background outside the mark"),
+    ((520, 342), (111, 105, 93), "the drag-and-drop arrow"),
+]
+for point, expected, label in checks:
+    actual = art.getpixel(point)
+    assert close(actual, expected), f"{label}: expected {expected} at {point}, got {actual}"
+print("DMG background renders the Seam mark and drag-and-drop arrow.")
+PY
+
 home="$tmp/home"
 mkdir -p "$home/Applications" "$home/.local/bin"
 printf '#!/bin/sh\nexit 0\n' > "$home/.local/bin/opencode"
@@ -70,6 +100,31 @@ cmp "$assets/phosphor/LICENSE" "$resources/Phosphor-LICENSE.txt"
 cmp "$assets/fonts/OFL.txt" "$resources/Geist-OFL.txt"
 cmp "$assets/fonts/NotoSansBengali-OFL.txt" "$resources/NotoSansBengali-OFL.txt"
 echo "Installed app contains the project, icon, and font licenses."
+
+"$root/target/macos-tools/bin/python" - "$resources/$(plutil -extract CFBundleIconFile raw "$plist")" <<'PY'
+import sys
+
+from PIL import Image
+
+with Image.open(sys.argv[1]) as image:
+    icon = image.convert("RGBA")
+assert icon.size == (1024, 1024), f"expected a 1024px app icon, got {icon.size}"
+
+def close(actual, expected):
+    return all(abs(a - b) <= 3 for a, b in zip(actual, expected))
+
+checks = [
+    ((430, 512), (237, 237, 239, 255), "the light half of the Seam mark"),
+    ((620, 512), (141, 147, 245, 255), "the accent half of the Seam mark"),
+    ((512, 512), (28, 28, 34, 255), "the gap between the mark halves"),
+    ((20, 20), (0, 0, 0, 0), "the transparent corner outside the icon tile"),
+]
+for point, expected, label in checks:
+    actual = icon.getpixel(point)
+    assert close(actual, expected), f"{label}: expected {expected} at {point}, got {actual}"
+print("Installed app icon renders the Seam mark.")
+PY
+
 binary="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$plist")"
 lipo "$binary" -verify_arch arm64 x86_64
 codesign --verify --strict --all-architectures --verbose=2 "$app"
