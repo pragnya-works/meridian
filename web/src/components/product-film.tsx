@@ -745,7 +745,6 @@ export function ProductFilm({ paused }: { paused: boolean }) {
     const x = place(vw / 2 - (shot.x + shot.w / 2) * scale, W * scale, vw, pad);
     const y = place(vh / 2 - (shot.y + shot.h / 2) * scale, H * scale, vh, pad);
     world.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-    world.dataset.placed = '';
     world.toggleAttribute('data-narrow', narrow);
 
     let fade = started.current ? loopFade(t) : 0;

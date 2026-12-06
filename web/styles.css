@@ -202,17 +202,18 @@ main:focus { outline: none; }
 /* ---------- Product film ---------- */
 
 /* The window is laid out once at 1040 by 585 and a camera scales it into the stage. */
-.film-view { position: relative; min-height: 0; overflow: hidden; }
+.film-view { position: relative; min-height: 0; overflow: hidden; container-type: size; }
 .film-world {
   --film-fit: 0.86;
   position: absolute;
-  top: 50%;
-  left: 50%;
+  top: 0;
+  left: 0;
   width: 1040px;
   height: 585px;
-  transform: translate(-50%, -50%) scale(var(--film-fit));
+  transform-origin: 0 0;
+  /* Center the prerendered frame without moving the camera's layout origin. */
+  transform: translate(calc(50cqw - 50% * var(--film-fit)), calc(50cqh - 50% * var(--film-fit))) scale(var(--film-fit));
 }
-.film-world[data-placed] { top: 0; left: 0; transform-origin: 0 0; }
 @media (max-width: 1149px) { .film-world { --film-fit: 0.7; } }
 @media (max-width: 899px) { .film-world { --film-fit: 0.5; } }
 @media (max-width: 639px) { .film-world { --film-fit: 0.36; } }

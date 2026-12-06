@@ -620,6 +620,45 @@ test('mobile navigation, demo, and FAQ work repeatedly with reduced motion', asy
   }
 });
 
+test('starting the hero camera keeps the first paint stable', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Layout Shift API is only available in Chromium');
+  await page.setViewportSize({ width: 1350, height: 940 });
+
+  // Let the prerendered poster paint before starting React, as on a cold load.
+  let startReact!: () => void;
+  const hydrate = new Promise<void>((resolve) => { startReact = resolve; });
+  await page.route('**/assets/index-*.js', async (route) => {
+    await hydrate;
+    await route.continue();
+  });
+
+  try {
+    await page.goto('/', { waitUntil: 'commit' });
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      const observer = new PerformanceObserver((list) => {
+        if (list.getEntriesByName('first-contentful-paint').length) {
+          observer.disconnect();
+          resolve();
+        }
+      });
+      observer.observe({ type: 'paint', buffered: true });
+    }));
+  } finally {
+    startReact();
+  }
+
+  await expect(page.locator('.film-world')).toHaveAttribute('style', /transform:/);
+  const shift = await page.evaluate(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const observer = new PerformanceObserver(() => {});
+    observer.observe({ type: 'layout-shift', buffered: true });
+    const entries = observer.takeRecords() as (PerformanceEntry & { value: number; hadRecentInput: boolean })[];
+    observer.disconnect();
+    return entries.filter((entry) => !entry.hadRecentInput).reduce((score, entry) => score + entry.value, 0);
+  });
+  expect(shift).toBeLessThan(0.02);
+});
+
 test('active previews play in view and show a complete example with motion off', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.setViewportSize({ width: 1440, height: 900 });
