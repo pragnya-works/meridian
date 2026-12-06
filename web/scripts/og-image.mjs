@@ -2,7 +2,7 @@
 // brand and headline, set in the site's own stylesheet and fonts at 1200 by 630.
 // Also renders the PNG touch icon from the full-bleed tile that
 // `design/brand/generate.py` writes; iOS and link unfurlers round it themselves.
-// Run `npm run build` first, then `npm run og`.
+// Run `pnpm run build` first, then `pnpm run og`.
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
