@@ -78,13 +78,18 @@ function changelogClient() {
 
 function replaceItem(response: ChangelogResponse | undefined, item: ChangelogItem, replaceId = item.id) {
   if (!response) return response;
-  const exists = response.items.some((entry) => entry.id === replaceId);
-  return {
-    ...response,
-    items: exists
-      ? response.items.map((entry) => entry.id === replaceId ? item : entry)
-      : [item, ...response.items],
-  };
+  const items: ChangelogItem[] = [];
+  let inserted = false;
+  for (const entry of response.items) {
+    if (entry.id === replaceId) {
+      items.push(item);
+      inserted = true;
+    } else if (entry.id !== item.id) {
+      items.push(entry);
+    }
+  }
+  if (!inserted) items.unshift(item);
+  return { ...response, items };
 }
 
 function optimisticUpdate(response: ChangelogResponse | undefined, id: string, input: UpdateChangelogItemInput) {
@@ -562,7 +567,7 @@ function ChangelogView() {
                       key={item.id}
                       item={item}
                       owner={token !== null}
-                      busy={updateMutation.isPending && updateMutation.variables?.id === item.id}
+                      busy={updateMutation.isPending}
                       onUpdate={(id, input) => updateMutation.mutate({ id, input })}
                     />
                   )) : <LaneEmpty lane={lane} />}
