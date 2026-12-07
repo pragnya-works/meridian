@@ -86,7 +86,7 @@ test('the changelog page renders Linear leaves as an editorial release feed', as
   await expect(phase.getByRole('heading', { name: 'Conversation and filesystem rewind' })).toBeVisible();
   await expect(phase.getByRole('heading', { name: 'Worktree lifecycle scripts' })).toBeVisible();
   await expect(shipped.getByRole('heading', { name: 'Command approval controls' })).toBeVisible();
-  await expect(page.getByRole('navigation', { name: 'Changelog chapters' }).getByText('Phase 1', { exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Changelog chapters' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Phase 1 — Complete coding workspace' })).toHaveCount(0);
   await expect(page.getByText('Canceled experiment')).toHaveCount(0);
   await expect(page.locator('.release-item')).toHaveCount(5);

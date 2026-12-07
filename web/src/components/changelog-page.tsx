@@ -100,7 +100,6 @@ function optimisticUpdate(response: ChangelogResponse | undefined, id: string, i
 }
 
 const relativeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-const fullDateFormatter = new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
 const shortDateFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 
 function relativeTime(value: string) {
@@ -115,10 +114,6 @@ function relativeTime(value: string) {
     if (absolute >= size) return relativeFormatter.format(Math.round(seconds / size), unit);
   }
   return 'just now';
-}
-
-function fullDate(value: string) {
-  return fullDateFormatter.format(new Date(value));
 }
 
 function shortDate(value: string) {
@@ -180,12 +175,6 @@ function chaptersFor(items: ChangelogItem[]) {
     if (firstActive !== secondActive) return firstActive - secondActive;
     return Date.parse(second.latest) - Date.parse(first.latest);
   });
-}
-
-function chapterSummary(chapter: Chapter) {
-  if (chapter.items.some((item) => item.lane === 'building')) return 'Active work and the features queued behind it.';
-  if (chapter.items.some((item) => item.lane === 'planned')) return 'Committed work still ahead.';
-  return 'Finished and released.';
 }
 
 function ChangelogHeader() {
@@ -274,13 +263,13 @@ function ReleaseItem({ item, owner, busy, onUpdate }: {
   const optimistic = item.id.startsWith('optimistic-');
   return (
     <article className={cn('release-item', (busy || optimistic) && 'is-syncing')} data-lane={item.lane}>
-      <div className="release-status" aria-label={laneCopy[item.lane].title}>
-        <span className="status-dot" data-lane={item.lane} />
-        <span>{laneCopy[item.lane].title}</span>
-      </div>
       <div className="release-copy">
         <div className="release-kicker">
-          <span>{item.identifier}</span>
+          <span className="release-status" aria-label={laneCopy[item.lane].title}>
+            <span className="status-dot" data-lane={item.lane} />
+            <span>{laneCopy[item.lane].title}</span>
+          </span>
+          <span className="release-id">{item.identifier}</span>
           <span>{priorityLabel[item.priority]}</span>
         </div>
         {renaming ? (
@@ -297,7 +286,6 @@ function ReleaseItem({ item, owner, busy, onUpdate }: {
           <h3>{item.title}</h3>
         )}
         <p>
-          <span className="state-name">{item.stateName}</span>
           <time dateTime={item.lane === 'shipped' ? item.shippedAt ?? item.updatedAt : item.updatedAt}>{itemDate(item)}</time>
         </p>
       </div>
@@ -426,26 +414,6 @@ function CreateFeature({ disabled, onCreate }: { disabled: boolean; onCreate(inp
   );
 }
 
-function indexTitle(title: string) {
-  const [lead] = title.split(':', 1);
-  return /^phase\s+\d+$/i.test(lead.trim()) ? lead.trim() : title;
-}
-
-function ReleaseIndex({ chapters }: { chapters: Chapter[] }) {
-  if (!chapters.length) return null;
-  return (
-    <nav className="release-index" aria-label="Changelog chapters">
-      <div className="release-index-inner">
-        {chapters.map((chapter) => (
-          <a href={`#${chapter.id}`} key={chapter.id}>
-            <span>{indexTitle(chapter.title)}</span>
-          </a>
-        ))}
-      </div>
-    </nav>
-  );
-}
-
 function ChangelogView() {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -533,12 +501,6 @@ function ChangelogView() {
   });
 
   const chapters = useMemo(() => chaptersFor(query.data?.items ?? []), [query.data?.items]);
-  const counts = useMemo(() => {
-    const result = { planned: 0, building: 0, shipped: 0 } as Record<ChangelogLane, number>;
-    for (const item of query.data?.items ?? []) result[item.lane] += 1;
-    return result;
-  }, [query.data?.items]);
-  const generatedAt = query.data?.generatedAt;
 
   return (
     <>
@@ -548,30 +510,16 @@ function ChangelogView() {
         <section className="changelog-hero" aria-labelledby="changelog-title">
           <p className="hero-eyebrow"><i />Public roadmap</p>
           <h1 id="changelog-title">What’s new in Meridian</h1>
-          <p>Shipped work, active threads, and what is still ahead. Updated as the Meridian roadmap changes.</p>
+          <p>Shipped work, active threads, and what comes next.</p>
         </section>
 
-        <ReleaseIndex chapters={chapters} />
-
         <div className="shell changelog-layout">
-          <aside className="changelog-rail" aria-label="Sync and owner controls">
-            <div className="sync-card" data-state={query.isError ? 'error' : query.isFetching ? 'syncing' : 'live'}>
-              <span className="sync-dot" />
-              <div>
-                <strong>{query.isError ? 'Sync paused' : query.isFetching ? 'Syncing' : 'Roadmap status'}</strong>
-                <small>{generatedAt ? `Updated ${relativeTime(generatedAt)}` : 'Waiting for first sync'}</small>
-              </div>
-            </div>
-            {(token || ownerEntry) && <OwnerAccess token={token} onToken={setToken} />}
-            {query.data && (
-              <dl className="release-counts">
-                <div><dt>Building</dt><dd>{counts.building}</dd></div>
-                <div><dt>Planned</dt><dd>{counts.planned}</dd></div>
-                <div><dt>Shipped</dt><dd>{counts.shipped}</dd></div>
-              </dl>
-            )}
-            {token && <CreateFeature disabled={createMutation.isPending} onCreate={(input) => createMutation.mutate(input)} />}
-          </aside>
+          {(token || ownerEntry) && (
+            <aside className="owner-dock" aria-label="Owner controls">
+              <OwnerAccess token={token} onToken={setToken} />
+              {token && <CreateFeature disabled={createMutation.isPending} onCreate={(input) => createMutation.mutate(input)} />}
+            </aside>
+          )}
 
           <div className="release-feed">
             {query.isPending ? (
@@ -589,12 +537,7 @@ function ChangelogView() {
             ) : chapters.length ? (
               chapters.map((chapter) => (
                 <section className="release-chapter" id={chapter.id} key={chapter.id} aria-labelledby={`${chapter.id}-title`}>
-                  <div className="chapter-meta">
-                    <time dateTime={chapter.latest}>{fullDate(chapter.latest)}</time>
-                    <span>{chapter.items.length} {chapter.items.length === 1 ? 'update' : 'updates'}</span>
-                  </div>
                   <h2 id={`${chapter.id}-title`}>{chapter.title}</h2>
-                  <p className="chapter-summary">{chapterSummary(chapter)}</p>
                   <div className="chapter-items">
                     {chapter.items.map((item) => (
                       <ReleaseItem
