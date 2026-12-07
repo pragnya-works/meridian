@@ -1,4 +1,4 @@
-import { handleChangelogApi, type ChangelogEnv } from './changelog-api';
+import { handleChangelogApi, syncChangelogSnapshot, type ChangelogEnv } from './changelog-api';
 import { downloadRoot, latestMacosDownload, macosArtifactDownload, type DownloadBucket } from './macos-download';
 
 type Env = ChangelogEnv & {
@@ -24,5 +24,13 @@ export default {
     }
     if (pathname === downloadRoot) return forDownload(await latestMacosDownload(env.DOWNLOADS));
     return forDownload(await macosArtifactDownload(pathname, request, env.DOWNLOADS));
+  },
+
+  async scheduled(_event: unknown, env: Env): Promise<void> {
+    try {
+      await syncChangelogSnapshot(env);
+    } catch (error) {
+      console.warn(`Meridian changelog: scheduled sync failed (${error instanceof Error ? error.name : 'unknown error'}).`);
+    }
   },
 };

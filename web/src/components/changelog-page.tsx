@@ -450,6 +450,7 @@ function ChangelogView() {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [token, setToken] = useState<string | null>(null);
+  const [ownerEntry, setOwnerEntry] = useState(false);
   const query = useQuery({
     queryKey: changelogQueryKey,
     queryFn: ({ signal }) => fetchChangelog({ signal }),
@@ -458,6 +459,7 @@ function ChangelogView() {
 
   useEffect(() => {
     setToken(sessionStorage.getItem(ownerSessionKey));
+    setOwnerEntry(new URLSearchParams(window.location.search).has('owner'));
   }, []);
 
   const ownerError = (error: unknown, fallback: string) => {
@@ -544,9 +546,9 @@ function ChangelogView() {
       <ChangelogHeader />
       <main id="main" className="changelog-main" tabIndex={-1}>
         <section className="changelog-hero" aria-labelledby="changelog-title">
-          <p className="hero-eyebrow"><i />Live from the Meridian project</p>
+          <p className="hero-eyebrow"><i />Public roadmap</p>
           <h1 id="changelog-title">What’s new in Meridian</h1>
-          <p>Shipped work, active threads, and what is still ahead. Linear stays the source of truth; this page only exposes public tracking metadata.</p>
+          <p>Shipped work, active threads, and what is still ahead. Updated as the Meridian roadmap changes.</p>
         </section>
 
         <ReleaseIndex chapters={chapters} />
@@ -556,14 +558,11 @@ function ChangelogView() {
             <div className="sync-card" data-state={query.isError ? 'error' : query.isFetching ? 'syncing' : 'live'}>
               <span className="sync-dot" />
               <div>
-                <strong>{query.isError ? 'Sync paused' : query.isFetching ? 'Syncing' : 'Linear sync'}</strong>
+                <strong>{query.isError ? 'Sync paused' : query.isFetching ? 'Syncing' : 'Roadmap status'}</strong>
                 <small>{generatedAt ? `Updated ${relativeTime(generatedAt)}` : 'Waiting for first sync'}</small>
               </div>
-              <button type="button" className="icon-button" aria-label="Refresh changelog" onClick={() => void query.refetch()}>
-                <Icon name="arrow-counter-clockwise" size={13} />
-              </button>
             </div>
-            <OwnerAccess token={token} onToken={setToken} />
+            {(token || ownerEntry) && <OwnerAccess token={token} onToken={setToken} />}
             {query.data && (
               <dl className="release-counts">
                 <div><dt>Building</dt><dd>{counts.building}</dd></div>

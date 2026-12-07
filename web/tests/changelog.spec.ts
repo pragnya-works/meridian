@@ -8,6 +8,8 @@ const owner = { Authorization: `Bearer ${fakeConfig.adminToken}` };
 async function resetChangelog(request: APIRequestContext) {
   const reset = await request.post(`${fakeBase}/reset`);
   expect(reset.ok()).toBe(true);
+  const sync = await request.post('/api/changelog/sync', { headers: owner });
+  expect(sync.ok()).toBe(true);
   const purge = await request.patch('/api/changelog/items/issue-terminal', {
     headers: owner,
     data: { title: 'Integrated PTY terminal' },
@@ -26,9 +28,12 @@ test.beforeEach(async ({ request }) => {
 });
 
 test('the changelog API exposes sanitized roadmap data, caches reads, and rejects bad writes', async ({ request }) => {
+  const readsBefore = (await fakeState(request)).requests.filter((entry) => entry.operation === 'ChangelogIssues').length;
   const first = await request.get('/api/changelog');
   expect(first.status()).toBe(200);
   expect(first.headers()['x-meridian-cache']).toBe('miss');
+  const readsAfterPublicGet = (await fakeState(request)).requests.filter((entry) => entry.operation === 'ChangelogIssues').length;
+  expect(readsAfterPublicGet).toBe(readsBefore);
   const payload = await first.json();
   expect(payload.items).toHaveLength(5);
   expect(payload.items.map((item: { identifier: string }) => item.identifier)).toEqual(['PRA-47', 'PRA-48', 'PRA-49', 'PRA-50', 'PRA-41']);
@@ -42,6 +47,10 @@ test('the changelog API exposes sanitized roadmap data, caches reads, and reject
 
   const unauthorized = await request.patch('/api/changelog/items/issue-terminal', { data: { lane: 'building' } });
   expect(unauthorized.status()).toBe(401);
+  const syncRequestsBefore = (await fakeState(request)).requests.length;
+  const unauthorizedSync = await request.post('/api/changelog/sync');
+  expect(unauthorizedSync.status()).toBe(401);
+  expect((await fakeState(request)).requests.length).toBe(syncRequestsBefore);
   const invalid = await request.post('/api/changelog/items', { headers: owner, data: { title: 'no', lane: 'planned', priority: 'none' } });
   expect(invalid.status()).toBe(400);
   const invalidLane = await request.post('/api/changelog/items', { headers: owner, data: { title: 'A real roadmap item', lane: 'later', priority: 'none' } });
@@ -53,6 +62,8 @@ test('the changelog API exposes sanitized roadmap data, caches reads, and reject
   expect(moved.status()).toBe(200);
   const third = await request.get('/api/changelog');
   expect(third.headers()['x-meridian-cache']).toBe('miss');
+  const thirdPayload = await third.json();
+  expect(thirdPayload.items.find((item: { identifier: string }) => item.identifier === 'PRA-47')?.lane).toBe('building');
 
   const duplicateInput = { title: 'MCP resource subscriptions', lane: 'planned', priority: 'high' };
   const created = await request.post('/api/changelog/items', { headers: owner, data: duplicateInput });
@@ -66,6 +77,7 @@ test('the changelog API exposes sanitized roadmap data, caches reads, and reject
 test('the changelog page renders Linear leaves as an editorial release feed', async ({ page }) => {
   await page.goto('/changelog/');
   await expect(page.getByRole('heading', { name: 'What’s new in Meridian', level: 1 })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Manage' })).toHaveCount(0);
 
   const phase = page.getByRole('region', { name: 'Phase 1: Complete coding workspace' });
   const shipped = page.getByRole('region', { name: 'Preview foundations' });
@@ -101,7 +113,7 @@ test('TanStack Query reuses the cached roadmap across in-place navigation', asyn
 
 test('an owner move renders optimistically and then lands in Linear', async ({ page, request }) => {
   await request.post(`${fakeBase}/hold`);
-  await page.goto('/changelog/');
+  await page.goto('/changelog/?owner');
   await page.getByRole('button', { name: 'Manage' }).click();
   await page.getByLabel('Owner key').fill(fakeConfig.adminToken);
   await page.getByRole('button', { name: 'Unlock' }).click();
@@ -122,7 +134,7 @@ test('an owner move renders optimistically and then lands in Linear', async ({ p
 
 test('an owner can add a feature optimistically before Linear confirms it', async ({ page, request }) => {
   await request.post(`${fakeBase}/hold`);
-  await page.goto('/changelog/');
+  await page.goto('/changelog/?owner');
   await page.getByRole('button', { name: 'Manage' }).click();
   await page.getByLabel('Owner key').fill(fakeConfig.adminToken);
   await page.getByRole('button', { name: 'Unlock' }).click();
@@ -146,7 +158,7 @@ test('an owner can add a feature optimistically before Linear confirms it', asyn
 
 test('a failed owner mutation rolls the optimistic card back', async ({ page, request }) => {
   await request.post(`${fakeBase}/fail-next`);
-  await page.goto('/changelog/');
+  await page.goto('/changelog/?owner');
   await page.getByRole('button', { name: 'Manage' }).click();
   await page.getByLabel('Owner key').fill(fakeConfig.adminToken);
   await page.getByRole('button', { name: 'Unlock' }).click();
