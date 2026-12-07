@@ -426,6 +426,11 @@ function CreateFeature({ disabled, onCreate }: { disabled: boolean; onCreate(inp
   );
 }
 
+function indexTitle(title: string) {
+  const [lead] = title.split(':', 1);
+  return /^phase\s+\d+$/i.test(lead.trim()) ? lead.trim() : title;
+}
+
 function ReleaseIndex({ chapters }: { chapters: Chapter[] }) {
   if (!chapters.length) return null;
   return (
@@ -433,7 +438,7 @@ function ReleaseIndex({ chapters }: { chapters: Chapter[] }) {
       <div className="release-index-inner">
         {chapters.map((chapter) => (
           <a href={`#${chapter.id}`} key={chapter.id}>
-            <span>{chapter.title}</span>
+            <span>{indexTitle(chapter.title)}</span>
           </a>
         ))}
       </div>
