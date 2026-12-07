@@ -270,11 +270,34 @@ fn an_opened_thought_renders_its_summary_as_markdown() {
     assert!(harness.query_by_label_contains("`").is_none());
 }
 
+/// Scroll areas keep scrolling, but no bar is painted or hit-tested.
+fn assert_scroll_bars_hidden(harness: &Harness<'_, Shell>) {
+    let bars: Vec<_> = harness.query_all_by_role(Role::ScrollBar).collect();
+    assert!(!bars.is_empty(), "expected an overflowing scroll area");
+    for bar in bars {
+        let rect = bar.rect();
+        assert!(
+            rect.width() == 0.0 || rect.height() == 0.0,
+            "scroll bar at {rect:?} takes space"
+        );
+    }
+    let visible_bar = harness
+        .output()
+        .shapes
+        .iter()
+        .any(|entry| match &entry.shape {
+            Shape::Rect(rect) => rect.fill.a() > 0 && rect.rect.area() == 0.0,
+            _ => false,
+        });
+    assert!(!visible_bar, "a scroll bar was painted");
+}
+
 #[test]
-fn tool_output_scrollbar_sits_on_the_card_edge_for_narrow_text() {
+fn tool_output_scrolls_without_a_scroll_bar() {
     let (mut shell, _, thread) = shell_with_thread("Narrow output");
-    // Hard-wrapped output, like a commit message, is far narrower than the card.
-    let output = "Every row now shares a glyph column and one trailing edge.\n".repeat(30);
+    let output: String = (1..=60)
+        .map(|line| format!("output line {line}\n"))
+        .collect();
     shell.model.thread.as_mut().unwrap().turn_items = vec![TurnItem {
         kind: TurnItemKind::ToolCall,
         title: Some("git log -1".to_owned()),
@@ -287,30 +310,32 @@ fn tool_output_scrollbar_sits_on_the_card_edge_for_narrow_text() {
         .get_by_role_and_label(Role::Button, "Command: git log -1")
         .click();
     harness.run();
+    assert_scroll_bars_hidden(&harness);
 
-    let rects = || {
-        harness
-            .output()
-            .shapes
-            .iter()
-            .filter_map(|entry| match &entry.shape {
-                Shape::Rect(rect) => Some(rect.clone()),
-                _ => None,
+    let line_y = |harness: &Harness<'_, Shell>| {
+        painted_text(harness)
+            .find_map(|(text, _)| {
+                let offset = text.galley.job.text.find("output line 1\n")?;
+                let row = text.galley.job.text[..offset].matches('\n').count();
+                Some(text.pos.y + text.galley.rows[row].min_y())
             })
+            .expect("tool output")
     };
-    let card = rects()
-        .find(|rect| rect.fill == meridian_ui::theme::code())
-        .expect("output card")
-        .rect;
-    let bar = rects()
-        .map(|rect| rect.rect)
-        .filter(|rect| card.contains_rect(*rect) && rect.width() <= 12.0 && rect.height() > 12.0)
-        .max_by(|a, b| a.right().total_cmp(&b.right()))
-        .expect("scrollbar");
+    let before = line_y(&harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(640.0, before + 20.0)));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -120.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
     assert!(
-        card.right() - bar.right() <= 16.0,
-        "scrollbar at {bar:?} should hug the card edge {card:?}"
+        line_y(&harness) < before - 5.0,
+        "the tool output did not scroll"
     );
+    assert_scroll_bars_hidden(&harness);
 }
 
 #[test]
@@ -448,6 +473,7 @@ fn markdown_tables_scroll_independently_as_the_timeline_changes() {
     scroll(&mut harness, first + egui::vec2(30.0, 5.0), -32.0);
     let scrolled = header_pos(&harness, "First table");
     assert!(scrolled.x < first.x - 5.0, "the first table did not scroll");
+    assert_scroll_bars_hidden(&harness);
     assert_eq!(header_pos(&harness, "Second table"), second);
 
     let state = harness.state_mut().model.thread.as_mut().unwrap();

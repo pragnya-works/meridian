@@ -176,17 +176,31 @@ pub fn install(context: &Context) {
         spacing.menu_margin = egui::Margin::same(4);
         spacing.window_margin = egui::Margin::same(10);
         spacing.combo_width = 120.0;
-        spacing.scroll = egui::style::ScrollStyle::floating();
-        spacing.scroll.floating_width = 6.0;
-        spacing.scroll.bar_width = 8.0;
-        spacing.scroll.bar_inner_margin = 2.0;
-        // Handles take the text color, so keep them translucent.
-        spacing.scroll.active_handle_opacity = 0.28;
-        spacing.scroll.interact_handle_opacity = 0.5;
+        spacing.scroll = hidden_scroll_bars();
         style.interaction.selectable_labels = false;
         style.url_in_tooltip = false;
     });
     apply(context, &palette());
+}
+
+/// Scroll areas everywhere, egui's own popups included, keep wheel, drag
+/// and keyboard scrolling but never draw or reserve a bar.
+fn hidden_scroll_bars() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        floating: true,
+        bar_width: 0.0,
+        floating_width: 0.0,
+        floating_allocated_width: 0.0,
+        bar_inner_margin: 0.0,
+        bar_outer_margin: 0.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: 0.0,
+        active_handle_opacity: 0.0,
+        interact_handle_opacity: 0.0,
+        ..Default::default()
+    }
 }
 
 /// Paints views and egui's own widgets on this thread with `palette`.

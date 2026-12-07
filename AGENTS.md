@@ -35,3 +35,4 @@ The user explicitly requested small commits directly on `main` for this reposito
 - Icons are Phosphor bold SVGs in `crates/meridian-ui/assets/phosphor`, recolored white so `tint` works. Add new ones there and to `widgets::Icon`; the raster test checks every icon.
 - Spacing sits on a 4px grid. Rows are 32px, and tool calls, reasoning and live status share the timeline rail in `timeline.rs`.
 - Looping animations repaint through `request_repaint_after`, never every frame.
+- Scroll bars are hidden everywhere: `theme::install` sets an invisible scroll style, and `clippy.toml` forbids `ScrollArea::scroll_bar_visibility` and the stock `ScrollStyle` presets. Areas still scroll by wheel, drag and keyboard. The website hides them with a global rule in `web/styles.css`. `tests/shell.rs` and `web/tests/scrollbars.spec.ts` guard both.
