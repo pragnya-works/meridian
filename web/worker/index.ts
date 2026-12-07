@@ -1,6 +1,7 @@
+import { handleChangelogApi, type ChangelogEnv } from './changelog-api';
 import { downloadRoot, latestMacosDownload, macosArtifactDownload, type DownloadBucket } from './macos-download';
 
-type Env = {
+type Env = ChangelogEnv & {
   ASSETS: { fetch(request: Request): Promise<Response> };
   DOWNLOADS: DownloadBucket;
 };
@@ -14,8 +15,9 @@ function forDownload(response: Response) {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
     const pathname = new URL(request.url).pathname;
+    if (pathname === '/api/changelog' || pathname.startsWith('/api/changelog/')) return handleChangelogApi(request, env, ctx);
     if (pathname !== downloadRoot && !pathname.startsWith(`${downloadRoot}/`)) return env.ASSETS.fetch(request);
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return forDownload(new Response(null, { status: 405, headers: { Allow: 'GET, HEAD', 'Cache-Control': 'private, no-store' } }));

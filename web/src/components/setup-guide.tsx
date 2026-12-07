@@ -1,3 +1,4 @@
+import { changelogUrl } from '../links';
 import { BrandMark } from './brand';
 import { ColorSchemeToggle } from './color-scheme-toggle';
 import { HeaderDownload } from './header-download';

@@ -13,7 +13,7 @@ function jpegSize(bytes: Buffer) {
 
 const pngSize = (bytes: Buffer) => ({ width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) });
 
-for (const path of ['/', '/setup/']) {
+for (const path of ['/', '/setup/', '/changelog/']) {
   test(`${path} shares a large card with the social image`, async ({ page, request }) => {
     await page.goto(path);
     const meta = (key: string) => page.locator(`meta[property="${key}"], meta[name="${key}"]`).getAttribute('content');
@@ -46,7 +46,7 @@ for (const path of ['/', '/setup/']) {
   });
 }
 
-test('crawlers find both pages in the sitemap', async ({ request }) => {
+test('crawlers find every public page in the sitemap', async ({ request }) => {
   const robots = await request.get('/robots.txt');
   expect(robots.headers()['content-type']).toContain('text/plain');
   expect(await robots.text()).toContain(`Sitemap: ${site}/sitemap.xml`);
@@ -55,13 +55,13 @@ test('crawlers find both pages in the sitemap', async ({ request }) => {
   expect(sitemap.headers()['content-type']).toContain('xml');
   const xml = await sitemap.text();
   const locations = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, loc]) => loc);
-  expect(locations).toEqual([`${site}/`, `${site}/setup/`]);
+  expect(locations).toEqual([`${site}/`, `${site}/setup/`, `${site}/changelog/`]);
   const blocks = [...xml.matchAll(/<url>([\s\S]*?)<\/url>/g)].map((match) => match[1]);
-  expect(blocks).toHaveLength(2);
+  expect(blocks).toHaveLength(3);
   for (const block of blocks) expect(block).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
 });
 
-test('llms.txt names the site and both pages', async ({ request }) => {
+test('llms.txt names the site and every public page', async ({ request }) => {
   const response = await request.get('/llms.txt');
   expect(response.ok()).toBe(true);
   expect(response.headers()['content-type']).toContain('text/plain');
@@ -69,6 +69,7 @@ test('llms.txt names the site and both pages', async ({ request }) => {
   expect(text.startsWith('# Meridian\n')).toBe(true);
   expect(text).toContain(`${site}/`);
   expect(text).toContain(`${site}/setup/`);
+  expect(text).toContain(`${site}/changelog/`);
   expect(text).toContain('Local-first doesn\'t mean offline.');
 });
 

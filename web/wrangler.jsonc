@@ -6,6 +6,11 @@
   "cache": {
     "enabled": true
   },
+  "vars": {
+    "LINEAR_TEAM_ID": "45e2a9f7-3df3-40f1-9041-5e550ece14a3",
+    "LINEAR_PROJECT_ID": "55a9cb11-362e-4f0c-b3b5-91641cbda6e6",
+    "CHANGELOG_CACHE_SECONDS": "20"
+  },
   "r2_buckets": [
     { "binding": "DOWNLOADS", "bucket_name": "meridian-downloads" }
   ],
@@ -14,6 +19,6 @@
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "404-page",
-    "run_worker_first": ["/download/macos", "/download/macos/*"]
+    "run_worker_first": ["/download/macos", "/download/macos/*", "/api/changelog", "/api/changelog/*"]
   }
 }

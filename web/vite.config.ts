@@ -10,6 +10,7 @@ function pageForHtml(filename: string | undefined): PublicPage | 'missing' {
   const file = filename?.replaceAll('\\', '/') ?? '';
   if (file.endsWith('/404.html')) return 'missing';
   if (file.endsWith('/setup/index.html')) return 'setup';
+  if (file.endsWith('/changelog/index.html')) return 'changelog';
   return 'landing';
 }
 
@@ -61,6 +62,7 @@ export default defineConfig(({ isSsrBuild }) => ({
       input: [
         fileURLToPath(new URL('./index.html', import.meta.url)),
         fileURLToPath(new URL('./setup/index.html', import.meta.url)),
+        fileURLToPath(new URL('./changelog/index.html', import.meta.url)),
         fileURLToPath(new URL('./404.html', import.meta.url)),
       ],
     },

@@ -5,7 +5,7 @@ const visibleScrollbars = (page: Page) => page.evaluate(() =>
     .filter((element) => getComputedStyle(element).scrollbarWidth !== 'none')
     .map((element) => element.tagName.toLowerCase() + (element.className ? `.${String(element.className).split(' ')[0]}` : '')));
 
-for (const path of ['/', '/setup/', '/missing-page']) {
+for (const path of ['/', '/setup/', '/changelog/', '/missing-page']) {
   test(`${path} shows no scroll bars`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 600 });
     await page.goto(path);

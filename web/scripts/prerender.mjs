@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { render } from '../.vite/prerender/entry-server.js';
 
 const root = '<div id="root"></div>';
-const pages = { landing: 'index.html', setup: 'setup/index.html' };
+const pages = { landing: 'index.html', setup: 'setup/index.html', changelog: 'changelog/index.html' };
 
 await Promise.all(Object.entries(pages).map(async ([page, path]) => {
   const index = new URL(`../dist/${path}`, import.meta.url);
