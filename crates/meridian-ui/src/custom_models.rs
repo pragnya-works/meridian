@@ -31,9 +31,21 @@ pub(crate) fn show_list(
             return Some(ListAction::Close);
         }
         let mut action = None;
+        let loading = widgets::busy(
+            ui,
+            egui::Id::unique("custom-models-loading"),
+            models.is_none(),
+        );
         match models {
             None => {
-                ui.label(RichText::new("Loading saved models…").color(theme::text_muted()));
+                // The line is held from the first frame so the dialog keeps
+                // its size when the message appears.
+                ui.add_visible(
+                    loading,
+                    egui::Label::new(
+                        RichText::new("Loading saved models…").color(theme::text_muted()),
+                    ),
+                );
             }
             Some(Err(error)) => {
                 ui.label(RichText::new(error).color(theme::danger()));

@@ -247,7 +247,10 @@ impl Shell {
                     *list = Some(Err("Disconnected before saved models could load.".into()));
                 }
                 ClientUpdate::Connected => {
-                    *list = None;
+                    // Saved models stay on screen until the reload answers.
+                    if !matches!(list, Some(Ok(_))) {
+                        *list = None;
+                    }
                     self.outbox.push(ClientCommand::ListCustomModels);
                 }
                 _ => {}
@@ -405,6 +408,12 @@ impl Shell {
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
+        let areas = widgets::AreaSizes::capture(ui.ctx());
+        self.draw(ui);
+        areas.settle(ui.ctx());
+    }
+
+    fn draw(&mut self, ui: &mut Ui) {
         let context = ui.ctx().clone();
         if !self.styled {
             theme::install(&context);

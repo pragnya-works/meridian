@@ -114,6 +114,9 @@ pub struct AppModel {
     pub thread: Option<ThreadState>,
     pub errors: Vec<String>,
     models: HashMap<String, HashMap<Option<String>, ModelCatalog>>,
+    /// Catalogs that are out of date. They stay on screen until the next
+    /// request for them loads a fresh copy.
+    stale_models: HashSet<(String, Option<String>)>,
     loading: Option<PendingLoad>,
     next_load_id: u64,
     activity: HashMap<ThreadId, Activity>,
@@ -138,6 +141,7 @@ impl Default for AppModel {
             thread: None,
             errors: vec![],
             models: HashMap::new(),
+            stale_models: HashSet::new(),
             loading: None,
             next_load_id: 1,
             activity: HashMap::new(),
@@ -202,7 +206,10 @@ impl AppModel {
             ClientUpdate::CustomModelAdded(Err(error)) => self.push_error(error),
             ClientUpdate::CustomModelsListed(_) => {}
             ClientUpdate::CustomReasoningSaved(Ok(id)) => {
-                self.models.remove(&id);
+                if let Some(catalogs) = self.models.get(&id) {
+                    self.stale_models
+                        .extend(catalogs.keys().map(|model| (id.clone(), model.clone())));
+                }
             }
             ClientUpdate::CustomReasoningSaved(Err(error)) => self.push_error(error),
             ClientUpdate::AgentsChanged { .. } | ClientUpdate::AgentProbed(_) => {}
@@ -318,14 +325,19 @@ impl AppModel {
         model: Option<String>,
         cwd: Option<String>,
     ) -> Option<ClientCommand> {
+        let stale = self
+            .stale_models
+            .remove(&(provider_instance_id.to_owned(), model.clone()));
         let catalogs = self
             .models
             .entry(provider_instance_id.to_owned())
             .or_default();
-        if catalogs.contains_key(&model) {
+        if catalogs.contains_key(&model) && !stale {
             return None;
         }
-        catalogs.insert(model.clone(), ModelCatalog::Loading);
+        catalogs
+            .entry(model.clone())
+            .or_insert(ModelCatalog::Loading);
         Some(ClientCommand::LoadModels {
             provider_instance_id: provider_instance_id.to_owned(),
             model,
@@ -803,6 +815,29 @@ mod tests {
             matches!(commands.as_slice(), [ClientCommand::Refresh, ClientCommand::LoadThread { thread_id: id, .. }] if *id == fixture.thread_id())
         );
         assert!(model.is_loading_thread());
+    }
+
+    #[test]
+    fn saved_reasoning_reloads_the_catalog_without_hiding_it() {
+        let mut model = AppModel::default();
+        model.ensure_models("team-coder", None);
+        let ready = ModelCatalog::Ready(vec![ModelOption {
+            id: "gateway/model".to_owned(),
+            ..Default::default()
+        }]);
+        model.apply(ClientUpdate::Models {
+            model: None,
+            provider_instance_id: "team-coder".to_owned(),
+            result: Ok(vec![ModelOption {
+                id: "gateway/model".to_owned(),
+                ..Default::default()
+            }]),
+        });
+        model.apply(ClientUpdate::CustomReasoningSaved(Ok("team-coder".into())));
+        assert_eq!(model.models("team-coder"), Some(&ready));
+        assert!(model.ensure_models("team-coder", None).is_some());
+        assert_eq!(model.models("team-coder"), Some(&ready));
+        assert!(model.ensure_models("team-coder", None).is_none());
     }
 
     #[test]

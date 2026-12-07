@@ -196,10 +196,6 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected, markdown: &mut CommonMa
         })
         .inner
     });
-    if reload {
-        return true;
-    }
-
     match &file.content {
         Content::Idle | Content::Loading => status(ui, None, "Loading file…", ""),
         Content::Unavailable(message) => {
@@ -240,7 +236,7 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected, markdown: &mut CommonMa
             status(ui, Some(Icon::File), "Empty file", "This file has no text.")
         }
     }
-    false
+    reload
 }
 
 /// The image at its natural size on screen, scaled down to fit the panel

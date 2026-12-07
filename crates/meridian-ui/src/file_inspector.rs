@@ -40,6 +40,8 @@ pub(crate) struct Selected {
     /// Markdown shows its source instead of the rendered preview.
     pub raw: bool,
     pub content: Content,
+    /// A reload is in flight. The contents on screen stay until it answers.
+    pub reloading: bool,
     pub editor: Option<Receiver<Result<(), String>>>,
     pub editor_error: Option<String>,
 }
@@ -260,6 +262,7 @@ impl Inspector {
                 Mode::File
             }),
             content: Content::Idle,
+            reloading: false,
             editor: None,
             editor_error: None,
         });
@@ -294,16 +297,19 @@ impl Inspector {
                 if self.thread.as_ref() == Some(thread_id)
                     && let Some(file) = &mut self.file
                     && file.path == *path
-                    && matches!(file.content, Content::Loading)
+                    && (file.reloading || matches!(file.content, Content::Loading))
                 {
                     file.content = result.clone().into();
+                    file.reloading = false;
                 }
             }
             ClientUpdate::Disconnected => {
-                if let Some(file) = &mut self.file
-                    && matches!(file.content, Content::Loading)
-                {
-                    file.content = Content::Error("Disconnected while loading the file.".into());
+                if let Some(file) = &mut self.file {
+                    file.reloading = false;
+                    if matches!(file.content, Content::Loading) {
+                        file.content =
+                            Content::Error("Disconnected while loading the file.".into());
+                    }
                 }
             }
             _ => {}
@@ -348,10 +354,16 @@ impl Inspector {
                     if let Content::Image(image) = &mut file.content {
                         settle_image(ui.ctx(), &file.path, image);
                     }
-                    let reload = view::contents(ui, file, &mut self.markdown);
+                    let reload = view::contents(ui, file, &mut self.markdown) && !file.reloading;
                     if reload || matches!(file.content, Content::Idle) {
                         if connected {
-                            file.content = Content::Loading;
+                            // A reload keeps the file on screen; only a first
+                            // load has nothing to show yet.
+                            if reload {
+                                file.reloading = true;
+                            } else {
+                                file.content = Content::Loading;
+                            }
                             if let Some(thread_id) = &self.thread {
                                 commands.push(ClientCommand::LoadWorkspaceFile {
                                     thread_id: thread_id.clone(),

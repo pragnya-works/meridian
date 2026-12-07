@@ -3,7 +3,7 @@
 //! launch command, arguments, and protocol come from that agent. Nothing
 //! here asks the user to type them.
 
-use crate::client::{AgentChange, ClientCommand, ClientUpdate};
+use crate::client::{ClientCommand, ClientUpdate};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
@@ -34,9 +34,13 @@ impl AgentsUi {
         }
     }
 
+    /// A new connection reloads the agents. The list on screen stays until
+    /// the answer replaces it; only a failure to load is thrown away.
     pub(crate) fn on_connected(&mut self) {
         self.pending = true;
-        self.inventory = None;
+        if !matches!(self.inventory, Some(Ok(_))) {
+            self.inventory = None;
+        }
         self.error = None;
     }
 
@@ -53,17 +57,19 @@ impl AgentsUi {
                 false
             }
             ClientUpdate::AgentProbed(_) => true,
-            ClientUpdate::AgentsChanged { kind, result } => {
+            ClientUpdate::AgentsChanged { result, .. } => {
                 self.pending = false;
                 match result {
                     Ok(inventory) => {
                         self.inventory = Some(Ok(inventory.clone()));
                         self.error = None;
                     }
-                    Err(message) if *kind == AgentChange::Reload || self.inventory.is_none() => {
-                        self.inventory = Some(Err(message.clone()));
+                    // A failed change or rescan leaves the agents that were
+                    // already listed and says what went wrong above them.
+                    Err(message) if matches!(self.inventory, Some(Ok(_))) => {
+                        self.error = Some(message.clone());
                     }
-                    Err(message) => self.error = Some(message.clone()),
+                    Err(message) => self.inventory = Some(Err(message.clone())),
                 }
                 true
             }
@@ -90,11 +96,13 @@ impl AgentsUi {
 
     fn show_list(&mut self, ui: &mut Ui, connected: bool, height: f32) -> AgentsOutcome {
         let mut commands = Vec::new();
-        let (close, rescan) = header(ui, connected && !self.pending);
-        if rescan {
+        // Clicks wait for the answer to the last one, but the controls only
+        // look busy once it is slow, so a quick round trip blinks nothing.
+        let busy = widgets::busy(ui, egui::Id::unique("agents-busy"), self.pending);
+        let locked = busy || !connected;
+        let (close, rescan) = header(ui, !locked, busy && self.inventory.is_some());
+        if rescan && !self.pending {
             self.pending = true;
-            self.inventory = None;
-            self.error = None;
             commands.push(ClientCommand::ReloadAgents);
         }
         ui.add_space(12.0);
@@ -111,16 +119,20 @@ impl AgentsUi {
         search(ui, &mut self.query);
         ui.add_space(8.0);
 
-        // Claim the viewport up front. The dialog sizes to its contents, so a
-        // scroll area otherwise collapses to a couple of rows.
+        // The list keeps one height whatever it holds, so loading, a search
+        // that narrows it and an answer that fills it never resize the
+        // dialog or move the search field. A dialog lays out inside the room
+        // it had on the last pass; the minimum lets the list claim its full
+        // height there.
         let body = (height - 88.0).clamp(200.0, 400.0);
         egui::ScrollArea::vertical()
             .max_height(body)
             .min_scrolled_height(body)
-            .auto_shrink([false, true])
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 match self.inventory.clone() {
+                    None if !busy => {}
                     None => {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
@@ -136,13 +148,12 @@ impl AgentsUi {
                     Some(Err(error)) => note(ui, &error, theme::danger()),
                     Some(Ok(inventory)) => {
                         let query = self.query.clone();
-                        let pending = self.pending || !connected;
                         let mut toggle = None;
                         let (installed, missing) = split(&inventory, &query);
                         if !installed.is_empty() {
                             section(ui, "Installed");
                             for agent in &installed {
-                                if let Some(enabled) = agent_row(ui, agent, pending) {
+                                if let Some(enabled) = agent_row(ui, agent, locked) {
                                     toggle = Some((agent.id.clone(), enabled));
                                 }
                             }
@@ -153,7 +164,7 @@ impl AgentsUi {
                             }
                             section(ui, "Not installed");
                             for agent in &missing {
-                                if let Some(enabled) = agent_row(ui, agent, pending) {
+                                if let Some(enabled) = agent_row(ui, agent, locked) {
                                     toggle = Some((agent.id.clone(), enabled));
                                 }
                             }
@@ -171,9 +182,10 @@ impl AgentsUi {
                                     .color(theme::text_muted()),
                             );
                         }
-                        if let Some((id, enabled)) = toggle {
+                        if let Some((id, enabled)) = toggle
+                            && !self.pending
+                        {
                             self.pending = true;
-                            self.error = None;
                             commands.push(ClientCommand::SetAgentEnabled { id, enabled });
                         }
                     }
@@ -183,7 +195,7 @@ impl AgentsUi {
     }
 }
 
-fn header(ui: &mut Ui, can_rescan: bool) -> (bool, bool) {
+fn header(ui: &mut Ui, can_rescan: bool, rescanning: bool) -> (bool, bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         widgets::icon(ui, Icon::Robot, widgets::ICON_LABEL, theme::text_muted());
@@ -202,6 +214,16 @@ fn header(ui: &mut Ui, can_rescan: bool) -> (bool, bool) {
                 .inner
                 .on_hover_text("Look again for installed commands")
                 .clicked();
+            if rescanning {
+                ui.add_space(6.0);
+                widgets::spinner(ui, 14.0, theme::text_faint()).widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::ProgressIndicator,
+                        true,
+                        "Updating agents",
+                    )
+                });
+            }
             (close, rescan)
         })
         .inner
@@ -265,7 +287,7 @@ const ROW: f32 = 32.0;
 const MARK: f32 = 16.0;
 
 /// Draws one agent. Returns the new enabled value when its switch is clicked.
-fn agent_row(ui: &mut Ui, agent: &AgentRecord, pending: bool) -> Option<bool> {
+fn agent_row(ui: &mut Ui, agent: &AgentRecord, locked: bool) -> Option<bool> {
     let mut toggled = None;
     let installed = agent.resolved_path.is_some();
     let can_toggle = agent.origin != AgentOrigin::Launch && (installed || agent.enabled);
@@ -300,7 +322,7 @@ fn agent_row(ui: &mut Ui, agent: &AgentRecord, pending: bool) -> Option<bool> {
                         format!("Enable {}", agent.name)
                     };
                     let response = ui
-                        .add_enabled_ui(!pending, |ui| switch(ui, agent.enabled, &label))
+                        .add_enabled_ui(!locked, |ui| switch(ui, agent.enabled, &label))
                         .inner;
                     if response.clicked() {
                         toggled = Some(!agent.enabled);

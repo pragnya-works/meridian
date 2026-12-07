@@ -2182,3 +2182,342 @@ fn agents_dialog_searches_disables_and_keeps_missing_agents_quiet() {
     assert!(harness.query_by_label("Enable Goose").is_none());
     assert!(harness.query_by_label("Claude Code").is_none());
 }
+
+fn agents_inventory(names: &[(&str, &str)]) -> meridian_provider::agents::AgentInventory {
+    use meridian_provider::agents::{AgentInventory, AgentOrigin, AgentRecord};
+    use meridian_provider::catalog::Protocol;
+    AgentInventory {
+        warning: None,
+        agents: names
+            .iter()
+            .map(|(id, name)| AgentRecord {
+                id: (*id).into(),
+                name: (*name).into(),
+                origin: AgentOrigin::Preset,
+                protocol: Protocol::Acp,
+                enabled: true,
+                ready: true,
+                status: "Ready".into(),
+                command: (*id).into(),
+                args: vec!["acp".into()],
+                install_hint: String::new(),
+                resolved_path: Some(format!("/usr/local/bin/{id}")),
+                editable: false,
+                removable: false,
+            })
+            .collect(),
+    }
+}
+
+/// A harness that steps one display frame at a time, so a frame painted in
+/// the wrong state is a frame the test sees.
+fn frame_harness(shell: Shell) -> Harness<'static, Shell> {
+    Harness::builder()
+        .with_size(egui::vec2(1280.0, 820.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, shell| shell.ui(ui), shell)
+}
+
+fn open_agents(
+    harness: &mut Harness<'_, Shell>,
+    inventory: meridian_provider::agents::AgentInventory,
+) {
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Agents")
+        .click();
+    harness.run();
+    harness.state_mut().take_commands();
+    harness.state_mut().apply(ClientUpdate::AgentsChanged {
+        kind: meridian_ui::client::AgentChange::Reload,
+        result: Ok(inventory),
+    });
+    harness.run();
+}
+
+#[test]
+fn rescanning_agents_keeps_the_list_and_the_dialog_still_on_every_frame() {
+    let inventory = agents_inventory(&[("codex", "Codex"), ("kiro", "Kiro"), ("goose", "Goose")]);
+    let (shell, _, _) = shell_with_thread("Rescan agents");
+    let mut harness = frame_harness(shell);
+    open_agents(&mut harness, inventory.clone());
+    let title = harness.get_by_role(Role::TextInput).rect();
+    let row = harness.get_by_label("Codex").rect();
+
+    harness
+        .get_by_role_and_label(Role::Button, "Rescan")
+        .click();
+    // Each frame of a fast round trip: the click, waiting, and the answer.
+    for frame in 0..4 {
+        if frame == 3 {
+            harness.state_mut().apply(ClientUpdate::AgentsChanged {
+                kind: meridian_ui::client::AgentChange::Reload,
+                result: Ok(inventory.clone()),
+            });
+        }
+        harness.step();
+        assert!(
+            harness.query_by_label("Loading").is_none(),
+            "frame {frame} shows Loading"
+        );
+        assert_eq!(
+            harness.get_by_role(Role::TextInput).rect(),
+            title,
+            "frame {frame}"
+        );
+        assert_eq!(harness.get_by_label("Codex").rect(), row, "frame {frame}");
+        assert!(
+            !harness
+                .get_by_label("Disable Kiro")
+                .accesskit_node()
+                .is_disabled(),
+            "frame {frame} dims the switches for a quick rescan"
+        );
+    }
+    assert!(
+        harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::ReloadAgents))
+    );
+}
+
+#[test]
+fn a_slow_rescan_shows_progress_and_locks_the_switches_until_it_answers() {
+    let inventory = agents_inventory(&[("codex", "Codex"), ("kiro", "Kiro")]);
+    let (shell, _, _) = shell_with_thread("Slow rescan");
+    let mut harness = frame_harness(shell);
+    open_agents(&mut harness, inventory.clone());
+    harness
+        .get_by_role_and_label(Role::Button, "Rescan")
+        .click();
+    harness.step();
+    harness.state_mut().take_commands();
+    // Half a second without an answer.
+    steps(&mut harness, 30);
+    harness.get_by_label("Codex");
+    harness.get_by_label("Updating agents");
+    assert!(
+        harness
+            .get_by_label("Disable Kiro")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("Disable Kiro").click_accesskit();
+    harness.step();
+    assert!(harness.state_mut().take_commands().is_empty());
+
+    harness.state_mut().apply(ClientUpdate::AgentsChanged {
+        kind: meridian_ui::client::AgentChange::Reload,
+        result: Err("The scan failed.".into()),
+    });
+    steps(&mut harness, 30);
+    harness.get_by_label("Codex");
+    harness.get_by_label("The scan failed.");
+    assert!(harness.query_by_label("Updating agents").is_none());
+    assert!(
+        !harness
+            .get_by_label("Disable Kiro")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn a_dialog_that_changes_height_is_centered_on_the_frame_it_changes() {
+    let inventory = agents_inventory(&[("codex", "Codex"), ("kiro", "Kiro")]);
+    let (shell, _, _) = shell_with_thread("Dialog placement");
+    let mut harness = frame_harness(shell);
+    open_agents(&mut harness, inventory);
+    harness.get_by_label("Disable Kiro").click_accesskit();
+    harness.step();
+    harness.state_mut().take_commands();
+    // The note above the search field makes the dialog taller.
+    harness.state_mut().apply(ClientUpdate::AgentsChanged {
+        kind: meridian_ui::client::AgentChange::Enable,
+        result: Err("Kiro could not be turned off.".into()),
+    });
+    harness.step();
+    assert_eq!(
+        harness.output().platform_output.num_completed_passes,
+        2,
+        "the frame that resizes is laid out again before it is painted"
+    );
+    let changed = harness.get_by_role(Role::TextInput).rect();
+    steps(&mut harness, 30);
+    let settled = harness.get_by_role(Role::TextInput).rect();
+    assert_eq!(changed, settled);
+    harness.step();
+    assert_eq!(
+        harness.output().platform_output.num_completed_passes,
+        1,
+        "a dialog that keeps its size costs no extra pass"
+    );
+}
+
+#[test]
+fn searching_agents_keeps_the_search_field_where_it_is() {
+    let inventory = agents_inventory(&[("codex", "Codex"), ("kiro", "Kiro"), ("goose", "Goose")]);
+    let (shell, _, _) = shell_with_thread("Search agents");
+    let mut harness = frame_harness(shell);
+    open_agents(&mut harness, inventory);
+    // The field narrows for its clear button; it must not move.
+    let search = harness.get_by_role(Role::TextInput).rect().top();
+    harness.get_by_role(Role::TextInput).focus();
+    harness.step();
+    harness.get_by_role(Role::TextInput).type_text("ki");
+    harness.step();
+    harness.get_by_label("Kiro");
+    assert!(harness.query_by_label("Codex").is_none());
+    assert_eq!(harness.get_by_role(Role::TextInput).rect().top(), search);
+    harness.get_by_role(Role::TextInput).type_text("zzz");
+    harness.step();
+    harness.get_by_label("No matches");
+    assert_eq!(harness.get_by_role(Role::TextInput).rect().top(), search);
+}
+
+#[test]
+fn the_model_menu_holds_its_search_field_still_while_a_search_narrows_it() {
+    let (mut shell, _, thread) = shell_with_thread("Model search");
+    shell.apply(ClientUpdate::Models {
+        model: None,
+        provider_instance_id: thread.model_selection.provider_instance_id.clone(),
+        result: Ok((0..40)
+            .map(|i| ModelOption {
+                id: format!("provider/model-{i}"),
+                name: format!("Catalog model {i}"),
+                ..Default::default()
+            })
+            .collect()),
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(860.0, 560.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, shell| shell.ui(ui), shell);
+    harness.run();
+    let button = harness.get_by_label("Default model").rect();
+    harness.get_by_label("Default model").click();
+    steps(&mut harness, 30);
+    let search = harness.get_by_role(Role::TextInput).rect();
+    assert!(search.bottom() < button.top(), "the menu opens upward");
+    let search = search.top();
+
+    harness.get_by_role(Role::TextInput).type_text("model-3");
+    for _ in 0..3 {
+        harness.step();
+        assert_eq!(harness.get_by_role(Role::TextInput).rect().top(), search);
+    }
+    harness.get_by_label("Catalog model 3");
+    assert!(harness.query_by_label("Catalog model 1").is_none());
+    harness.get_by_role(Role::TextInput).type_text("zzz");
+    harness.step();
+    harness.get_by_label("No matching models");
+    assert_eq!(harness.get_by_role(Role::TextInput).rect().top(), search);
+}
+
+#[test]
+fn reloading_a_file_keeps_its_contents_on_screen_until_the_new_ones_arrive() {
+    use meridian_ui::client::LoadedFile;
+
+    let (mut shell, _, thread) = shell_with_thread("Reload a file");
+    shell.model.thread.as_mut().unwrap().turn_items = vec![TurnItem {
+        kind: TurnItemKind::ToolCall,
+        title: Some("Read notes.txt".into()),
+        payload: Some(serde_json::json!({"kind": "read", "locations": [{"path": "notes.txt"}]})),
+        ..markdown_item(&thread, 1, "")
+    }];
+    let mut harness = frame_harness(shell);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "View file: notes.txt")
+        .click();
+    steps(&mut harness, 3);
+    assert!(
+        harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(
+                command,
+                ClientCommand::LoadWorkspaceFile { path, .. } if path == "notes.txt"
+            ))
+    );
+    let loaded = |contents: &str| ClientUpdate::WorkspaceFile {
+        thread_id: thread.id.clone(),
+        path: "notes.txt".into(),
+        result: Ok(LoadedFile::Text {
+            contents: contents.into(),
+            truncated: false,
+        }),
+    };
+    // The source view paints its lines rather than labelling them.
+    let painted = |harness: &Harness<'_, Shell>, needle: &str| {
+        painted_text(harness)
+            .find(|(text, _)| text.galley.job.text.contains(needle))
+            .map(|(text, _)| text.pos)
+    };
+    harness.state_mut().apply(loaded("first draft"));
+    steps(&mut harness, 2);
+    let text = painted(&harness, "first draft").expect("the file is drawn");
+
+    harness
+        .get_by_role_and_label(Role::Button, "Reload file")
+        .click();
+    for _ in 0..3 {
+        harness.step();
+        assert!(harness.query_by_label("Loading file…").is_none());
+        assert_eq!(painted(&harness, "first draft"), Some(text));
+    }
+    let commands = harness.state_mut().take_commands();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(command, ClientCommand::LoadWorkspaceFile { .. }))
+            .count(),
+        1,
+        "{commands:?}"
+    );
+    harness.state_mut().apply(loaded("second draft"));
+    harness.step();
+    assert!(painted(&harness, "second draft").is_some());
+    assert!(painted(&harness, "first draft").is_none());
+}
+
+#[test]
+fn reconnecting_keeps_the_saved_custom_models_on_screen() {
+    let (shell, _, _) = shell_with_thread("Saved models");
+    let mut harness = frame_harness(shell);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Custom models")
+        .click();
+    harness.step();
+    harness.state_mut().take_commands();
+    harness
+        .state_mut()
+        .apply(ClientUpdate::CustomModelsListed(Ok(vec![
+            SavedCustomModel {
+                id: "team-coder".into(),
+                name: "Team Coder".into(),
+                protocol: ModelProtocol::OpenAi,
+                reasoning: CustomReasoning::default(),
+            },
+        ])));
+    harness.step();
+    harness.get_by_label("Team Coder");
+
+    harness.state_mut().apply(ClientUpdate::Connected);
+    for _ in 0..3 {
+        harness.step();
+        harness.get_by_label("Team Coder");
+        assert!(harness.query_by_label("Loading saved models…").is_none());
+    }
+    assert!(
+        harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::ListCustomModels))
+    );
+}

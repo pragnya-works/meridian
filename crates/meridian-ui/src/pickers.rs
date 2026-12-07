@@ -644,6 +644,17 @@ fn model_menu(
                     }
                 });
             }
+            // A search keeps the height the menu opened with. The menu often
+            // opens upward from the composer, so a shorter one would pull its
+            // search field down under the cursor with every key.
+            let height_id = query_id.with("height");
+            if needle.is_empty() {
+                let height = ui.min_rect().height();
+                ui.data_mut(|data| data.insert_temp(height_id, height));
+            } else if let Some(height) = ui.data(|data| data.get_temp::<f32>(height_id)) {
+                let top = ui.min_rect().top();
+                ui.expand_to_include_y(top + height);
+            }
             ui.data_mut(|data| data.insert_temp(query_id, query));
         });
 }
