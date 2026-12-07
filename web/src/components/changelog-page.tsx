@@ -150,7 +150,7 @@ function compareItems(lane: ChangelogLane) {
 function ChangelogHeader() {
   return (
     <header className="site-header">
-      <div className="shell guide-shell guide-bar">
+      <div className="shell guide-shell guide-bar changelog-bar">
         <a className="brand" href="/" aria-label="Meridian, home">
           <BrandMark size={24} />
           <span className="brand-name">Meridian</span>

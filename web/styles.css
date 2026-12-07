@@ -1519,7 +1519,10 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 }
 
 @media (max-width: 720px) {
-  .changelog-nav { display: none; }
+  .changelog-bar { gap: 8px; }
+  .changelog-bar .header-download { display: none; }
+  .changelog-nav { margin-right: 4px; }
+  .changelog-nav a { padding: 7px; font-size: 12.5px; }
   .changelog-metrics { grid-template-columns: minmax(0, 1fr); }
   .owner-strip { grid-template-columns: minmax(0, 1fr); }
   .add-feature { justify-self: stretch; }
@@ -1565,6 +1568,8 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 }
 
 @media (max-width: 419px) {
+  .changelog-bar .brand-name { display: none; }
+  .changelog-nav a { padding-inline: 6px; font-size: 12px; }
   .agent-grid { grid-template-columns: minmax(0, 1fr); }
   .hero-actions .btn { padding-inline: 11px; }
   .hero-agents ul { display: grid; grid-template-columns: repeat(2, max-content); text-align: left; }
