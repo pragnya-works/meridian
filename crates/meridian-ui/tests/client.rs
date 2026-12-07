@@ -907,6 +907,30 @@ impl Desktop {
         self.draw();
     }
 
+    /// Clicks a button and draws only the frame that handles the click.
+    fn click_once(&mut self, label: &str) {
+        self.window
+            .get_by_role_and_label(egui::accesskit::Role::Button, label)
+            .click();
+        self.frame();
+    }
+
+    /// Draws exactly one display frame and sends what it asked for.
+    fn frame(&mut self) {
+        self.window.step();
+        for command in self.window.state_mut().take_commands() {
+            self.client.send(command);
+        }
+    }
+
+    /// The next update from the server, within a bounded deadline.
+    fn next_update(&mut self, reason: &str) -> meridian_ui::client::ClientUpdate {
+        self.client
+            .updates
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("timed out waiting for {reason}"))
+    }
+
     fn wait_for_text(&mut self, text: &str) {
         self.wait(text, |model| {
             model.thread.as_ref().and_then(final_reply) == Some(text)
@@ -2516,6 +2540,179 @@ fn context_meter_follows_live_usage_reports_and_stays_with_its_thread() {
             Some(250_000)
         ))
     );
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+/// What must hold on every frame while the agents list refreshes: the list
+/// stays, nothing moves and no extra layout pass is spent.
+fn assert_agents_still(desktop: &Desktop, search: egui::Rect, row: egui::Rect, frame: usize) {
+    use egui::accesskit::Role;
+    let window = &desktop.window;
+    assert!(
+        window.query_by_label("Loading").is_none(),
+        "frame {frame} shows Loading"
+    );
+    assert_eq!(
+        window.get_by_role(Role::TextInput).rect(),
+        search,
+        "frame {frame}"
+    );
+    let switch = window.get_by_label("Disable Codex");
+    assert_eq!(switch.rect(), row, "frame {frame}");
+    assert!(
+        !switch.accesskit_node().is_disabled(),
+        "frame {frame} dims the switches"
+    );
+    assert_eq!(
+        window.output().platform_output.num_completed_passes,
+        1,
+        "frame {frame} laid out twice"
+    );
+}
+
+#[test]
+fn rescanning_agents_over_the_real_connection_keeps_every_frame_still() {
+    use egui::accesskit::Role;
+    use meridian_ui::client::ClientUpdate;
+
+    let data = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(async {
+        let store = Store::open(data.path().join("state.sqlite")).await.unwrap();
+        let orchestration = Runtime::with_workspace(
+            store,
+            ProviderRegistry::default(),
+            data.path().into(),
+            false,
+        )
+        .await
+        .unwrap();
+        serve(
+            orchestration,
+            TransportConfig {
+                bind_addr: "127.0.0.1:0".parse().unwrap(),
+                auth_token: Some("agents-test-token".to_owned()),
+            },
+        )
+        .await
+        .unwrap()
+    });
+    let mut desktop = Desktop {
+        // One display frame per step, so a frame drawn in the wrong state
+        // is a frame this test sees.
+        window: egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 820.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, shell| shell.ui(ui), Shell::default()),
+        client: UiClient::connect(
+            format!("http://{}", server.local_addr()),
+            "agents-test-token".to_owned(),
+            Arc::new(|| {}),
+        ),
+    };
+    desktop.wait("the connection", |model| {
+        model.connection == ConnectionState::Connected
+    });
+    desktop.click("Agents");
+    desktop.wait_until("the agents from the server", |desktop| {
+        desktop.window.query_by_label("Disable Codex").is_some()
+    });
+    // Let the list's own fade and hover easing finish.
+    desktop.window.run_steps(30);
+    let search = desktop.window.get_by_role(Role::TextInput).rect();
+    let row = desktop.window.get_by_label("Disable Codex").rect();
+
+    desktop
+        .window
+        .get_by_role_and_label(Role::Button, "Rescan")
+        .click();
+    let mut frame = 0;
+    desktop.frame();
+    assert_agents_still(&desktop, search, row, frame);
+    // Every update until the server answers the rescan, then the provider
+    // list it sends after one, each followed by the frame it produces.
+    let mut answered = false;
+    while !answered {
+        let update = desktop.next_update("the rescan answer");
+        if let ClientUpdate::AgentsChanged { result, .. } = &update {
+            assert!(result.is_ok(), "{result:?}");
+            answered = true;
+        }
+        desktop.window.state_mut().apply(update);
+        frame += 1;
+        desktop.frame();
+        assert_agents_still(&desktop, search, row, frame);
+    }
+    let update = desktop.next_update("the provider list after the rescan");
+    assert!(matches!(update, ClientUpdate::Providers(_)), "{update:?}");
+    desktop.window.state_mut().apply(update);
+    frame += 1;
+    desktop.frame();
+    assert_agents_still(&desktop, search, row, frame);
+
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[test]
+fn reloading_a_file_over_the_real_connection_keeps_it_on_screen_until_the_new_copy_arrives() {
+    use meridian_ui::client::ClientUpdate;
+    use serde_json::json;
+
+    let LiveDesktop {
+        _data,
+        runtime,
+        server,
+        mut desktop,
+        alpha,
+        mut replies,
+        ..
+    } = live_desktop();
+    let path = _data.path().join("notes.txt");
+    std::fs::write(&path, "first draft\n").unwrap();
+    desktop.open("Alpha thread", &alpha);
+    desktop.type_message("Read the notes");
+    desktop.click("Send");
+    let turn = next_run(&runtime, &mut replies);
+    turn.steps
+        .send(ReplyStep::Tool(
+            "notes.txt",
+            json!({"kind":"read","locations":[{"path":"notes.txt"}]}),
+        ))
+        .unwrap();
+    turn.steps.send(ReplyStep::Text("Read them.")).unwrap();
+    turn.steps.send(ReplyStep::Finish).unwrap();
+    desktop.wait_for_text("Read them.");
+    desktop.window.set_size(egui::vec2(1280.0, 820.0));
+    desktop.draw();
+    desktop.click("View file: notes.txt");
+    desktop.wait_until("the first draft", |desktop| {
+        desktop.window.query_by_label("first draft").is_some()
+    });
+    let text = desktop.window.get_by_label("first draft").rect();
+
+    std::fs::write(&path, "second draft\n").unwrap();
+    desktop.click_once("Reload file");
+    assert!(desktop.window.query_by_label("Loading file…").is_none());
+    assert_eq!(desktop.window.get_by_label("first draft").rect(), text);
+    loop {
+        let update = desktop.next_update("the reloaded file");
+        let file = matches!(&update, ClientUpdate::WorkspaceFile { .. });
+        desktop.window.state_mut().apply(update);
+        desktop.frame();
+        if file {
+            break;
+        }
+        assert!(desktop.window.query_by_label("Loading file…").is_none());
+        assert_eq!(desktop.window.get_by_label("first draft").rect(), text);
+    }
+    assert!(desktop.window.query_by_label("first draft").is_none());
+    assert_eq!(
+        desktop.window.get_by_label("second draft").rect().top(),
+        text.top()
+    );
+
     drop(desktop);
     runtime.block_on(server.shutdown()).unwrap();
 }
