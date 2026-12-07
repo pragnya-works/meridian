@@ -63,22 +63,21 @@ test('the changelog API exposes sanitized roadmap data, caches reads, and reject
   expect((await retried.json()).item.id).toBe(firstItem.id);
 });
 
-test('the changelog page groups Linear leaves into planned, building, and shipped lanes', async ({ page }) => {
+test('the changelog page renders Linear leaves as an editorial release feed', async ({ page }) => {
   await page.goto('/changelog/');
-  await expect(page.getByRole('heading', { name: 'Changelog', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'What’s new in Meridian', level: 1 })).toBeVisible();
 
-  const planned = page.getByRole('region', { name: 'Planned' });
-  const building = page.getByRole('region', { name: 'Building' });
-  const shipped = page.getByRole('region', { name: 'Shipped' });
-  await expect(planned.getByRole('heading', { name: 'Integrated PTY terminal' })).toBeVisible();
-  await expect(planned.getByRole('heading', { name: 'Git operations and pull request lifecycle' })).toBeVisible();
-  await expect(planned.getByRole('heading', { name: 'Conversation and filesystem rewind' })).toBeVisible();
-  await expect(planned.getByRole('heading', { name: 'Worktree lifecycle scripts' })).toBeVisible();
+  const phase = page.getByRole('region', { name: 'Phase 1: Complete coding workspace' });
+  const shipped = page.getByRole('region', { name: 'Preview foundations' });
+  await expect(phase.getByRole('heading', { name: 'Integrated PTY terminal' })).toBeVisible();
+  await expect(phase.getByRole('heading', { name: 'Git operations and pull request lifecycle' })).toBeVisible();
+  await expect(phase.getByRole('heading', { name: 'Conversation and filesystem rewind' })).toBeVisible();
+  await expect(phase.getByRole('heading', { name: 'Worktree lifecycle scripts' })).toBeVisible();
   await expect(shipped.getByRole('heading', { name: 'Command approval controls' })).toBeVisible();
-  await expect(building.getByText('Nothing active at the moment.')).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Changelog chapters' }).getByText('Phase 1: Complete coding workspace')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Phase 1 — Complete coding workspace' })).toHaveCount(0);
   await expect(page.getByText('Canceled experiment')).toHaveCount(0);
-  await expect(page.getByText('Phase 1: Complete coding workspace').first()).toBeVisible();
+  await expect(page.locator('.release-item')).toHaveCount(5);
 });
 
 test('TanStack Query reuses the cached roadmap across in-place navigation', async ({ page }) => {
@@ -109,13 +108,13 @@ test('an owner move renders optimistically and then lands in Linear', async ({ p
   await expect(page.getByText('Owner mode', { exact: true })).toBeVisible();
 
   await page.getByLabel('Move Integrated PTY terminal').selectOption('building');
-  const building = page.getByRole('region', { name: 'Building' });
-  await expect(building.getByRole('heading', { name: 'Integrated PTY terminal' })).toBeVisible();
+  const moved = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Integrated PTY terminal' }) });
+  await expect(moved.locator('.release-status')).toHaveText(/Building/);
   let state = await fakeState(request);
   expect(state.issues.find((issue) => issue.id === 'issue-terminal')?.state).toBe('state-todo');
 
   await request.post(`${fakeBase}/release`);
-  await expect(building.getByRole('heading', { name: 'Integrated PTY terminal' })).toBeVisible();
+  await expect(moved.locator('.release-status')).toHaveText(/Building/);
   state = await fakeState(request);
   expect(state.issues.find((issue) => issue.id === 'issue-terminal')?.state).toBe('state-progress');
   expect(state.requests.some((entry) => entry.operation === 'ChangelogUpdateIssue')).toBe(true);
@@ -135,13 +134,14 @@ test('an owner can add a feature optimistically before Linear confirms it', asyn
   await page.getByLabel('Priority').selectOption('high');
   await page.getByRole('button', { name: 'Add feature' }).click();
 
-  const planned = page.getByRole('region', { name: 'Planned' });
-  await expect(planned.getByRole('heading', { name: 'MCP resource subscriptions' })).toBeVisible();
+  const created = page.locator('article').filter({ has: page.getByRole('heading', { name: 'MCP resource subscriptions' }) });
+  await expect(created).toBeVisible();
+  await expect(created.locator('.release-status')).toHaveText(/Planned/);
   expect((await fakeState(request)).issues.some((issue) => issue.title === 'MCP resource subscriptions')).toBe(false);
 
   await request.post(`${fakeBase}/release`);
-  await expect(planned.getByText('PRA-91')).toBeVisible();
-  await expect(planned.getByRole('heading', { name: 'MCP resource subscriptions' })).toBeVisible();
+  await expect(created.getByText('PRA-91')).toBeVisible();
+  await expect(created.getByRole('heading', { name: 'MCP resource subscriptions' })).toBeVisible();
 });
 
 test('a failed owner mutation rolls the optimistic card back', async ({ page, request }) => {
@@ -154,6 +154,6 @@ test('a failed owner mutation rolls the optimistic card back', async ({ page, re
 
   await page.getByLabel('Move Integrated PTY terminal').selectOption('building');
   await expect(page.getByText('Linear is unavailable. Try again in a moment.')).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Planned' }).getByRole('heading', { name: 'Integrated PTY terminal' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Building' }).getByRole('heading', { name: 'Integrated PTY terminal' })).toHaveCount(0);
+  const unchanged = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Integrated PTY terminal' }) });
+  await expect(unchanged.locator('.release-status')).toHaveText(/Planned/);
 });
