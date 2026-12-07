@@ -53,6 +53,14 @@ test('the changelog API exposes sanitized roadmap data, caches reads, and reject
   expect(moved.status()).toBe(200);
   const third = await request.get('/api/changelog');
   expect(third.headers()['x-meridian-cache']).toBe('miss');
+
+  const duplicateInput = { title: 'MCP resource subscriptions', lane: 'planned', priority: 'high' };
+  const created = await request.post('/api/changelog/items', { headers: owner, data: duplicateInput });
+  expect(created.status()).toBe(201);
+  const firstItem = (await created.json()).item;
+  const retried = await request.post('/api/changelog/items', { headers: owner, data: duplicateInput });
+  expect(retried.status()).toBe(201);
+  expect((await retried.json()).item.id).toBe(firstItem.id);
 });
 
 test('the changelog page groups Linear leaves into planned, building, and shipped lanes', async ({ page }) => {

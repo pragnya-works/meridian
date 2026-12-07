@@ -244,6 +244,9 @@ function normalizeMutationResult(payload: { success: boolean; issue: LinearIssue
 
 export async function createChangelogItem(env: LinearChangelogEnv, input: CreateChangelogItemInput): Promise<ChangelogItem> {
   const { teamId, projectId } = requiredConfig(env);
+  const wantedTitle = input.title.trim().toLowerCase();
+  const existing = (await readChangelog(env)).items.find((item) => item.title.trim().toLowerCase() === wantedTitle);
+  if (existing) return existing;
   const state = await stateForLane(env, input.lane);
   const data = await linearRequest<{ issueCreate: { success: boolean; issue: LinearIssue | null } }>(env, createMutation, {
     input: {

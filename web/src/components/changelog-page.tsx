@@ -449,9 +449,6 @@ function ChangelogView() {
     onSuccess({ item }) {
       queryClient.setQueryData<ChangelogResponse>(changelogQueryKey, (old) => replaceItem(old, item));
     },
-    onSettled() {
-      void queryClient.invalidateQueries({ queryKey: changelogQueryKey });
-    },
   });
 
   const createMutation = useMutation({
@@ -481,9 +478,6 @@ function ChangelogView() {
     },
     onSuccess({ item }, _input, context) {
       queryClient.setQueryData<ChangelogResponse>(changelogQueryKey, (old) => replaceItem(old, item, context.optimisticId));
-    },
-    onSettled() {
-      void queryClient.invalidateQueries({ queryKey: changelogQueryKey });
     },
   });
 

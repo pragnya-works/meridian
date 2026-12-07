@@ -38,10 +38,12 @@ function apiError(status: number, code: string, message: string) {
   return json({ error: { code, message } }, { status });
 }
 
-function cacheKey(request: Request) {
+let cacheGeneration = 0;
+
+function cacheKey(request: Request, generation = cacheGeneration) {
   const url = new URL(request.url);
   url.pathname = apiPath;
-  url.search = '';
+  url.search = `v=${generation}`;
   url.hash = '';
   return new Request(url, { method: 'GET' });
 }
@@ -56,8 +58,10 @@ function edgeCache() {
 }
 
 async function clearCachedChangelog(request: Request) {
+  const previousGeneration = cacheGeneration;
+  cacheGeneration += 1;
   try {
-    await edgeCache()?.delete(cacheKey(request));
+    await edgeCache()?.delete(cacheKey(request, previousGeneration));
   } catch {
   }
 }
@@ -178,6 +182,7 @@ async function cachedChangelog(request: Request, env: ChangelogEnv, ctx: WorkerC
   }
 
   try {
+    const generation = cacheGeneration;
     const payload = await readChangelog(env);
     const headers = new Headers();
     headers.set('Cache-Control', 'private, no-cache');
@@ -186,7 +191,7 @@ async function cachedChangelog(request: Request, env: ChangelogEnv, ctx: WorkerC
     if (cache && ttl > 0) {
       const storedHeaders = new Headers(headers);
       storedHeaders.set('Cache-Control', `public, max-age=${ttl}, s-maxage=${ttl}`);
-      ctx.waitUntil(cache.put(key, json(payload, { headers: storedHeaders })));
+      if (generation === cacheGeneration) ctx.waitUntil(cache.put(key, json(payload, { headers: storedHeaders })));
     }
     return response;
   } catch (error) {
