@@ -11,7 +11,6 @@ export type ChangelogItem = {
   identifier: string;
   title: string;
   lane: ChangelogLane;
-  stateName: string;
   priority: ChangelogPriority;
   phase: string | null;
   createdAt: string;
@@ -23,14 +22,6 @@ export type ChangelogResponse = {
   items: ChangelogItem[];
   generatedAt: string;
 };
-
-export type CreateChangelogItemInput = {
-  title: string;
-  lane: ChangelogLane;
-  priority: ChangelogPriority;
-};
-
-export type UpdateChangelogItemInput = Partial<CreateChangelogItemInput>;
 
 export type ChangelogErrorResponse = {
   error?: {

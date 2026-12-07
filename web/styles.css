@@ -1347,59 +1347,12 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
   margin-inline: auto;
   padding-block: clamp(18px, 3vw, 32px) 56px;
 }
-.owner-dock {
-  display: grid;
-  gap: 10px;
-  margin-bottom: 18px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--soft);
-}
-.owner-dock .owner-access { flex: 1 1 auto; }
-.owner-dock .create-card, .owner-dock .add-feature { width: 100%; }
-.owner-dock .create-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.owner-access { display: flex; align-items: center; min-height: 32px; }
-.owner-access.is-owner { gap: 10px; }
-.owner-open { font-size: 12.5px; }
-.owner-badge { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 999px; background: var(--chip); color: var(--ink-2); font-size: 11.5px; font-weight: 600; }
-.owner-badge svg { color: var(--accent); }
-.owner-form {
-  display: grid;
-  gap: 8px;
-  width: min(360px, 100%);
-  padding: 10px;
-  border-radius: 12px;
-  background: var(--card);
-  box-shadow: var(--card-ring);
-}
-.owner-form label, .create-card label { display: grid; gap: 5px; }
-.owner-form label span, .create-card label span { color: var(--muted); font-size: 11px; font-weight: 600; }
-.owner-form input, .create-card input, .create-card select, .rename-form input, .move-control select {
-  width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  outline: none;
-  background: var(--soft);
-  color: var(--ink);
-  font: inherit;
-}
-.owner-form input:focus, .create-card input:focus, .create-card select:focus, .rename-form input:focus, .move-control select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
-.owner-form .btn { height: 34px; }
-.add-feature { width: 100%; height: 34px; font-size: 12.5px; }
-.create-card { display: grid; gap: 10px; padding: 10px; border-radius: 12px; background: var(--card); box-shadow: var(--card-ring); }
-.create-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
-.create-actions { display: flex; gap: 8px; }
-.create-actions .btn { height: 34px; }
 .release-feed { min-width: 0; }
 .release-chapter {
   padding-block: clamp(28px, 4vw, 42px);
-  border-top: 1px solid var(--line-strong);
   scroll-margin-top: 128px;
 }
-.release-chapter:first-child { padding-top: 6px; border-top: 0; }
+.release-chapter:first-child { padding-top: 6px; }
 .release-chapter h2 {
   max-width: none;
   color: var(--ink);
@@ -1412,26 +1365,12 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 .chapter-items { margin-top: 14px; border-top: 1px solid var(--line); }
 .release-item {
   position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: start;
+  display: block;
   padding-block: 14px;
   border-bottom: 1px solid var(--line);
   transition: opacity 160ms var(--ease);
 }
-.release-item.is-syncing { opacity: 0.58; }
-.release-item.is-syncing::after {
-  content: "";
-  position: absolute;
-  top: 24px;
-  right: 0;
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--accent);
-  animation: sync-pulse 1.2s var(--ease) infinite;
-}
+.release-item:last-child { border-bottom: 0; }
 .release-status {
   display: inline-flex;
   align-items: center;
@@ -1478,13 +1417,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
   color: var(--muted);
   font-size: 11.5px;
 }
-.release-tools { display: flex; align-items: center; gap: 5px; padding-top: 5px; }
-.move-control { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 600; }
-.move-control select { width: 94px; height: 28px; padding-inline: 7px; border-radius: 7px; font-size: 11.5px; }
-.card-edit { width: 28px; height: 28px; }
-.rename-form { display: grid; gap: 8px; margin-top: 7px; }
-.rename-actions { display: flex; gap: 6px; }
-.rename-actions .btn { height: 30px; padding-inline: 10px; font-size: 12px; }
 .feed-skeleton { display: grid; gap: 44px; }
 .skeleton-chapter { display: grid; gap: 13px; }
 .skeleton-chapter strong, .skeleton-chapter small, .skeleton-date {
@@ -1552,12 +1484,7 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
   .changelog-layout { padding-top: 20px; }
   .release-chapter { scroll-margin-top: 80px; }
   .release-chapter h2 { font-size: 18px; }
-  .owner-dock { display: grid; }
-  .owner-dock .create-card, .owner-dock .add-feature { width: 100%; }
-  .owner-dock .create-grid { grid-template-columns: 1fr; }
-  .release-item { gap: 8px; padding-block: 13px; }
-  .release-tools { padding-top: 2px; }
-  .release-item.is-syncing::after { top: 20px; }
+  .release-item { padding-block: 13px; }
 }
 
 @media (max-width: 959px) {
@@ -1607,7 +1534,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sync-card[data-state="syncing"] .sync-dot, .roadmap-card.is-syncing::after, .skeleton-card span, .skeleton-card strong, .skeleton-card small { animation: none; }
   *, *::before, *::after {
     animation: none !important;
     transition: none !important;

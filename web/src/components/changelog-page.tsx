@@ -1,43 +1,29 @@
 import {
   QueryClient,
   QueryClientProvider,
-  useMutation,
   useQuery,
-  useQueryClient,
 } from '@tanstack/react-query';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import {
-  changelogLanes,
-  changelogPriorities,
-  type ChangelogItem,
-  type ChangelogLane,
-  type ChangelogPriority,
-  type ChangelogResponse,
-  type CreateChangelogItemInput,
-  type UpdateChangelogItemInput,
+import { useMemo } from 'react';
+import type {
+  ChangelogItem,
+  ChangelogLane,
+  ChangelogPriority,
 } from '@/changelog-contract';
 import {
-  authorizeChangelogOwner,
   ChangelogApiError,
   changelogQueryKey,
-  createChangelogItem,
   fetchChangelog,
-  updateChangelogItem,
 } from '@/changelog-api';
-import { cn } from '@/lib/utils';
 import { macosDownload, setupGuideUrl } from '../links';
 import { BrandMark } from './brand';
 import { ColorSchemeToggle } from './color-scheme-toggle';
 import { HeaderDownload } from './header-download';
 import { Icon } from './icons';
-import { ToastProvider, useToast } from './toast';
 
-const ownerSessionKey = 'meridian-changelog-owner';
-
-const laneCopy: Record<ChangelogLane, { title: string; description: string }> = {
-  planned: { title: 'Planned', description: 'Committed work still ahead' },
-  building: { title: 'Building', description: 'Work moving right now' },
-  shipped: { title: 'Shipped', description: 'Finished and released' },
+const laneCopy: Record<ChangelogLane, string> = {
+  planned: 'Planned',
+  building: 'Building',
+  shipped: 'Shipped',
 };
 
 const priorityLabel: Record<ChangelogPriority, string> = {
@@ -62,41 +48,6 @@ function changelogClient() {
       },
     },
   });
-}
-
-function replaceItem(response: ChangelogResponse | undefined, item: ChangelogItem, replaceId = item.id) {
-  if (!response) return response;
-  const items: ChangelogItem[] = [];
-  let inserted = false;
-  for (const entry of response.items) {
-    if (entry.id === replaceId) {
-      items.push(item);
-      inserted = true;
-    } else if (entry.id !== item.id) {
-      items.push(entry);
-    }
-  }
-  if (!inserted) items.unshift(item);
-  return { ...response, items };
-}
-
-function optimisticUpdate(response: ChangelogResponse | undefined, id: string, input: UpdateChangelogItemInput) {
-  if (!response) return response;
-  return {
-    ...response,
-    items: response.items.map((item) => {
-      if (item.id !== id) return item;
-      return {
-        ...item,
-        title: input.title ?? item.title,
-        priority: input.priority ?? item.priority,
-        lane: input.lane ?? item.lane,
-        stateName: input.lane ? laneCopy[input.lane].title : item.stateName,
-        updatedAt: new Date().toISOString(),
-        shippedAt: input.lane === 'shipped' ? new Date().toISOString() : input.lane ? null : item.shippedAt,
-      };
-    }),
-  };
 }
 
 const relativeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
@@ -230,274 +181,32 @@ function FeedSkeleton() {
   );
 }
 
-function RenameForm({ item, busy, onRename, onClose }: {
-  item: ChangelogItem;
-  busy: boolean;
-  onRename(title: string): void;
-  onClose(): void;
-}) {
-  const [title, setTitle] = useState(item.title);
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (title.trim() && title.trim() !== item.title) onRename(title.trim());
-    else onClose();
-  };
+function ReleaseItem({ item }: { item: ChangelogItem }) {
   return (
-    <form className="rename-form" onSubmit={submit}>
-      <input value={title} onChange={(event) => setTitle(event.target.value)} aria-label={`Rename ${item.title}`} maxLength={160} />
-      <div className="rename-actions">
-        <button className="btn btn-primary" type="submit" disabled={busy}>Save</button>
-        <button className="btn btn-outline" type="button" onClick={onClose}>Cancel</button>
-      </div>
-    </form>
-  );
-}
-
-function ReleaseItem({ item, owner, busy, onUpdate }: {
-  item: ChangelogItem;
-  owner: boolean;
-  busy: boolean;
-  onUpdate(id: string, input: UpdateChangelogItemInput): void;
-}) {
-  const [renaming, setRenaming] = useState(false);
-  const optimistic = item.id.startsWith('optimistic-');
-  return (
-    <article className={cn('release-item', (busy || optimistic) && 'is-syncing')} data-lane={item.lane}>
+    <article className="release-item" data-lane={item.lane}>
       <div className="release-copy">
         <div className="release-kicker">
-          <span className="release-status" aria-label={laneCopy[item.lane].title}>
+          <span className="release-status" aria-label={laneCopy[item.lane]}>
             <span className="status-dot" data-lane={item.lane} />
-            <span>{laneCopy[item.lane].title}</span>
+            <span>{laneCopy[item.lane]}</span>
           </span>
           <span className="release-id">{item.identifier}</span>
           <span>{priorityLabel[item.priority]}</span>
         </div>
-        {renaming ? (
-          <RenameForm
-            item={item}
-            busy={busy}
-            onClose={() => setRenaming(false)}
-            onRename={(title) => {
-              onUpdate(item.id, { title });
-              setRenaming(false);
-            }}
-          />
-        ) : (
-          <h3>{item.title}</h3>
-        )}
+        <h3>{item.title}</h3>
         <p>
           <time dateTime={item.lane === 'shipped' ? item.shippedAt ?? item.updatedAt : item.updatedAt}>{itemDate(item)}</time>
         </p>
       </div>
-      {owner && !optimistic && !renaming && (
-        <div className="release-tools">
-          <label className="move-control">
-            <span>Move</span>
-            <select
-              value={item.lane}
-              aria-label={`Move ${item.title}`}
-              disabled={busy}
-              onChange={(event) => {
-                const lane = event.target.value as ChangelogLane;
-                if (lane !== item.lane) onUpdate(item.id, { lane });
-              }}
-            >
-              {changelogLanes.map((lane) => <option key={lane} value={lane}>{laneCopy[lane].title}</option>)}
-            </select>
-          </label>
-          <button type="button" className="icon-button card-edit" aria-label={`Rename ${item.title}`} disabled={busy} onClick={() => setRenaming(true)}>
-            <Icon name="pencil-simple" size={13} />
-          </button>
-        </div>
-      )}
     </article>
   );
 }
 
-function OwnerAccess({ token, onToken }: { token: string | null; onToken(token: string | null): void }) {
-  const toast = useToast();
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState('');
-  const authorize = useMutation({
-    mutationFn: (nextToken: string) => authorizeChangelogOwner(nextToken),
-    onSuccess(_, nextToken) {
-      sessionStorage.setItem(ownerSessionKey, nextToken);
-      onToken(nextToken);
-      setDraft('');
-      setOpen(false);
-      toast('Owner mode enabled');
-    },
-    onError(error) {
-      toast(error instanceof Error ? error.message : 'Owner access failed', false);
-    },
-  });
-
-  if (token) {
-    return (
-      <div className="owner-access is-owner">
-        <span className="owner-badge"><Icon name="shield-check" size={13} />Owner mode</span>
-        <button type="button" className="text-link" onClick={() => {
-          sessionStorage.removeItem(ownerSessionKey);
-          onToken(null);
-        }}>Sign out</button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="owner-access">
-      {!open ? (
-        <button type="button" className="text-link owner-open" onClick={() => setOpen(true)}>
-          <Icon name="shield" size={14} />Manage
-        </button>
-      ) : (
-        <form className="owner-form" onSubmit={(event) => {
-          event.preventDefault();
-          if (draft) authorize.mutate(draft);
-        }}>
-          <label>
-            <span>Owner key</span>
-            <input type="password" value={draft} onChange={(event) => setDraft(event.target.value)} autoComplete="off" />
-          </label>
-          <button className="btn btn-primary" type="submit" disabled={!draft || authorize.isPending}>{authorize.isPending ? 'Checking' : 'Unlock'}</button>
-          <button className="btn btn-outline" type="button" onClick={() => setOpen(false)}>Cancel</button>
-        </form>
-      )}
-    </div>
-  );
-}
-
-function CreateFeature({ disabled, onCreate }: { disabled: boolean; onCreate(input: CreateChangelogItemInput): void }) {
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState('');
-  const [lane, setLane] = useState<ChangelogLane>('planned');
-  const [priority, setPriority] = useState<ChangelogPriority>('none');
-  const canSubmit = title.trim().length >= 3 && !disabled;
-
-  if (!open) {
-    return <button type="button" className="btn btn-outline add-feature" onClick={() => setOpen(true)}><Icon name="plus" size={14} />Add feature</button>;
-  }
-
-  return (
-    <form className="create-card" onSubmit={(event) => {
-      event.preventDefault();
-      if (!canSubmit) return;
-      onCreate({ title: title.trim(), lane, priority });
-      setTitle('');
-      setLane('planned');
-      setPriority('none');
-      setOpen(false);
-    }}>
-      <label>
-        <span>Feature</span>
-        <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What are we shipping?" maxLength={160} />
-      </label>
-      <div className="create-grid">
-        <label>
-          <span>Lane</span>
-          <select value={lane} onChange={(event) => setLane(event.target.value as ChangelogLane)}>
-            {changelogLanes.map((laneName) => <option key={laneName} value={laneName}>{laneCopy[laneName].title}</option>)}
-          </select>
-        </label>
-        <label>
-          <span>Priority</span>
-          <select value={priority} onChange={(event) => setPriority(event.target.value as ChangelogPriority)}>
-            {changelogPriorities.map((priorityName) => <option key={priorityName} value={priorityName}>{priorityLabel[priorityName]}</option>)}
-          </select>
-        </label>
-      </div>
-      <div className="create-actions">
-        <button className="btn btn-primary" type="submit" disabled={!canSubmit}>{disabled ? 'Adding' : 'Add feature'}</button>
-        <button className="btn btn-outline" type="button" onClick={() => setOpen(false)}>Cancel</button>
-      </div>
-    </form>
-  );
-}
-
 function ChangelogView() {
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const [token, setToken] = useState<string | null>(null);
-  const [ownerEntry, setOwnerEntry] = useState(false);
   const query = useQuery({
     queryKey: changelogQueryKey,
     queryFn: ({ signal }) => fetchChangelog({ signal }),
     refetchInterval: 60_000,
-  });
-
-  useEffect(() => {
-    setToken(sessionStorage.getItem(ownerSessionKey));
-    setOwnerEntry(new URLSearchParams(window.location.search).has('owner'));
-  }, []);
-
-  const ownerError = (error: unknown, fallback: string) => {
-    if (error instanceof ChangelogApiError && error.status === 401) {
-      sessionStorage.removeItem(ownerSessionKey);
-      setToken(null);
-      toast('Owner key expired', false);
-      return;
-    }
-    toast(error instanceof Error ? error.message : fallback, false);
-  };
-
-  const updateMutation = useMutation({
-    mutationFn: ({ id, input }: { id: string; input: UpdateChangelogItemInput }) => updateChangelogItem(id, input, token ?? ''),
-    onMutate: async ({ id, input }) => {
-      await queryClient.cancelQueries({ queryKey: changelogQueryKey });
-      const previousItem = queryClient.getQueryData<ChangelogResponse>(changelogQueryKey)?.items.find((item) => item.id === id);
-      queryClient.setQueryData<ChangelogResponse>(changelogQueryKey, (old) => optimisticUpdate(old, id, input));
-      return { previousItem };
-    },
-    onError(error, variables, context) {
-      const rollbackItem = context?.previousItem;
-      if (rollbackItem) {
-        queryClient.setQueryData<ChangelogResponse>(changelogQueryKey, (old) => replaceItem(old, rollbackItem, variables.id));
-      }
-      ownerError(error, 'The change did not save');
-    },
-    onSuccess({ item }) {
-      queryClient.setQueryData<ChangelogResponse>(changelogQueryKey, (old) => replaceItem(old, item));
-    },
-    onSettled() {
-      void queryClient.invalidateQueries({ queryKey: changelogQueryKey });
-    },
-  });
-
-  const createMutation = useMutation({
-    mutationFn: (input: CreateChangelogItemInput) => createChangelogItem(input, token ?? ''),
-    onMutate: async (input) => {
-      await queryClient.cancelQueries({ queryKey: changelogQueryKey });
-      const now = new Date().toISOString();
-      const optimistic: ChangelogItem = {
-        id: `optimistic-${crypto.randomUUID()}`,
-        identifier: 'Draft',
-        title: input.title,
-        lane: input.lane,
-        stateName: laneCopy[input.lane].title,
-        priority: input.priority,
-        phase: null,
-        createdAt: now,
-        updatedAt: now,
-        shippedAt: input.lane === 'shipped' ? now : null,
-      };
-      queryClient.setQueryData<ChangelogResponse>(changelogQueryKey, (old) => old ? { ...old, items: [optimistic, ...old.items] } : old);
-      return { optimisticId: optimistic.id };
-    },
-    onError(error, _input, context) {
-      if (context) {
-        queryClient.setQueryData<ChangelogResponse>(changelogQueryKey, (old) => old ? {
-          ...old,
-          items: old.items.filter((item) => item.id !== context.optimisticId),
-        } : old);
-      }
-      ownerError(error, 'The feature was not added');
-    },
-    onSuccess({ item }, _input, context) {
-      queryClient.setQueryData<ChangelogResponse>(changelogQueryKey, (old) => replaceItem(old, item, context.optimisticId));
-    },
-    onSettled() {
-      void queryClient.invalidateQueries({ queryKey: changelogQueryKey });
-    },
   });
 
   const chapters = useMemo(() => chaptersFor(query.data?.items ?? []), [query.data?.items]);
@@ -514,13 +223,6 @@ function ChangelogView() {
         </section>
 
         <div className="shell changelog-layout">
-          {(token || ownerEntry) && (
-            <aside className="owner-dock" aria-label="Owner controls">
-              <OwnerAccess token={token} onToken={setToken} />
-              {token && <CreateFeature disabled={createMutation.isPending} onCreate={(input) => createMutation.mutate(input)} />}
-            </aside>
-          )}
-
           <div className="release-feed">
             {query.isPending ? (
               <div role="status" aria-label="Loading changelog">
@@ -539,15 +241,7 @@ function ChangelogView() {
                 <section className="release-chapter" id={chapter.id} key={chapter.id} aria-labelledby={`${chapter.id}-title`}>
                   <h2 id={`${chapter.id}-title`}>{chapter.title}</h2>
                   <div className="chapter-items">
-                    {chapter.items.map((item) => (
-                      <ReleaseItem
-                        key={item.id}
-                        item={item}
-                        owner={token !== null}
-                        busy={updateMutation.isPending}
-                        onUpdate={(id, input) => updateMutation.mutate({ id, input })}
-                      />
-                    ))}
+                    {chapter.items.map((item) => <ReleaseItem key={item.id} item={item} />)}
                   </div>
                 </section>
               ))
@@ -568,9 +262,7 @@ function ChangelogView() {
 export function ChangelogPage() {
   return (
     <QueryClientProvider client={changelogClient()}>
-      <ToastProvider>
-        <ChangelogView />
-      </ToastProvider>
+      <ChangelogView />
     </QueryClientProvider>
   );
 }

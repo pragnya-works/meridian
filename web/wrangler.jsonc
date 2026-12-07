@@ -7,7 +7,6 @@
     "enabled": true
   },
   "vars": {
-    "LINEAR_TEAM_ID": "45e2a9f7-3df3-40f1-9041-5e550ece14a3",
     "LINEAR_PROJECT_ID": "55a9cb11-362e-4f0c-b3b5-91641cbda6e6",
     "CHANGELOG_CACHE_SECONDS": "20",
     "CHANGELOG_SNAPSHOT_KEY": "changelog/public.json"
@@ -20,8 +19,7 @@
   ],
   "previews": {
     "vars": {
-      "LINEAR_TEAM_ID": "45e2a9f7-3df3-40f1-9041-5e550ece14a3",
-      "LINEAR_PROJECT_ID": "55a9cb11-362e-4f0c-b3b5-91641cbda6e6",
+        "LINEAR_PROJECT_ID": "55a9cb11-362e-4f0c-b3b5-91641cbda6e6",
       "CHANGELOG_CACHE_SECONDS": "20",
       "CHANGELOG_SNAPSHOT_KEY": "changelog/preview.json"
     },

@@ -4,22 +4,19 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const projectId = '55a9cb11-362e-4f0c-b3b5-91641cbda6e6';
-const teamId = '45e2a9f7-3df3-40f1-9041-5e550ece14a3';
 const adminToken = 'test-admin-token';
 const workerPort = 4192;
 
 const states = [
-  { id: 'state-review', name: 'In Review', type: 'started', position: 1002 },
-  { id: 'state-canceled', name: 'Canceled', type: 'canceled', position: 4 },
-  { id: 'state-progress', name: 'In Progress', type: 'started', position: 2 },
-  { id: 'state-todo', name: 'Todo', type: 'unstarted', position: 1 },
-  { id: 'state-duplicate', name: 'Duplicate', type: 'duplicate', position: 5 },
-  { id: 'state-backlog', name: 'Backlog', type: 'backlog', position: 0 },
-  { id: 'state-done', name: 'Done', type: 'completed', position: 3 },
+  { id: 'state-canceled', type: 'canceled' },
+  { id: 'state-progress', type: 'started' },
+  { id: 'state-todo', type: 'unstarted' },
+  { id: 'state-duplicate', type: 'duplicate' },
+  { id: 'state-done', type: 'completed' },
 ];
 
-function issue({ id, identifier, title, priority = 3, state = 'state-todo', phase = 'Phase 1: Complete coding workspace', parent = null, children = [], createdAt = '2026-12-01T10:00:00.000Z', updatedAt = '2026-12-06T10:00:00.000Z', completedAt = null }) {
-  return { id, identifier, title, priority, state, phase, parent, children, createdAt, updatedAt, completedAt };
+function issue({ id, identifier, title, priority = 3, state = 'state-todo', phase = 'Phase 1: Complete coding workspace', children = [], createdAt = '2026-12-01T10:00:00.000Z', updatedAt = '2026-12-06T10:00:00.000Z', completedAt = null }) {
+  return { id, identifier, title, priority, state, phase, children, createdAt, updatedAt, completedAt };
 }
 
 function initialIssues() {
@@ -29,7 +26,6 @@ function initialIssues() {
       identifier: 'PRA-47',
       title: 'Integrated PTY terminal',
       priority: 2,
-      parent: { id: 'issue-phase', identifier: 'PRA-46', title: 'Phase 1 — Complete coding workspace' },
       createdAt: '2026-12-04T10:00:00.000Z',
     }),
     issue({
@@ -37,21 +33,18 @@ function initialIssues() {
       identifier: 'PRA-48',
       title: 'Git operations and pull request lifecycle',
       priority: 2,
-      parent: { id: 'issue-phase', identifier: 'PRA-46', title: 'Phase 1 — Complete coding workspace' },
       createdAt: '2026-12-03T10:00:00.000Z',
     }),
     issue({
       id: 'issue-rewind',
       identifier: 'PRA-49',
       title: 'Conversation and filesystem rewind',
-      parent: { id: 'issue-phase', identifier: 'PRA-46', title: 'Phase 1 — Complete coding workspace' },
       createdAt: '2026-12-02T10:00:00.000Z',
     }),
     issue({
       id: 'issue-lifecycle',
       identifier: 'PRA-50',
       title: 'Worktree lifecycle scripts',
-      parent: { id: 'issue-phase', identifier: 'PRA-46', title: 'Phase 1 — Complete coding workspace' },
       createdAt: '2026-12-01T10:00:00.000Z',
     }),
     issue({
@@ -82,19 +75,13 @@ function initialIssues() {
 }
 
 let issues = initialIssues();
-let holdMutations = false;
-let failNextMutation = false;
-let mutationWaiters = [];
-let mutationArrivedWaiters = [];
-let created = 0;
 const requests = [];
 
-function stateFor(id) {
-  return states.find((state) => state.id === id) ?? states.find((state) => state.id === 'state-todo');
+function stateType(id) {
+  return states.find((state) => state.id === id)?.type ?? 'unstarted';
 }
 
 function issueNode(record) {
-  const state = stateFor(record.state);
   return {
     id: record.id,
     identifier: record.identifier,
@@ -103,31 +90,15 @@ function issueNode(record) {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     completedAt: record.completedAt,
-    state: { id: state.id, name: state.name, type: state.type },
+    state: { type: stateType(record.state) },
     projectMilestone: record.phase ? { id: `milestone-${record.phase}`, name: record.phase } : null,
-    parent: record.parent,
-    children: {
-      nodes: record.children.map((childId) => {
-        const child = issues.find((entry) => entry.id === childId);
-        return { id: childId, state: { type: child ? stateFor(child.state).type : 'unstarted' } };
-      }),
-    },
+    children: { nodes: record.children.map((id) => ({ id })) },
   };
 }
 
 function sendJson(response, status, body) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify(body));
-}
-
-async function held() {
-  if (!holdMutations) return;
-  for (const resolve of mutationArrivedWaiters.splice(0)) resolve();
-  await new Promise((resolve) => mutationWaiters.push(resolve));
-}
-
-function graphqlError(message) {
-  return { errors: [{ message }] };
 }
 
 async function graphql(request, response, body) {
@@ -149,93 +120,13 @@ async function graphql(request, response, body) {
     return;
   }
 
-  if (operation === 'ChangelogWorkflow') {
-    sendJson(response, 200, { data: { team: { states: { nodes: states } } } });
-    return;
-  }
-
-  if (operation === 'ChangelogCreateIssue') {
-    await held();
-    if (failNextMutation) {
-      failNextMutation = false;
-      sendJson(response, 200, graphqlError('held failure'));
-      return;
-    }
-    const input = variables.input ?? {};
-    created += 1;
-    const now = new Date().toISOString();
-    const record = issue({
-      id: `issue-created-${created}`,
-      identifier: `PRA-${90 + created}`,
-      title: input.title,
-      priority: input.priority ?? 0,
-      state: input.stateId ?? 'state-todo',
-      phase: null,
-      createdAt: now,
-      updatedAt: now,
-      completedAt: input.stateId === 'state-done' ? now : null,
-    });
-    issues.unshift(record);
-    sendJson(response, 200, { data: { issueCreate: { success: true, issue: issueNode(record) } } });
-    return;
-  }
-
-  if (operation === 'ChangelogUpdateIssue') {
-    await held();
-    if (failNextMutation) {
-      failNextMutation = false;
-      sendJson(response, 200, graphqlError('held failure'));
-      return;
-    }
-    const record = issues.find((entry) => entry.id === variables.id || entry.identifier === variables.id);
-    if (!record) {
-      sendJson(response, 200, graphqlError('Issue not found'));
-      return;
-    }
-    const input = variables.input ?? {};
-    if (input.title !== undefined) record.title = input.title;
-    if (input.priority !== undefined) record.priority = input.priority;
-    if (input.stateId !== undefined) {
-      record.state = input.stateId;
-      record.completedAt = stateFor(input.stateId).type === 'completed' ? new Date().toISOString() : null;
-    }
-    record.updatedAt = new Date().toISOString();
-    sendJson(response, 200, { data: { issueUpdate: { success: true, issue: issueNode(record) } } });
-    return;
-  }
-
-  sendJson(response, 200, graphqlError(`Unexpected operation ${operation}`));
+  sendJson(response, 200, { errors: [{ message: `Unexpected operation ${operation}` }] });
 }
 
 async function control(request, response, pathname) {
   if (pathname === '/reset' && request.method === 'POST') {
     issues = initialIssues();
-    holdMutations = false;
-    failNextMutation = false;
-    for (const resolve of mutationWaiters.splice(0)) resolve();
-    for (const resolve of mutationArrivedWaiters.splice(0)) resolve();
     requests.length = 0;
-    created = 0;
-    sendJson(response, 200, { ok: true });
-    return true;
-  }
-  if (pathname === '/hold' && request.method === 'POST') {
-    holdMutations = true;
-    sendJson(response, 200, { ok: true });
-    return true;
-  }
-  if (pathname === '/release' && request.method === 'POST') {
-    if (holdMutations && mutationWaiters.length === 0) {
-      await new Promise((resolve) => mutationArrivedWaiters.push(resolve));
-    }
-    holdMutations = false;
-    for (const resolve of mutationWaiters.splice(0)) resolve();
-    await new Promise((resolve) => setImmediate(resolve));
-    sendJson(response, 200, { ok: true });
-    return true;
-  }
-  if (pathname === '/fail-next' && request.method === 'POST') {
-    failNextMutation = true;
     sendJson(response, 200, { ok: true });
     return true;
   }
