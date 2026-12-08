@@ -21,6 +21,7 @@ tag="v$version-preview.$build"
 # Check every credential before the first side effect so a misconfigured
 # workflow fails before anything is published.
 : "${GH_TOKEN:?Pass the workflow GitHub token as GH_TOKEN}"
+: "${CLOUDFLARE_ACCOUNT_ID:?Pass the Cloudflare account id as CLOUDFLARE_ACCOUNT_ID}"
 : "${CLOUDFLARE_API_TOKEN:?Pass the R2 API token as CLOUDFLARE_API_TOKEN}"
 
 dmg=Meridian-macOS-universal.dmg

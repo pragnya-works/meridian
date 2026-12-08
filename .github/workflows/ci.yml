@@ -23,6 +23,7 @@ on:
       - tests/macos-binary-hash.py
       - tests/macos-dmg.sh
       - tests/publish-macos-preview.py
+      - tests/publish-macos-r2.py
       - .github/workflows/ci.yml
       # Every input to the DMG build and the publishers must start this
       # workflow: main pushes that match release a preview at the end.
@@ -46,6 +47,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: python3 tests/publish-macos-preview.py
+      - run: python3 tests/publish-macos-r2.py
       - run: python3 tests/macos-binary-hash.py
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

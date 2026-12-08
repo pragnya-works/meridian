@@ -104,6 +104,8 @@ def check(mode, expected_writes, publishes, succeeds):
                    GITHUB_EVENT_NAME="workflow_dispatch" if mode == "manual" else "push",
                    GITHUB_REF="refs/heads/main",
                    GITHUB_SHA=COMMIT, GH_TOKEN="fixture", TEST_MODE=mode)
+        if mode != "missing_r2_account":
+            env["CLOUDFLARE_ACCOUNT_ID"] = "fixture"
         if mode != "missing_r2_token":
             env["CLOUDFLARE_API_TOKEN"] = "fixture"
         result = subprocess.run(["bash", str(scripts / PUBLISHER.name)], env=env,
@@ -121,6 +123,7 @@ def check(mode, expected_writes, publishes, succeeds):
 
 if __name__ == "__main__":
     check("manual", [], False, True)
+    check("missing_r2_account", [], False, False)
     check("missing_r2_token", [], False, False)
     check("bad_checksum", [], False, False)
     check("bad_digest", ["create", "upload"], False, False)
