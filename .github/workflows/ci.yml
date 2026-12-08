@@ -16,16 +16,20 @@ on:
       - 'crates/**'
       - scripts/package-macos.sh
       - 'scripts/macos-dmg/**'
-      - .github/workflows/ci.yml
-      # The Codemagic publisher waits for this workflow's run on the same
-      # commit, so every path in codemagic.yaml's changeset must start it too.
-      - codemagic.yaml
       - scripts/publish-macos-preview.sh
+      - scripts/publish-macos-r2.sh
       - tests/macos-dmg.sh
+      - tests/publish-macos-preview.py
+      - .github/workflows/ci.yml
+      # Every input to the DMG build and the publishers must start this
+      # workflow: main pushes that match release a preview at the end.
       - '!**/*.md'
   pull_request:
     paths: *rust-inputs
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   rust:
@@ -40,5 +44,80 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      - run: python3 tests/publish-macos-preview.py
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  dmg:
+    # Preview builds come from main only. Manual runs build the artifact
+    # without publishing, so the publish job below also skips dispatch.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check DMG packaging inputs
+        run: bash scripts/package-macos.sh --check-inputs
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the universal binary
+        run: cargo build --release --locked -p meridian-cli --bin meridian --target-dir target --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Set up the DMG build tools
+        run: |
+          python3 -m venv target/macos-tools
+          target/macos-tools/bin/python -m pip install -r scripts/macos-dmg/requirements.txt
+      # The build number is main's commit count: monotonic on an append-only
+      # branch and identical no matter which job or machine recomputes it.
+      - name: Package the DMG
+        run: bash scripts/package-macos.sh "$(git rev-list --count HEAD)"
+      - name: Smoke-test the DMG
+        run: |
+          dmg=Meridian-macOS-universal.dmg
+          cpus=(arm64)
+          if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+            cpus+=(x86_64)
+          else
+            echo "Rosetta is unavailable; checking the Intel slice without running it."
+          fi
+          bash tests/macos-dmg.sh "target/macos/$dmg" "${cpus[@]}"
+          (cd target/macos && shasum -a 256 "$dmg" > "$dmg.sha256")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-dmg
+          path: |
+            target/macos/Meridian-macOS-universal.dmg
+            target/macos/Meridian-macOS-universal.dmg.sha256
+          retention-days: 2
+
+  publish:
+    # A preview ships only after the checks and the DMG smoke test pass.
+    # The concurrency group serializes publishing so concurrent pushes can
+    # never move the R2 latest pointer backwards in a read-modify-write race.
+    needs: [rust, dmg]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    concurrency:
+      group: macos-preview-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-dmg
+          path: artifacts/macos
+      - name: Publish the verified preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: '3400da18a161ac1f5eacb60a50070a31'
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MERIDIAN_R2_TOKEN }}
+        run: bash scripts/publish-macos-preview.sh

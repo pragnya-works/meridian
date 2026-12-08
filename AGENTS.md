@@ -14,7 +14,7 @@ When a feature crosses process, network, persistence, or UI boundaries, add an e
 
 ## Toolchain
 
-`rust-toolchain.toml` pins the exact Rust release that local builds, GitHub CI and the Codemagic DMG all use, so a new stable compiler or clippy lint cannot break `main` by itself. Upgrade on purpose in one commit: change `channel` there, raise `rust-version` in `Cargo.toml` and the version in `README.md` to match, fix what the new clippy reports, and run the checks above.
+`rust-toolchain.toml` pins the exact Rust release that local builds and the GitHub Actions checks and DMG builds all use, so a new stable compiler or clippy lint cannot break `main` by itself. Upgrade on purpose in one commit: change `channel` there, raise `rust-version` in `Cargo.toml` and the version in `README.md` to match, fix what the new clippy reports, and run the checks above.
 
 ## Architecture rules
 

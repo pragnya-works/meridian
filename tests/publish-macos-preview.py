@@ -11,6 +11,7 @@ import tempfile
 PUBLISHER = Path(__file__).resolve().parents[1] / "scripts/publish-macos-preview.sh"
 DMG = "Meridian-macOS-universal.dmg"
 COMMIT = "753cb1c916dc397dcf4c66d97d60afdfc44130e4"
+TAG = "v0.1.0-preview.42"
 
 GITHUB = """\
 import hashlib
@@ -24,13 +25,10 @@ with open("calls", "a") as log:
     print(" ".join(args), file=log)
 assert os.environ["GH_TOKEN"] == "fixture"
 mode = os.environ["TEST_MODE"]
-sha = os.environ["CM_COMMIT"]
+sha = os.environ["GITHUB_SHA"]
 if args[0] == "api":
     route = args[1]
-    if "/actions/" in route:
-        assert f"event=push&head_sha={sha}" in route
-        print("completed:failure" if mode == "ci_failure" else "completed:success")
-    elif "/commits/" in route:
+    if "/commits/" in route:
         sys.exit(1)
     elif "--jq" in args:
         assert Path("published").is_file()
@@ -64,13 +62,29 @@ else:
         raise AssertionError(args)
 """
 
+GIT = f"""\
+#!/bin/bash
+case "$*" in
+    "rev-parse HEAD") echo "{COMMIT}" ;;
+    "rev-list --count {COMMIT}") echo 42 ;;
+esac
+"""
 
-def check(mode, expected_writes, succeeds):
+R2 = """\
+#!/bin/bash
+printf '%s\\n' "$@" > r2-calls
+"""
+
+
+def check(mode, expected_writes, publishes, succeeds):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         scripts = root / "scripts"
         scripts.mkdir()
         shutil.copyfile(PUBLISHER, scripts / PUBLISHER.name)
+        r2 = scripts / "publish-macos-r2.sh"
+        r2.write_text(R2)
+        r2.chmod(0o755)
         cargo = root / "crates/meridian-cli"
         cargo.mkdir(parents=True)
         (cargo / "Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
@@ -84,27 +98,32 @@ def check(mode, expected_writes, succeeds):
         stub.write_text("#!/usr/bin/env python3\n" + GITHUB)
         stub.chmod(0o755)
         git = root / "git"
-        git.write_text(f'#!/bin/bash\n[[ "$*" == "rev-parse HEAD" ]] && echo "{COMMIT}"\n')
+        git.write_text(GIT)
         git.chmod(0o755)
-        env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", CM_BRANCH="main",
-                   CM_TRIGGER_SOURCE="api" if mode == "manual" else "webhook",
-                   CM_COMMIT=COMMIT, PROJECT_BUILD_NUMBER="42", MERIDIAN_RELEASE_TOKEN="fixture",
-                   TEST_MODE=mode)
+        env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                   GITHUB_EVENT_NAME="workflow_dispatch" if mode == "manual" else "push",
+                   GITHUB_REF="refs/heads/main",
+                   GITHUB_SHA=COMMIT, GH_TOKEN="fixture", TEST_MODE=mode)
+        if mode != "missing_r2_token":
+            env["CLOUDFLARE_API_TOKEN"] = "fixture"
         result = subprocess.run(["bash", str(scripts / PUBLISHER.name)], env=env,
                                 capture_output=True, text=True, timeout=5)
         calls = artifacts / "calls"
         writes = [line.split()[1] for line in calls.read_text().splitlines()
                   if line.startswith(("release create", "release upload", "release edit"))] if calls.exists() else []
+        r2_calls = artifacts / "r2-calls"
+        handoff = r2_calls.read_text().splitlines() if r2_calls.exists() else []
         assert (result.returncode == 0) == succeeds, (mode, result.stdout, result.stderr)
         assert writes == expected_writes, (mode, writes)
+        assert handoff == ([DMG, TAG, "42"] if publishes else []), (mode, handoff)
         print(f"{mode}: passed")
 
 
 if __name__ == "__main__":
-    check("manual", [], True)
-    check("bad_checksum", [], False)
-    check("ci_failure", [], False)
-    check("bad_digest", ["create", "upload"], False)
-    check("existing_draft", ["upload", "edit"], True)
-    check("already_published", [], True)
-    check("new_release", ["create", "upload", "edit"], True)
+    check("manual", [], False, True)
+    check("missing_r2_token", [], False, False)
+    check("bad_checksum", [], False, False)
+    check("bad_digest", ["create", "upload"], False, False)
+    check("existing_draft", ["upload", "edit"], True, True)
+    check("already_published", [], True, True)
+    check("new_release", ["create", "upload", "edit"], True, True)
