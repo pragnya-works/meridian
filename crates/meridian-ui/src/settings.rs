@@ -10,13 +10,22 @@ use crate::theme::{self, Palette, Seed};
 use crate::update::{self, Updates};
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
-    Align, Align2, Color32, Context, CornerRadius, Frame, Layout, Margin, Painter, Rect, Response,
-    RichText, Role, Sense, Stroke, StrokeKind, Theme, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align, Align2, Color32, Context, CornerRadius, Frame, Label, LayerId, Layout, Margin, Painter,
+    Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Theme, Ui, UiBuilder, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 
 const MAX_WIDTH: f32 = 880.0;
 const NAV_WIDTH: f32 = 136.0;
 const NAV_GAP: f32 = 20.0;
+/// The rail's three rows: the shortest a page can make the dialog.
+const NAV_HEIGHT: f32 = 3.0 * 32.0 + 2.0 * 4.0;
+/// Width of the Updates card, which the dialog narrows to fit.
+const UPDATE_WIDTH: f32 = 380.0;
+/// Angular frequency of the springs that resize the dialog, per second.
+const SPRING: f32 = 22.0;
+/// How long a page takes to fade in after the rail switches to it.
+const PAGE_FADE: f64 = 0.2;
 const GAP: f32 = 12.0;
 const COLUMNS: usize = 3;
 const LABEL_ROW: f32 = 32.0;
@@ -31,6 +40,21 @@ pub(crate) struct Settings {
     editor: Option<Editor>,
     agents: AgentsUi,
     agents_started: bool,
+    /// Each page's content height as it was last drawn.
+    natural: [Option<f32>; 3],
+    /// The page height the dialog is heading for.
+    goal: Option<f32>,
+    width: Spring,
+    height: Spring,
+    /// The largest size the window allows, as of the last pass.
+    bounds: Vec2,
+    /// Passes drawn, up to the first one that is seen.
+    passes: u8,
+    /// The dialog's layer, and its frame and header around the pages, so
+    /// the next size can be placed before it is drawn.
+    layer: Option<LayerId>,
+    chrome: Option<Vec2>,
+    switched_at: Option<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +62,50 @@ enum Page {
     Theme,
     Agents,
     Updates,
+}
+
+impl Page {
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// A critically damped spring. It takes a new target mid-flight without a
+/// kink in its velocity and settles without overshooting, so the dialog
+/// glides between sizes however quickly the rail is clicked.
+#[derive(Clone, Copy, Default)]
+struct Spring {
+    value: f32,
+    velocity: f32,
+    time: Option<f64>,
+}
+
+impl Spring {
+    fn follow(&mut self, context: &Context, target: f32, snap: bool) -> f32 {
+        let (time, dt) = context.input(|input| (input.time, input.stable_dt.min(0.25)));
+        match self.time {
+            // A pass redone after a discard sees the same moment twice.
+            Some(last) if last == time && !snap => return self.value,
+            Some(_) if !snap => {
+                let offset = self.value - target;
+                let carry = self.velocity + SPRING * offset;
+                let decay = (-SPRING * dt).exp();
+                self.value = target + (offset + carry * dt) * decay;
+                self.velocity = (self.velocity - SPRING * carry * dt) * decay;
+            }
+            _ => self.value = target,
+        }
+        self.time = Some(time);
+        if (self.value - target).abs() < 0.25 && self.velocity.abs() < 4.0 {
+            self.value = target;
+            self.velocity = 0.0;
+        } else {
+            context.request_repaint();
+        }
+        // Whole pixels keep the dialog's hairline edge crisp in flight.
+        let pixels = context.pixels_per_point();
+        (self.value * pixels).round() / pixels
+    }
 }
 
 impl Default for Settings {
@@ -125,7 +193,33 @@ impl Settings {
             editor: None,
             agents: AgentsUi::loading(),
             agents_started: false,
+            natural: [None; 3],
+            goal: None,
+            width: Spring::default(),
+            height: Spring::default(),
+            bounds: Vec2::ZERO,
+            passes: 0,
+            layer: None,
+            chrome: None,
+            switched_at: None,
         }
+    }
+
+    /// The size the dialog's pages settle at: the Updates card's width, and
+    /// each page's own height, within what the window allows.
+    fn target(&mut self, bounds: Vec2) -> Vec2 {
+        let width = match self.page {
+            Page::Updates => (NAV_WIDTH + NAV_GAP + UPDATE_WIDTH).min(bounds.x),
+            Page::Theme | Page::Agents => bounds.x,
+        };
+        // A page not measured yet, such as agents still loading, holds the
+        // current height instead of collapsing and springing back.
+        let goal = self.natural[self.page.index()]
+            .or(self.goal)
+            .unwrap_or(bounds.y)
+            .clamp(NAV_HEIGHT.min(bounds.y), bounds.y);
+        self.goal = Some(goal);
+        vec2(width, goal)
     }
 
     /// Opens the dialog directly on agent management.
@@ -166,10 +260,32 @@ impl Settings {
     ) -> Outcome {
         let mut outcome = Outcome::default();
         let before = appearance.clone();
-        let width = (context.content_rect().width() - 96.0).min(MAX_WIDTH);
-        let height = (context.content_rect().height() - 180.0).max(160.0);
+        let bounds = vec2(
+            (context.content_rect().width() - 96.0).min(MAX_WIDTH),
+            (context.content_rect().height() - 180.0).max(160.0),
+        );
+        let height = bounds.y;
+        // The dialog opens at its size, and a window resize carries it along
+        // instead of leaving it to catch up.
+        let snap = self.passes < 2 || self.bounds != bounds;
+        self.passes = self.passes.saturating_add(1);
+        self.bounds = bounds;
+        let pages = self.editor.is_none();
+        let (size, target) = if pages {
+            let target = self.target(bounds);
+            let size = vec2(
+                self.width.follow(context, target.x, snap),
+                self.height.follow(context, target.y, snap),
+            );
+            if let (Some(layer), Some(chrome)) = (self.layer, self.chrome) {
+                widgets::presize_area(context, layer, size + chrome);
+            }
+            (size, target)
+        } else {
+            (bounds, bounds)
+        };
         let modal = widgets::dialog("settings").show(context, |ui| {
-            ui.set_width(width);
+            ui.set_width(size.x);
             if self.editor.is_none() {
                 if widgets::dialog_header(ui, Icon::Gear, "Settings", "Close settings", true) {
                     outcome.close = true;
@@ -180,8 +296,8 @@ impl Settings {
                     appearance,
                     mode,
                     connected,
-                    width,
-                    height,
+                    size,
+                    target,
                     &mut outcome.commands,
                     updates,
                 );
@@ -219,6 +335,10 @@ impl Settings {
                 }
             }
         });
+        self.layer = Some(modal.response.layer_id);
+        if pages && self.editor.is_none() {
+            self.chrome = Some(modal.response.rect.size() - size);
+        }
         if modal.should_close() {
             // Escape and clicks outside step back out of the editor, but
             // never throw away unsaved edits.
@@ -235,6 +355,9 @@ impl Settings {
         outcome
     }
 
+    /// Lays the rail and the current page out at the `target` size and shows
+    /// them through a window of the dialog's animated `size`, so a page never
+    /// reflows while the dialog glides to it.
     #[allow(clippy::too_many_arguments)]
     fn pages(
         &mut self,
@@ -242,72 +365,97 @@ impl Settings {
         appearance: &mut Appearance,
         mode: Theme,
         connected: bool,
-        width: f32,
-        height: f32,
+        size: Vec2,
+        target: Vec2,
         commands: &mut Vec<ClientCommand>,
         updates: &mut Updates,
     ) {
+        let region = Rect::from_min_size(ui.cursor().min, size);
         let mut page = self.page;
-        let content_width = (width - NAV_WIDTH - NAV_GAP).max(0.0);
-        let sections = ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.allocate_ui_with_layout(
-                vec2(NAV_WIDTH, height),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_width(NAV_WIDTH);
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    if section_row(ui, Icon::Palette, "Theme", page == Page::Theme).clicked() {
-                        page = Page::Theme;
+        let mut rail = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_size(region.min, vec2(NAV_WIDTH, size.y)))
+                .layout(Layout::top_down(Align::Min)),
+        );
+        rail.set_width(NAV_WIDTH);
+        rail.spacing_mut().item_spacing = Vec2::ZERO;
+        for (icon, label, section) in [
+            (Icon::Palette, "Theme", Page::Theme),
+            (Icon::Robot, "Agents", Page::Agents),
+            (Icon::Download, "Updates", Page::Updates),
+        ] {
+            if section != Page::Theme {
+                rail.add_space(4.0);
+            }
+            if section_row(&mut rail, icon, label, page == section).clicked() {
+                page = section;
+            }
+        }
+
+        let now = ui.input(|input| input.time);
+        let mut target = target;
+        if page != self.page {
+            self.page = page;
+            self.switched_at = Some(now);
+            // The new page lays out at its own size from its first pass.
+            target = self.target(self.bounds);
+        }
+        let shown = self
+            .switched_at
+            .map_or(1.0, |at| ((now - at) / PAGE_FADE).clamp(0.0, 1.0) as f32);
+        if shown < 1.0 {
+            ui.ctx().request_repaint();
+        }
+
+        let left = region.left() + NAV_WIDTH + NAV_GAP;
+        let content_width = (target.x - NAV_WIDTH - NAV_GAP).max(0.0);
+        let mut content = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_size(
+                    pos2(left, region.top()),
+                    vec2(content_width, target.y),
+                ))
+                .layout(Layout::top_down(Align::Min)),
+        );
+        content.set_clip_rect(
+            Rect::from_min_max(pos2(left, region.top()), region.max)
+                .expand2(vec2(RING_ROOM, 0.0))
+                .intersect(ui.clip_rect()),
+        );
+        // Ease out, so the page is readable well before the fade ends.
+        content.multiply_opacity(1.0 - (1.0 - shown).powi(3));
+        content.set_width(content_width);
+        content.spacing_mut().item_spacing = Vec2::ZERO;
+        let natural = match page {
+            Page::Theme => Some(scrolled(&mut content, target.y, |ui| {
+                if let Some(editor) = theme_page(ui, appearance, mode) {
+                    self.editor = Some(editor);
+                }
+            })),
+            Page::Agents => {
+                if !self.agents_started {
+                    self.agents_started = true;
+                    if connected {
+                        commands.push(ClientCommand::ReloadAgents);
+                    } else {
+                        self.agents.apply(&ClientUpdate::Disconnected);
                     }
-                    ui.add_space(4.0);
-                    if section_row(ui, Icon::Robot, "Agents", page == Page::Agents).clicked() {
-                        page = Page::Agents;
-                    }
-                    ui.add_space(4.0);
-                    if section_row(ui, Icon::Download, "Updates", page == Page::Updates).clicked() {
-                        page = Page::Updates;
-                    }
-                },
-            );
-            ui.add_space(NAV_GAP);
-            ui.allocate_ui_with_layout(
-                vec2(content_width, height),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_width(content_width);
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    match page {
-                        Page::Theme => scrolled(ui, height, |ui| {
-                            if let Some(editor) = theme_page(ui, appearance, mode) {
-                                self.editor = Some(editor);
-                            }
-                        }),
-                        Page::Agents => {
-                            if !self.agents_started {
-                                self.agents_started = true;
-                                if connected {
-                                    commands.push(ClientCommand::ReloadAgents);
-                                } else {
-                                    self.agents.apply(&ClientUpdate::Disconnected);
-                                }
-                            }
-                            commands.extend(self.agents.show(ui, connected));
-                        }
-                        Page::Updates => {
-                            updates_page(ui, updates);
-                        }
-                    }
-                },
-            );
-        });
-        let separator = sections.response.rect.left() + NAV_WIDTH + NAV_GAP / 2.0;
+                }
+                commands.extend(self.agents.show(&mut content, connected));
+                self.agents.natural_height()
+            }
+            Page::Updates => Some(updates_page(&mut content, updates)),
+        };
+        if natural.is_some() {
+            self.natural[page.index()] = natural;
+        }
+
         ui.painter().vline(
-            separator,
-            sections.response.rect.y_range(),
+            region.left() + NAV_WIDTH + NAV_GAP / 2.0,
+            region.y_range(),
             Stroke::new(1.0, theme::border()),
         );
-        self.page = page;
+        ui.advance_cursor_after_rect(region);
     }
 }
 
@@ -327,62 +475,120 @@ fn section_row(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response
 }
 
 /// The Updates page: what is running, what the updater is doing, and the
-/// one action the moment calls for.
-fn updates_page(ui: &mut Ui, updates: &mut Updates) {
-    ui.spacing_mut().item_spacing = vec2(0.0, 8.0);
-    ui.add_space(8.0);
+/// one action the moment calls for, centered on a card the dialog fits.
+/// Returns the height it takes.
+fn updates_page(ui: &mut Ui, updates: &mut Updates) -> f32 {
     let version = updates.version_label();
-    row_pair(
-        ui,
-        "Version",
-        version.as_deref().unwrap_or("Development build"),
-    );
-
-    let Some(_) = version else {
-        ui.label(
-            RichText::new("Updates ship with released builds of Meridian.")
-                .font(theme::body(13.0))
-                .color(theme::text_muted()),
-        );
-        return;
-    };
-
     let status = updates.status();
-    let line = match &status {
-        update::Status::Unknown => "Checking for updates…".to_owned(),
-        update::Status::Current => "Meridian is up to date.".to_owned(),
-        update::Status::Downloading { received, total } => format!(
-            "Downloading the update — {} of {}.",
-            update::format_bytes(*received),
-            update::format_bytes(*total)
-        ),
-        update::Status::Ready { version } => {
-            format!("Meridian {version} is downloaded, verified and ready.")
-        }
-        update::Status::Manual { version } => format!("Meridian {version} is available."),
-        update::Status::Restarting => "Restarting to finish the update…".to_owned(),
-        update::Status::Failed { stage, message } => {
-            format!("Something went wrong {stage}: {message}")
-        }
-    };
-    ui.label(
-        RichText::new(line)
-            .font(theme::body(13.0))
-            .color(theme::text_muted()),
-    );
-    ui.add_space(8.0);
-
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        match &status {
-            update::Status::Ready { .. } => {
-                if widgets::button(ui, ButtonKind::Primary, None, "Restart to update").clicked()
-                    && !updates.installing()
-                {
-                    updates.restart_to_update();
+    let width = ui.available_width().min(UPDATE_WIDTH);
+    let frame = Frame::new()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::border_strong()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+        .inner_margin(Margin::same(24));
+    let card = frame
+        .show(ui, |ui| {
+            ui.set_width(width - frame.total_margin().sum().x);
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                widgets::logomark(ui, 40.0);
+                ui.add_space(14.0);
+                let (title, detail) = update_copy(&status, version.is_some());
+                centered_update_line(ui, title, theme::semibold(17.0), theme::text_strong());
+                ui.add_space(6.0);
+                centered_update_line(ui, &detail, theme::body(13.0), theme::text_muted());
+                if let Some(version) = &version {
+                    ui.add_space(8.0);
+                    centered_update_line(
+                        ui,
+                        &format!("Version {version}"),
+                        theme::body(12.0),
+                        theme::text_faint(),
+                    );
+                    ui.add_space(20.0);
+                    update_action(ui, updates, &status);
                 }
+            });
+        })
+        .response
+        .rect;
+    // A hairline top highlight lifts the card off the dialog.
+    let inset = f32::from(theme::RADIUS_LG) + 1.0;
+    ui.painter().hline(
+        card.x_range().shrink(inset),
+        card.top() + 1.5,
+        Stroke::new(1.0, Color32::from_white_alpha(8)),
+    );
+    card.height()
+}
+
+fn update_copy(status: &update::Status, released: bool) -> (&'static str, String) {
+    if !released {
+        return (
+            "Development build",
+            "Updates ship with released builds of Meridian.".into(),
+        );
+    }
+    match status {
+        update::Status::Unknown => (
+            "Checking for updates",
+            "Meridian is looking for the latest release.".into(),
+        ),
+        update::Status::Current => (
+            "You're up to date",
+            "This is the latest release of Meridian.".into(),
+        ),
+        update::Status::Downloading { received, total } => (
+            "Downloading update",
+            format!(
+                "{} of {} downloaded.",
+                update::format_bytes(*received),
+                update::format_bytes(*total)
+            ),
+        ),
+        update::Status::Ready { version } => (
+            "Ready to install",
+            format!("Meridian {version} is downloaded, verified and ready."),
+        ),
+        update::Status::Manual { version } => (
+            "Update available",
+            format!("Meridian {version} is available."),
+        ),
+        update::Status::Restarting => (
+            "Restarting",
+            "Meridian will reopen to finish the update.".into(),
+        ),
+        update::Status::Failed { stage, message } => (
+            "Update failed",
+            format!("Something went wrong {stage}: {message}"),
+        ),
+    }
+}
+
+fn centered_update_line(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32) {
+    ui.add(
+        Label::new(RichText::new(text).font(font).color(color))
+            .halign(Align::Center)
+            .wrap(),
+    );
+}
+
+fn update_action(ui: &mut Ui, updates: &mut Updates, status: &update::Status) {
+    match status {
+        update::Status::Ready { .. } => {
+            if widgets::button(ui, ButtonKind::Primary, None, "Restart to update").clicked()
+                && !updates.installing()
+            {
+                updates.restart_to_update();
             }
-            update::Status::Manual { .. } => {
+        }
+        update::Status::Manual { .. } => {
+            let total = widgets::button_width(ui, None, "Download")
+                + 8.0
+                + widgets::button_width(ui, None, "Check for updates");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add_space((ui.available_width() - total).max(0.0) / 2.0);
                 if widgets::button(ui, ButtonKind::Primary, None, "Download").clicked() {
                     ui.ctx()
                         .open_url(egui::OpenUrl::new_tab("https://meridian.shubhojeet.me"));
@@ -390,34 +596,49 @@ fn updates_page(ui: &mut Ui, updates: &mut Updates) {
                 if widgets::button(ui, ButtonKind::Secondary, None, "Check for updates").clicked() {
                     updates.check_now();
                 }
-            }
-            update::Status::Failed { .. } | update::Status::Current | update::Status::Unknown => {
-                if widgets::button(ui, ButtonKind::Secondary, None, "Check for updates").clicked() {
-                    updates.check_now();
-                }
-            }
-            update::Status::Downloading { .. } | update::Status::Restarting => {}
+            });
         }
-    });
+        update::Status::Failed { .. } => {
+            if widgets::button(ui, ButtonKind::Secondary, None, "Try again").clicked() {
+                updates.check_now();
+            }
+        }
+        update::Status::Current | update::Status::Unknown => {
+            if widgets::button(ui, ButtonKind::Secondary, None, "Check for updates").clicked() {
+                updates.check_now();
+            }
+        }
+        update::Status::Downloading { received, total } => {
+            update_progress(ui, *received, *total);
+        }
+        update::Status::Restarting => {
+            widgets::spinner(ui, 20.0, theme::accent());
+        }
+    }
 }
 
-/// One label–value row in the settings page body.
-fn row_pair(ui: &mut Ui, label: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(label)
-                .font(theme::medium(13.0))
-                .color(theme::text_strong()),
+fn update_progress(ui: &mut Ui, received: u64, total: u64) {
+    let width = ui.available_width().min(220.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
+    let radius = CornerRadius::same(3);
+    ui.painter()
+        .rect_filled(rect, radius, theme::surface_hover());
+    let fraction = if total == 0 {
+        0.0
+    } else {
+        (received as f32 / total as f32).clamp(0.0, 1.0)
+    };
+    if fraction > 0.0 {
+        let filled = Rect::from_min_size(
+            rect.min,
+            vec2((rect.width() * fraction).max(6.0), rect.height()),
         );
-        ui.label(
-            RichText::new(value)
-                .font(theme::body(13.0))
-                .color(theme::text_muted()),
-        );
-    });
+        ui.painter().rect_filled(filled, radius, theme::accent());
+    }
 }
 
-fn scrolled(ui: &mut Ui, height: f32, contents: impl FnOnce(&mut Ui)) {
+/// Returns the height of everything in the area, scrolled out of view or not.
+fn scrolled(ui: &mut Ui, height: f32, contents: impl FnOnce(&mut Ui)) -> f32 {
     egui::ScrollArea::vertical()
         .max_height(height)
         .auto_shrink([false, true])
@@ -428,7 +649,9 @@ fn scrolled(ui: &mut Ui, height: f32, contents: impl FnOnce(&mut Ui)) {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     contents(ui);
                 });
-        });
+        })
+        .content_size
+        .y
 }
 
 fn heading(ui: &mut Ui, title: &str, detail: &str) {
@@ -1242,4 +1465,287 @@ fn editor_buttons(ui: &mut Ui, editor: &mut Editor) -> Option<EditorAction> {
         });
     });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Shape;
+    use egui_kittest::kittest::Queryable;
+    use meridian_update::identity::Identity;
+    use meridian_update::manifest::Release;
+    use meridian_update::state::UpdateState;
+
+    fn release() -> Release {
+        Release {
+            tag: "v0.1.0-preview.181".into(),
+            version: "0.1.0-preview.181".into(),
+            build: 181,
+            sha256: [0; 32],
+            bytes: 52_000_000,
+            signature: [0; 64],
+        }
+    }
+
+    fn updates(state: UpdateState) -> Updates {
+        let mut updates = Updates::new(Some(Identity {
+            bundle: "/Applications/Meridian.app".into(),
+            bundle_id: "io.github.shubho0908.meridian".into(),
+            build: 180,
+            version: "0.1.0".into(),
+        }));
+        updates.apply(state);
+        updates
+    }
+
+    fn page_harness(updates: Updates) -> egui_kittest::Harness<'static, Updates> {
+        let mut styled = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(520.0, 420.0))
+            .build_ui_state(
+                move |ui, updates: &mut Updates| {
+                    if !styled {
+                        theme::install(ui.ctx());
+                        styled = true;
+                        ui.ctx().request_discard("installing fonts");
+                        return;
+                    }
+                    updates_page(ui, updates);
+                },
+                updates,
+            );
+        harness.run();
+        harness
+    }
+
+    fn card_rect(harness: &egui_kittest::Harness<'_, Updates>) -> Rect {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Rect(rect)
+                    if rect.fill == theme::surface() && rect.rect.width() >= 300.0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("the updates card")
+    }
+
+    struct Dialog {
+        settings: Settings,
+        appearance: Appearance,
+        updates: Updates,
+        styled: bool,
+    }
+
+    /// The real dialog, stepped one display frame at a time.
+    fn dialog(updates: Updates) -> egui_kittest::Harness<'static, Dialog> {
+        let dialog = Dialog {
+            settings: Settings::default(),
+            appearance: Appearance::default(),
+            updates,
+            styled: false,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(1280.0, 820.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                |ui, dialog: &mut Dialog| {
+                    let context = &ui.ctx().clone();
+                    if !dialog.styled {
+                        theme::install(context);
+                        dialog.styled = true;
+                        context.request_discard("installing fonts");
+                        return;
+                    }
+                    let areas = widgets::AreaSizes::capture(context);
+                    dialog.settings.show(
+                        context,
+                        &mut dialog.appearance,
+                        Theme::Dark,
+                        true,
+                        &mut dialog.updates,
+                    );
+                    areas.settle(context);
+                },
+                dialog,
+            );
+        settle(&mut harness);
+        harness
+    }
+
+    fn settle(harness: &mut egui_kittest::Harness<'_, Dialog>) {
+        for _ in 0..90 {
+            harness.step();
+        }
+    }
+
+    fn dialog_rect(harness: &egui_kittest::Harness<'_, Dialog>) -> Rect {
+        let layer = harness.state().settings.layer.expect("the dialog is open");
+        harness
+            .ctx
+            .memory(|memory| memory.area_rect(layer.id))
+            .expect("the dialog has a rect")
+    }
+
+    /// Steps through a section switch, checking every frame on the way.
+    fn switch(harness: &mut egui_kittest::Harness<'_, Dialog>, section: &str) -> Vec<Rect> {
+        harness.get_by_role_and_label(Role::Button, section).click();
+        let screen = harness.ctx.content_rect().center();
+        (0..60)
+            .map(|frame| {
+                harness.step();
+                let rect = dialog_rect(harness);
+                assert_eq!(
+                    harness.output().platform_output.num_completed_passes,
+                    1,
+                    "{section} frame {frame} redid its layout"
+                );
+                // Whole pixels leave an odd size half a pixel off center.
+                let drift = (rect.center() - screen).abs().max_elem();
+                assert!(
+                    drift <= 0.5,
+                    "{section} frame {frame} drifted off center: {rect:?}"
+                );
+                rect
+            })
+            .collect()
+    }
+
+    /// Each step of `values` moves toward the last one and none passes it.
+    fn glides(values: &[f32]) -> bool {
+        let end = *values.last().unwrap();
+        let start = values[0];
+        let between = values
+            .iter()
+            .filter(|value| (**value - start).abs() > 1.0 && (**value - end).abs() > 1.0)
+            .count();
+        between >= 3
+            && values
+                .windows(2)
+                .all(|pair| (pair[1] - end).abs() <= (pair[0] - end).abs() + 0.01)
+    }
+
+    fn inventory(names: &[&str]) -> meridian_provider::agents::AgentInventory {
+        use meridian_provider::agents::{AgentInventory, AgentOrigin, AgentRecord};
+        AgentInventory {
+            warning: None,
+            agents: names
+                .iter()
+                .map(|name| AgentRecord {
+                    id: name.to_lowercase(),
+                    name: (*name).into(),
+                    origin: AgentOrigin::Preset,
+                    protocol: meridian_provider::catalog::Protocol::Acp,
+                    enabled: true,
+                    ready: true,
+                    status: "Ready".into(),
+                    command: name.to_lowercase(),
+                    args: vec![],
+                    install_hint: String::new(),
+                    resolved_path: Some(format!("/usr/local/bin/{}", name.to_lowercase())),
+                    editable: false,
+                    removable: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_dialog_glides_to_fit_each_section_and_back() {
+        let mut harness = dialog(updates(UpdateState::Current { build: 180 }));
+        let theme = dialog_rect(&harness);
+        let chrome = theme.width() - (MAX_WIDTH);
+
+        let frames = switch(&mut harness, "Updates");
+        let widths: Vec<f32> = frames.iter().map(Rect::width).collect();
+        let heights: Vec<f32> = frames.iter().map(Rect::height).collect();
+        assert!(glides(&widths), "{widths:?}");
+        assert!(glides(&heights), "{heights:?}");
+        let compact = *frames.last().unwrap();
+        assert_eq!(compact.width(), NAV_WIDTH + NAV_GAP + UPDATE_WIDTH + chrome);
+        // The card fills the page, and the dialog ends where the card does.
+        let card = harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Rect(rect) if rect.fill == theme::surface() => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the updates card");
+        assert_eq!(card.width(), UPDATE_WIDTH);
+        assert!((compact.right() - card.right() - chrome / 2.0).abs() < 0.5);
+        assert!((compact.bottom() - card.bottom() - chrome / 2.0).abs() < 0.5);
+        let check = harness
+            .get_by_role_and_label(Role::Button, "Check for updates")
+            .rect();
+        assert!((check.center().x - card.center().x).abs() < 1.0);
+
+        // Agents takes the full width at once but keeps the height until its
+        // list arrives, then closes in around it.
+        let waiting = *switch(&mut harness, "Agents").last().unwrap();
+        assert_eq!(waiting.width(), theme.width());
+        assert_eq!(waiting.height(), compact.height());
+        harness
+            .state_mut()
+            .settings
+            .apply(&ClientUpdate::AgentsChanged {
+                kind: crate::client::AgentChange::Reload,
+                result: Ok(inventory(&["Codex", "Kiro", "Goose", "Devin", "Amp"])),
+            });
+        let frames: Vec<Rect> = (0..60)
+            .map(|_| {
+                harness.step();
+                dialog_rect(&harness)
+            })
+            .collect();
+        let heights: Vec<f32> = frames.iter().map(Rect::height).collect();
+        assert!(glides(&heights), "{heights:?}");
+        let agents = *frames.last().unwrap();
+        assert!(agents.height() > compact.height() && agents.height() < theme.height());
+        let last_row = harness.get_by_label("Amp").rect();
+        assert!(
+            last_row.bottom() < agents.bottom() - chrome / 2.0,
+            "the whole list shows without scrolling"
+        );
+
+        let frames = switch(&mut harness, "Theme");
+        assert_eq!(*frames.last().unwrap(), theme);
+    }
+
+    #[test]
+    fn a_manual_update_centers_both_actions_and_a_download_shows_progress() {
+        let manual = page_harness(updates(UpdateState::Manual { release: release() }));
+        let card = card_rect(&manual);
+        let download = manual
+            .get_by_role_and_label(Role::Button, "Download")
+            .rect();
+        let check = manual
+            .get_by_role_and_label(Role::Button, "Check for updates")
+            .rect();
+        assert!(
+            ((download.left() + check.right()) / 2.0 - card.center().x).abs() < 1.0,
+            "download {download:?} check {check:?} card {card:?}"
+        );
+        assert!(card.contains_rect(download) && card.contains_rect(check));
+
+        let downloading = page_harness(updates(UpdateState::Downloading {
+            release: release(),
+            received: 26_000_000,
+        }));
+        let card = card_rect(&downloading);
+        let progress = downloading
+            .output()
+            .shapes
+            .iter()
+            .any(|entry| matches!(&entry.shape, Shape::Rect(rect) if rect.fill == theme::accent() && card.contains_rect(rect.rect)));
+        assert!(
+            progress,
+            "download progress was not painted inside the card"
+        );
+    }
 }

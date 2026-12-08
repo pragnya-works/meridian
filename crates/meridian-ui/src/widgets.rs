@@ -585,17 +585,33 @@ impl AreaSizes {
     /// Redoes the pass before anything is painted when an area changed size
     /// during it, so every area is placed from the size it is drawn at.
     pub(crate) fn settle(self, context: &egui::Context) {
-        let resized = context.memory(|memory| {
-            self.0.iter().any(|(id, before)| {
-                memory
-                    .area_rect(*id)
-                    .is_some_and(|after| (after.size() - *before).abs().max_elem() > 0.5)
-            })
+        let resized = self.0.iter().any(|(id, before)| {
+            let placed = context
+                .data_mut(|data| data.remove_temp::<Vec2>(id.with(PRESIZED)))
+                .unwrap_or(*before);
+            context
+                .memory(|memory| memory.area_rect(*id))
+                .is_some_and(|after| (after.size() - placed).abs().max_elem() > 0.5)
         });
         if resized {
             context.request_discard("an area changed size");
         }
     }
+}
+
+const PRESIZED: &str = "presized";
+
+/// Places an anchored area from the size it is about to be drawn at.
+///
+/// An area that animates its own size knows that size before egui lays it
+/// out. Handing it over ahead puts the area in place on the very pass the
+/// size changes, and tells [`AreaSizes`] the change needs no second pass.
+pub(crate) fn presize_area(context: &egui::Context, layer: egui::LayerId, size: Vec2) {
+    if let Some(mut state) = egui::AreaState::load(context, layer.id) {
+        state.size = Some(size);
+        context.memory_mut(|memory| memory.areas_mut().set_state(layer, state));
+    }
+    context.data_mut(|data| data.insert_temp(layer.id.with(PRESIZED), size));
 }
 
 /// Eases a hover or toggle state from 0 to 1 so fills fade instead of snapping.
@@ -1240,6 +1256,19 @@ pub enum ButtonKind {
 
 pub(crate) const BUTTON_HEIGHT: f32 = 32.0;
 
+pub(crate) fn button_width(ui: &Ui, leading: Option<Icon>, label: &str) -> f32 {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), theme::medium(13.0), theme::text_strong());
+    let icon_width = if leading.is_some() {
+        ICON_INLINE + 6.0
+    } else {
+        0.0
+    };
+    let padding = if leading.is_some() { 10.0 } else { 12.0 };
+    (galley.size().x + icon_width + padding + 12.0).ceil()
+}
+
 /// Text button with an optional leading icon. Sizes itself to content.
 pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str) -> Response {
     let (fg, bg, hover_bg, border) = match kind {
@@ -1278,10 +1307,7 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str)
     };
     let padding = if leading.is_some() { 10.0 } else { 12.0 };
     // Whole points keep the outline crisp wherever the button is aligned.
-    let size = vec2(
-        (galley.size().x + icon_width + padding + 12.0).ceil(),
-        BUTTON_HEIGHT,
-    );
+    let size = vec2(button_width(ui, leading, label), BUTTON_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let hover = ease(ui, response.id.with("hover"), response.hovered());

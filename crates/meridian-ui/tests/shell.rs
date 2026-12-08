@@ -2343,7 +2343,8 @@ fn open_agents(
         kind: meridian_ui::client::AgentChange::Reload,
         result: Ok(inventory),
     });
-    harness.run();
+    // The dialog glides to fit the list; a second covers it at 60 fps.
+    steps(harness, 60);
 }
 
 #[test]

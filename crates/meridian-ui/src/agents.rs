@@ -17,6 +17,10 @@ pub(crate) struct AgentsUi {
     query: String,
     pending: bool,
     error: Option<String>,
+    /// Height of the page with the whole list showing, as last drawn. A
+    /// search that narrows the list and an error that pushes it down leave
+    /// it alone, so neither resizes the settings dialog.
+    natural: Option<f32>,
 }
 
 impl AgentsUi {
@@ -26,6 +30,7 @@ impl AgentsUi {
             query: String::new(),
             pending: true,
             error: None,
+            natural: None,
         }
     }
 
@@ -78,6 +83,7 @@ impl AgentsUi {
         // look busy once it is slow, so a quick round trip blinks nothing.
         let busy = widgets::busy(ui, egui::Id::unique("agents-busy"), self.pending);
         let locked = busy || !connected;
+        let top = ui.cursor().top();
         let rescan = header(ui, !locked, busy && self.inventory.is_some());
         if rescan && !self.pending {
             self.pending = true;
@@ -90,18 +96,21 @@ impl AgentsUi {
             note(ui, warning, theme::warning());
             ui.add_space(8.0);
         }
+        let error = ui.cursor().top();
         if let Some(error) = &self.error {
             note(ui, error, theme::danger());
             ui.add_space(8.0);
         }
+        let error = ui.cursor().top() - error;
         search(ui, &mut self.query);
         ui.add_space(8.0);
+        let above_list = ui.cursor().top() - top - error;
 
-        // The list fills the rest of the fixed settings page, so loading, a
-        // search that narrows it and an answer that fills it never resize the
-        // dialog or move the search field.
+        // The list fills the rest of the page, so a search that narrows it
+        // and a passing error above it never resize the dialog or move the
+        // search field.
         let body = ui.available_height().max(0.0);
-        egui::ScrollArea::vertical()
+        let list = egui::ScrollArea::vertical()
             .max_height(body)
             .min_scrolled_height(body)
             .auto_shrink([false, false])
@@ -167,7 +176,15 @@ impl AgentsUi {
                     }
                 }
             });
+        if self.inventory.is_some() && self.query.trim().is_empty() {
+            self.natural = Some(above_list + list.content_size.y);
+        }
         commands
+    }
+
+    /// The page's height with its whole list in view, once one has loaded.
+    pub(crate) fn natural_height(&self) -> Option<f32> {
+        self.natural
     }
 }
 
