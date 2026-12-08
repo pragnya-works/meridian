@@ -13,6 +13,7 @@ dmg_file=$1 tag=$2 build=$3
 [[ -s "$dmg_file" ]] || { echo "Missing $dmg_file." >&2; exit 1; }
 : "${CLOUDFLARE_ACCOUNT_ID:?Pass the Cloudflare account id as CLOUDFLARE_ACCOUNT_ID}"
 : "${CLOUDFLARE_API_TOKEN:?Pass the R2 API token as CLOUDFLARE_API_TOKEN}"
+: "${MERIDIAN_UPDATE_SIGNING_KEY:?Pass the ed25519 update signing key as MERIDIAN_UPDATE_SIGNING_KEY}"
 
 bucket=meridian-downloads
 dmg=Meridian-macOS-universal.dmg
@@ -172,6 +173,24 @@ sweep_obsolete_objects() {
 # Validate the existing control state before uploading a large artifact.
 read_latest
 
+# Every byte an install ever runs is authenticated against the public key
+# compiled into the app, so the manifest is only meaningful with a real
+# signature over the exact artifact being published. The signer is the
+# workspace's own update-sign binary; MERIDIAN_UPDATE_SIGNER overrides the
+# resolution for tests.
+repo_root=$(cd "$(dirname "$0")/.." && pwd)
+signer=${MERIDIAN_UPDATE_SIGNER:-}
+if [[ -z "$signer" ]]; then
+    signer=$repo_root/target/release/update-sign
+    if [[ ! -x "$signer" ]]; then
+        (cd "$repo_root" && cargo build --release --locked -p meridian-update --bin update-sign)
+    fi
+fi
+[[ -x "$signer" ]] || { echo "The update signer is not executable: $signer" >&2; exit 1; }
+signature=$("$signer" "$dmg_file") || { echo "Signing the DMG failed." >&2; exit 1; }
+[[ "$signature" =~ ^[A-Za-z0-9+/]{86}==$ ]] || { echo "The update signer produced an invalid signature." >&2; exit 1; }
+bytes=$(stat -f %z "$dmg_file")
+
 digest=$(shasum -a 256 "$dmg_file" | cut -d ' ' -f 1)
 "${wrangler[@]}" r2 object put "$bucket/macos/$tag/$dmg" --remote --file "$dmg_file" \
     --content-type application/x-apple-diskimage
@@ -186,7 +205,7 @@ published_tag=$current_tag
 if (( build <= current )); then
     echo "R2 already serves build $current; leaving the latest pointer alone."
 else
-    jq -n --arg tag "$tag" --argjson build "$build" '{tag: $tag, build: $build}' > "$scratch/next.json"
+    jq -n --arg tag "$tag" --argjson build "$build" --arg sha256 "$digest"         --argjson bytes "$bytes" --arg signature "$signature"         '{tag: $tag, build: $build, sha256: $sha256, bytes: $bytes, signature: $signature}' > "$scratch/next.json"
     "${wrangler[@]}" r2 object put "$bucket/macos/latest.json" --remote --file "$scratch/next.json" \
         --content-type application/json --cache-control no-store
     published_tag=$tag

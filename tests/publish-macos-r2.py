@@ -155,6 +155,14 @@ failure(400, "unsupported fake curl request")
 """
 
 
+SIGNER = """import sys
+
+# Constant well-formed output: the shell publisher must only check shape,
+# never re-verify. Real signing is covered by the meridian-update tests.
+print("A" * 86 + "==")
+"""
+
+
 def write_object(store, key, value):
     path = store / key
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -190,6 +198,19 @@ def latest(state):
     return json.loads(state["macos/latest.json"].decode())
 
 
+def assert_signed_manifest(state, build):
+    import hashlib
+
+    manifest = latest(state)
+    candidate = f"candidate {build}\n".encode()
+    assert manifest["tag"] == tag_for(build)
+    assert manifest["build"] == build
+    assert manifest["sha256"] == hashlib.sha256(candidate).hexdigest()
+    assert manifest["bytes"] == len(candidate)
+    assert isinstance(manifest["signature"], str) and manifest["signature"].endswith("==")
+    assert len(manifest["signature"]) == 88
+
+
 def run_publish(name, objects, build, extra_env=None, expect_success=True):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -205,6 +226,9 @@ def run_publish(name, objects, build, extra_env=None, expect_success=True):
         curl = bin_directory / "curl"
         curl.write_text("#!/usr/bin/env python3\n" + CURL)
         curl.chmod(0o755)
+        signer = bin_directory / "update-sign"
+        signer.write_text("#!/usr/bin/env python3\n" + SIGNER)
+        signer.chmod(0o755)
         candidate = root / "candidate.dmg"
         candidate.write_bytes(f"candidate {build}\n".encode())
         env = dict(
@@ -212,6 +236,8 @@ def run_publish(name, objects, build, extra_env=None, expect_success=True):
             PATH=f"{bin_directory}:{os.environ['PATH']}",
             CLOUDFLARE_ACCOUNT_ID=ACCOUNT,
             CLOUDFLARE_API_TOKEN="fixture",
+            MERIDIAN_UPDATE_SIGNING_KEY="fixture-key",
+            MERIDIAN_UPDATE_SIGNER=str(bin_directory / "update-sign"),
             FAKE_R2_STORE=str(store),
             FAKE_NPX_LOG=str(root / "npx.log"),
             FAKE_CURL_LOG=str(root / "curl.log"),
@@ -242,7 +268,7 @@ def check_new_build_deletes_previous_release():
         },
         42,
     )
-    assert latest(state) == {"tag": tag_for(42), "build": 42}
+    assert_signed_manifest(state, 42)
     assert state[dmg_key(42)] == b"candidate 42\n"
     assert dmg_key(41) not in state
     assert f"macos/{tag_for(41)}/checksum file.txt" not in state
@@ -290,6 +316,8 @@ def check_older_build_never_replaces_latest():
         },
         41,
     )
+    # The pointer never moved, so the pre-existing manifest is byte-identical
+    # rather than rewritten.
     assert latest(state) == {"tag": tag_for(42), "build": 42}
     assert state[dmg_key(42)] == b"live dmg"
     assert dmg_key(41) not in state
@@ -304,7 +332,7 @@ def check_missing_pointer_bootstraps_and_sweeps():
         },
         42,
     )
-    assert latest(state) == {"tag": tag_for(42), "build": 42}
+    assert_signed_manifest(state, 42)
     assert dmg_key(42) in state
     assert dmg_key(40) not in state
     print("missing pointer bootstraps and sweeps orphans: passed")

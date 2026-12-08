@@ -23,6 +23,7 @@ tag="v$version-preview.$build"
 : "${GH_TOKEN:?Pass the workflow GitHub token as GH_TOKEN}"
 : "${CLOUDFLARE_ACCOUNT_ID:?Pass the Cloudflare account id as CLOUDFLARE_ACCOUNT_ID}"
 : "${CLOUDFLARE_API_TOKEN:?Pass the R2 API token as CLOUDFLARE_API_TOKEN}"
+: "${MERIDIAN_UPDATE_SIGNING_KEY:?Pass the ed25519 update signing key as MERIDIAN_UPDATE_SIGNING_KEY}"
 
 dmg=Meridian-macOS-universal.dmg
 cd artifacts/macos

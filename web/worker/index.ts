@@ -1,5 +1,5 @@
 import { handleChangelogApi, syncChangelogSnapshot, type ChangelogEnv } from './changelog-api';
-import { downloadRoot, latestMacosDownload, macosArtifactDownload, type DownloadBucket } from './macos-download';
+import { downloadRoot, latestMacosDownload, latestMacosManifest, macosArtifactDownload, type DownloadBucket } from './macos-download';
 
 type Env = ChangelogEnv & {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -23,6 +23,7 @@ export default {
       return forDownload(new Response(null, { status: 405, headers: { Allow: 'GET, HEAD', 'Cache-Control': 'private, no-store' } }));
     }
     if (pathname === downloadRoot) return forDownload(await latestMacosDownload(env.DOWNLOADS));
+    if (pathname === `${downloadRoot}/latest.json`) return forDownload(await latestMacosManifest(env.DOWNLOADS));
     return forDownload(await macosArtifactDownload(pathname, request, env.DOWNLOADS));
   },
 

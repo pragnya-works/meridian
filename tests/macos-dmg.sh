@@ -91,6 +91,12 @@ plutil -lint "$plist"
 [[ "$(plutil -extract LSMinimumSystemVersion raw "$plist")" == 13.0 ]]
 build=$(plutil -extract CFBundleVersion raw "$plist")
 [[ "$build" =~ ^[1-9][0-9]{0,3}\.[0-9]{1,2}\.[0-9]{1,2}$ ]]
+# The updater reads the plain-integer stamping, and it must agree with the
+# digit-packed CFBundleVersion exactly.
+stamped=$(plutil -extract MeridianBuildNumber raw "$plist")
+[[ "$stamped" =~ ^[0-9]+$ ]]
+IFS=. read -r major minor patch <<< "$build"
+(( (major - 1) * 10000 + minor * 100 + patch == stamped ))
 version=$(plutil -extract CFBundleShortVersionString raw "$plist")
 resources="$app/Contents/Resources"
 assets="$root/crates/meridian-ui/assets"

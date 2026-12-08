@@ -108,6 +108,8 @@ def check(mode, expected_writes, publishes, succeeds):
             env["CLOUDFLARE_ACCOUNT_ID"] = "fixture"
         if mode != "missing_r2_token":
             env["CLOUDFLARE_API_TOKEN"] = "fixture"
+        if mode != "missing_signing_key":
+            env["MERIDIAN_UPDATE_SIGNING_KEY"] = "fixture"
         result = subprocess.run(["bash", str(scripts / PUBLISHER.name)], env=env,
                                 capture_output=True, text=True, timeout=5)
         calls = artifacts / "calls"
@@ -125,6 +127,7 @@ if __name__ == "__main__":
     check("manual", [], False, True)
     check("missing_r2_account", [], False, False)
     check("missing_r2_token", [], False, False)
+    check("missing_signing_key", [], False, False)
     check("bad_checksum", [], False, False)
     check("bad_digest", ["create", "upload"], False, False)
     check("existing_draft", ["upload", "edit"], True, True)

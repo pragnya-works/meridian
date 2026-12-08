@@ -217,4 +217,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_ACCOUNT_ID: '3400da18a161ac1f5eacb60a50070a31'
           CLOUDFLARE_API_TOKEN: ${{ secrets.MERIDIAN_R2_TOKEN }}
+          MERIDIAN_UPDATE_SIGNING_KEY: ${{ secrets.MERIDIAN_UPDATE_SIGNING_KEY }}
         run: bash scripts/publish-macos-preview.sh

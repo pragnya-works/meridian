@@ -55,6 +55,23 @@ function parseDmgPath(pathname: string) {
   return parts.length === 2 && tagPattern.test(parts[0]) && parts[1] === dmgName ? parts[0] : undefined;
 }
 
+// The update manifest relayed verbatim for the app's updater: the signature
+// inside is what authenticates it, so the worker stays a dumb pipe and any
+// future manifest fields flow through without a redeploy.
+export async function latestMacosManifest(bucket: DownloadBucket) {
+  try {
+    const manifest = await bucket.get(latestKey);
+    if (manifest) {
+      return respond(200, { 'Cache-Control': noStore, 'Content-Type': 'application/json' }, await manifest.text());
+    }
+    console.warn('Meridian download: no update manifest in R2.');
+    return notFound();
+  } catch (error) {
+    console.warn(`Meridian download: update manifest lookup failed (${error instanceof Error ? error.name : 'unknown error'}).`);
+    return unavailable();
+  }
+}
+
 export async function latestMacosDownload(bucket: DownloadBucket) {
   try {
     const latest = await bucket.get(latestKey);

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { expect, test } from '@playwright/test';
 import { getPlatformProxy } from 'wrangler';
-import { dmgKey, dmgName, latestKey, latestMacosDownload, macosArtifactDownload, type DownloadBucket } from '../worker/macos-download';
+import { dmgKey, dmgName, latestKey, latestMacosDownload, latestMacosManifest, macosArtifactDownload, type DownloadBucket } from '../worker/macos-download';
 
 test.use({ javaScriptEnabled: false });
 
@@ -166,6 +166,34 @@ test('a missing or corrupt latest pointer shows an on-site retry page', async ()
   expect((await macosArtifactDownload(`/download/macos/v0.1.0-preview.1/${dmgName}`, new Request('https://meridian.test/'), broken)).status).toBe(503);
 });
 
+test('the update manifest relays verbatim with no caching', async () => {
+  await withBucket(async (bucket) => {
+    const missing = await latestMacosManifest(bucket);
+    expect(missing.status).toBe(404);
+
+    // Byte-for-byte relay, whatever the schema grows into: the signature
+    // inside is what authenticates the manifest, not the worker.
+    const manifest = JSON.stringify({
+      tag: 'v0.1.0-preview.9',
+      build: 9,
+      sha256: 'ab'.repeat(32),
+      bytes: 12345678,
+      signature: `${'A'.repeat(86)}==`,
+      futureField: { nested: ['anything'] },
+    });
+    await bucket.put(latestKey, manifest, { httpMetadata: { contentType: 'application/json' } });
+    const response = await latestMacosManifest(bucket);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('application/json');
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('X-Robots-Tag')).toBe('noindex');
+    expect(await response.text()).toBe(manifest);
+  });
+  const fail = () => Promise.reject<never>(Error('R2 unavailable'));
+  const broken: DownloadBucket = { get: fail, head: fail };
+  expect((await latestMacosManifest(broken)).status).toBe(503);
+});
+
 test('the Worker routes downloads without exposing the rest of the site to the handler', async ({ request }) => {
   const download = await request.get('/download/macos', { maxRedirects: 0 });
   expect(download.status()).toBe(503);
@@ -176,6 +204,10 @@ test('the Worker routes downloads without exposing the rest of the site to the h
   const unsupported = await request.post('/download/macos');
   expect(unsupported.status()).toBe(405);
   expect(unsupported.headers()['allow']).toBe('GET, HEAD');
+
+  const manifest = await request.get('/download/macos/latest.json');
+  expect([200, 404]).toContain(manifest.status());
+  expect(manifest.headers()['cache-control']).toBe('private, no-store');
 
   expect((await request.get(`/download/macos/v0.1.0-preview.1/${dmgName}`)).status()).toBe(404);
   expect((await request.get('/download/macos/assets/not-a-number/file')).status()).toBe(404);
