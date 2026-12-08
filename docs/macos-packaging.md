@@ -4,8 +4,8 @@ On a Mac with Rust, Python 3.10 or newer, and the Xcode Command Line Tools, buil
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-python3 -m venv target/macos-tools
-target/macos-tools/bin/python -m pip install -r scripts/macos-dmg/requirements.txt
+python3 -m venv artifacts/macos-tools
+artifacts/macos-tools/bin/python -m pip install -r scripts/macos-dmg/requirements.txt
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked -p meridian-cli \
   --bin meridian --target-dir target --target aarch64-apple-darwin --target x86_64-apple-darwin
 bash scripts/package-macos.sh

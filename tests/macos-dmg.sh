@@ -20,7 +20,7 @@ hdiutil attach -readonly -nobrowse -mountpoint "$volume" "$dmg"
 mounted=1
 [[ "$(readlink "$volume/Applications")" == /Applications ]]
 
-"$root/target/macos-tools/bin/python" - "$volume" <<'PY'
+"$root/artifacts/macos-tools/bin/python" - "$volume" <<'PY'
 import sys
 from pathlib import Path
 
@@ -45,7 +45,7 @@ artwork=$(tiffutil -info "$volume/.background.tiff")
 grep -Fq 'Image Width: 560 Image Length: 280' <<< "$artwork"
 grep -Fq 'Image Width: 1120 Image Length: 560' <<< "$artwork"
 
-"$root/target/macos-tools/bin/python" - "$volume/.background.tiff" <<'PY'
+"$root/artifacts/macos-tools/bin/python" - "$volume/.background.tiff" <<'PY'
 import sys
 
 from PIL import Image
@@ -101,7 +101,7 @@ cmp "$assets/fonts/OFL.txt" "$resources/Geist-OFL.txt"
 cmp "$assets/fonts/NotoSansBengali-OFL.txt" "$resources/NotoSansBengali-OFL.txt"
 echo "Installed app contains the project, icon, and font licenses."
 
-"$root/target/macos-tools/bin/python" - "$resources/$(plutil -extract CFBundleIconFile raw "$plist")" <<'PY'
+"$root/artifacts/macos-tools/bin/python" - "$resources/$(plutil -extract CFBundleIconFile raw "$plist")" <<'PY'
 import sys
 
 from PIL import Image

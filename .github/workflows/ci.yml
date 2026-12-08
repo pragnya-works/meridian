@@ -70,8 +70,8 @@ jobs:
         run: cargo build --release --locked -p meridian-cli --bin meridian --target-dir target --target aarch64-apple-darwin --target x86_64-apple-darwin
       - name: Set up the DMG build tools
         run: |
-          python3 -m venv target/macos-tools
-          target/macos-tools/bin/python -m pip install -r scripts/macos-dmg/requirements.txt
+          python3 -m venv artifacts/macos-tools
+          artifacts/macos-tools/bin/python -m pip install -r scripts/macos-dmg/requirements.txt
       # The build number is main's commit count: monotonic on an append-only
       # branch and identical no matter which job or machine recomputes it.
       - name: Package the DMG

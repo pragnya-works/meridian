@@ -43,7 +43,7 @@ version=${package_id##*[@#]}
 version=${version%%[-+]*}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
-python="$PWD/target/macos-tools/bin/python"
+python="$PWD/artifacts/macos-tools/bin/python"
 if [[ ! -x "$python" ]]; then
     echo "Set up the DMG build tools as described in docs/macos-packaging.md." >&2
     exit 1
