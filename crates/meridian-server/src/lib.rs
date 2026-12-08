@@ -1925,9 +1925,7 @@ async fn execute_title_generation(
         .await
         {
             Ok(Ok(generated)) => break generated,
-            Ok(Err(error)) if attempt == 1 => {
-                tracing::debug!(%error, "retrying title generation once");
-            }
+            Ok(Err(_)) if attempt == 1 => {}
             Ok(Err(error)) => return Err(error.into()),
             Err(_) => {
                 return Err(meridian_provider::ProviderError::Runtime(
