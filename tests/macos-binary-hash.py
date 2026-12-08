@@ -31,6 +31,7 @@ def check():
         write(root, "crates/core/tests/core.rs", "// a test does not enter the binary\n")
         write(root, "crates/meridian-ui/assets/icon.svg", "<svg />\n")
         write(root, ".github/workflows/ci.yml", "name: ci\n")
+        write(root, "scripts/build-macos-binary.sh", "cargo build\n")
         write(root, "scripts/macos-binary-hash.py", "print('hash')\n")
         run(root, "git", "add", ".")
 

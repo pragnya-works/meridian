@@ -15,6 +15,7 @@ on:
       - .clippy.toml
       - 'crates/**'
       - scripts/package-macos.sh
+      - scripts/build-macos-binary.sh
       - scripts/macos-binary-hash.py
       - 'scripts/macos-dmg/**'
       - scripts/publish-macos-preview.sh
@@ -83,7 +84,7 @@ jobs:
           key: macos-binary-v1-${{ matrix.target }}-${{ steps.inputs.outputs.hash }}
       - name: Build the architecture binary
         if: steps.binary-cache.outputs.cache-hit != 'true'
-        run: cargo build --release --locked -p meridian-cli --bin meridian --target-dir target --target "${{ matrix.target }}"
+        run: bash scripts/build-macos-binary.sh "${{ matrix.target }}"
       - name: Verify the cached or built architecture
         run: |
           binary="target/${{ matrix.target }}/release/meridian"

@@ -13,7 +13,7 @@ INPUTS = [
     "crates/*/build.rs",
     "crates/*/src/**",
     "crates/meridian-ui/assets/**",
-    ".github/workflows/ci.yml",
+    "scripts/build-macos-binary.sh",
     "scripts/macos-binary-hash.py",
 ]
 
