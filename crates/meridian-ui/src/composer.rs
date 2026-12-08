@@ -373,7 +373,7 @@ pub fn show(
             if input.can_steer {
                 steer_clicked = round_button(
                     ui,
-                    RoundGlyph::Icon(Icon::Lightning),
+                    RoundGlyph::Icon(Icon::SteeringWheel),
                     false,
                     ready,
                     "Steer active turn",
@@ -774,7 +774,7 @@ fn queued_row(
             if let Some(target_run_id) = steer_target.filter(|_| run.status == RunStatus::Queued)
                 && widgets::icon_button(
                     ui,
-                    Icon::Lightning,
+                    Icon::SteeringWheel,
                     24.0,
                     &format!("Steer queued message “{accessible_preview}”"),
                 )
