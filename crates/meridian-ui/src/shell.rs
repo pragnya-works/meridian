@@ -11,6 +11,7 @@ use crate::custom_models::{self, CustomModelForm, ListAction, SavedModels};
 use crate::file_inspector::{self, Inspector};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::pickers;
+use crate::plan_dock;
 use crate::preview::{Preview, PreviewJobs};
 use crate::queue_edit::QueueEditor;
 use crate::settings::Settings;
@@ -26,7 +27,7 @@ use egui::{
 };
 use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeMode, Thread};
-use meridian_core::ids::{MessageId, ProjectId, ThreadId};
+use meridian_core::ids::{MessageId, ProjectId, ThreadId, TurnItemId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
 use meridian_server::{CreateThreadInput, UpdateThreadInput};
 use std::collections::{HashMap, HashSet};
@@ -66,6 +67,7 @@ pub struct ViewState {
     queue_edit: QueueEditor,
     draft: Option<TurnSettings>,
     toggled: HashSet<String>,
+    collapsed_plans: HashSet<TurnItemId>,
     markdown: CommonMarkCache,
     rename: Option<Rename>,
     /// The archived thread waiting for delete confirmation.
@@ -870,6 +872,7 @@ impl Shell {
                         {
                             self.outbox.push(command);
                         }
+                        plan_dock::show(ui, state, now, &mut self.view.collapsed_plans);
                     }
                     composer::show(
                         ui,
