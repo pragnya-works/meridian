@@ -392,7 +392,9 @@ async fn call(
                 assert_eq!(error, None, "RPC method {method} failed");
                 return result.expect("successful response missing result");
             }
-            ServerEnvelope::Response { .. } | ServerEnvelope::ResyncRequired => {}
+            ServerEnvelope::Response { .. }
+            | ServerEnvelope::ResyncRequired
+            | ServerEnvelope::ProviderChanged { .. } => {}
             ServerEnvelope::Events { events } => backlog.extend(events),
         }
     }
@@ -509,7 +511,9 @@ async fn authenticated_websocket_executes_a_replay_turn_end_to_end() {
             }
             match read_envelope(&mut socket).await {
                 ServerEnvelope::Events { events } => backlog.extend(events),
-                ServerEnvelope::Response { .. } | ServerEnvelope::ResyncRequired => {}
+                ServerEnvelope::Response { .. }
+                | ServerEnvelope::ResyncRequired
+                | ServerEnvelope::ProviderChanged { .. } => {}
             }
         }
     })
@@ -701,5 +705,91 @@ async fn provider_list_and_models_describe_registered_providers() {
         }
     };
     assert!(error.message.contains("ghost"));
+    server.shutdown().await.unwrap();
+}
+
+/// A provider whose catalog changes when the test says so.
+#[derive(Default)]
+struct ChangingProvider {
+    changes: std::sync::Mutex<Option<meridian_provider::ProviderChanges>>,
+}
+
+#[async_trait::async_trait]
+impl meridian_provider::ProviderDriver for ChangingProvider {
+    fn instance_id(&self) -> &str {
+        "changing"
+    }
+
+    async fn start_turn(
+        &self,
+        _request: meridian_provider::ProviderTurnRequest,
+        _events: tokio::sync::mpsc::Sender<meridian_provider::ProviderEvent>,
+    ) -> Result<(), meridian_provider::ProviderError> {
+        Err(meridian_provider::ProviderError::Runtime("unused".into()))
+    }
+
+    fn watch_changes(&self, changes: meridian_provider::ProviderChanges) {
+        *self.changes.lock().unwrap() = Some(changes);
+    }
+}
+
+#[tokio::test]
+async fn websocket_clients_hear_when_a_provider_catalog_changes() {
+    let provider = Arc::new(ChangingProvider::default());
+    let mut providers = ProviderRegistry::default();
+    providers.register(provider.clone());
+    let runtime = Runtime::new(Store::open_in_memory().await.unwrap(), providers)
+        .await
+        .unwrap();
+    let token = uuid::Uuid::new_v4().to_string();
+    let server = serve(
+        runtime,
+        TransportConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            auth_token: Some(token.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    let address = server.local_addr();
+    let ticket = reqwest::Client::new()
+        .post(format!("http://{address}/auth/tickets"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let (mut socket, _) = connect_async(format!(
+        "ws://{address}/ws?ticket={}",
+        ticket["ticket"].as_str().unwrap()
+    ))
+    .await
+    .unwrap();
+    // A reply means the connection is listening for changes.
+    call(
+        &mut socket,
+        &mut Vec::new(),
+        "list",
+        "provider.list",
+        json!({}),
+    )
+    .await;
+
+    provider.changes.lock().unwrap().as_ref().unwrap().notify();
+    let changed = timeout(Duration::from_secs(5), async {
+        loop {
+            if let ServerEnvelope::ProviderChanged {
+                provider_instance_id,
+            } = read_envelope(&mut socket).await
+            {
+                return provider_instance_id;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(changed, "changing");
     server.shutdown().await.unwrap();
 }

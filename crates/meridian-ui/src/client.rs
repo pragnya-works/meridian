@@ -111,6 +111,8 @@ pub enum ClientUpdate {
     Events(Vec<StoredEvent>),
     /// The server dropped events for this connection; cached state is stale.
     ResyncRequired,
+    /// The provider's model catalog changed. Its descriptor is re-read too.
+    ProviderChanged(String),
     Disconnected,
 }
 
@@ -956,6 +958,10 @@ async fn run_connection(
                     }
                     ServerEnvelope::Events { events } => notifier.send(ClientUpdate::Events(events)),
                     ServerEnvelope::ResyncRequired => notifier.send(ClientUpdate::ResyncRequired),
+                    ServerEnvelope::ProviderChanged { provider_instance_id } => {
+                        notifier.send(ClientUpdate::ProviderChanged(provider_instance_id));
+                        connection.call("provider.list", json!({}), Pending::Providers).await?;
+                    }
                 }
             }
         }

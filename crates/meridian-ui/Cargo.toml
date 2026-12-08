@@ -47,3 +47,8 @@ objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, fea
 async-trait.workspace = true
 egui_kittest.workspace = true
 meridian-testkit = { path = "../meridian-testkit" }
+
+[[test]]
+name = "acp_models"
+# The binary is also the ACP agent it starts, so stdout must carry only JSON-RPC.
+harness = false

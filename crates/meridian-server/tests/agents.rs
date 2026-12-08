@@ -945,7 +945,9 @@ async fn call_result(
                     None => Ok(result.expect("successful response missing result")),
                 };
             }
-            ServerEnvelope::Response { .. } | ServerEnvelope::ResyncRequired => {}
+            ServerEnvelope::Response { .. }
+            | ServerEnvelope::ResyncRequired
+            | ServerEnvelope::ProviderChanged { .. } => {}
             ServerEnvelope::Events { events } => backlog.extend(events),
         }
     }

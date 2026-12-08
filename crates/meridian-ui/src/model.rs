@@ -212,6 +212,18 @@ impl AppModel {
                 }
             }
             ClientUpdate::CustomReasoningSaved(Err(error)) => self.push_error(error),
+            // The provider's list is read again the next time it is shown;
+            // the current one stays visible meanwhile. Lists for a chosen
+            // model hold that model's own reasoning levels and stay as they are.
+            ClientUpdate::ProviderChanged(id) => {
+                if self
+                    .models
+                    .get(&id)
+                    .is_some_and(|catalogs| catalogs.contains_key(&None))
+                {
+                    self.stale_models.insert((id, None));
+                }
+            }
             ClientUpdate::AgentsChanged { .. } | ClientUpdate::AgentProbed(_) => {}
             ClientUpdate::Models {
                 provider_instance_id,
@@ -838,6 +850,25 @@ mod tests {
         assert!(model.ensure_models("team-coder", None).is_some());
         assert_eq!(model.models("team-coder"), Some(&ready));
         assert!(model.ensure_models("team-coder", None).is_none());
+    }
+
+    #[test]
+    fn a_provider_change_reloads_its_list_without_hiding_it() {
+        let mut model = AppModel::default();
+        // Before discovery finished, the agent reported no models.
+        model.ensure_models("kiro", None);
+        model.apply(ClientUpdate::Models {
+            model: None,
+            provider_instance_id: "kiro".to_owned(),
+            result: Ok(vec![]),
+        });
+        model.apply(ClientUpdate::ProviderChanged("kiro".into()));
+        assert_eq!(model.models("kiro"), Some(&ModelCatalog::Ready(vec![])));
+        assert!(model.ensure_models("kiro", None).is_some());
+        assert!(model.ensure_models("kiro", None).is_none());
+        // A provider whose list was never shown is left alone.
+        model.apply(ClientUpdate::ProviderChanged("codex".into()));
+        assert_eq!(model.models("codex"), None);
     }
 
     #[test]

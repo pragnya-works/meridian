@@ -712,6 +712,11 @@ impl Runtime {
         })
     }
 
+    /// Instance ids of providers whose descriptor or model catalog changed.
+    pub fn subscribe_provider_changes(&self) -> broadcast::Receiver<String> {
+        self.providers.subscribe_changes()
+    }
+
     pub fn subscribe_events(&self) -> broadcast::Receiver<Vec<StoredEvent>> {
         self.notifications.subscribe()
     }

@@ -88,6 +88,10 @@ pub enum ServerEnvelope {
         events: Vec<StoredEvent>,
     },
     ResyncRequired,
+    /// The provider's descriptor or model catalog changed; read them again.
+    ProviderChanged {
+        provider_instance_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,6 +416,36 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
         }
     });
 
+    let change_outbound = outbound.clone();
+    let change_runtime = runtime.clone();
+    // Subscribe before reading requests, so no change after the first reply is missed.
+    let mut changes = change_runtime.subscribe_provider_changes();
+    let change_forwarder = tokio::spawn(async move {
+        loop {
+            let changed = match changes.recv().await {
+                Ok(id) => vec![id],
+                // Some were dropped, so any provider may have changed.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => change_runtime
+                    .providers()
+                    .into_iter()
+                    .map(|provider| provider.instance_id)
+                    .collect(),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            for provider_instance_id in changed {
+                if change_outbound
+                    .send(ServerEnvelope::ProviderChanged {
+                        provider_instance_id,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    });
+
     let mut background_requests = tokio::task::JoinSet::new();
     while let Some(message) = socket_receiver.next().await {
         while background_requests.try_join_next().is_some() {}
@@ -466,6 +500,7 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
     }
 
     event_forwarder.abort();
+    change_forwarder.abort();
     writer.abort();
 }
 
