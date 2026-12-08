@@ -1478,36 +1478,39 @@ impl Shell {
                 },
             );
             ui.add_space(8.0);
-            if !agents.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(16.0, 8.0);
-                    for provider in agents {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let (mark, _) = ui.allocate_exact_size(
-                                egui::Vec2::splat(widgets::ICON_LABEL),
-                                Sense::hover(),
-                            );
-                            pickers::provider_mark(&provider.instance_id).paint(
-                                ui,
-                                mark,
-                                theme::text_muted(),
-                            );
-                            ui.label(
-                                RichText::new(&provider.display_name)
-                                    .font(theme::body(13.0))
-                                    .color(theme::text()),
-                            );
-                        });
-                    }
-                });
-                ui.add_space(12.0);
+            // The sidebar always links to Agents; here the link only earns its
+            // place when nothing is turned on and the user must go there first.
+            if agents.is_empty() {
+                if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Robot), "Manage agents")
+                    .clicked()
+                {
+                    self.handle_sidebar(SidebarAction::Agents);
+                    ui.ctx().request_repaint();
+                }
+                return;
             }
-            if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Robot), "Manage agents").clicked()
-            {
-                self.handle_sidebar(SidebarAction::Agents);
-                ui.ctx().request_repaint();
-            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(16.0, 8.0);
+                for provider in agents {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (mark, _) = ui.allocate_exact_size(
+                            egui::Vec2::splat(widgets::ICON_LABEL),
+                            Sense::hover(),
+                        );
+                        pickers::provider_mark(&provider.instance_id).paint(
+                            ui,
+                            mark,
+                            theme::text_muted(),
+                        );
+                        ui.label(
+                            RichText::new(&provider.display_name)
+                                .font(theme::body(13.0))
+                                .color(theme::text()),
+                        );
+                    });
+                }
+            });
         });
     }
 

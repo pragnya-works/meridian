@@ -2616,3 +2616,41 @@ fn reconnecting_keeps_the_saved_custom_models_on_screen() {
             .any(|command| matches!(command, ClientCommand::ListCustomModels))
     );
 }
+
+fn welcome(providers: Vec<ProviderDescriptor>) -> Harness<'static, Shell> {
+    let mut shell = Shell::default().with_clock(now());
+    shell.apply(ClientUpdate::Connected);
+    shell.apply(ClientUpdate::Projects(vec![]));
+    shell.apply(ClientUpdate::Providers(providers));
+    let mut harness = harness(shell);
+    harness.run();
+    harness
+}
+
+#[test]
+fn the_welcome_screen_leaves_agent_management_to_the_sidebar_once_agents_are_on() {
+    let harness = welcome(vec![
+        provider("replay", "Replay (offline)"),
+        provider("codex", "Codex"),
+    ]);
+    harness.get_by_label("Agents found on this machine");
+    harness.get_by_label("Codex");
+    assert!(harness.query_by_label("Manage agents").is_none());
+    harness.get_by_role_and_label(Role::Button, "Agents");
+}
+
+#[test]
+fn the_welcome_screen_points_to_agents_when_none_are_on() {
+    let mut harness = welcome(vec![provider("replay", "Replay (offline)")]);
+    harness.get_by_label("No agents turned on");
+    harness.get_by_label("Manage agents").click();
+    harness.run();
+    assert!(
+        harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::ReloadAgents)),
+        "Manage agents opens the Agents screen"
+    );
+}
