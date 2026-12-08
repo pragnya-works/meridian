@@ -21,6 +21,7 @@ pub mod shell;
 pub mod sidebar;
 pub mod theme;
 pub mod timeline;
+mod update;
 mod user_input;
 pub mod widgets;
 
@@ -76,7 +77,15 @@ pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result
                 server.auth_token.clone(),
                 Arc::new(move || context.request_repaint()),
             );
+            #[cfg(target_os = "macos")]
+            let (updater, update_identity) = spawn_updater(&creation.egui_ctx);
+            #[cfg(not(target_os = "macos"))]
+            let (updater, update_identity): (
+                Option<meridian_update::service::Updater>,
+                _,
+            ) = (None, None);
             let mut shell = Shell::default()
+                .with_updates(update::Updates::new(update_identity))
                 .with_appearance(appearance)
                 .with_local_editor(true)
                 .with_attachment_server(&server.url, server.auth_token)
@@ -100,6 +109,7 @@ pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result
             Ok(Box::new(MeridianApp {
                 client,
                 shell,
+                updater,
                 appearance_file,
             }))
         }),
@@ -109,7 +119,51 @@ pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result
 struct MeridianApp {
     client: UiClient,
     shell: Shell,
+    updater: Option<meridian_update::service::Updater>,
     appearance_file: PathBuf,
+}
+
+/// Starts the self-updater for a released build running from its bundle.
+/// Anything else — a cargo build, a binary on a path — gets no updater and
+/// no update UI at all.
+#[cfg(target_os = "macos")]
+fn spawn_updater(
+    context: &egui::Context,
+) -> (
+    Option<meridian_update::service::Updater>,
+    Option<meridian_update::identity::Identity>,
+) {
+    use meridian_update::service::{UpdateConfig, Updater};
+
+    let Some(identity) = meridian_update::identity::current() else {
+        return (None, None);
+    };
+    // A zero build is an unpackaged local install: no comparison is
+    // meaningful, so updates stay entirely out of the UI.
+    if identity.build == 0 {
+        return (None, None);
+    }
+    let cache_root = std::env::var("HOME")
+        .map(|home| {
+            Path::new(&home)
+                .join("Library/Caches")
+                .join(&identity.bundle_id)
+        })
+        .unwrap_or_else(|_| PathBuf::from("/tmp").join(&identity.bundle_id));
+    let config = UpdateConfig {
+        download_base: "https://meridian.shubhojeet.me/download/macos".to_owned(),
+        public_key: meridian_update::RELEASE_PUBLIC_KEY,
+        check_interval: std::time::Duration::from_secs(4 * 60 * 60),
+        initial_delay: std::time::Duration::from_secs(10),
+        cache_root,
+    };
+    let waker_context = context.clone();
+    let updater = Updater::spawn(
+        &identity,
+        config,
+        Arc::new(move || waker_context.request_repaint()),
+    );
+    (updater, Some(identity))
 }
 
 fn save_changed_appearance(shell: &mut Shell, path: &Path) -> std::io::Result<bool> {
@@ -125,11 +179,21 @@ impl MeridianApp {
         while let Ok(update) = self.client.updates.try_recv() {
             self.shell.apply(update);
         }
+        if let Some(updater) = &self.updater {
+            while let Ok(state) = updater.states.try_recv() {
+                self.shell.apply_update(state);
+            }
+        }
     }
 
     fn flush_commands(&mut self) {
         for command in self.shell.take_commands() {
             self.client.send(command);
+        }
+        if let Some(updater) = &self.updater {
+            for command in self.shell.take_update_commands() {
+                updater.send(command);
+            }
         }
     }
 
@@ -154,6 +218,11 @@ impl eframe::App for MeridianApp {
         self.shell.ui(ui);
         self.flush_commands();
         self.save_appearance();
+        if self.shell.restart_for_update() {
+            // The swap is already done and the relaunch helper is waiting on
+            // this process; closing the window is the whole restart.
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 }
 

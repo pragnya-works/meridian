@@ -7,6 +7,7 @@ use crate::agents::AgentsUi;
 use crate::appearance::{Appearance, CustomTheme, Mode, ThemeChoice};
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::theme::{self, Palette, Seed};
+use crate::update::{self, Updates};
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, Frame, Layout, Margin, Painter, Rect, Response,
@@ -36,6 +37,7 @@ pub(crate) struct Settings {
 enum Page {
     Theme,
     Agents,
+    Updates,
 }
 
 impl Default for Settings {
@@ -160,6 +162,7 @@ impl Settings {
         appearance: &mut Appearance,
         mode: Theme,
         connected: bool,
+        updates: &mut Updates,
     ) -> Outcome {
         let mut outcome = Outcome::default();
         let before = appearance.clone();
@@ -180,6 +183,7 @@ impl Settings {
                     width,
                     height,
                     &mut outcome.commands,
+                    updates,
                 );
             } else {
                 let editor = self.editor.as_mut().expect("the editor is open");
@@ -241,6 +245,7 @@ impl Settings {
         width: f32,
         height: f32,
         commands: &mut Vec<ClientCommand>,
+        updates: &mut Updates,
     ) {
         let mut page = self.page;
         let content_width = (width - NAV_WIDTH - NAV_GAP).max(0.0);
@@ -258,6 +263,10 @@ impl Settings {
                     ui.add_space(4.0);
                     if section_row(ui, Icon::Robot, "Agents", page == Page::Agents).clicked() {
                         page = Page::Agents;
+                    }
+                    ui.add_space(4.0);
+                    if section_row(ui, Icon::Download, "Updates", page == Page::Updates).clicked() {
+                        page = Page::Updates;
                     }
                 },
             );
@@ -284,6 +293,9 @@ impl Settings {
                                 }
                             }
                             commands.extend(self.agents.show(ui, connected));
+                        }
+                        Page::Updates => {
+                            updates_page(ui, updates);
                         }
                     }
                 },
@@ -312,6 +324,97 @@ fn section_row(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response
         ui.label(RichText::new(label).font(theme::medium(13.0)).color(color));
     })
     .0
+}
+
+/// The Updates page: what is running, what the updater is doing, and the
+/// one action the moment calls for.
+fn updates_page(ui: &mut Ui, updates: &mut Updates) {
+    ui.spacing_mut().item_spacing = vec2(0.0, 8.0);
+    ui.add_space(8.0);
+    let version = updates.version_label();
+    row_pair(
+        ui,
+        "Version",
+        version.as_deref().unwrap_or("Development build"),
+    );
+
+    let Some(_) = version else {
+        ui.label(
+            RichText::new("Updates ship with released builds of Meridian.")
+                .font(theme::body(13.0))
+                .color(theme::text_muted()),
+        );
+        return;
+    };
+
+    let status = updates.status();
+    let line = match &status {
+        update::Status::Unknown => "Checking for updates…".to_owned(),
+        update::Status::Current => "Meridian is up to date.".to_owned(),
+        update::Status::Downloading { received, total } => format!(
+            "Downloading the update — {} of {}.",
+            update::format_bytes(*received),
+            update::format_bytes(*total)
+        ),
+        update::Status::Ready { version } => {
+            format!("Meridian {version} is downloaded, verified and ready.")
+        }
+        update::Status::Manual { version } => format!("Meridian {version} is available."),
+        update::Status::Restarting => "Restarting to finish the update…".to_owned(),
+        update::Status::Failed { stage, message } => {
+            format!("Something went wrong {stage}: {message}")
+        }
+    };
+    ui.label(
+        RichText::new(line)
+            .font(theme::body(13.0))
+            .color(theme::text_muted()),
+    );
+    ui.add_space(8.0);
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        match &status {
+            update::Status::Ready { .. } => {
+                if widgets::button(ui, ButtonKind::Primary, None, "Restart to update").clicked()
+                    && !updates.installing()
+                {
+                    updates.restart_to_update();
+                }
+            }
+            update::Status::Manual { .. } => {
+                if widgets::button(ui, ButtonKind::Primary, None, "Download").clicked() {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab("https://meridian.shubhojeet.me"));
+                }
+                if widgets::button(ui, ButtonKind::Secondary, None, "Check for updates").clicked() {
+                    updates.check_now();
+                }
+            }
+            update::Status::Failed { .. } | update::Status::Current | update::Status::Unknown => {
+                if widgets::button(ui, ButtonKind::Secondary, None, "Check for updates").clicked() {
+                    updates.check_now();
+                }
+            }
+            update::Status::Downloading { .. } | update::Status::Restarting => {}
+        }
+    });
+}
+
+/// One label–value row in the settings page body.
+fn row_pair(ui: &mut Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(label)
+                .font(theme::medium(13.0))
+                .color(theme::text_strong()),
+        );
+        ui.label(
+            RichText::new(value)
+                .font(theme::body(13.0))
+                .color(theme::text_muted()),
+        );
+    });
 }
 
 fn scrolled(ui: &mut Ui, height: f32, contents: impl FnOnce(&mut Ui)) {

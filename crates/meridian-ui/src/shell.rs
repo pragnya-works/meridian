@@ -17,6 +17,7 @@ use crate::settings::Settings;
 use crate::sidebar::{self, ProjectForm, SidebarAction};
 use crate::theme;
 use crate::timeline::{self, TimelineContext};
+use crate::update::{self, Updates};
 use crate::user_input;
 use crate::widgets::{self, ButtonKind, Icon};
 use chrono::{DateTime, Utc};
@@ -110,6 +111,7 @@ pub struct Shell {
     image_jobs: ImageJobs,
     preview_jobs: PreviewJobs,
     appearance: Appearance,
+    updates: Updates,
     /// Set when the user changed the appearance since it was last taken.
     appearance_changed: bool,
     /// The mode the native window was last told to use.
@@ -130,6 +132,7 @@ impl Default for Shell {
             image_jobs: ImageJobs::default(),
             preview_jobs: PreviewJobs::default(),
             appearance: Appearance::default(),
+            updates: Updates::new(None),
             appearance_changed: false,
             window_mode: None,
         }
@@ -155,6 +158,12 @@ impl Shell {
 
     pub fn with_attachment_server(mut self, url: &str, token: String) -> Self {
         self.preview_jobs = PreviewJobs::with_host(url, token);
+        self
+    }
+
+    /// The updater's presentation half: identity, state, and commands.
+    pub(crate) fn with_updates(mut self, updates: Updates) -> Self {
+        self.updates = updates;
         self
     }
 
@@ -399,6 +408,22 @@ impl Shell {
         std::mem::take(&mut self.outbox)
     }
 
+    /// Folds the updater worker's latest state into the banner and the
+    /// settings page.
+    pub fn apply_update(&mut self, state: meridian_update::state::UpdateState) {
+        self.updates.apply(state);
+    }
+
+    pub fn take_update_commands(&mut self) -> Vec<meridian_update::state::UpdaterCommand> {
+        self.updates.take_commands()
+    }
+
+    /// The update is staged in place and the relaunch helper is armed; the
+    /// app should close now so the helper can reopen it.
+    pub fn restart_for_update(&self) -> bool {
+        self.updates.restart_for_update()
+    }
+
     pub fn composer_text(&self) -> Option<&str> {
         self.view
             .composers
@@ -485,7 +510,13 @@ impl Shell {
         }
         if let Some(settings) = self.view.settings.as_mut() {
             let mode = self.appearance.effective_mode(context.system_theme());
-            let outcome = settings.show(&context, &mut self.appearance, mode, connected);
+            let outcome = settings.show(
+                &context,
+                &mut self.appearance,
+                mode,
+                connected,
+                &mut self.updates,
+            );
             self.outbox.extend(outcome.commands);
             self.appearance_changed |= outcome.changed;
             if outcome.close {
@@ -706,6 +737,7 @@ impl Shell {
         if self.model.connection == ConnectionState::Disconnected {
             banner(ui);
         }
+        self.update_banner(ui);
         if let Some(thread_id) = self.model.selected_thread.clone() {
             self.thread_view(ui, thread_id, now);
         } else if self.model.projects.is_empty() {
@@ -1691,6 +1723,82 @@ fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
     })
     .inner
+}
+
+impl Shell {
+    /// The update banner: quiet unless there is something worth one click.
+    fn update_banner(&mut self, ui: &mut Ui) {
+        let Some(kind) = self.updates.banner() else {
+            return;
+        };
+        let mut action = None;
+        Frame::new()
+            .fill(theme::accent_wash())
+            .stroke(Stroke::new(1.0, theme::accent().gamma_multiply(0.25)))
+            .inner_margin(Margin::symmetric(20, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    widgets::icon(ui, Icon::Download, widgets::ICON_INLINE, theme::accent());
+                    ui.add_space(4.0);
+                    let text = match &kind {
+                        update::Banner::Ready { version } => {
+                            format!(
+                                "Meridian {version} is downloaded and verified — restart to update."
+                            )
+                        }
+                        update::Banner::Manual { version } => {
+                            format!("Meridian {version} is available.")
+                        }
+                        update::Banner::Installing => "Finishing the update…".to_owned(),
+                    };
+                    ui.label(
+                        RichText::new(text)
+                            .font(theme::body(13.0))
+                            .color(theme::text()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if matches!(
+                            kind,
+                            update::Banner::Ready { .. } | update::Banner::Manual { .. }
+                        ) && widgets::button(ui, ButtonKind::Ghost, None, "Dismiss").clicked()
+                        {
+                            action = Some("dismiss");
+                        }
+                        match &kind {
+                            update::Banner::Ready { .. } => {
+                                if widgets::button(
+                                    ui,
+                                    ButtonKind::Primary,
+                                    None,
+                                    "Restart to update",
+                                )
+                                .clicked()
+                                {
+                                    action = Some("restart");
+                                }
+                            }
+                            update::Banner::Manual { .. } => {
+                                if widgets::button(ui, ButtonKind::Primary, None, "Download")
+                                    .clicked()
+                                {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                        "https://meridian.shubhojeet.me",
+                                    ));
+                                    action = Some("dismiss");
+                                }
+                            }
+                            update::Banner::Installing => {}
+                        }
+                    });
+                });
+            });
+        match action {
+            Some("restart") => self.updates.restart_to_update(),
+            Some("dismiss") => self.updates.dismiss_banner(),
+            _ => {}
+        }
+    }
 }
 
 fn banner(ui: &mut Ui) {

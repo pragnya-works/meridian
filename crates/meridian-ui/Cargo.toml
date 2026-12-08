@@ -17,6 +17,7 @@ egui_commonmark.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 futures-util.workspace = true
+meridian-update = { path = "../meridian-update" }
 meridian-core = { path = "../meridian-core" }
 meridian-provider = { path = "../meridian-provider" }
 meridian-server = { path = "../meridian-server" }
