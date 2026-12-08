@@ -49,6 +49,30 @@ pub fn code_job(
     job
 }
 
+/// Consumes plain Enter presses, reporting whether any were consumed.
+///
+/// `InputState::consume_key` matches modifiers logically, so a plain-Enter
+/// pattern also eats Shift+Enter, the shortcut multiline editors rebind to
+/// newline insertion. This consumes Enter only when no modifiers are held,
+/// leaving Shift+Enter and Cmd+Enter for the widgets they belong to.
+pub fn consume_plain_enter(input: &mut egui::InputState) -> bool {
+    let mut consumed = false;
+    input.events.retain(|event| {
+        let plain = matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.is_none()
+        );
+        consumed |= plain;
+        !plain
+    });
+    consumed
+}
+
 pub fn input_bar() -> Frame {
     Frame::new()
         .fill(theme::code())

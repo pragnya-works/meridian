@@ -145,7 +145,7 @@ impl QueueEditor {
         let mut save = false;
         let mut cancel = false;
         if focused && connected && edit.can_save() {
-            save = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+            save = ui.input_mut(widgets::consume_plain_enter);
         }
         Frame::new()
             .fill(theme::code())

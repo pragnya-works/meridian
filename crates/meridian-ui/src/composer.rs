@@ -275,10 +275,8 @@ pub fn show(
         && can_submit
         && input.can_steer
         && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Enter));
-    let submit_key = focused
-        && can_submit
-        && !steer_key
-        && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+    let submit_key =
+        focused && can_submit && !steer_key && ui.input_mut(widgets::consume_plain_enter);
 
     let focus = widgets::ease(ui, id.with("focus-ring"), focused);
     let tray = !input.draft.files.is_empty() || input.draft.preparing_image.is_some();

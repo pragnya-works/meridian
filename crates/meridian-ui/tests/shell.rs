@@ -795,6 +795,48 @@ fn clicking_send_dispatches_the_composer_message() {
 }
 
 #[test]
+fn shift_enter_inserts_a_newline_in_the_composer() {
+    let (shell, _, thread) = shell_with_thread("Existing thread");
+    let mut harness = harness(shell);
+
+    let composer = harness.get_by_role(Role::MultilineTextInput);
+    composer.click();
+    composer.type_text("first line");
+    steps(&mut harness, 5);
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    steps(&mut harness, 5);
+    harness
+        .get_by_role(Role::MultilineTextInput)
+        .type_text("second line");
+    steps(&mut harness, 5);
+
+    assert_eq!(
+        harness.state().composer_text(),
+        Some("first line\nsecond line")
+    );
+    assert!(
+        !harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::SendMessage { .. })),
+        "shift+enter must not submit the draft"
+    );
+
+    harness.key_press(egui::Key::Enter);
+    steps(&mut harness, 5);
+    let commands = harness.state_mut().take_commands();
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            ClientCommand::SendMessage { thread_id, text, .. }
+                if *thread_id == thread.id && text == "first line\nsecond line"
+        )),
+        "unexpected commands: {commands:?}"
+    );
+}
+
+#[test]
 fn worktree_toggle_is_independent_of_plan_mode() {
     let (mut shell, _, _) = shell_with_thread("Existing thread");
     let mut codex = provider("codex", "Codex");
@@ -1608,6 +1650,32 @@ fn queued_messages_open_an_inline_editor_that_saves_trimmed_text() {
     assert!(harness.query_by_label("Cancel edit").is_none());
     harness.get_by_role_and_label(Role::Button, "Edit queued message “Fix the tests first”");
     assert_eq!(harness.state().composer_text(), Some(""));
+}
+
+#[test]
+fn shift_enter_inserts_a_newline_in_the_queued_message_editor() {
+    let (shell, _, _) = queued_thread(&["Fix the tests"]);
+    let mut harness = harness(shell);
+    harness.run();
+
+    harness
+        .get_by_role_and_label(Role::Button, "Edit queued message “Fix the tests”")
+        .click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    harness.run();
+    queued_editor(&harness).type_text("and the docs");
+    harness.run();
+
+    assert_eq!(
+        queued_editor(&harness).accesskit_node().value().as_deref(),
+        Some("Fix the tests\nand the docs")
+    );
+    assert!(
+        queued_edits(&mut harness).is_empty(),
+        "shift+enter must not save the edit"
+    );
+    harness.get_by_label("Cancel edit");
 }
 
 #[test]
