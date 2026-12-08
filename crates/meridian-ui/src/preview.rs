@@ -23,7 +23,7 @@ use tokio::sync::oneshot;
 
 mod inline;
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 
 #[derive(Clone)]
 enum Source {

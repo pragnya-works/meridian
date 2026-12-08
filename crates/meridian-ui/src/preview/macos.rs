@@ -151,7 +151,11 @@ pub(super) fn thumbnail(
     })
 }
 
-fn raster(w: usize, h: usize, draw: impl FnOnce(&CGContext, CGRect)) -> Option<ColorImage> {
+pub(crate) fn raster(
+    w: usize,
+    h: usize,
+    draw: impl FnOnce(&CGContext, CGRect),
+) -> Option<ColorImage> {
     let max = MAX_PREVIEW_SIDE as usize;
     if !(1..=max).contains(&w) || !(1..=max).contains(&h) {
         return None;

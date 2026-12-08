@@ -2414,9 +2414,29 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
         20.0,
         "virtual and painted row pitch must match"
     );
-    desktop
+    let editor = desktop
         .window
-        .get_by_role_and_label(Role::Button, "Open in IDE");
+        .get_all_by_role(Role::Button)
+        .find(|node| {
+            node.accesskit_node().label().is_some_and(|label| {
+                label == "Loading local editors"
+                    || label.starts_with("Open in ")
+                    || label.starts_with("No local editor")
+            })
+        })
+        .expect("the editor control is present");
+    assert_eq!(
+        editor.rect().width(),
+        60.0,
+        "loading and ready editor controls must keep the split width"
+    );
+    assert!(
+        desktop
+            .window
+            .query_by_role_and_label(Role::Button, "Open in IDE")
+            .is_none(),
+        "the temporary wide editor button must not appear"
+    );
     assert_eq!(
         desktop
             .window
@@ -2435,13 +2455,29 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
     desktop.window.get_by_label("new");
     desktop.window.set_size(egui::vec2(860.0, 560.0));
     desktop.draw();
-    for label in ["Open in IDE", "Close file viewer", "Send"] {
+    for label in ["Close file viewer", "Send"] {
         let rect = desktop.window.get_by_label(label).rect();
         assert!(
             rect.left() >= 0.0 && rect.right() <= 860.0,
             "{label}: {rect:?}"
         );
     }
+    let editor = desktop
+        .window
+        .get_all_by_role(Role::Button)
+        .find(|node| {
+            node.accesskit_node().label().is_some_and(|label| {
+                label == "Loading local editors"
+                    || label.starts_with("Open in ")
+                    || label.starts_with("No local editor")
+            })
+        })
+        .expect("the editor control is present");
+    let rect = editor.rect();
+    assert!(
+        rect.left() >= 0.0 && rect.right() <= 860.0,
+        "editor control: {rect:?}"
+    );
     let workspace_path = desktop
         .window
         .output()

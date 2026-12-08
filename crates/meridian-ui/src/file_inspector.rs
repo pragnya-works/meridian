@@ -10,14 +10,15 @@ pub use changes::FileSelection;
 pub(crate) use changes::{file_link, tool_paths};
 
 use crate::client::{ClientCommand, ClientUpdate, DecodedImage, LoadedFile};
+use crate::local_editor::{EditorApp, EditorSet};
 use changes::{Changes, workspace_label};
 use egui::{ColorImage, Context, TextureHandle, Ui};
 use egui_commonmark::CommonMarkCache;
 use meridian_core::orchestration::DomainEventKind;
 use meridian_core::{domain::ThreadState, ids::ThreadId};
 use meridian_server::workspace_files::WorkspaceFile;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
@@ -29,6 +30,7 @@ pub(crate) struct Inspector {
     dirty: bool,
     markdown: CommonMarkCache,
     pub local_editor: bool,
+    editor_cache: HashMap<String, EditorSet>,
 }
 
 pub(crate) struct Selected {
@@ -44,6 +46,20 @@ pub(crate) struct Selected {
     pub reloading: bool,
     pub editor: Option<Receiver<Result<(), String>>>,
     pub editor_error: Option<String>,
+    pub editors: EditorScan,
+    pub editor_refresh: Option<Receiver<Result<EditorSet, String>>>,
+    pub editor_revalidate: bool,
+    pub editors_dirty: bool,
+    pub editor_textures: HashMap<String, TextureHandle>,
+}
+
+#[derive(Default)]
+pub(crate) enum EditorScan {
+    #[default]
+    Idle,
+    Loading(Receiver<Result<EditorSet, String>>),
+    Ready(EditorSet),
+    Failed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,9 +217,30 @@ impl From<Result<LoadedFile, String>> for Content {
     }
 }
 
+/// Editor registration is type-wide on macOS. Cache it for the session so
+/// reopening a file can paint the finished control immediately; a cached copy
+/// is then revalidated off the UI thread.
+fn editor_cache_key(path: &str) -> String {
+    let path = Path::new(path);
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .or_else(|| path.file_name().and_then(|name| name.to_str()))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
 impl Inspector {
     pub(crate) fn is_open(&self, thread: &ThreadId) -> bool {
         self.thread.as_ref() == Some(thread)
+    }
+
+    fn cached_editors(&self, path: &str) -> Option<EditorSet> {
+        self.editor_cache.get(&editor_cache_key(path)).cloned()
+    }
+
+    fn remember_editors(&mut self, path: &str, editors: &EditorSet) {
+        self.editor_cache
+            .insert(editor_cache_key(path), editors.clone());
     }
 
     pub(crate) fn follow_thread(&mut self, thread: Option<&ThreadId>) {
@@ -249,7 +286,8 @@ impl Inspector {
         source: Option<String>,
         mode: Option<Mode>,
     ) {
-        self.file = Some(Selected {
+        let cached = self.cached_editors(&path);
+        let mut selected = Selected {
             path,
             line,
             source: source.clone(),
@@ -265,7 +303,17 @@ impl Inspector {
             reloading: false,
             editor: None,
             editor_error: None,
-        });
+            editors: EditorScan::Idle,
+            editor_refresh: None,
+            editor_revalidate: false,
+            editors_dirty: false,
+            editor_textures: HashMap::new(),
+        };
+        if let Some(editors) = cached {
+            selected.editors = EditorScan::Ready(editors);
+            selected.editor_revalidate = true;
+        }
+        self.file = Some(selected);
     }
 
     pub(crate) fn observe(&mut self, update: &ClientUpdate) {
@@ -344,6 +392,20 @@ impl Inspector {
             view::HeaderAction::None => {}
         }
 
+        let ready_editors = self.file.as_mut().and_then(|file| {
+            if file.editors_dirty
+                && let EditorScan::Ready(editors) = &file.editors
+            {
+                file.editors_dirty = false;
+                Some((file.path.clone(), editors.clone()))
+            } else {
+                None
+            }
+        });
+        if let Some((path, editors)) = ready_editors {
+            self.remember_editors(&path, &editors);
+        }
+
         if let Some(file) = &mut self.file {
             view::editor_error(ui, file);
             view::tabs(ui, file);
@@ -402,18 +464,38 @@ fn settle_editor(file: &mut Selected) {
     }
 }
 
+fn scan_editors(
+    context: &Context,
+    root: PathBuf,
+    path: String,
+) -> Receiver<Result<EditorSet, String>> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let context = context.clone();
+    let _ = std::thread::Builder::new()
+        .name("meridian-scan-editors".into())
+        .spawn(move || {
+            let result =
+                resolve_inside(&root, &path).and_then(|path| crate::local_editor::discover(&path));
+            let _ = tx.send(result);
+            context.request_repaint();
+        });
+    rx
+}
+
 fn launch(
     context: &Context,
     root: PathBuf,
     path: String,
     line: Option<usize>,
+    editor: EditorApp,
 ) -> Receiver<Result<(), String>> {
     let (tx, rx) = mpsc::sync_channel(1);
     let context = context.clone();
     let _ = std::thread::Builder::new()
         .name("meridian-open-editor".into())
         .spawn(move || {
-            let result = resolve_inside(&root, &path).and_then(|path| open_editor(&path, line));
+            let result = resolve_inside(&root, &path)
+                .and_then(|path| crate::local_editor::open(&path, line, &editor));
             let _ = tx.send(result);
             context.request_repaint();
         });
@@ -432,73 +514,4 @@ fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
         return Err("The file is outside the workspace.".to_owned());
     }
     Ok(root.join(path))
-}
-
-fn open_editor(path: &Path, line: Option<usize>) -> Result<(), String> {
-    let launch = |command: &mut Command| {
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok_and(|mut child| child.wait().is_ok_and(|status| status.success()))
-    };
-    // Only launch known IDEs (never a command supplied by a tool result).
-    for (executable, goto) in [
-        ("code", true),
-        ("cursor", true),
-        ("windsurf", true),
-        ("codium", true),
-        ("zed", false),
-        ("idea", false),
-        ("rustrover", false),
-        ("webstorm", false),
-        ("pycharm", false),
-        ("clion", false),
-        ("subl", false),
-    ] {
-        let mut command = Command::new(executable);
-        if let Some(line) = line
-            && goto
-            && !path.to_string_lossy().contains(':')
-        {
-            command
-                .arg("--goto")
-                .arg(format!("{}:{line}", path.display()));
-        } else {
-            command.arg(path);
-        }
-        if launch(&mut command) {
-            return Ok(());
-        }
-    }
-    if cfg!(target_os = "macos") {
-        for bundle in [
-            "com.microsoft.VSCode",
-            "com.todesktop.230313mzl4w4u92",
-            "com.exafunction.windsurf",
-            "dev.zed.Zed",
-            "com.jetbrains.intellij",
-            "com.jetbrains.intellij.ce",
-            "com.jetbrains.rustrover",
-            "com.jetbrains.WebStorm",
-            "com.jetbrains.pycharm",
-            "com.jetbrains.CLion",
-            "com.sublimetext.4",
-            "com.apple.dt.Xcode",
-        ] {
-            if launch(
-                Command::new("/usr/bin/open")
-                    .arg("-b")
-                    .arg(bundle)
-                    .arg(path),
-            ) {
-                return Ok(());
-            }
-        }
-        if launch(Command::new("/usr/bin/open").arg("-t").arg(path)) {
-            return Ok(());
-        }
-    }
-    Err("No local IDE or text editor could open this file.".into())
 }

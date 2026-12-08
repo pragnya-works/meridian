@@ -9,6 +9,7 @@ mod context_usage;
 mod custom_models;
 mod effort;
 pub mod file_inspector;
+mod local_editor;
 mod markdown;
 pub mod model;
 mod pickers;

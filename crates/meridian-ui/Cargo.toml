@@ -37,10 +37,10 @@ tempfile.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility", "NSPasteboard", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSWorkspace"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFData", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage", "CGPDFDocument", "CGPDFPage"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSDictionary", "NSString", "NSURL"] }
 objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, features = ["std", "QLThumbnailGenerationRequest", "QLThumbnailGenerator", "QLThumbnailRepresentation", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
 
 [dev-dependencies]
