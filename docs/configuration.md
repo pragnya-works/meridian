@@ -18,7 +18,7 @@ Freed database pages are reused for new data, so the database file stops growing
 
 Meridian talks directly to `codex app-server`. The other presets use ACP over stdio. Run `meridian doctor` for the installed commands and install hints.
 
-Open **Agents** in the sidebar to turn an installed agent on or off. Enable uses the command Meridian already knows for that agent, including the Claude Agent ACP bridge when `claude-agent-acp` itself is not installed but `claude` and `npx` are. An agent that is not on this machine stays off, and Enable does not ask for a path. Meridian writes `providers.json` and updates the running registry immediately.
+Open **Settings**, choose **Agents**, and turn an installed agent on or off. Enable uses the command Meridian already knows for that agent, including the Claude Agent ACP bridge when `claude-agent-acp` itself is not installed but `claude` and `npx` are. An agent that is not on this machine stays off, and Enable does not ask for a path. Meridian writes `providers.json` and updates the running registry immediately.
 
 For a single launch, pass `--acp my-agent=my-agent-cli,acp`. That process wins over the saved agent with the same id until restart. A hand-edited `providers.json` is picked up by **Rescan** in Agents, or by restarting:
 

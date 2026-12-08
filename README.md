@@ -16,7 +16,7 @@ cargo run -p meridian-cli -- ui
 
 ## Supported agents
 
-Meridian detects Codex, OpenCode, Kiro, Devin, Factory Droid, Gemini CLI, Qwen Code, Kilo Code, Goose, and Auggie when installed. Claude Code uses the Claude Agent ACP bridge. Open **Agents** and turn one on. Meridian starts it with that agent’s own command. Run `cargo run -p meridian-cli -- doctor` to check what Meridian can find.
+Meridian detects Codex, OpenCode, Kiro, Devin, Factory Droid, Gemini CLI, Qwen Code, Kilo Code, Goose, and Auggie when installed. Claude Code uses the Claude Agent ACP bridge. Open **Settings**, choose **Agents**, and turn one on. Meridian starts it with that agent’s own command. Run `cargo run -p meridian-cli -- doctor` to check what Meridian can find.
 
 See [host configuration](docs/configuration.md) for custom agents and models, standalone server mode, and MCP.
 

@@ -1,14 +1,14 @@
-//! Agents dialog. Each row is an agent Meridian already knows how to start.
-//! Enable turns it on when the command is installed on this machine. The
-//! launch command, arguments, and protocol come from that agent. Nothing
+//! Agents settings page. Each row is an agent Meridian already knows how to
+//! start. Enable turns it on when the command is installed on this machine.
+//! The launch command, arguments, and protocol come from that agent. Nothing
 //! here asks the user to type them.
 
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
-    Align, Color32, Context, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, pos2, vec2,
+    Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2,
+    vec2,
 };
 use meridian_provider::agents::{AgentInventory, AgentOrigin, AgentRecord};
 
@@ -17,11 +17,6 @@ pub(crate) struct AgentsUi {
     query: String,
     pending: bool,
     error: Option<String>,
-}
-
-pub(crate) struct AgentsOutcome {
-    pub close: bool,
-    pub commands: Vec<ClientCommand>,
 }
 
 impl AgentsUi {
@@ -44,7 +39,7 @@ impl AgentsUi {
         self.error = None;
     }
 
-    /// Folds a server update into the dialog. Returns whether the update
+    /// Folds a server update into the page. Returns whether the update
     /// belonged to it.
     pub(crate) fn apply(&mut self, update: &ClientUpdate) -> bool {
         match update {
@@ -77,30 +72,13 @@ impl AgentsUi {
         }
     }
 
-    pub(crate) fn show(&mut self, context: &Context, connected: bool) -> AgentsOutcome {
-        let mut outcome = AgentsOutcome {
-            close: false,
-            commands: Vec::new(),
-        };
-        let width = (context.content_rect().width() - 96.0).clamp(360.0, 420.0);
-        let height = (context.content_rect().height() - 160.0).max(240.0);
-        let modal = widgets::dialog("agents").show(context, |ui| {
-            ui.set_width(width);
-            outcome = self.show_list(ui, connected, height);
-        });
-        if modal.should_close() {
-            outcome.close = true;
-        }
-        outcome
-    }
-
-    fn show_list(&mut self, ui: &mut Ui, connected: bool, height: f32) -> AgentsOutcome {
+    pub(crate) fn show(&mut self, ui: &mut Ui, connected: bool) -> Vec<ClientCommand> {
         let mut commands = Vec::new();
         // Clicks wait for the answer to the last one, but the controls only
         // look busy once it is slow, so a quick round trip blinks nothing.
         let busy = widgets::busy(ui, egui::Id::unique("agents-busy"), self.pending);
         let locked = busy || !connected;
-        let (close, rescan) = header(ui, !locked, busy && self.inventory.is_some());
+        let rescan = header(ui, !locked, busy && self.inventory.is_some());
         if rescan && !self.pending {
             self.pending = true;
             commands.push(ClientCommand::ReloadAgents);
@@ -119,12 +97,10 @@ impl AgentsUi {
         search(ui, &mut self.query);
         ui.add_space(8.0);
 
-        // The list keeps one height whatever it holds, so loading, a search
-        // that narrows it and an answer that fills it never resize the
-        // dialog or move the search field. A dialog lays out inside the room
-        // it had on the last pass; the minimum lets the list claim its full
-        // height there.
-        let body = (height - 88.0).clamp(200.0, 400.0);
+        // The list fills the rest of the fixed settings page, so loading, a
+        // search that narrows it and an answer that fills it never resize the
+        // dialog or move the search field.
+        let body = ui.available_height().max(0.0);
         egui::ScrollArea::vertical()
             .max_height(body)
             .min_scrolled_height(body)
@@ -191,22 +167,19 @@ impl AgentsUi {
                     }
                 }
             });
-        AgentsOutcome { close, commands }
+        commands
     }
 }
 
-fn header(ui: &mut Ui, can_rescan: bool, rescanning: bool) -> (bool, bool) {
+fn header(ui: &mut Ui, can_rescan: bool, rescanning: bool) -> bool {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        widgets::icon(ui, Icon::Robot, widgets::ICON_LABEL, theme::text_muted());
         ui.label(
             RichText::new("Agents")
-                .font(theme::medium(17.0))
+                .font(theme::medium(14.0))
                 .color(theme::text_strong()),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let close = widgets::icon_button(ui, Icon::Cross, 28.0, "Close agents").clicked();
             let rescan = ui
                 .add_enabled_ui(can_rescan, |ui| {
                     widgets::button(ui, ButtonKind::Ghost, None, "Rescan")
@@ -224,7 +197,7 @@ fn header(ui: &mut Ui, can_rescan: bool, rescanning: bool) -> (bool, bool) {
                     )
                 });
             }
-            (close, rescan)
+            rescan
         })
         .inner
     })

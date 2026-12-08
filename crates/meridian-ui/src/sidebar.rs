@@ -48,7 +48,6 @@ pub enum SidebarAction {
     NewThread(Option<ProjectId>),
     AddProject,
     BrowseForProject,
-    Agents,
     CustomModels,
     Settings,
 }
@@ -172,7 +171,7 @@ pub fn show(
     }
 
     let connected = model.connection == ConnectionState::Connected;
-    let footer = FOOTER_GAP + ROW * if connected { 3.0 } else { 4.0 };
+    let footer = FOOTER_GAP + ROW * if connected { 2.0 } else { 3.0 };
     // The list reaches into the panel's right margin so its floating
     // scrollbar sits in that gutter instead of over the timestamps.
     let content = ui.available_rect_before_wrap();
@@ -392,9 +391,6 @@ pub fn show(
             theme::body(13.0),
             theme::text_muted(),
         );
-    }
-    if footer_row(ui, Icon::Robot, "Agents").clicked() {
-        action = Some(SidebarAction::Agents);
     }
     if footer_row(ui, Icon::Sliders, "Custom models").clicked() {
         action = Some(SidebarAction::CustomModels);

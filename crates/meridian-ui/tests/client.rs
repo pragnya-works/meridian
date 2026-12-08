@@ -2728,6 +2728,7 @@ fn rescanning_agents_over_the_real_connection_keeps_every_frame_still() {
     desktop.wait("the connection", |model| {
         model.connection == ConnectionState::Connected
     });
+    desktop.click("Settings");
     desktop.click("Agents");
     desktop.wait_until("the agents from the server", |desktop| {
         desktop.window.query_by_label("Disable Codex").is_some()

@@ -2035,7 +2035,7 @@ fn context_meter_appears_with_the_first_report_and_follows_each_update() {
 }
 
 #[test]
-fn agents_dialog_enables_an_installed_agent() {
+fn settings_agents_page_enables_an_installed_agent() {
     use meridian_provider::agents::{AgentInventory, AgentOrigin, AgentRecord};
     use meridian_provider::catalog::Protocol;
     use meridian_ui::client::AgentChange;
@@ -2110,11 +2110,23 @@ fn agents_dialog_enables_an_installed_agent() {
 
     let (shell, _, _) = shell_with_thread("Plan the agent catalog");
     let mut harness = harness(shell);
-    harness.run();
+    harness.run_steps(8);
+    harness
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    harness.run_steps(8);
+    assert!(
+        !harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::ReloadAgents)),
+        "opening Theme does not scan agents"
+    );
     harness
         .get_by_role_and_label(Role::Button, "Agents")
         .click();
-    harness.run();
+    harness.run_steps(8);
     assert!(
         harness
             .state_mut()
@@ -2144,7 +2156,7 @@ fn agents_dialog_enables_an_installed_agent() {
 }
 
 #[test]
-fn agents_dialog_searches_disables_and_keeps_missing_agents_quiet() {
+fn settings_agents_page_searches_disables_and_keeps_missing_agents_quiet() {
     use meridian_provider::agents::{AgentInventory, AgentOrigin, AgentRecord};
     use meridian_provider::catalog::Protocol;
     use meridian_ui::client::AgentChange;
@@ -2191,11 +2203,7 @@ fn agents_dialog_searches_disables_and_keeps_missing_agents_quiet() {
 
     let (shell, _, _) = shell_with_thread("Plan the agent catalog");
     let mut harness = harness(shell);
-    harness.run();
-    harness
-        .get_by_role_and_label(Role::Button, "Agents")
-        .click();
-    harness.run();
+    open_agents_page(&mut harness);
     harness.state_mut().take_commands();
     harness.state_mut().apply(ClientUpdate::AgentsChanged {
         kind: AgentChange::Reload,
@@ -2313,15 +2321,23 @@ fn frame_harness(shell: Shell) -> Harness<'static, Shell> {
         .build_ui_state(|ui, shell| shell.ui(ui), shell)
 }
 
+fn open_agents_page(harness: &mut Harness<'_, Shell>) {
+    harness.run_steps(8);
+    harness
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    harness.run_steps(8);
+    harness
+        .get_by_role_and_label(Role::Button, "Agents")
+        .click();
+    harness.run_steps(8);
+}
+
 fn open_agents(
     harness: &mut Harness<'_, Shell>,
     inventory: meridian_provider::agents::AgentInventory,
 ) {
-    harness.run();
-    harness
-        .get_by_role_and_label(Role::Button, "Agents")
-        .click();
-    harness.run();
+    open_agents_page(harness);
     harness.state_mut().take_commands();
     harness.state_mut().apply(ClientUpdate::AgentsChanged {
         kind: meridian_ui::client::AgentChange::Reload,
@@ -2331,7 +2347,7 @@ fn open_agents(
 }
 
 #[test]
-fn rescanning_agents_keeps_the_list_and_the_dialog_still_on_every_frame() {
+fn rescanning_agents_keeps_the_list_and_the_settings_page_still_on_every_frame() {
     let inventory = agents_inventory(&[("codex", "Codex"), ("kiro", "Kiro"), ("goose", "Goose")]);
     let (shell, _, _) = shell_with_thread("Rescan agents");
     let mut harness = frame_harness(shell);
@@ -2420,7 +2436,7 @@ fn a_slow_rescan_shows_progress_and_locks_the_switches_until_it_answers() {
 }
 
 #[test]
-fn a_dialog_that_changes_height_is_centered_on_the_frame_it_changes() {
+fn an_agent_error_does_not_move_the_settings_dialog() {
     let inventory = agents_inventory(&[("codex", "Codex"), ("kiro", "Kiro")]);
     let (shell, _, _) = shell_with_thread("Dialog placement");
     let mut harness = frame_harness(shell);
@@ -2428,27 +2444,78 @@ fn a_dialog_that_changes_height_is_centered_on_the_frame_it_changes() {
     harness.get_by_label("Disable Kiro").click_accesskit();
     harness.step();
     harness.state_mut().take_commands();
-    // The note above the search field makes the dialog taller.
+    let before = harness.get_by_role_and_label(Role::Button, "Agents").rect();
+
     harness.state_mut().apply(ClientUpdate::AgentsChanged {
         kind: meridian_ui::client::AgentChange::Enable,
         result: Err("Kiro could not be turned off.".into()),
     });
     harness.step();
+    harness.get_by_label("Kiro could not be turned off.");
     assert_eq!(
-        harness.output().platform_output.num_completed_passes,
-        2,
-        "the frame that resizes is laid out again before it is painted"
+        harness.get_by_role_and_label(Role::Button, "Agents").rect(),
+        before
     );
-    let changed = harness.get_by_role(Role::TextInput).rect();
-    steps(&mut harness, 30);
-    let settled = harness.get_by_role(Role::TextInput).rect();
-    assert_eq!(changed, settled);
-    harness.step();
     assert_eq!(
         harness.output().platform_output.num_completed_passes,
         1,
-        "a dialog that keeps its size costs no extra pass"
+        "the fixed settings dialog costs no extra layout pass"
     );
+    steps(&mut harness, 30);
+    assert_eq!(
+        harness.get_by_role_and_label(Role::Button, "Agents").rect(),
+        before
+    );
+}
+
+#[test]
+fn a_disconnected_agents_page_waits_and_reloads_on_reconnect() {
+    let (shell, _, _) = shell_with_thread("Reconnect agents");
+    let mut harness = frame_harness(shell);
+    harness.state_mut().apply(ClientUpdate::Disconnected);
+    open_agents_page(&mut harness);
+    harness.get_by_label("Disconnected before agents could be loaded.");
+    assert!(
+        !harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::ReloadAgents)),
+        "a disconnected page does not ask the server to scan"
+    );
+
+    harness.state_mut().apply(ClientUpdate::Connected);
+    harness.step();
+    assert!(
+        harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::ReloadAgents)),
+        "reconnecting reloads the open agents page"
+    );
+}
+
+#[test]
+fn agent_updates_continue_while_settings_shows_theme() {
+    let inventory = agents_inventory(&[("codex", "Codex"), ("kiro", "Kiro")]);
+    let (shell, _, _) = shell_with_thread("Keep agents fresh");
+    let mut harness = frame_harness(shell);
+    open_agents(&mut harness, inventory);
+
+    harness.get_by_role_and_label(Role::Button, "Theme").click();
+    harness.run_steps(8);
+    harness.state_mut().apply(ClientUpdate::AgentsChanged {
+        kind: meridian_ui::client::AgentChange::Reload,
+        result: Ok(agents_inventory(&[("goose", "Goose")])),
+    });
+    harness.step();
+    harness
+        .get_by_role_and_label(Role::Button, "Agents")
+        .click();
+    harness.run_steps(8);
+    harness.get_by_label("Goose");
+    assert!(harness.query_by_label("Codex").is_none());
 }
 
 #[test]
@@ -2628,7 +2695,7 @@ fn welcome(providers: Vec<ProviderDescriptor>) -> Harness<'static, Shell> {
 }
 
 #[test]
-fn the_welcome_screen_leaves_agent_management_to_the_sidebar_once_agents_are_on() {
+fn the_welcome_screen_leaves_agent_management_to_settings_once_agents_are_on() {
     let harness = welcome(vec![
         provider("replay", "Replay (offline)"),
         provider("codex", "Codex"),
@@ -2636,7 +2703,13 @@ fn the_welcome_screen_leaves_agent_management_to_the_sidebar_once_agents_are_on(
     harness.get_by_label("Agents found on this machine");
     harness.get_by_label("Codex");
     assert!(harness.query_by_label("Manage agents").is_none());
-    harness.get_by_role_and_label(Role::Button, "Agents");
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Agents")
+            .is_none(),
+        "agents lives inside settings, not the sidebar"
+    );
+    harness.get_by_role_and_label(Role::Button, "Settings");
 }
 
 #[test]
@@ -2645,12 +2718,13 @@ fn the_welcome_screen_points_to_agents_when_none_are_on() {
     harness.get_by_label("No agents turned on");
     harness.get_by_label("Manage agents").click();
     harness.run();
+    harness.get_by_role_and_label(Role::Button, "Rescan");
     assert!(
         harness
             .state_mut()
             .take_commands()
             .iter()
             .any(|command| matches!(command, ClientCommand::ReloadAgents)),
-        "Manage agents opens the Agents screen"
+        "Manage agents opens Settings on the Agents page"
     );
 }

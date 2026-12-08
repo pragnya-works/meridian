@@ -1,8 +1,11 @@
-//! The Settings dialog. Its Appearance page picks light, dark or system
-//! mode and a theme for each mode, and opens the editor for the user's own
-//! themes. The editor paints its draft on the whole app while it is open.
+//! The Settings dialog. Its Theme page picks light, dark or system mode and
+//! a theme for each mode, and opens the editor for the user's own themes. Its
+//! Agents page turns installed agents on and off. The theme editor paints its
+//! draft on the whole app while it is open.
 
+use crate::agents::AgentsUi;
 use crate::appearance::{Appearance, CustomTheme, Mode, ThemeChoice};
+use crate::client::{ClientCommand, ClientUpdate};
 use crate::theme::{self, Palette, Seed};
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
@@ -10,7 +13,9 @@ use egui::{
     RichText, Role, Sense, Stroke, StrokeKind, Theme, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
-const MAX_WIDTH: f32 = 720.0;
+const MAX_WIDTH: f32 = 880.0;
+const NAV_WIDTH: f32 = 136.0;
+const NAV_GAP: f32 = 20.0;
 const GAP: f32 = 12.0;
 const COLUMNS: usize = 3;
 const LABEL_ROW: f32 = 32.0;
@@ -20,9 +25,23 @@ const COLOR_ROW: f32 = 36.0;
 const RING_ROOM: f32 = 4.0;
 const NAME_LIMIT: usize = 40;
 
-#[derive(Default)]
 pub(crate) struct Settings {
+    page: Page,
     editor: Option<Editor>,
+    agents: AgentsUi,
+    agents_started: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Theme,
+    Agents,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::new(Page::Theme)
+    }
 }
 
 #[derive(Default)]
@@ -30,6 +49,7 @@ pub(crate) struct Outcome {
     pub close: bool,
     /// The appearance changed and should be saved.
     pub changed: bool,
+    pub commands: Vec<ClientCommand>,
 }
 
 struct Editor {
@@ -97,6 +117,35 @@ impl Editor {
 }
 
 impl Settings {
+    fn new(page: Page) -> Self {
+        Self {
+            page,
+            editor: None,
+            agents: AgentsUi::loading(),
+            agents_started: false,
+        }
+    }
+
+    /// Opens the dialog directly on agent management.
+    pub(crate) fn agents() -> Self {
+        Self::new(Page::Agents)
+    }
+
+    /// Folds a server update into the agents page once it has been opened.
+    /// Returns the reload a reconnect needs.
+    pub(crate) fn apply(&mut self, update: &ClientUpdate) -> Option<ClientCommand> {
+        if !self.agents_started {
+            return None;
+        }
+        if matches!(update, ClientUpdate::Connected) {
+            self.agents.on_connected();
+            Some(ClientCommand::ReloadAgents)
+        } else {
+            self.agents.apply(update);
+            None
+        }
+    }
+
     /// The palette the app shows while a theme is being edited.
     pub fn preview(&self) -> Option<Palette> {
         self.editor
@@ -105,54 +154,62 @@ impl Settings {
     }
 
     /// Draws the dialog. `mode` is the mode on screen outside the editor.
-    pub fn show(&mut self, context: &Context, appearance: &mut Appearance, mode: Theme) -> Outcome {
+    pub fn show(
+        &mut self,
+        context: &Context,
+        appearance: &mut Appearance,
+        mode: Theme,
+        connected: bool,
+    ) -> Outcome {
         let mut outcome = Outcome::default();
         let before = appearance.clone();
         let width = (context.content_rect().width() - 96.0).min(MAX_WIDTH);
         let height = (context.content_rect().height() - 180.0).max(160.0);
         let modal = widgets::dialog("settings").show(context, |ui| {
             ui.set_width(width);
-            match &mut self.editor {
-                None => {
-                    if widgets::dialog_header(ui, Icon::Gear, "Settings", "Close settings", true) {
-                        outcome.close = true;
-                    }
-                    ui.add_space(16.0);
-                    scrolled(ui, height, |ui| {
-                        if let Some(editor) = appearance_page(ui, appearance, mode) {
-                            self.editor = Some(editor);
-                        }
-                    });
+            if self.editor.is_none() {
+                if widgets::dialog_header(ui, Icon::Gear, "Settings", "Close settings", true) {
+                    outcome.close = true;
                 }
-                Some(editor) => {
-                    let title = if editor.id.is_some() {
-                        "Edit theme"
-                    } else {
-                        "New theme"
-                    };
-                    let action = editor_page(ui, editor, title, height);
-                    match action {
-                        None => {}
-                        Some(EditorAction::Close) => outcome.close = true,
-                        Some(EditorAction::Back) => self.editor = None,
-                        Some(EditorAction::Save) => {
-                            let editor = self.editor.take().expect("the editor is open");
-                            let new = editor.id.is_none();
-                            let id = editor.id.unwrap_or_else(|| appearance.new_custom_id());
-                            if new {
-                                appearance.assign(&id, None);
-                            }
-                            appearance.save_custom(CustomTheme {
-                                id,
-                                name: editor.name.trim().to_owned(),
-                                light: editor.light,
-                                dark: editor.dark,
-                            });
+                ui.add_space(16.0);
+                self.pages(
+                    ui,
+                    appearance,
+                    mode,
+                    connected,
+                    width,
+                    height,
+                    &mut outcome.commands,
+                );
+            } else {
+                let editor = self.editor.as_mut().expect("the editor is open");
+                let title = if editor.id.is_some() {
+                    "Edit theme"
+                } else {
+                    "New theme"
+                };
+                let action = editor_page(ui, editor, title, height);
+                match action {
+                    None => {}
+                    Some(EditorAction::Close) => outcome.close = true,
+                    Some(EditorAction::Back) => self.editor = None,
+                    Some(EditorAction::Save) => {
+                        let editor = self.editor.take().expect("the editor is open");
+                        let new = editor.id.is_none();
+                        let id = editor.id.unwrap_or_else(|| appearance.new_custom_id());
+                        if new {
+                            appearance.assign(&id, None);
                         }
-                        Some(EditorAction::Delete) => {
-                            if let Some(id) = self.editor.take().and_then(|editor| editor.id) {
-                                appearance.delete_custom(&id);
-                            }
+                        appearance.save_custom(CustomTheme {
+                            id,
+                            name: editor.name.trim().to_owned(),
+                            light: editor.light,
+                            dark: editor.dark,
+                        });
+                    }
+                    Some(EditorAction::Delete) => {
+                        if let Some(id) = self.editor.take().and_then(|editor| editor.id) {
+                            appearance.delete_custom(&id);
                         }
                     }
                 }
@@ -173,6 +230,88 @@ impl Settings {
         outcome.changed = *appearance != before;
         outcome
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pages(
+        &mut self,
+        ui: &mut Ui,
+        appearance: &mut Appearance,
+        mode: Theme,
+        connected: bool,
+        width: f32,
+        height: f32,
+        commands: &mut Vec<ClientCommand>,
+    ) {
+        let mut page = self.page;
+        let content_width = (width - NAV_WIDTH - NAV_GAP).max(0.0);
+        let sections = ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.allocate_ui_with_layout(
+                vec2(NAV_WIDTH, height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(NAV_WIDTH);
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if section_row(ui, Icon::Palette, "Theme", page == Page::Theme).clicked() {
+                        page = Page::Theme;
+                    }
+                    ui.add_space(4.0);
+                    if section_row(ui, Icon::Robot, "Agents", page == Page::Agents).clicked() {
+                        page = Page::Agents;
+                    }
+                },
+            );
+            ui.add_space(NAV_GAP);
+            ui.allocate_ui_with_layout(
+                vec2(content_width, height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(content_width);
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    match page {
+                        Page::Theme => scrolled(ui, height, |ui| {
+                            if let Some(editor) = theme_page(ui, appearance, mode) {
+                                self.editor = Some(editor);
+                            }
+                        }),
+                        Page::Agents => {
+                            if !self.agents_started {
+                                self.agents_started = true;
+                                if connected {
+                                    commands.push(ClientCommand::ReloadAgents);
+                                } else {
+                                    self.agents.apply(&ClientUpdate::Disconnected);
+                                }
+                            }
+                            commands.extend(self.agents.show(ui, connected));
+                        }
+                    }
+                },
+            );
+        });
+        let separator = sections.response.rect.left() + NAV_WIDTH + NAV_GAP / 2.0;
+        ui.painter().vline(
+            separator,
+            sections.response.rect.y_range(),
+            Stroke::new(1.0, theme::border()),
+        );
+        self.page = page;
+    }
+}
+
+/// One row in the settings rail.
+fn section_row(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
+    widgets::row(ui, selected, 32.0, label, |ui, hovered| {
+        let color = if selected || hovered {
+            theme::text_strong()
+        } else {
+            theme::text_muted()
+        };
+        widgets::icon(ui, icon, widgets::ICON_INLINE, color);
+        ui.add_space(8.0);
+        ui.label(RichText::new(label).font(theme::medium(13.0)).color(color));
+    })
+    .0
 }
 
 fn scrolled(ui: &mut Ui, height: f32, contents: impl FnOnce(&mut Ui)) {
@@ -234,12 +373,13 @@ fn grid(ui: &mut Ui, count: usize, aspect: f32) -> Vec<Rect> {
     rects
 }
 
-fn appearance_page(ui: &mut Ui, appearance: &mut Appearance, mode: Theme) -> Option<Editor> {
+fn theme_page(ui: &mut Ui, appearance: &mut Appearance, mode: Theme) -> Option<Editor> {
     heading(
         ui,
-        "Appearance",
+        "Theme",
         "System follows your computer’s light or dark setting. Each mode can use its own theme.",
     );
+    caption(ui, "Mode");
     let light = appearance.theme_for(Theme::Light).palette(Theme::Light);
     let dark = appearance.theme_for(Theme::Dark).palette(Theme::Dark);
     let modes = [
@@ -288,11 +428,7 @@ fn appearance_page(ui: &mut Ui, appearance: &mut Appearance, mode: Theme) -> Opt
     }
 
     ui.add_space(28.0);
-    heading(
-        ui,
-        "Theme",
-        "Click a theme to use it in both modes, or its sun or moon swatch to use it in one.",
-    );
+    caption(ui, "Themes");
     let mut editor = None;
     let built_in = appearance
         .themes()
@@ -722,7 +858,7 @@ fn editor_page(ui: &mut Ui, editor: &mut Editor, title: &str, height: f32) -> Op
     let mut action = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        if widgets::icon_button(ui, Icon::ChevronLeft, 28.0, "Back to appearance").clicked() {
+        if widgets::icon_button(ui, Icon::ChevronLeft, 28.0, "Back to theme").clicked() {
             action = Some(EditorAction::Back);
         }
         ui.label(

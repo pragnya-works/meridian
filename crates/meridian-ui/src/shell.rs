@@ -2,7 +2,6 @@
 //! turns user intent into client commands. It never talks to the network
 //! itself, so tests can drive it with a model and inspect the commands.
 
-use crate::agents::AgentsUi;
 use crate::appearance::{Appearance, Mode};
 use crate::attachments::{ImageJobs, SelectedAttachment};
 use crate::client::{ClientCommand, ClientUpdate};
@@ -78,7 +77,6 @@ pub struct ViewState {
     focus_composer: bool,
     pub(crate) add_project: Option<ProjectForm>,
     custom_model: Option<CustomModelDialog>,
-    agents: Option<AgentsUi>,
     settings: Option<Settings>,
     pub(crate) show_archived: bool,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
@@ -235,13 +233,10 @@ impl Shell {
                 self.model.apply(ClientUpdate::Error("Delivery could not be confirmed. Check the thread before resending the restored draft.".into()));
             }
         }
-        if let Some(agents) = &mut self.view.agents {
-            if matches!(update, ClientUpdate::Connected) {
-                agents.on_connected();
-                self.outbox.push(ClientCommand::ReloadAgents);
-            } else if agents.apply(&update) {
-                return;
-            }
+        if let Some(settings) = &mut self.view.settings
+            && let Some(command) = settings.apply(&update)
+        {
+            self.outbox.push(command);
         }
         if let Some(CustomModelDialog::List(list)) = &mut self.view.custom_model {
             match &update {
@@ -394,7 +389,6 @@ impl Shell {
 
     fn accepts_file_drop(&self) -> bool {
         self.view.custom_model.is_none()
-            && self.view.agents.is_none()
             && self.view.settings.is_none()
             && self.view.add_project.is_none()
             && self.view.preview.is_none()
@@ -489,16 +483,10 @@ impl Shell {
             }
             None => {}
         }
-        if let Some(agents) = self.view.agents.as_mut() {
-            let outcome = agents.show(&context, connected);
-            self.outbox.extend(outcome.commands);
-            if outcome.close {
-                self.view.agents = None;
-            }
-        }
         if let Some(settings) = self.view.settings.as_mut() {
             let mode = self.appearance.effective_mode(context.system_theme());
-            let outcome = settings.show(&context, &mut self.appearance, mode);
+            let outcome = settings.show(&context, &mut self.appearance, mode, connected);
+            self.outbox.extend(outcome.commands);
             self.appearance_changed |= outcome.changed;
             if outcome.close {
                 self.view.settings = None;
@@ -600,10 +588,17 @@ impl Shell {
     }
 
     fn open_settings(&mut self) {
+        self.open_settings_dialog(Settings::default());
+    }
+
+    fn open_agent_settings(&mut self) {
+        self.open_settings_dialog(Settings::agents());
+    }
+
+    fn open_settings_dialog(&mut self, settings: Settings) {
         if self.view.settings.is_none() && self.view.preview.is_none() {
-            self.view.settings = Some(Settings::default());
+            self.view.settings = Some(settings);
             self.view.custom_model = None;
-            self.view.agents = None;
             self.view.add_project = None;
         }
     }
@@ -613,20 +608,6 @@ impl Shell {
             SidebarAction::Settings => self.open_settings(),
             SidebarAction::NewThread(project) => self.start_draft(project),
             SidebarAction::AddProject => self.add_project(),
-            SidebarAction::Agents => {
-                if self.view.agents.is_none() {
-                    let connected = self.model.connection == ConnectionState::Connected;
-                    self.view.agents = Some(AgentsUi::loading());
-                    if connected {
-                        self.outbox.push(ClientCommand::ReloadAgents);
-                    } else if let Some(agents) = &mut self.view.agents {
-                        agents.apply(&ClientUpdate::Disconnected);
-                    }
-                }
-                self.view.custom_model = None;
-                self.view.settings = None;
-                self.view.add_project = None;
-            }
             SidebarAction::CustomModels => {
                 if self.view.custom_model.is_none() {
                     let connected = self.model.connection == ConnectionState::Connected;
@@ -640,7 +621,6 @@ impl Shell {
                 }
                 self.view.add_project = None;
                 self.view.settings = None;
-                self.view.agents = None;
             }
             SidebarAction::BrowseForProject => {
                 if let Some(form) = &mut self.view.add_project {
@@ -1478,13 +1458,13 @@ impl Shell {
                 },
             );
             ui.add_space(8.0);
-            // The sidebar always links to Agents; here the link only earns its
+            // Settings always contains Agents; here the link only earns its
             // place when nothing is turned on and the user must go there first.
             if agents.is_empty() {
                 if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Robot), "Manage agents")
                     .clicked()
                 {
-                    self.handle_sidebar(SidebarAction::Agents);
+                    self.open_agent_settings();
                     ui.ctx().request_repaint();
                 }
                 return;
