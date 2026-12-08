@@ -189,7 +189,7 @@ fi
 [[ -x "$signer" ]] || { echo "The update signer is not executable: $signer" >&2; exit 1; }
 signature=$("$signer" "$dmg_file") || { echo "Signing the DMG failed." >&2; exit 1; }
 [[ "$signature" =~ ^[A-Za-z0-9+/]{86}==$ ]] || { echo "The update signer produced an invalid signature." >&2; exit 1; }
-bytes=$(stat -f %z "$dmg_file")
+bytes=$(($(wc -c < "$dmg_file")))
 
 digest=$(shasum -a 256 "$dmg_file" | cut -d ' ' -f 1)
 "${wrangler[@]}" r2 object put "$bucket/macos/$tag/$dmg" --remote --file "$dmg_file" \

@@ -16,6 +16,10 @@ When a feature crosses process, network, persistence, or UI boundaries, add an e
 
 `rust-toolchain.toml` pins the exact Rust release that local builds and the GitHub Actions checks and DMG builds all use, so a new stable compiler or clippy lint cannot break `main` by itself. Upgrade on purpose in one commit: change `channel` there, raise `rust-version` in `Cargo.toml` and the version in `README.md` to match, fix what the new clippy reports, and run the checks above.
 
+## CI runners
+
+macOS arm64 runners are scarce and sometimes never come online; GitHub then cancels the job after 15 minutes with zero steps. Keep jobs that do not need macOS on Linux, keep the matrix `fail-fast: false`, and leave recovery to `ci-retry.yml`, which re-runs only jobs with the "not acquired by Runner" annotation. Check a slow job's steps and annotations (`gh api repos/shubho0908/meridian/check-runs/<job-id>/annotations`) before treating it as a build problem.
+
 ## Architecture rules
 
 - `meridian-core` stays pure. Command decisions must not perform I/O.

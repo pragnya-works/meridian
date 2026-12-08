@@ -24,7 +24,10 @@ on:
       - tests/macos-dmg.sh
       - tests/publish-macos-preview.py
       - tests/publish-macos-r2.py
+      - scripts/retry-starved-ci.py
+      - tests/retry-starved-ci.py
       - .github/workflows/ci.yml
+      - .github/workflows/ci-retry.yml
       # Every input to the DMG build and the publishers must start this
       # workflow: main pushes that match release a preview at the end.
       - '!**/*.md'
@@ -35,9 +38,18 @@ on:
 permissions:
   contents: read
 
+# Every macOS job waits in GitHub's arm64 queue, and an account runs at most
+# five at once. A newer commit cancels the older run's macOS jobs, queued or
+# running, so stale work never holds those slots; publish keeps its own group.
+# ci-retry.yml re-runs jobs that GitHub cancels without ever giving a runner.
+
 jobs:
   rust:
     runs-on: macos-15
+    timeout-minutes: 30
+    concurrency:
+      group: ci-rust-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v7
       # rust-toolchain.toml pins the release. A floating channel such as
@@ -49,6 +61,7 @@ jobs:
       - run: python3 tests/publish-macos-preview.py
       - run: python3 tests/publish-macos-r2.py
       - run: python3 tests/macos-binary-hash.py
+      - run: python3 tests/retry-starved-ci.py
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
@@ -57,7 +70,14 @@ jobs:
     # independent compile units, so they run on separate runners and meet in dmg.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: macos-15
+    timeout-minutes: 30
+    concurrency:
+      group: ci-macos-binary-${{ matrix.target }}-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: true
     strategy:
+      # One slice losing its runner must not cancel the other, so a retry
+      # rebuilds only the missing slice.
+      fail-fast: false
       matrix:
         include:
           - target: aarch64-apple-darwin
@@ -113,6 +133,10 @@ jobs:
     needs: macos-binary
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: macos-15
+    timeout-minutes: 20
+    concurrency:
+      group: ci-dmg-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: true
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
@@ -196,9 +220,11 @@ jobs:
     # A preview ships only after the checks and the DMG smoke test pass.
     # The concurrency group serializes publishing so concurrent pushes can
     # never move the R2 latest pointer backwards in a read-modify-write race.
+    # Nothing here needs macOS, so it runs on Linux and skips the arm64 queue.
     needs: [rust, dmg]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     concurrency:
       group: macos-preview-publish
       cancel-in-progress: false
@@ -212,6 +238,10 @@ jobs:
         with:
           name: macos-dmg
           path: artifacts/macos
+      # publish-macos-r2.sh signs the DMG with the workspace's update-sign binary.
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
       - name: Publish the verified preview
         env:
           GH_TOKEN: ${{ github.token }}
