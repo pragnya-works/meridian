@@ -7,7 +7,7 @@ use egui::{
     Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
-use meridian_core::domain::{ThreadState, TurnItem, TurnItemKind};
+use meridian_core::domain::{ThreadState, TurnItem, TurnItemKind, TurnItemStatus};
 use meridian_core::ids::TurnItemId;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -21,7 +21,11 @@ const ROW_TEXT_INSET: f32 = 9.0;
 const MARK: f32 = 15.0;
 const LIST_VERTICAL_PADDING: f32 = 16.0;
 const MAX_LIST_HEIGHT: f32 = ROW_HEIGHT * 5.0 + LIST_VERTICAL_PADDING;
-const COLLAPSE_SECONDS: f32 = 0.28;
+const CARD_STROKE: f32 = 1.0;
+/// Space between the card and the composer; it grows with the card.
+const DOCK_GAP: f32 = 8.0;
+const APPEAR_SECONDS: f32 = 0.36;
+const COLLAPSE_SECONDS: f32 = 0.3;
 const PROGRESS_SECONDS: f32 = 0.46;
 const SPINNER_TURN_SECONDS: f32 = 1.05;
 const COMPLETION_HOLD_MS: i64 = 1_200;
@@ -41,8 +45,9 @@ struct PlanEntry {
     status: EntryStatus,
 }
 
-struct PlanProgress<'a> {
-    item: &'a TurnItem,
+#[derive(Clone)]
+struct PlanProgress {
+    id: TurnItemId,
     entries: Vec<PlanEntry>,
     done: usize,
     current: Option<usize>,
@@ -74,7 +79,7 @@ fn entries(item: &TurnItem) -> Vec<PlanEntry> {
         .collect()
 }
 
-fn progress<'a>(state: &'a ThreadState, now: DateTime<Utc>) -> Option<PlanProgress<'a>> {
+fn progress(state: &ThreadState, now: DateTime<Utc>) -> Option<PlanProgress> {
     let active_run = state.active_run().map(|run| &run.id);
     let item = if let Some(run_id) = active_run {
         state
@@ -107,6 +112,11 @@ fn progress<'a>(state: &'a ThreadState, now: DateTime<Utc>) -> Option<PlanProgre
         });
     let complete = done == entries.len();
     let completion_alpha = if complete {
+        // Ending the run stamps every streaming item again. That is not new
+        // progress, so it must not pin a plan that already said goodbye.
+        if item.status != TurnItemStatus::Streaming {
+            return None;
+        }
         let age = now
             .signed_duration_since(item.updated_at)
             .num_milliseconds();
@@ -125,7 +135,7 @@ fn progress<'a>(state: &'a ThreadState, now: DateTime<Utc>) -> Option<PlanProgre
         None
     };
     Some(PlanProgress {
-        item,
+        id: item.id.clone(),
         entries,
         done,
         current,
@@ -135,50 +145,136 @@ fn progress<'a>(state: &'a ThreadState, now: DateTime<Utc>) -> Option<PlanProgre
 
 /// The plan currently pinned below, so the transcript can keep one copy of it.
 pub fn visible_plan_id(state: &ThreadState, now: DateTime<Utc>) -> Option<TurnItemId> {
-    progress(state, now).map(|plan| plan.item.id.clone())
+    progress(state, now).map(|plan| plan.id)
 }
 
-pub fn show(
-    ui: &mut Ui,
+/// The pinned plan for one frame, with its eased motion already sampled so
+/// the composer panel can be sized before it is drawn.
+pub struct Dock {
+    plan: PlanProgress,
+    expanded: bool,
+    /// 0 while the dock is absent, 1 once it has fully arrived.
+    presence: f32,
+    /// 0 when only the header shows, 1 when every step is revealed.
+    openness: f32,
+}
+
+/// Samples the dock's motion for this frame. Call it every frame, including
+/// frames without a plan, so a plan that arrives later glides in.
+pub fn dock(
+    ctx: &egui::Context,
     state: &ThreadState,
     now: DateTime<Utc>,
-    collapsed: &mut HashSet<TurnItemId>,
-) -> bool {
-    let Some(plan) = progress(state, now) else {
-        return false;
+    collapsed: &HashSet<TurnItemId>,
+) -> Option<Dock> {
+    let live = progress(state, now);
+    let thread = state.thread.as_ref().map(|thread| thread.id.as_str());
+    // Keyed by thread rather than plan, so a revised plan replaces the old
+    // one in place and opening a thread shows its plan without replaying.
+    let key = egui::Id::unique(("plan-dock", thread));
+    let arrival = ctx.animate_bool_with_time_and_easing(
+        key,
+        live.is_some(),
+        APPEAR_SECONDS,
+        egui::emath::easing::cubic_out,
+    );
+    // A plan that stops being pinned glides out from its last frame instead
+    // of vanishing and dropping the composer.
+    let plan = match live {
+        Some(plan) => {
+            ctx.data_mut(|data| data.insert_temp(key, plan.clone()));
+            plan
+        }
+        None if arrival > 0.0 => ctx.data(|data| data.get_temp::<PlanProgress>(key))?,
+        None => {
+            ctx.data_mut(|data| data.remove::<PlanProgress>(key));
+            return None;
+        }
     };
-    let expanded = !collapsed.contains(&plan.item.id);
-    let alpha = plan.completion_alpha.unwrap_or(1.0);
+    let expanded = !collapsed.contains(&plan.id);
+    // Linear time eased symmetrically, so reversing mid-way never jumps.
+    let openness = egui::emath::easing::cubic_in_out(ctx.animate_bool_with_time(
+        egui::Id::unique(("plan-open", plan.id.as_str())),
+        expanded,
+        COLLAPSE_SECONDS,
+    ));
+    let departure = plan
+        .completion_alpha
+        .map_or(1.0, egui::emath::easing::cubic_in_out);
     if plan.completion_alpha.is_some() {
-        ui.ctx().request_repaint_after(ANIMATION_FRAME);
+        ctx.request_repaint_after(ANIMATION_FRAME);
     }
-    let clicked = ui
-        .scope(|ui| {
-            ui.multiply_opacity(alpha);
-            frame().show(ui, |ui| {
+    Some(Dock {
+        plan,
+        expanded,
+        presence: arrival * departure,
+        openness,
+    })
+}
+
+impl Dock {
+    fn list_height(&self) -> f32 {
+        (self.plan.entries.len() as f32 * ROW_HEIGHT + LIST_VERTICAL_PADDING).min(MAX_LIST_HEIGHT)
+    }
+
+    fn card_height(&self) -> f32 {
+        HEADER_HEIGHT + (PROGRESS_HEIGHT + self.list_height()) * self.openness + 2.0 * CARD_STROKE
+    }
+
+    /// The vertical space the dock takes above the composer this frame.
+    pub fn height(&self) -> f32 {
+        let height = (self.card_height() + DOCK_GAP) * self.presence;
+        // Below half a point nothing is drawn, so nothing is reserved either.
+        if height < 0.5 { 0.0 } else { height }
+    }
+
+    pub fn show(&self, ui: &mut Ui, collapsed: &mut HashSet<TurnItemId>) {
+        let height = self.height();
+        if height == 0.0 {
+            return;
+        }
+        let width = ui.available_width();
+        let (block, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        // The gap below the card is part of the block, so the dock adds
+        // exactly `height` and the composer follows it without a jump.
+        ui.add_space(-ui.spacing().item_spacing.y);
+        let card = Rect::from_min_size(block.min, vec2(width, self.card_height()));
+        let mut card_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("plan-dock", self.plan.id.as_str()))
+                .max_rect(card)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        // The card rises out from behind the composer: it is cut at the
+        // block's bottom edge but its shadow stays free on the other sides.
+        let clip = ui.clip_rect();
+        card_ui.shrink_clip_rect(Rect::from_x_y_ranges(
+            clip.x_range(),
+            clip.top()..=block.bottom(),
+        ));
+        card_ui.multiply_opacity(self.presence);
+        let clicked = frame()
+            .show(&mut card_ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let clicked = header(ui, &plan, expanded);
-                progress_line(ui, &plan);
-                steps(ui, &plan, expanded);
+                let clicked = header(ui, self);
+                progress_line(ui, self);
+                steps(ui, self);
                 clicked
             })
-        })
-        .inner
-        .inner;
-    if clicked && expanded {
-        collapsed.insert(plan.item.id.clone());
-    } else if clicked {
-        collapsed.remove(&plan.item.id);
+            .inner;
+        if clicked && self.expanded {
+            collapsed.insert(self.plan.id.clone());
+        } else if clicked {
+            collapsed.remove(&self.plan.id);
+        }
     }
-    ui.add_space(2.0);
-    true
 }
 
 fn frame() -> Frame {
     Frame::new()
         .fill(theme::surface())
-        .stroke(Stroke::new(1.0_f32, theme::border()))
+        .stroke(Stroke::new(CARD_STROKE, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .inner_margin(Margin::ZERO)
         .shadow(egui::epaint::Shadow {
@@ -218,7 +314,8 @@ fn ellipsized_line(
     measure(low)
 }
 
-fn header(ui: &mut Ui, plan: &PlanProgress<'_>, expanded: bool) -> bool {
+fn header(ui: &mut Ui, dock: &Dock) -> bool {
+    let plan = &dock.plan;
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, HEADER_HEIGHT), Sense::click());
     let total = plan.entries.len();
@@ -227,7 +324,7 @@ fn header(ui: &mut Ui, plan: &PlanProgress<'_>, expanded: bool) -> bool {
     } else {
         format!("{} of {total}", plan.done)
     };
-    let action = if expanded { "Collapse" } else { "Expand" };
+    let action = if dock.expanded { "Collapse" } else { "Expand" };
     let label = format!("{action} plan details, {} of {total} complete", plan.done);
     response
         .widget_info(|| WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.clone()));
@@ -281,18 +378,14 @@ fn header(ui: &mut Ui, plan: &PlanProgress<'_>, expanded: bool) -> bool {
         count,
         theme::text_faint(),
     );
-    widgets::paint_icon(
-        ui,
-        caret_rect,
-        if expanded {
-            Icon::ChevronUp
-        } else {
-            Icon::ChevronDown
-        },
-        theme::text_faint(),
-    );
+    widgets::icon_image(Icon::ChevronDown)
+        .tint(theme::text_faint())
+        .rotate(std::f32::consts::PI * dock.openness, Vec2::splat(0.5))
+        .paint_at(ui, caret_rect);
 
-    if !expanded {
+    // The current step stands in for the list while it is folded away.
+    let summary = 1.0 - dock.openness;
+    if summary > 0.01 {
         let current = if plan.done == total {
             "All steps complete"
         } else {
@@ -303,19 +396,21 @@ fn header(ui: &mut Ui, plan: &PlanProgress<'_>, expanded: bool) -> bool {
         let text = format!("· {current}");
         let left = title_x + title.size().x + 8.0;
         let width = (count_x - 10.0 - left).max(0.0);
-        let galley = ellipsized_line(ui, &text, theme::body(12.5), theme::text_muted(), width);
-        ui.painter().galley(
-            pos2(left, center_y - galley.size().y / 2.0),
-            galley,
-            theme::text_muted(),
-        );
+        let color = theme::text_muted().gamma_multiply(summary);
+        let galley = ellipsized_line(ui, &text, theme::body(12.5), color, width);
+        ui.painter()
+            .galley(pos2(left, center_y - galley.size().y / 2.0), galley, color);
     }
     response.clicked()
 }
 
-fn progress_line(ui: &mut Ui, plan: &PlanProgress<'_>) {
+fn progress_line(ui: &mut Ui, dock: &Dock) {
+    let plan = &dock.plan;
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, PROGRESS_HEIGHT), Sense::hover());
+    // The track divides the header from the list, so it folds away with the
+    // list instead of resting on the card's bottom edge.
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, PROGRESS_HEIGHT * dock.openness), Sense::hover());
     let label = format!(
         "{} of {} plan steps complete",
         plan.done,
@@ -328,18 +423,23 @@ fn progress_line(ui: &mut Ui, plan: &PlanProgress<'_>) {
             label.clone(),
         )
     });
-    ui.painter().rect_filled(rect, 0.0, theme::border());
+    if dock.openness < 0.01 {
+        return;
+    }
+    let fade = dock.openness;
+    ui.painter()
+        .rect_filled(rect, 0.0, theme::border().gamma_multiply(fade));
     let target = plan.done as f32 / plan.entries.len() as f32;
     let fraction = ui.ctx().animate_value_with_time(
-        ui.make_persistent_id(("plan-progress", plan.item.id.as_str())),
+        egui::Id::unique(("plan-progress", plan.id.as_str())),
         target,
         PROGRESS_SECONDS,
     );
     let fill = Rect::from_min_size(rect.min, vec2(rect.width() * fraction, rect.height()));
     if fill.width() > 0.5 {
         let mut mesh = egui::Mesh::default();
-        let start = theme::text_strong().gamma_multiply(0.82);
-        let end = theme::accent_strong().gamma_multiply(0.92);
+        let start = theme::text_strong().gamma_multiply(0.82 * fade);
+        let end = theme::accent_strong().gamma_multiply(0.92 * fade);
         mesh.colored_vertex(fill.left_top(), start);
         mesh.colored_vertex(fill.right_top(), end);
         mesh.colored_vertex(fill.right_bottom(), end);
@@ -350,40 +450,37 @@ fn progress_line(ui: &mut Ui, plan: &PlanProgress<'_>) {
     }
 }
 
-fn steps(ui: &mut Ui, plan: &PlanProgress<'_>, expanded: bool) {
+fn steps(ui: &mut Ui, dock: &Dock) {
     let width = ui.available_width();
-    let rows_height = plan.entries.len() as f32 * ROW_HEIGHT + LIST_VERTICAL_PADDING;
-    let full_height = rows_height.min(MAX_LIST_HEIGHT);
-    let openness = ui.ctx().animate_bool_with_time(
-        ui.make_persistent_id(("plan-open", plan.item.id.as_str())),
-        expanded,
-        COLLAPSE_SECONDS,
-    );
-    let height = full_height * openness;
+    let full_height = dock.list_height();
+    let height = full_height * dock.openness;
     if height < 0.5 {
         return;
     }
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    ui.scope_builder(
+    // The list keeps its full layout and is revealed through the growing
+    // rect, so rows never reflow or pop in while it opens.
+    let mut list = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect)
+            .id_salt("plan-steps")
+            .max_rect(Rect::from_min_size(rect.min, vec2(width, full_height)))
             .layout(Layout::top_down(Align::Min)),
-        |ui| {
-            ui.set_clip_rect(rect);
-            egui::ScrollArea::vertical()
-                .id_salt(("plan-steps", plan.item.id.as_str()))
-                .max_height(full_height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add_space(8.0);
-                    for entry in &plan.entries {
-                        step(ui, entry);
-                    }
-                    ui.add_space(8.0);
-                });
-        },
     );
+    list.shrink_clip_rect(rect);
+    list.multiply_opacity(dock.openness);
+    egui::ScrollArea::vertical()
+        .id_salt(("plan-steps", dock.plan.id.as_str()))
+        .max_height(full_height)
+        .min_scrolled_height(full_height)
+        .auto_shrink([false, true])
+        .show(&mut list, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(8.0);
+            for entry in &dock.plan.entries {
+                step(ui, entry);
+            }
+            ui.add_space(8.0);
+        });
 }
 
 fn step(ui: &mut Ui, entry: &PlanEntry) {
@@ -549,7 +646,7 @@ mod tests {
             ..ThreadState::default()
         };
         let plan = progress(&state, now()).unwrap();
-        assert_eq!(plan.item.id, latest_id);
+        assert_eq!(plan.id, latest_id);
         assert_eq!(plan.done, 1);
         assert_eq!(plan.current, Some(1));
     }
@@ -561,6 +658,20 @@ mod tests {
         let state = ThreadState {
             runs: vec![active.clone()],
             turn_items: vec![plan_item(&active, &["completed", "in_progress"], now())],
+            ..ThreadState::default()
+        };
+        assert!(progress(&state, now()).is_none());
+    }
+
+    #[test]
+    fn ending_the_run_does_not_pin_a_finished_plan_again() {
+        let mut ended = run(RunStatus::Running);
+        ended.status = RunStatus::Completed;
+        let mut item = plan_item(&ended, &["completed", "completed"], now());
+        item.status = TurnItemStatus::Completed;
+        let state = ThreadState {
+            runs: vec![ended],
+            turn_items: vec![item],
             ..ThreadState::default()
         };
         assert!(progress(&state, now()).is_none());

@@ -68,6 +68,9 @@ pub struct ViewState {
     draft: Option<TurnSettings>,
     toggled: HashSet<String>,
     collapsed_plans: HashSet<TurnItemId>,
+    /// Height of the composer panel's content other than the plan dock, as
+    /// measured last frame.
+    composer_rest: Option<f32>,
     markdown: CommonMarkCache,
     rename: Option<Rename>,
     /// The archived thread waiting for delete confirmation.
@@ -780,177 +783,194 @@ impl Shell {
             .frame(Frame::new())
             .show(ui, |ui| self.header(ui, summary, now));
 
-        Panel::bottom("thread-composer")
+        let dock =
+            self.model.thread.as_ref().and_then(|state| {
+                plan_dock::dock(ui.ctx(), state, now, &self.view.collapsed_plans)
+            });
+        let dock_height = dock.as_ref().map_or(0.0, plan_dock::Dock::height);
+        // The column supplies the side gutter, as it does for the transcript.
+        let composer_frame = Frame::new().inner_margin(Margin {
+            left: 0,
+            right: 0,
+            top: 8,
+            bottom: 14,
+        });
+        let mut composer_panel = Panel::bottom("thread-composer")
             .show_separator_line(false)
-            // The column supplies the side gutter, as it does for the transcript.
-            .frame(Frame::new().inner_margin(Margin {
-                left: 0,
-                right: 0,
-                top: 8,
-                bottom: 14,
-            }))
-            .show(ui, |ui| {
-                let Some(thread) = summary else { return };
-                let Some(state) = self.model.thread.as_ref() else {
-                    return;
-                };
-                let settings = TurnSettings {
-                    provider: thread.model_selection.provider_instance_id.clone(),
-                    model: thread.model_selection.model.clone(),
-                    effort: thread
-                        .model_selection
-                        .options
-                        .get("effort")
-                        .and_then(|value| value.as_str().map(str::to_owned)),
-                    worktree_isolation: thread.worktree_isolation,
-                    runtime_mode: thread.runtime_mode.clone(),
-                    interaction_mode: thread.interaction_mode.clone(),
-                };
-                // The loaded state, not the thread list: it folds events in
-                // commit order, so a late list response cannot roll it back.
-                let context_usage = state
-                    .thread
-                    .as_ref()
-                    .and_then(|thread| thread.context_usage);
-                let active = state.active_run();
-                let active_run = active.map(|run| run.id.clone());
-                let can_submit = self.model.connection == ConnectionState::Connected;
-                let can_stop = can_submit
-                    && active.is_some_and(|run| {
-                        matches!(
-                            run.status,
-                            RunStatus::Preparing
-                                | RunStatus::Starting
-                                | RunStatus::Running
-                                | RunStatus::Waiting
-                        )
-                    });
-                let can_steer = can_submit
-                    && active.is_some_and(|run| run.status == RunStatus::Running)
-                    && self
-                        .model
-                        .provider(&settings.provider)
-                        .is_some_and(|provider| provider.capabilities.steer);
-                let empty = state.turn_items.is_empty();
-                let provider_name = self
-                    .model
-                    .provider(&settings.provider)
-                    .map_or(settings.provider.clone(), |provider| {
-                        provider.display_name.clone()
-                    });
-                let hint = if empty {
-                    format!("Ask {provider_name} to build, fix, or explain…")
-                } else {
-                    "Send a follow-up…".to_owned()
-                };
-                let cwd = thread.worktree_path.clone().or_else(|| {
-                    self.model
-                        .project(&thread.project_id)
-                        .map(|project| project.workspace_root.clone())
-                });
-                let focus = std::mem::take(&mut self.view.focus_composer);
-                let key = ComposerKey::Thread(thread_id.clone());
-                self.reconcile_queue_edit();
-                let mut draft = self.view.composers.remove(&key).unwrap_or_default();
-                let sending = self.composer_sending(&key);
-                let accept_drop = self.accepts_file_drop() && thread.archived_at.is_none();
-                let branch =
-                    self.workspace_branch(ui, &thread.project_id, Some(thread_id), cwd.as_deref());
-                let output = column(ui, theme::COLUMN_WIDTH, |ui| {
-                    if let Some(state) = self.model.thread.as_ref() {
-                        if let Some(preview) = composer::show_queue(
-                            ui,
-                            state,
-                            active_run.as_ref().filter(|_| can_steer),
-                            &mut self.view.queue_edit,
-                            can_submit,
-                            &mut self.outbox,
-                        ) {
-                            self.view.preview = Some(preview);
-                        }
-                        if let Some(command) = self.view.question_drafts.show(ui, state, can_submit)
-                        {
-                            self.outbox.push(command);
-                        }
-                        plan_dock::show(ui, state, now, &mut self.view.collapsed_plans);
-                    }
-                    composer::show(
-                        ui,
-                        &mut self.model,
-                        ComposerInput {
-                            draft: &mut draft,
-                            pick_files: &*self.pick_files,
-                            image_jobs: &self.image_jobs,
-                            preview_jobs: &self.preview_jobs,
-                            accept_drop,
-                            sending,
-                            settings: &settings,
-                            busy: active_run.is_some(),
-                            can_submit,
-                            can_stop,
-                            can_steer,
-                            worktree_prepared: thread.worktree_path.is_some(),
-                            cwd: cwd.clone(),
-                            branch: branch.as_deref(),
-                            request_focus: focus,
-                            hint: &hint,
-                            compact: compact_composer,
-                            context_usage,
-                        },
-                        &mut self.outbox,
+            .frame(composer_frame);
+        // A bottom panel is placed from last frame's height, so a growing
+        // dock would push the composer down for a frame. Its height is known
+        // before drawing, so the panel is sized from it directly.
+        if let Some(rest) = self.view.composer_rest {
+            composer_panel = composer_panel
+                .exact_size(rest + dock_height + composer_frame.total_margin().sum().y);
+        }
+        composer_panel.show(ui, |ui| {
+            let Some(thread) = summary else { return };
+            let Some(state) = self.model.thread.as_ref() else {
+                return;
+            };
+            let settings = TurnSettings {
+                provider: thread.model_selection.provider_instance_id.clone(),
+                model: thread.model_selection.model.clone(),
+                effort: thread
+                    .model_selection
+                    .options
+                    .get("effort")
+                    .and_then(|value| value.as_str().map(str::to_owned)),
+                worktree_isolation: thread.worktree_isolation,
+                runtime_mode: thread.runtime_mode.clone(),
+                interaction_mode: thread.interaction_mode.clone(),
+            };
+            // The loaded state, not the thread list: it folds events in
+            // commit order, so a late list response cannot roll it back.
+            let context_usage = state
+                .thread
+                .as_ref()
+                .and_then(|thread| thread.context_usage);
+            let active = state.active_run();
+            let active_run = active.map(|run| run.id.clone());
+            let can_submit = self.model.connection == ConnectionState::Connected;
+            let can_stop = can_submit
+                && active.is_some_and(|run| {
+                    matches!(
+                        run.status,
+                        RunStatus::Preparing
+                            | RunStatus::Starting
+                            | RunStatus::Running
+                            | RunStatus::Waiting
                     )
                 });
-                self.view.composers.insert(key.clone(), draft);
-                if let Some(preview) = output.preview {
-                    self.view.preview = Some(preview);
-                }
-                if let Some(change) = output.change {
-                    self.outbox
-                        .push(ClientCommand::UpdateThread(Box::new(update_for(
-                            thread, change,
-                        ))));
-                }
-                if let Some(draft) = output.submit {
-                    let message_id = MessageId::new();
-                    let text = draft.text.clone();
-                    let files = draft.files.clone();
-                    self.view.pending_messages.insert(
-                        message_id.clone(),
-                        PendingMessage {
-                            key,
-                            thread_id: thread_id.clone(),
-                            draft,
-                        },
-                    );
-                    let command = if output.steer
-                        && let Some(target_run_id) = active_run.clone()
-                    {
-                        ClientCommand::SteerMessage {
-                            thread_id: thread_id.clone(),
-                            target_run_id,
-                            message_id,
-                            text,
-                            files,
-                        }
-                    } else {
-                        ClientCommand::SendMessage {
-                            thread_id: thread_id.clone(),
-                            message_id,
-                            text,
-                            files,
-                        }
-                    };
-                    self.outbox.push(command);
-                }
-                if output.stop
-                    && let Some(run_id) = active_run
-                {
-                    self.outbox.push(ClientCommand::InterruptRun {
-                        thread_id: thread_id.clone(),
-                        run_id,
-                    });
-                }
+            let can_steer = can_submit
+                && active.is_some_and(|run| run.status == RunStatus::Running)
+                && self
+                    .model
+                    .provider(&settings.provider)
+                    .is_some_and(|provider| provider.capabilities.steer);
+            let empty = state.turn_items.is_empty();
+            let provider_name = self
+                .model
+                .provider(&settings.provider)
+                .map_or(settings.provider.clone(), |provider| {
+                    provider.display_name.clone()
+                });
+            let hint = if empty {
+                format!("Ask {provider_name} to build, fix, or explain…")
+            } else {
+                "Send a follow-up…".to_owned()
+            };
+            let cwd = thread.worktree_path.clone().or_else(|| {
+                self.model
+                    .project(&thread.project_id)
+                    .map(|project| project.workspace_root.clone())
             });
+            let focus = std::mem::take(&mut self.view.focus_composer);
+            let key = ComposerKey::Thread(thread_id.clone());
+            self.reconcile_queue_edit();
+            let mut draft = self.view.composers.remove(&key).unwrap_or_default();
+            let sending = self.composer_sending(&key);
+            let accept_drop = self.accepts_file_drop() && thread.archived_at.is_none();
+            let branch =
+                self.workspace_branch(ui, &thread.project_id, Some(thread_id), cwd.as_deref());
+            let column_top = ui.cursor().top();
+            let output = column(ui, theme::COLUMN_WIDTH, |ui| {
+                if let Some(state) = self.model.thread.as_ref() {
+                    if let Some(preview) = composer::show_queue(
+                        ui,
+                        state,
+                        active_run.as_ref().filter(|_| can_steer),
+                        &mut self.view.queue_edit,
+                        can_submit,
+                        &mut self.outbox,
+                    ) {
+                        self.view.preview = Some(preview);
+                    }
+                    if let Some(command) = self.view.question_drafts.show(ui, state, can_submit) {
+                        self.outbox.push(command);
+                    }
+                }
+                if let Some(dock) = &dock {
+                    dock.show(ui, &mut self.view.collapsed_plans);
+                }
+                composer::show(
+                    ui,
+                    &mut self.model,
+                    ComposerInput {
+                        draft: &mut draft,
+                        pick_files: &*self.pick_files,
+                        image_jobs: &self.image_jobs,
+                        preview_jobs: &self.preview_jobs,
+                        accept_drop,
+                        sending,
+                        settings: &settings,
+                        busy: active_run.is_some(),
+                        can_submit,
+                        can_stop,
+                        can_steer,
+                        worktree_prepared: thread.worktree_path.is_some(),
+                        cwd: cwd.clone(),
+                        branch: branch.as_deref(),
+                        request_focus: focus,
+                        hint: &hint,
+                        compact: compact_composer,
+                        context_usage,
+                    },
+                    &mut self.outbox,
+                )
+            });
+            self.view.composer_rest =
+                Some(ui.cursor().top() - column_top - ui.spacing().item_spacing.y - dock_height);
+            self.view.composers.insert(key.clone(), draft);
+            if let Some(preview) = output.preview {
+                self.view.preview = Some(preview);
+            }
+            if let Some(change) = output.change {
+                self.outbox
+                    .push(ClientCommand::UpdateThread(Box::new(update_for(
+                        thread, change,
+                    ))));
+            }
+            if let Some(draft) = output.submit {
+                let message_id = MessageId::new();
+                let text = draft.text.clone();
+                let files = draft.files.clone();
+                self.view.pending_messages.insert(
+                    message_id.clone(),
+                    PendingMessage {
+                        key,
+                        thread_id: thread_id.clone(),
+                        draft,
+                    },
+                );
+                let command = if output.steer
+                    && let Some(target_run_id) = active_run.clone()
+                {
+                    ClientCommand::SteerMessage {
+                        thread_id: thread_id.clone(),
+                        target_run_id,
+                        message_id,
+                        text,
+                        files,
+                    }
+                } else {
+                    ClientCommand::SendMessage {
+                        thread_id: thread_id.clone(),
+                        message_id,
+                        text,
+                        files,
+                    }
+                };
+                self.outbox.push(command);
+            }
+            if output.stop
+                && let Some(run_id) = active_run
+            {
+                self.outbox.push(ClientCommand::InterruptRun {
+                    thread_id: thread_id.clone(),
+                    run_id,
+                });
+            }
+        });
 
         let root = summary.and_then(|thread| {
             thread.worktree_path.clone().or_else(|| {
