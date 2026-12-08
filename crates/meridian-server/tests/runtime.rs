@@ -3,12 +3,13 @@ use meridian_core::domain::{
 };
 use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
-use meridian_provider::{ProviderRegistry, ReplayProvider};
+use meridian_provider::{ProviderDriver, ProviderRegistry, ReplayProvider};
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, UpdateThreadInput,
 };
 use meridian_store::{Store, StoredEvent};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::broadcast;
 use tokio::time::{Duration, timeout};
 
@@ -54,6 +55,111 @@ async fn replay_runtime() -> (Runtime, Store) {
     providers.register(Arc::new(ReplayProvider::default()));
     let runtime = Runtime::new(store.clone(), providers).await.unwrap();
     (runtime, store)
+}
+
+struct TitleProbeProvider {
+    replay: ReplayProvider,
+    calls: AtomicUsize,
+    called: tokio::sync::Notify,
+    fail_first: bool,
+    garbage_first: bool,
+}
+
+#[async_trait::async_trait]
+impl ProviderDriver for TitleProbeProvider {
+    fn instance_id(&self) -> &str {
+        "replay"
+    }
+
+    fn descriptor(&self) -> meridian_provider::ProviderDescriptor {
+        self.replay.descriptor()
+    }
+
+    async fn start_turn(
+        &self,
+        request: meridian_provider::ProviderTurnRequest,
+        events: tokio::sync::mpsc::Sender<meridian_provider::ProviderEvent>,
+    ) -> Result<(), meridian_provider::ProviderError> {
+        self.replay.start_turn(request, events).await
+    }
+
+    async fn generate_title(
+        &self,
+        request: meridian_provider::ProviderTitleRequest,
+    ) -> Result<Option<String>, meridian_provider::ProviderError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        self.called.notify_one();
+        if self.fail_first && call == 1 {
+            return Err(meridian_provider::ProviderError::Runtime(
+                "transient title provider failure".to_owned(),
+            ));
+        }
+        if self.garbage_first && call == 1 {
+            return Ok(Some("Title: \n".to_owned()));
+        }
+        self.replay.generate_title(request).await
+    }
+}
+
+async fn title_probe_runtime(probe: Arc<TitleProbeProvider>) -> Runtime {
+    let store = Store::open_in_memory().await.unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(probe);
+    Runtime::new(store, providers).await.unwrap()
+}
+
+async fn create_title_probe_thread(runtime: &Runtime, prompt: &str) -> (ThreadId, RunId) {
+    let project_id = ProjectId::new();
+    runtime
+        .create_project(CreateProjectInput {
+            project_id: project_id.clone(),
+            title: "Title probe".to_owned(),
+            workspace_root: "/tmp/meridian-title-probe".to_owned(),
+        })
+        .await
+        .unwrap();
+    let thread_id = ThreadId::new();
+    runtime
+        .create_thread(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id,
+            title: meridian_core::title::derive_title(prompt),
+            model_selection: selection(),
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            worktree_isolation: false,
+            initial_message: Some(MessageInput {
+                message_id: MessageId::new(),
+                text: prompt.to_owned(),
+                attachments: vec![],
+                output_schema: None,
+            }),
+        })
+        .await
+        .unwrap();
+    let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+    (thread_id, state.runs[0].id.clone())
+}
+
+async fn dispatch_and_wait(
+    runtime: &Runtime,
+    events: &mut broadcast::Receiver<Vec<StoredEvent>>,
+    thread_id: &ThreadId,
+    text: &str,
+) {
+    runtime
+        .dispatch_message(DispatchMessageInput {
+            thread_id: thread_id.clone(),
+            message_id: MessageId::new(),
+            text: text.to_owned(),
+        })
+        .await
+        .unwrap();
+    let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+    let run_id = state.runs.last().unwrap().id.clone();
+    wait_for_run_status(events, &run_id, RunStatus::Completed).await;
 }
 
 #[tokio::test]
@@ -1600,4 +1706,67 @@ async fn automatic_titles_are_generated_outside_the_turn_and_refresh_at_checkpoi
     let thread = retitled.thread.as_ref().unwrap();
     assert_eq!(thread.title_state.generated_revision, 3);
     assert_eq!(thread.updated_at, initial_updated_at);
+}
+
+#[tokio::test]
+async fn title_provider_failure_is_retried_once_inside_the_durable_job() {
+    let probe = Arc::new(TitleProbeProvider {
+        replay: ReplayProvider::default(),
+        calls: AtomicUsize::new(0),
+        called: tokio::sync::Notify::new(),
+        fail_first: true,
+        garbage_first: false,
+    });
+    let runtime = title_probe_runtime(probe.clone()).await;
+    let mut events = runtime.subscribe_events();
+    let (thread_id, first_run) =
+        create_title_probe_thread(&runtime, "build resilient title jobs").await;
+    wait_for_run_status(&mut events, &first_run, RunStatus::Completed).await;
+    wait_for_thread_title(
+        &mut events,
+        &thread_id,
+        "Replay: build resilient title jobs",
+    )
+    .await;
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+    let state = runtime.load_thread(thread_id).await.unwrap();
+    assert_eq!(state.thread.unwrap().title_state.generated_revision, 1);
+}
+
+#[tokio::test]
+async fn invalid_generated_titles_are_dropped_and_later_checkpoints_recover() {
+    let probe = Arc::new(TitleProbeProvider {
+        replay: ReplayProvider::default(),
+        calls: AtomicUsize::new(0),
+        called: tokio::sync::Notify::new(),
+        fail_first: false,
+        garbage_first: true,
+    });
+    let runtime = title_probe_runtime(probe.clone()).await;
+    let mut events = runtime.subscribe_events();
+    let (thread_id, first_run) =
+        create_title_probe_thread(&runtime, "investigate title output").await;
+    wait_for_run_status(&mut events, &first_run, RunStatus::Completed).await;
+    timeout(Duration::from_secs(5), probe.called.notified())
+        .await
+        .expect("timed out waiting for the first title attempt");
+    dispatch_and_wait(&runtime, &mut events, &thread_id, "narrow the failure case").await;
+    dispatch_and_wait(
+        &runtime,
+        &mut events,
+        &thread_id,
+        "recover with a clean title",
+    )
+    .await;
+    wait_for_thread_title(
+        &mut events,
+        &thread_id,
+        "Replay: recover with a clean title",
+    )
+    .await;
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+    let state = runtime.load_thread(thread_id).await.unwrap();
+    let thread = state.thread.unwrap();
+    assert_eq!(thread.title_state.generated_revision, 3);
+    assert_eq!(thread.title, "Replay: recover with a clean title");
 }

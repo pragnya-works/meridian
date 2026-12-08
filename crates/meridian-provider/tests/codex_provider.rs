@@ -654,6 +654,9 @@ async fn codex_title_generation_uses_a_hidden_read_only_thread() {
     .expect("codex title generation failed");
     assert_eq!(
         result,
-        Some("codex title [approval=never sandbox=readOnly effort=low thread=thr-1]".to_owned())
+        Some(
+            "codex title [approval=never sandbox=readOnly effort=low ephemeral thread=thr-1]"
+                .to_owned()
+        )
     );
 }

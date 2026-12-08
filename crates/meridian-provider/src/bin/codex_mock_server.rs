@@ -176,6 +176,7 @@ struct Server {
     next_thread: u32,
     next_turn: u32,
     resumed: HashSet<String>,
+    ephemeral: HashSet<String>,
     pending: Option<Pending>,
     waiting: Option<Turn>,
 }
@@ -207,6 +208,9 @@ impl Server {
         }
         if self.resumed.contains(&thread) {
             suffix.push_str(" resumed");
+        }
+        if self.ephemeral.contains(&thread) {
+            suffix.push_str(" ephemeral");
         }
         suffix.push_str(&format!(" thread={thread}]"));
         let turn = Turn {
@@ -394,6 +398,9 @@ impl Server {
             "thread/start" => {
                 self.next_thread += 1;
                 let thread = format!("thr-{}", self.next_thread);
+                if params["ephemeral"].as_bool() == Some(true) {
+                    self.ephemeral.insert(thread.clone());
+                }
                 write(json!({ "id": id, "result": {
                     "thread": { "id": thread }, "model": params["model"].as_str().unwrap_or("gpt-smart"),
                     "approvalPolicy": params["approvalPolicy"], "cwd": params["cwd"]
