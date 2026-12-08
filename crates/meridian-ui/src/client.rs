@@ -290,6 +290,10 @@ enum Pending {
     Projects(Option<ProjectId>),
     Threads,
     Providers,
+    /// A provider list read because that provider's catalog changed. The
+    /// change is announced only after the list is applied, so the model
+    /// reload never runs ahead of the capabilities that go with it.
+    ProvidersChanged(String),
     CustomModel,
     CustomModelTest,
     ListCustomModels,
@@ -821,6 +825,10 @@ where
             (Pending::Providers, Ok(value)) => {
                 notifier.send(ClientUpdate::Providers(decode(value)?));
             }
+            (Pending::ProvidersChanged(provider_instance_id), Ok(value)) => {
+                notifier.send(ClientUpdate::Providers(decode(value)?));
+                notifier.send(ClientUpdate::ProviderChanged(provider_instance_id));
+            }
             (Pending::Thread(thread_id, load_id), Ok(value)) => {
                 notifier.send(ClientUpdate::ThreadState {
                     thread_id,
@@ -848,7 +856,7 @@ impl Pending {
         match self {
             Self::Projects(_) => "project.list",
             Self::Threads => "thread.list",
-            Self::Providers => "provider.list",
+            Self::Providers | Self::ProvidersChanged(_) => "provider.list",
             Self::CustomModel => "provider.addCustomModel",
             Self::CustomModelTest => "provider.testCustomModel",
             Self::ListCustomModels => "provider.listCustomModels",
@@ -959,8 +967,13 @@ async fn run_connection(
                     ServerEnvelope::Events { events } => notifier.send(ClientUpdate::Events(events)),
                     ServerEnvelope::ResyncRequired => notifier.send(ClientUpdate::ResyncRequired),
                     ServerEnvelope::ProviderChanged { provider_instance_id } => {
-                        notifier.send(ClientUpdate::ProviderChanged(provider_instance_id));
-                        connection.call("provider.list", json!({}), Pending::Providers).await?;
+                        connection
+                            .call(
+                                "provider.list",
+                                json!({}),
+                                Pending::ProvidersChanged(provider_instance_id),
+                            )
+                            .await?;
                     }
                 }
             }

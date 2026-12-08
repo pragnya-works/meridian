@@ -18,7 +18,7 @@ use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
 use meridian_server::transport::{TransportConfig, serve};
 use meridian_server::{CreateProjectInput, CreateThreadInput, Runtime};
 use meridian_store::Store;
-use meridian_ui::client::UiClient;
+use meridian_ui::client::{ClientUpdate, UiClient};
 use meridian_ui::model::{AppModel, ModelCatalog};
 use meridian_ui::shell::Shell;
 use std::sync::Arc;
@@ -38,6 +38,7 @@ fn main() {
 struct Desktop {
     window: egui_kittest::Harness<'static, Shell>,
     client: UiClient,
+    last_was_providers: bool,
 }
 
 impl Desktop {
@@ -63,6 +64,15 @@ impl Desktop {
                         self.window.state().model.errors
                     )
                 });
+            // A catalog change reloads the models; the provider list it
+            // re-read must land first so capabilities never lag the models.
+            if matches!(update, ClientUpdate::ProviderChanged(_)) {
+                assert!(
+                    self.last_was_providers,
+                    "provider change applied before its provider list"
+                );
+            }
+            self.last_was_providers = matches!(update, ClientUpdate::Providers(_));
             self.window.state_mut().apply(update);
             self.draw();
         }
@@ -176,6 +186,7 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
             "late-models-test".into(),
             Arc::new(|| {}),
         ),
+        last_was_providers: false,
     };
     desktop.wait_until("the thread list", |desktop| {
         desktop.has_button("Late models")
@@ -185,7 +196,11 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
     // The session reply has no models; the pickers appear from the updates
     // that follow it, with the agent's final default and its levels.
     desktop.wait_until("the model and reasoning pickers", |desktop| {
-        desktop.has_button("Default model") && desktop.has_button("Reasoning")
+        desktop.has_button("Default model")
+            && desktop.has_button("Reasoning")
+            && desktop.model().provider(AGENT).is_some_and(|provider| {
+                provider.capabilities.model_selection && provider.capabilities.reasoning_effort
+            })
     });
     assert_eq!(desktop.model_ids(), ["fast", "smart"]);
     let Some(ModelCatalog::Ready(models)) = desktop.model().models(AGENT) else {
