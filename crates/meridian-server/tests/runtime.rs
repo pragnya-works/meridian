@@ -101,6 +101,65 @@ impl ProviderDriver for TitleProbeProvider {
     }
 }
 
+struct HeldTurnProvider {
+    replay: ReplayProvider,
+    release: tokio::sync::Notify,
+}
+
+impl HeldTurnProvider {
+    fn new() -> Self {
+        Self {
+            replay: ReplayProvider::default(),
+            release: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ProviderDriver for HeldTurnProvider {
+    fn instance_id(&self) -> &str {
+        "replay"
+    }
+
+    fn descriptor(&self) -> meridian_provider::ProviderDescriptor {
+        self.replay.descriptor()
+    }
+
+    async fn start_turn(
+        &self,
+        request: meridian_provider::ProviderTurnRequest,
+        events: tokio::sync::mpsc::Sender<meridian_provider::ProviderEvent>,
+    ) -> Result<(), meridian_provider::ProviderError> {
+        let thread_id = request.thread.id;
+        let run_id = request.run.id;
+        events
+            .send(meridian_provider::ProviderEvent::TurnStarted {
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+            })
+            .await
+            .map_err(|_| meridian_provider::ProviderError::EventConsumerStopped)?;
+        self.release.notified().await;
+        events
+            .send(meridian_provider::ProviderEvent::TurnFinished {
+                thread_id,
+                run_id,
+                status: meridian_core::orchestration::TerminalRunStatus::Completed,
+                error: None,
+            })
+            .await
+            .map_err(|_| meridian_provider::ProviderError::EventConsumerStopped)?;
+        Ok(())
+    }
+
+    async fn generate_title(
+        &self,
+        request: meridian_provider::ProviderTitleRequest,
+    ) -> Result<Option<String>, meridian_provider::ProviderError> {
+        self.replay.generate_title(request).await
+    }
+}
+
 async fn title_probe_runtime(probe: Arc<TitleProbeProvider>) -> Runtime {
     let store = Store::open_in_memory().await.unwrap();
     let mut providers = ProviderRegistry::default();
@@ -1666,9 +1725,7 @@ async fn automatic_titles_are_generated_outside_the_turn_and_refresh_at_checkpoi
         .unwrap();
 
     let initial = runtime.load_thread(thread_id.clone()).await.unwrap();
-    let first_run = initial.runs[0].id.clone();
     let initial_updated_at = initial.thread.as_ref().unwrap().updated_at;
-    wait_for_run_status(&mut events, &first_run, RunStatus::Completed).await;
     wait_for_thread_title(
         &mut events,
         &thread_id,
@@ -1709,6 +1766,40 @@ async fn automatic_titles_are_generated_outside_the_turn_and_refresh_at_checkpoi
 }
 
 #[tokio::test]
+async fn first_title_is_generated_while_the_opening_turn_is_still_running() {
+    let provider = Arc::new(HeldTurnProvider::new());
+    let store = Store::open_in_memory().await.unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(provider.clone());
+    let runtime = Runtime::new(store, providers).await.unwrap();
+    let mut events = runtime.subscribe_events();
+    let prompt = "investigate the noisy regression";
+    let (thread_id, first_run) = create_title_probe_thread(&runtime, prompt).await;
+
+    wait_for_run_status(&mut events, &first_run, RunStatus::Running).await;
+    wait_for_thread_title(
+        &mut events,
+        &thread_id,
+        "Replay: investigate the noisy regression",
+    )
+    .await;
+    let state = runtime.load_thread(thread_id).await.unwrap();
+    assert_eq!(state.runs[0].status, RunStatus::Running);
+    assert_eq!(
+        state
+            .thread
+            .as_ref()
+            .unwrap()
+            .title_state
+            .generated_revision,
+        1
+    );
+
+    provider.release.notify_one();
+    wait_for_run_status(&mut events, &first_run, RunStatus::Completed).await;
+}
+
+#[tokio::test]
 async fn title_provider_failure_is_retried_once_inside_the_durable_job() {
     let probe = Arc::new(TitleProbeProvider {
         replay: ReplayProvider::default(),
@@ -1719,9 +1810,7 @@ async fn title_provider_failure_is_retried_once_inside_the_durable_job() {
     });
     let runtime = title_probe_runtime(probe.clone()).await;
     let mut events = runtime.subscribe_events();
-    let (thread_id, first_run) =
-        create_title_probe_thread(&runtime, "build resilient title jobs").await;
-    wait_for_run_status(&mut events, &first_run, RunStatus::Completed).await;
+    let (thread_id, _) = create_title_probe_thread(&runtime, "build resilient title jobs").await;
     wait_for_thread_title(
         &mut events,
         &thread_id,

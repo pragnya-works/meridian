@@ -1166,6 +1166,19 @@ fn switching_provider_clears_context_usage_and_ignores_the_old_providers_reports
     );
 }
 
+fn start_turn(state: &ThreadState, thread_id: &ThreadId) -> CommandDecision {
+    Orchestrator::decide(
+        state,
+        &OrchestrationCommand::ProviderTurnStarted {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            run_id: state.runs[0].id.clone(),
+        },
+        now(),
+    )
+    .unwrap()
+}
+
 fn finish_turn(state: &ThreadState, thread_id: &ThreadId) -> CommandDecision {
     Orchestrator::decide(
         state,
@@ -1182,7 +1195,7 @@ fn finish_turn(state: &ThreadState, thread_id: &ThreadId) -> CommandDecision {
 }
 
 #[test]
-fn automatic_placeholders_schedule_one_isolated_title_job_after_the_first_turn() {
+fn automatic_placeholders_schedule_one_isolated_title_job_when_the_first_turn_starts() {
     let thread_id = ThreadId::new();
     let text = "Investigate the OAuth callback regression";
     let mut command = create_command(
@@ -1208,15 +1221,24 @@ fn automatic_placeholders_schedule_one_isolated_title_job_after_the_first_turn()
     );
     let created_at = state.thread.as_ref().unwrap().updated_at;
 
-    let finish = finish_turn(&state, &thread_id);
-    assert!(finish.effects.iter().any(|effect| matches!(
+    let started = start_turn(&state, &thread_id);
+    assert!(started.effects.iter().any(|effect| matches!(
         effect,
         EffectIntent::GenerateThreadTitle { revision: 1, .. }
     )));
-    apply(&mut state, &finish);
+    apply(&mut state, &started);
     let thread = state.thread.as_ref().unwrap();
     assert_eq!(thread.title_state.scheduled_revision, 1);
     assert_eq!(thread.updated_at, created_at);
+
+    let finish = finish_turn(&state, &thread_id);
+    assert!(
+        !finish
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, EffectIntent::GenerateThreadTitle { .. })),
+        "settling the turn must not duplicate the in-flight title job"
+    );
 }
 
 #[test]
@@ -1242,6 +1264,14 @@ fn custom_and_manual_titles_are_never_overwritten_by_generation() {
         state.thread.as_ref().unwrap().title_state.origin,
         meridian_core::domain::ThreadTitleOrigin::Manual
     );
+    let started = start_turn(&state, &thread_id);
+    assert!(
+        !started
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, EffectIntent::GenerateThreadTitle { .. }))
+    );
+    apply(&mut state, &started);
     let finish = finish_turn(&state, &thread_id);
     assert!(
         !finish

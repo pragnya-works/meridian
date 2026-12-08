@@ -493,8 +493,8 @@ pub enum EffectIntent {
         run_id: RunId,
     },
     /// Generates a semantic title outside the conversation. `revision` is the
-    /// completed user-turn count whose transcript the worker must use; stale
-    /// revisions are ignored before any provider call.
+    /// user-turn revision whose transcript the worker must use; stale revisions
+    /// are ignored before any provider call.
     GenerateThreadTitle {
         thread_id: ThreadId,
         revision: u32,
@@ -1102,6 +1102,11 @@ impl Orchestrator {
                 if run.started_at.is_some() {
                     return Ok(CommandDecision::default());
                 }
+                let title_revision = run
+                    .trigger_message_id
+                    .is_some()
+                    .then(|| completed_user_turns(state, run_id))
+                    .filter(|revision| *revision == 1);
                 let effects = if run.status == RunStatus::Interrupting {
                     vec![interrupt_effect(&run)]
                 } else {
@@ -1109,7 +1114,7 @@ impl Orchestrator {
                     vec![]
                 };
                 run.started_at = Some(now);
-                Ok(CommandDecision {
+                let mut decision = CommandDecision {
                     events: vec![DomainEvent::new(
                         thread_id.clone(),
                         Some(run_id.clone()),
@@ -1117,7 +1122,18 @@ impl Orchestrator {
                         DomainEventKind::RunUpdated { run },
                     )],
                     effects,
-                })
+                };
+                if let Some(revision) = title_revision {
+                    schedule_title_generation(
+                        state,
+                        thread_id,
+                        run_id,
+                        revision,
+                        now,
+                        &mut decision,
+                    );
+                }
+                Ok(decision)
             }
             OrchestrationCommand::ProviderAssistantMessage {
                 thread_id,
@@ -1419,37 +1435,14 @@ impl Orchestrator {
                 };
                 if *status == TerminalRunStatus::Completed && user_triggered {
                     let revision = completed_user_turns(state, run_id);
-                    if let Some(current) = &state.thread {
-                        let legacy_automatic = current.title_state.origin
-                            == ThreadTitleOrigin::Legacy
-                            && legacy_title_is_automatic(state);
-                        let eligible = current.title_state.origin == ThreadTitleOrigin::Automatic
-                            || legacy_automatic;
-                        if eligible
-                            && title_checkpoint_crossed(
-                                current.title_state.scheduled_revision,
-                                revision,
-                            )
-                            && current.title_state.scheduled_revision < revision
-                            && current.title_state.generated_revision < revision
-                        {
-                            let mut thread = current.clone();
-                            thread.title_state.origin = ThreadTitleOrigin::Automatic;
-                            thread.title_state.scheduled_revision = revision;
-                            // Metadata-only write: do not treat scheduling as activity.
-                            thread.updated_at = current.updated_at;
-                            decision.events.push(DomainEvent::new(
-                                thread_id.clone(),
-                                Some(run_id.clone()),
-                                now,
-                                DomainEventKind::ThreadUpdated { thread },
-                            ));
-                            decision.effects.push(EffectIntent::GenerateThreadTitle {
-                                thread_id: thread_id.clone(),
-                                revision,
-                            });
-                        }
-                    }
+                    schedule_title_generation(
+                        state,
+                        thread_id,
+                        run_id,
+                        revision,
+                        now,
+                        &mut decision,
+                    );
                 }
                 cancel_open_requests(state, run_id, now, &mut decision);
                 if pause_queue {
@@ -1614,6 +1607,47 @@ fn cancel_open_requests(
             request.decision = Some(PermissionDecision::Cancel);
         }
         decision.events.push(input_event(request, now));
+    }
+}
+
+/// Schedules an isolated title job when this revision crosses a checkpoint.
+/// The first revision is scheduled when its turn starts so a useful title is
+/// not held hostage to a long-running coding task; later revisions still wait
+/// for turns to settle before the transcript is summarized again.
+fn schedule_title_generation(
+    state: &ThreadState,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+    revision: u32,
+    now: DateTime<Utc>,
+    decision: &mut CommandDecision,
+) {
+    let Some(current) = &state.thread else {
+        return;
+    };
+    let legacy_automatic =
+        current.title_state.origin == ThreadTitleOrigin::Legacy && legacy_title_is_automatic(state);
+    let eligible = current.title_state.origin == ThreadTitleOrigin::Automatic || legacy_automatic;
+    if eligible
+        && title_checkpoint_crossed(current.title_state.scheduled_revision, revision)
+        && current.title_state.scheduled_revision < revision
+        && current.title_state.generated_revision < revision
+    {
+        let mut thread = current.clone();
+        thread.title_state.origin = ThreadTitleOrigin::Automatic;
+        thread.title_state.scheduled_revision = revision;
+        // Metadata-only write: do not treat scheduling as activity.
+        thread.updated_at = current.updated_at;
+        decision.events.push(DomainEvent::new(
+            thread_id.clone(),
+            Some(run_id.clone()),
+            now,
+            DomainEventKind::ThreadUpdated { thread },
+        ));
+        decision.effects.push(EffectIntent::GenerateThreadTitle {
+            thread_id: thread_id.clone(),
+            revision,
+        });
     }
 }
 

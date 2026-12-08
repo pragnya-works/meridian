@@ -101,7 +101,7 @@ pub fn completed_user_turns(state: &ThreadState, settling: &RunId) -> u32 {
         .min(u32::MAX as usize) as u32
 }
 
-/// Title checkpoints: after the first answer, again once the conversation has
+/// Title checkpoints: with the first turn, again once the conversation has
 /// settled at turn three, then at doubling intervals. The logarithmic schedule
 /// keeps renames responsive early without a recurring per-turn model cost.
 pub fn title_checkpoint(turns: u32) -> bool {
