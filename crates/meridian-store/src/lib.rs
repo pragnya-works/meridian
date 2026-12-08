@@ -327,12 +327,18 @@ impl Store {
             .await
     }
 
+    /// The file whose lock marks this database as owned by one running
+    /// runtime. `None` for databases that live only in memory.
+    pub fn runtime_lock_path(&self) -> Option<PathBuf> {
+        let mut name = self.path.as_ref()?.as_os_str().to_owned();
+        name.push(".runtime-lock");
+        Some(name.into())
+    }
+
     pub fn lock_runtime(&self) -> StoreResult<Option<File>> {
-        let Some(path) = &self.path else {
+        let Some(name) = self.runtime_lock_path() else {
             return Ok(None);
         };
-        let mut name = path.as_os_str().to_owned();
-        name.push(".runtime-lock");
         let file = OpenOptions::new()
             .read(true)
             .write(true)

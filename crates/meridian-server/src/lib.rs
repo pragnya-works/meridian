@@ -4,6 +4,7 @@ pub mod agents;
 pub mod attachments;
 pub mod checkpoint;
 pub mod custom_models;
+mod database_lock;
 pub mod transport;
 pub mod workspace_files;
 pub mod worktree;
@@ -12,6 +13,7 @@ use async_trait::async_trait;
 use attachments::{AttachmentCache, AttachmentUpload};
 use checkpoint::CheckpointStore;
 use chrono::{DateTime, Utc};
+use database_lock::DatabaseLock;
 use meridian_core::domain::{
     InteractionMode, ModelSelection, PermissionDecision, Project, RunStatus, RuntimeMode, Thread,
     ThreadState,
@@ -541,7 +543,8 @@ impl Runtime {
         custom_models: Option<Arc<custom_models::CustomModels>>,
         agents: Option<Arc<agents::Agents>>,
     ) -> RuntimeResult<Self> {
-        let database_lock = store.lock_runtime()?;
+        let (lifetime, shutdown) = watch::channel(());
+        let database_lock = DatabaseLock::acquire(&store, shutdown.clone()).await?;
         let attachment_cache = Arc::new(
             AttachmentCache::new(store.attachment_cache_path()).map_err(|_| {
                 RuntimeError::Attachment("Could not prepare attachment storage.".into())
@@ -563,7 +566,6 @@ impl Runtime {
         };
         tokio::spawn(actor.run());
 
-        let (lifetime, shutdown) = watch::channel(());
         let retention = RetentionSweep {
             store: store.clone(),
             tx: tx.clone(),
@@ -578,7 +580,7 @@ impl Runtime {
             workspace_effects,
             attachment_cache,
             ready: outbox_ready.clone(),
-            _database_lock: Arc::new(database_lock),
+            _database_lock: database_lock,
         };
         tokio::spawn(worker.run(shutdown));
         outbox_ready.notify_one();
@@ -1216,7 +1218,7 @@ struct OutboxWorker {
     workspace_effects: WorkspaceEffects,
     attachment_cache: Arc<AttachmentCache>,
     ready: Arc<Notify>,
-    _database_lock: Arc<Option<std::fs::File>>,
+    _database_lock: Arc<DatabaseLock>,
 }
 
 impl OutboxWorker {

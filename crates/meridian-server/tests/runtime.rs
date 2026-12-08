@@ -1859,3 +1859,41 @@ async fn invalid_generated_titles_are_dropped_and_later_checkpoints_recover() {
     assert_eq!(thread.title_state.generated_revision, 3);
     assert_eq!(thread.title, "Replay: recover with a clean title");
 }
+
+#[tokio::test]
+async fn a_runtime_opened_after_the_last_handle_drops_waits_for_in_flight_effects() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("state.sqlite");
+    let provider = Arc::new(HeldTurnProvider::new());
+    let mut providers = ProviderRegistry::default();
+    providers.register(provider.clone());
+    let runtime = Runtime::new(Store::open(&path).await.unwrap(), providers)
+        .await
+        .unwrap();
+    let mut events = runtime.subscribe_events();
+    let (thread_id, run_id) = create_title_probe_thread(&runtime, "hold the turn").await;
+    wait_for_run_status(&mut events, &run_id, RunStatus::Running).await;
+
+    // The turn's effect is still running and keeps the database locked.
+    drop(runtime);
+    let mut reopened = Box::pin(Runtime::new(
+        Store::open(&path).await.unwrap(),
+        ProviderRegistry::default(),
+    ));
+    let waiting =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(reopened.as_mut().poll(cx).is_pending()))
+            .await;
+    assert!(
+        waiting,
+        "the new runtime must wait, not fail or start early"
+    );
+
+    // It takes over as soon as the effect settles.
+    provider.release.notify_one();
+    let reopened = timeout(Duration::from_secs(5), reopened)
+        .await
+        .expect("timed out waiting for the lock handover")
+        .unwrap();
+    let state = reopened.load_thread(thread_id).await.unwrap();
+    assert_eq!(state.runs[0].status, RunStatus::Completed);
+}
