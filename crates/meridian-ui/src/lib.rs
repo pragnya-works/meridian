@@ -12,6 +12,7 @@ pub mod file_inspector;
 mod markdown;
 pub mod model;
 mod pickers;
+mod plan_dock;
 pub mod preview;
 mod queue_edit;
 mod settings;

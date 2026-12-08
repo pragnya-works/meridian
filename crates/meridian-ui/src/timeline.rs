@@ -3,6 +3,7 @@
 
 use crate::client::ClientCommand;
 use crate::file_inspector::{FileSelection, tool_paths};
+use crate::plan_dock;
 use crate::preview::{Preview, PreviewJobs};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon, PixelLoader};
@@ -148,7 +149,11 @@ const RAIL_GAP: f32 = 2.0;
 const BLOCK_GAP: f32 = 20.0;
 
 pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
-    let entries = entries(state);
+    let pinned = plan_dock::visible_plan_id(state, cx.now);
+    let entries = entries(state)
+        .into_iter()
+        .filter(|entry| !matches!(entry, Entry::Item(item) if pinned.as_ref() == Some(&item.id)))
+        .collect::<Vec<_>>();
     let mut rail = None;
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {

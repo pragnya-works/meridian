@@ -95,6 +95,7 @@ pub fn bar_text<'a>(value: &'a mut String, hint: &str) -> TextEdit<'a> {
 pub enum Icon {
     ChevronRight,
     ChevronDown,
+    ChevronUp,
     ChevronLeft,
     Check,
     Copy,
@@ -151,6 +152,7 @@ pub(crate) fn icon_image(icon: Icon) -> egui::Image<'static> {
     egui::Image::new(match icon {
         Icon::ChevronRight => egui::include_image!("../assets/phosphor/caret-right.svg"),
         Icon::ChevronDown => egui::include_image!("../assets/phosphor/caret-down.svg"),
+        Icon::ChevronUp => egui::include_image!("../assets/phosphor/caret-up.svg"),
         Icon::ChevronLeft => egui::include_image!("../assets/phosphor/caret-left.svg"),
         Icon::Check => egui::include_image!("../assets/phosphor/check.svg"),
         Icon::Copy => egui::include_image!("../assets/phosphor/copy.svg"),
