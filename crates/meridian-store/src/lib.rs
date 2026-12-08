@@ -827,6 +827,7 @@ fn append_command(
             EffectIntent::CaptureCheckpoint { run_id, .. } => {
                 (Some(run_id.to_string()), "capture_checkpoint")
             }
+            EffectIntent::GenerateThreadTitle { .. } => (None, "generate_thread_title"),
             EffectIntent::CloseProviderSession { .. } => (None, "close_provider_session"),
             EffectIntent::DeleteThreadFiles { .. } => (None, "delete_thread_files"),
             EffectIntent::DeliverUserInput { run_id, .. } => {
@@ -839,6 +840,7 @@ fn append_command(
             | EffectIntent::SteerProviderTurn { thread_id, .. }
             | EffectIntent::InterruptProviderTurn { thread_id, .. }
             | EffectIntent::CaptureCheckpoint { thread_id, .. }
+            | EffectIntent::GenerateThreadTitle { thread_id, .. }
             | EffectIntent::CloseProviderSession { thread_id, .. }
             | EffectIntent::DeleteThreadFiles { thread_id, .. }
             | EffectIntent::DeliverUserInput { thread_id, .. } => thread_id.to_string(),

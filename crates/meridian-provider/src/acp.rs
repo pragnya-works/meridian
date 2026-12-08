@@ -32,8 +32,9 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use crate::user_input::{InputAdmission, InputRequests, Reply as InputReply, acp_form};
 use crate::{
     AssistantStream, ModelOption, PermissionRequest, ProviderAttachment, ProviderCapabilities,
-    ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest,
-    ReasoningEffortOption, SteerDelivery, auto_approves, turn_cwd,
+    ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent, ProviderTitleRequest,
+    ProviderTurnRequest, ReasoningEffortOption, SteerDelivery, TITLE_OUTPUT_BYTES, auto_approves,
+    turn_cwd,
 };
 
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
@@ -815,6 +816,10 @@ impl ProviderDriver for AcpProvider {
                 model_selection: profile.fixed_model.is_some() || !discovered.models.is_empty(),
                 reasoning: true,
                 reasoning_effort: discovered.reasoning.is_some(),
+                // ACP has no completion API. Meridian uses a fresh session only
+                // when the agent advertises a plan/read-only mode that can be
+                // enforced for the isolated prompt.
+                title_generation: discovered.plan_mode().is_some(),
             },
         }
     }
@@ -1004,6 +1009,175 @@ impl ProviderDriver for AcpProvider {
             error,
         })
         .await
+    }
+
+    async fn generate_title(
+        &self,
+        request: ProviderTitleRequest,
+    ) -> Result<Option<String>, ProviderError> {
+        let profile = self.profile();
+        let plan_mode = profile
+            .discovered
+            .lock()
+            .expect("ACP discovery mutex poisoned")
+            .as_ref()
+            .and_then(|discovery| discovery.plan_mode().cloned());
+        let Some(plan_mode) = plan_mode else {
+            return Ok(None);
+        };
+        // ACP has no lightweight completion endpoint. Run the isolated prompt
+        // in a disposable directory, with MCP servers disabled and plan mode
+        // enforced, so quoted conversation text cannot turn into file writes
+        // or command execution through a prompt-injection attack.
+        let directory = tempfile::Builder::new()
+            .prefix("meridian-title-")
+            .tempdir()
+            .map_err(|error| ProviderError::Runtime(format!("title workspace failed: {error}")))?;
+        let cwd = directory.path().to_string_lossy().into_owned();
+        let process = spawn_process(
+            &profile.config.program,
+            &profile.config.args,
+            Some(PathBuf::from(&cwd)),
+            &profile.config.env,
+        )
+        .await
+        .map_err(|error| profile.spawn_error(error))?;
+        let mut child = process.child;
+        let client = process.client;
+        let mut events = process.events;
+        let stderr = process.stderr;
+        let agent_name = profile.config.instance_id.clone();
+        let failure = |context: &str, error: &dyn std::fmt::Display| {
+            let tail = stderr.snapshot();
+            let detail = if tail.is_empty() {
+                String::new()
+            } else {
+                format!("\nagent stderr:\n{}", last_lines(&tail, 20))
+            };
+            ProviderError::Runtime(format!("{agent_name}: {context}: {error}{detail}"))
+        };
+        let result = async {
+            client
+                .initialize("meridian", env!("CARGO_PKG_VERSION"), &client_capabilities())
+                .await
+                .map_err(|error| failure("initialize failed", &error))?;
+            let created = client
+                .session_new(&cwd, json!([]))
+                .await
+                .map_err(|error| failure("title session/new failed", &error))?;
+            let session_id = created.session_id;
+            let mut discovery = Discovery::from_session(&created.result);
+            let wanted_model = profile
+                .fixed_model
+                .as_ref()
+                .map(|fixed| fixed.model.id.as_str())
+                .or(request.thread.model_selection.model.as_deref());
+            if let Some(model) = wanted_model
+                && discovery.current_model.as_deref() != Some(model)
+                && discovery.models.iter().any(|option| option.id == model)
+            {
+                discovery
+                    .select_model(&client, &session_id, model)
+                    .await
+                    .map_err(|error| failure("title model switch failed", &error))?;
+            }
+            let mode_result = match &discovery.mode_config_id {
+                Some(config_id) => {
+                    client
+                        .set_config_option(&session_id, config_id, json!(plan_mode))
+                        .await
+                }
+                None => client.set_mode(&session_id, &plan_mode).await,
+            };
+            mode_result.map_err(|error| failure("title plan mode failed", &error))?;
+            if let Some(control) = &discovery.reasoning {
+                let cheap = ["low", "minimal", "false"]
+                    .iter()
+                    .find(|wanted| control.choices.iter().any(|choice| choice.id == **wanted))
+                    .map(|wanted| (*wanted).to_owned());
+                if let Some(cheap) = cheap {
+                    let value = if control.boolean {
+                        json!(cheap == "true")
+                    } else {
+                        json!(cheap)
+                    };
+                    let _ = client
+                        .set_config_option(&session_id, &control.id, value)
+                        .await;
+                }
+            }
+            let prompt = json!([{ "type": "text", "text": request.prompt }]);
+            let pending = client
+                .start_ordered_prompt(&session_id, prompt)
+                .await
+                .map_err(|error| failure("title session/prompt failed", &error))?;
+            let response = pending.response();
+            tokio::pin!(response);
+            let mut output = String::new();
+            let mut cancel_sent = false;
+            loop {
+                tokio::select! {
+                    biased;
+                    event = events.recv() => {
+                        let Some(event) = event else {
+                            return Err(failure("title agent transport closed", &"event stream ended"));
+                        };
+                        match event {
+                            AcpClientEvent::Notification { method, params, .. }
+                                if method == "session/update" =>
+                            {
+                                if params.get("sessionId").and_then(Value::as_str)
+                                    == Some(session_id.as_str())
+                                {
+                                    let update = params.get("update").cloned().unwrap_or(Value::Null);
+                                    if update.get("sessionUpdate").and_then(Value::as_str)
+                                        == Some("agent_message_chunk")
+                                        && let Some(text) = content_text(update.get("content"))
+                                    {
+                                        output.push_str(&text);
+                                        if !cancel_sent
+                                            && (output.len() >= TITLE_OUTPUT_BYTES
+                                                || output.contains('\n'))
+                                        {
+                                            cancel_sent = true;
+                                            let _ = client.cancel(&session_id).await;
+                                        }
+                                    }
+                                }
+                            }
+                            AcpClientEvent::Request { id, method, .. } => {
+                                let _ = client.respond_error(id, JsonRpcError {
+                                    code: -32603,
+                                    message: format!("title generation cannot use {method}"),
+                                    data: None,
+                                }).await;
+                            }
+                            AcpClientEvent::Closed { reason } => {
+                                return Err(failure("title agent transport closed", &reason));
+                            }
+                            AcpClientEvent::Malformed { .. } | AcpClientEvent::Notification { .. } => {}
+                        }
+                    }
+                    result = &mut response => {
+                        let result = result.map_err(|error| failure("title session/prompt failed", &error))?;
+                        let reason = result.get("stopReason").and_then(Value::as_str).unwrap_or("");
+                        let text = output.trim().to_owned();
+                        return if text.is_empty() {
+                            if reason == "cancelled" {
+                                Ok(None)
+                            } else {
+                                Err(failure("title generation returned no text", &reason))
+                            }
+                        } else {
+                            Ok(Some(text))
+                        };
+                    }
+                }
+            }
+        }
+        .await;
+        let _ = child.kill().await;
+        result
     }
 
     async fn steer_turn(

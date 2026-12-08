@@ -4,8 +4,7 @@ use egui::epaint::Shape;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use meridian_core::domain::{
-    InteractionMode, ModelSelection, Project, Run, RunStatus, RuntimeMode, Thread, ThreadState,
-    TurnItem, TurnItemKind, TurnItemStatus,
+    Project, Run, RunStatus, Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{EventId, ProjectId, RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::{DomainEvent, DomainEventKind};
@@ -30,28 +29,23 @@ fn project() -> Project {
 }
 
 fn thread(project_id: &ProjectId) -> Thread {
-    Thread {
-        id: ThreadId::new(),
-        project_id: project_id.clone(),
-        title: "Pinned plan".to_owned(),
-        title_state: Default::default(),
-        model_selection: ModelSelection {
-            provider_instance_id: "replay".to_owned(),
-            model: None,
-            options: Default::default(),
+    serde_json::from_value(json!({
+        "id": ThreadId::new().as_str(),
+        "project_id": project_id.as_str(),
+        "title": "Pinned plan",
+        "model_selection": {
+            "provider_instance_id": "replay",
+            "model": null,
+            "options": {},
         },
-        runtime_mode: RuntimeMode::Auto,
-        interaction_mode: InteractionMode::Default,
-        branch: None,
-        worktree_path: None,
-        worktree_isolation: false,
-        created_at: now(),
-        updated_at: now(),
-        archived_at: None,
-        queue_paused: false,
-        settled_at: None,
-        context_usage: None,
-    }
+        "runtime_mode": "auto",
+        "interaction_mode": "default",
+        "worktree_isolation": false,
+        "queue_paused": false,
+        "created_at": now().to_rfc3339(),
+        "updated_at": now().to_rfc3339(),
+    }))
+    .unwrap()
 }
 
 fn provider() -> ProviderDescriptor {

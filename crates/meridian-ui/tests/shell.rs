@@ -37,6 +37,7 @@ fn thread(project_id: &ProjectId, title: &str, provider: &str) -> Thread {
         id: ThreadId::new(),
         project_id: project_id.clone(),
         title: title.to_owned(),
+        title_state: Default::default(),
         model_selection: ModelSelection {
             provider_instance_id: provider.to_owned(),
             model: None,

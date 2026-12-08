@@ -2,11 +2,15 @@ use crate::domain::{
     AssistantStreamTiming, Attachment, Checkpoint, CheckpointFile, CheckpointStatus, ContextUsage,
     InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision,
     ProviderRequestKind, Run, RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
-    TurnItem, TurnItemKind, TurnItemStatus,
+    ThreadTitleOrigin, ThreadTitleState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use crate::ids::{
     CheckpointId, CommandId, EventId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
     TurnItemId,
+};
+use crate::title::{
+    clean_generated_title, completed_user_turns, derived_initial_title, legacy_title_is_automatic,
+    title_checkpoint_crossed, title_generation_due,
 };
 use crate::user_input::{Answers, InputStatus};
 use chrono::{DateTime, Utc};
@@ -76,6 +80,15 @@ pub enum OrchestrationCommand {
         branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worktree_path: Option<String>,
+    },
+    /// Applies a title produced by the background title worker. This command
+    /// is internal: user renames continue through `ThreadUpdate` so provenance
+    /// cannot be spoofed by a client.
+    ThreadTitleGenerated {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        revision: u32,
+        title: String,
     },
     ThreadArchive {
         command_id: CommandId,
@@ -274,6 +287,7 @@ impl OrchestrationCommand {
         match self {
             Self::ThreadCreate { command_id, .. }
             | Self::ThreadUpdate { command_id, .. }
+            | Self::ThreadTitleGenerated { command_id, .. }
             | Self::ThreadArchive { command_id, .. }
             | Self::ThreadDelete { command_id, .. }
             | Self::MessageDispatch { command_id, .. }
@@ -303,6 +317,7 @@ impl OrchestrationCommand {
         match self {
             Self::ThreadCreate { thread_id, .. }
             | Self::ThreadUpdate { thread_id, .. }
+            | Self::ThreadTitleGenerated { thread_id, .. }
             | Self::ThreadArchive { thread_id, .. }
             | Self::ThreadDelete { thread_id, .. }
             | Self::MessageDispatch { thread_id, .. }
@@ -332,6 +347,7 @@ impl OrchestrationCommand {
         match self {
             Self::ThreadCreate { .. } => "thread.create",
             Self::ThreadUpdate { .. } => "thread.update",
+            Self::ThreadTitleGenerated { .. } => "thread.title-generated",
             Self::ThreadArchive { archived: true, .. } => "thread.archive",
             Self::ThreadArchive {
                 archived: false, ..
@@ -476,6 +492,13 @@ pub enum EffectIntent {
         thread_id: ThreadId,
         run_id: RunId,
     },
+    /// Generates a semantic title outside the conversation. `revision` is the
+    /// completed user-turn count whose transcript the worker must use; stale
+    /// revisions are ignored before any provider call.
+    GenerateThreadTitle {
+        thread_id: ThreadId,
+        revision: u32,
+    },
     /// Releases a provider's session for a thread, for example after the
     /// thread moved to another provider or was archived.
     CloseProviderSession {
@@ -614,10 +637,29 @@ impl Orchestrator {
                     return Err(CommandRejection::ThreadAlreadyExists);
                 }
 
+                let title_origin = initial_message
+                    .as_ref()
+                    .map(|input| {
+                        let derived = derived_initial_title(
+                            &input.text,
+                            input.attachments.first().map(|file| file.name.as_str()),
+                        );
+                        if *title == derived {
+                            ThreadTitleOrigin::Automatic
+                        } else {
+                            ThreadTitleOrigin::Manual
+                        }
+                    })
+                    .unwrap_or(ThreadTitleOrigin::Manual);
                 let thread = Thread {
                     id: thread_id.clone(),
                     project_id: project_id.clone(),
                     title: title.clone(),
+                    title_state: ThreadTitleState {
+                        origin: title_origin,
+                        scheduled_revision: 0,
+                        generated_revision: 0,
+                    },
                     model_selection: model_selection.clone(),
                     runtime_mode: runtime_mode.clone(),
                     interaction_mode: interaction_mode.clone(),
@@ -673,7 +715,11 @@ impl Orchestrator {
                     if title.is_empty() {
                         return Err(CommandRejection::EmptyTitle);
                     }
+                    let changed = title != current.title;
                     title.clone_into(&mut thread.title);
+                    if changed {
+                        thread.title_state.origin = ThreadTitleOrigin::Manual;
+                    }
                 }
                 let mut effects = vec![];
                 if let Some(selection) = model_selection {
@@ -725,6 +771,40 @@ impl Orchestrator {
                         DomainEventKind::ThreadUpdated { thread },
                     )],
                     effects,
+                })
+            }
+            OrchestrationCommand::ThreadTitleGenerated {
+                thread_id,
+                revision,
+                title,
+                ..
+            } => {
+                let current = existing_thread(state, thread_id)?;
+                if !title_generation_due(state, *revision) {
+                    return Ok(CommandDecision::default());
+                }
+                let Some(title) = clean_generated_title(title) else {
+                    return Ok(CommandDecision::default());
+                };
+                let mut thread = current.clone();
+                thread.title = title;
+                thread.title_state.origin = ThreadTitleOrigin::Automatic;
+                thread.title_state.generated_revision =
+                    thread.title_state.generated_revision.max(*revision);
+                if thread == *current {
+                    return Ok(CommandDecision::default());
+                }
+                // A title-only write is not conversation activity. Keeping
+                // `updated_at` stable avoids reordering the sidebar.
+                thread.updated_at = current.updated_at;
+                Ok(CommandDecision {
+                    events: vec![DomainEvent::new(
+                        thread_id.clone(),
+                        None,
+                        now,
+                        DomainEventKind::ThreadUpdated { thread },
+                    )],
+                    effects: vec![],
                 })
             }
             OrchestrationCommand::ThreadArchive {
@@ -1323,6 +1403,7 @@ impl Orchestrator {
                 run.status = (*status).into();
                 run.completed_at = Some(now);
                 run.error = error.clone();
+                let user_triggered = run.trigger_message_id.is_some();
 
                 let mut decision = CommandDecision {
                     events: vec![DomainEvent::new(
@@ -1336,6 +1417,40 @@ impl Orchestrator {
                         run_id: run_id.clone(),
                     }],
                 };
+                if *status == TerminalRunStatus::Completed && user_triggered {
+                    let revision = completed_user_turns(state, run_id);
+                    if let Some(current) = &state.thread {
+                        let legacy_automatic = current.title_state.origin
+                            == ThreadTitleOrigin::Legacy
+                            && legacy_title_is_automatic(state);
+                        let eligible = current.title_state.origin == ThreadTitleOrigin::Automatic
+                            || legacy_automatic;
+                        if eligible
+                            && title_checkpoint_crossed(
+                                current.title_state.scheduled_revision,
+                                revision,
+                            )
+                            && current.title_state.scheduled_revision < revision
+                            && current.title_state.generated_revision < revision
+                        {
+                            let mut thread = current.clone();
+                            thread.title_state.origin = ThreadTitleOrigin::Automatic;
+                            thread.title_state.scheduled_revision = revision;
+                            // Metadata-only write: do not treat scheduling as activity.
+                            thread.updated_at = current.updated_at;
+                            decision.events.push(DomainEvent::new(
+                                thread_id.clone(),
+                                Some(run_id.clone()),
+                                now,
+                                DomainEventKind::ThreadUpdated { thread },
+                            ));
+                            decision.effects.push(EffectIntent::GenerateThreadTitle {
+                                thread_id: thread_id.clone(),
+                                revision,
+                            });
+                        }
+                    }
+                }
                 cancel_open_requests(state, run_id, now, &mut decision);
                 if pause_queue {
                     pause_pending_queue(state, run_id, now, &mut decision);

@@ -29,6 +29,7 @@ use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeMode, Thread};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId, TurnItemId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
+pub use meridian_core::title::derive_title;
 use meridian_server::{CreateThreadInput, UpdateThreadInput};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -36,7 +37,6 @@ use std::time::{Duration, Instant};
 
 const SIDEBAR_WIDTH: f32 = 268.0;
 const HEADER_HEIGHT: f32 = 52.0;
-const TITLE_LIMIT: usize = 56;
 const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1727,34 +1727,6 @@ fn drag_area(ui: &mut Ui, rect: egui::Rect, id: &str) {
         ui.ctx()
             .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
-}
-
-/// First line of a message, trimmed to a sidebar-friendly title.
-pub fn derive_title(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("New thread");
-    let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    if words.chars().count() <= TITLE_LIMIT {
-        return words;
-    }
-    let mut title = String::new();
-    for word in words.split(' ') {
-        if title.chars().count() + word.chars().count() + 1 > TITLE_LIMIT - 1 {
-            break;
-        }
-        if !title.is_empty() {
-            title.push(' ');
-        }
-        title.push_str(word);
-    }
-    if title.is_empty() {
-        title = words.chars().take(TITLE_LIMIT - 1).collect();
-    }
-    title.push('…');
-    title
 }
 
 fn expand_home(path: &str) -> String {

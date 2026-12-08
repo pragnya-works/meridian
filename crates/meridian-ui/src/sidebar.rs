@@ -703,6 +703,7 @@ mod tests {
             id,
             project_id: ProjectId::new(),
             title: "Old".to_owned(),
+            title_state: Default::default(),
             model_selection: ModelSelection {
                 provider_instance_id: "replay".to_owned(),
                 model: None,

@@ -153,7 +153,12 @@ impl Turn {
             "thread/tokenUsage/updated",
             self.params(json!({ "tokenUsage": { "total": {}, "last": { "totalTokens": -1 } } })),
         );
-        self.message("msg-1", &format!("codex mock: {prompt}{}", self.suffix));
+        let response = if prompt.starts_with("Create a concise title") {
+            format!("codex title{}", self.suffix)
+        } else {
+            format!("codex mock: {prompt}{}", self.suffix)
+        };
+        self.message("msg-1", &response);
         self.completed("completed", Value::Null);
     }
 }

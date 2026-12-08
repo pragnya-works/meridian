@@ -1490,3 +1490,114 @@ async fn retention_deletes_expired_archives_but_keeps_worktrees_with_unsaved_wor
     assert_eq!(runtime.delete_expired_archives(expired).await.unwrap(), 1);
     assert_eq!(ids().await, vec![open]);
 }
+
+async fn wait_for_thread_title(
+    events: &mut broadcast::Receiver<Vec<StoredEvent>>,
+    thread_id: &ThreadId,
+    expected: &str,
+) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await {
+                Ok(batch) => {
+                    let matched = batch.iter().any(|stored| match &stored.event.kind {
+                        DomainEventKind::ThreadUpdated { thread } => {
+                            thread.id == *thread_id && thread.title == expected
+                        }
+                        DomainEventKind::ThreadCreated { thread } => {
+                            thread.id == *thread_id && thread.title == expected
+                        }
+                        _ => false,
+                    });
+                    if matched {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => panic!("event stream closed"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for generated thread title");
+}
+
+#[tokio::test]
+async fn automatic_titles_are_generated_outside_the_turn_and_refresh_at_checkpoints() {
+    let (runtime, _store) = replay_runtime().await;
+    let mut events = runtime.subscribe_events();
+    let project_id = ProjectId::new();
+    runtime
+        .create_project(CreateProjectInput {
+            project_id: project_id.clone(),
+            title: "Title test".to_owned(),
+            workspace_root: "/tmp/meridian-title-test".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    let thread_id = ThreadId::new();
+    let first_prompt = "build the durable runtime harness";
+    runtime
+        .create_thread(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id,
+            title: meridian_core::title::derive_title(first_prompt),
+            model_selection: selection(),
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            worktree_isolation: false,
+            initial_message: Some(MessageInput {
+                message_id: MessageId::new(),
+                text: first_prompt.to_owned(),
+                attachments: vec![],
+                output_schema: None,
+            }),
+        })
+        .await
+        .unwrap();
+
+    let initial = runtime.load_thread(thread_id.clone()).await.unwrap();
+    let first_run = initial.runs[0].id.clone();
+    let initial_updated_at = initial.thread.as_ref().unwrap().updated_at;
+    wait_for_run_status(&mut events, &first_run, RunStatus::Completed).await;
+    wait_for_thread_title(
+        &mut events,
+        &thread_id,
+        "Replay: build the durable runtime harness",
+    )
+    .await;
+    let titled = runtime.load_thread(thread_id.clone()).await.unwrap();
+    let thread = titled.thread.as_ref().unwrap();
+    assert_eq!(thread.title_state.generated_revision, 1);
+    assert_eq!(thread.updated_at, initial_updated_at);
+
+    for text in [
+        "add transport coverage",
+        "rename threads from the whole conversation",
+    ] {
+        runtime
+            .dispatch_message(DispatchMessageInput {
+                thread_id: thread_id.clone(),
+                message_id: MessageId::new(),
+                text: text.to_owned(),
+            })
+            .await
+            .unwrap();
+        let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+        let run_id = state.runs.last().unwrap().id.clone();
+        wait_for_run_status(&mut events, &run_id, RunStatus::Completed).await;
+    }
+    wait_for_thread_title(
+        &mut events,
+        &thread_id,
+        "Replay: rename threads from the whole conversation",
+    )
+    .await;
+    let retitled = runtime.load_thread(thread_id).await.unwrap();
+    let thread = retitled.thread.as_ref().unwrap();
+    assert_eq!(thread.title_state.generated_revision, 3);
+    assert_eq!(thread.updated_at, initial_updated_at);
+}

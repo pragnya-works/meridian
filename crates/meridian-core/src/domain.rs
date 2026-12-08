@@ -61,11 +61,38 @@ pub struct Project {
     pub archived_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThreadTitleOrigin {
+    /// Placeholder or generated text that Meridian may replace.
+    Automatic,
+    /// A name supplied after creation through the rename flow.
+    Manual,
+    /// Saved before provenance existed. Legacy rows become eligible only
+    /// while their title still exactly matches the deterministic placeholder.
+    #[default]
+    Legacy,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadTitleState {
+    #[serde(default)]
+    pub origin: ThreadTitleOrigin,
+    /// Latest conversation revision for which generation was scheduled.
+    #[serde(default)]
+    pub scheduled_revision: u32,
+    /// Latest conversation revision whose generated title was accepted.
+    #[serde(default)]
+    pub generated_revision: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {
     pub id: ThreadId,
     pub project_id: ProjectId,
     pub title: String,
+    #[serde(default)]
+    pub title_state: ThreadTitleState,
     pub model_selection: ModelSelection,
     pub runtime_mode: RuntimeMode,
     pub interaction_mode: InteractionMode,

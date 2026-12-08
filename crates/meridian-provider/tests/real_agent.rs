@@ -134,6 +134,7 @@ fn smoke_request(prompt: &str) -> ProviderTurnRequest {
             id: thread_id.clone(),
             project_id: ProjectId::new(),
             title: "smoke".to_owned(),
+            title_state: Default::default(),
             model_selection: ModelSelection {
                 provider_instance_id: "smoke".to_owned(),
                 model: std::env::var("MERIDIAN_ACP_SMOKE_MODEL").ok(),

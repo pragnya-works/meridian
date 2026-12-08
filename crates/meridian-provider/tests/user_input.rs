@@ -74,6 +74,7 @@ fn request(questions: Arc<Questions>, prompt: &str) -> ProviderTurnRequest {
             id: thread_id.clone(),
             project_id: ProjectId::new(),
             title: "Test".into(),
+            title_state: Default::default(),
             model_selection: ModelSelection {
                 provider_instance_id: "fixture".into(),
                 model: None,

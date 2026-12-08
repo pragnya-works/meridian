@@ -9,7 +9,7 @@ use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
 use meridian_provider::{
     PermissionHandler, PermissionRequest, ProviderDriver, ProviderError, ProviderEvent,
-    ProviderTurnRequest, SteerDelivery,
+    ProviderTitleRequest, ProviderTurnRequest, SteerDelivery,
 };
 
 use std::sync::Arc;
@@ -75,6 +75,7 @@ fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
             id: thread_id.clone(),
             project_id: ProjectId::new(),
             title: "ACP test".to_owned(),
+            title_state: Default::default(),
             model_selection: ModelSelection {
                 provider_instance_id: "acp-mock".to_owned(),
                 model: spec.model.map(str::to_owned),
@@ -957,4 +958,29 @@ async fn steering_never_cancels_a_question_the_user_is_answering() {
     let seen = events_until(&mut rx, is_finished).await;
     assert_eq!(finished(&seen), Some(TerminalRunStatus::Interrupted));
     job.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn acp_title_generation_uses_an_isolated_plan_mode_session() {
+    let provider = provider();
+    // A normal turn discovers and remembers the agent's modes, just as the
+    // runtime does before it schedules a title job.
+    run_turn(&provider, TurnSpec::new("seed the session")).await;
+    assert!(provider.descriptor().capabilities.title_generation);
+
+    let seed = request(&TurnSpec::new("title seed"), ThreadId::new());
+    let result = timeout(
+        Duration::from_secs(10),
+        provider.generate_title(ProviderTitleRequest {
+            thread: seed.thread,
+            prompt: "Create a concise title for this software-engineering conversation.".to_owned(),
+        }),
+    )
+    .await
+    .expect("ACP title generation timed out")
+    .expect("ACP title generation failed");
+    assert_eq!(
+        result,
+        Some("Mock conversation title [mode=plan]".to_owned())
+    );
 }

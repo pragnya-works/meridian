@@ -10,7 +10,7 @@ use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::codex::{CodexConfig, CodexProvider};
 use meridian_provider::{
     ModelOption, PermissionHandler, PermissionRequest, ProviderDriver, ProviderError,
-    ProviderEvent, ProviderTurnRequest,
+    ProviderEvent, ProviderTitleRequest, ProviderTurnRequest,
 };
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -78,6 +78,7 @@ fn request(spec: &Spec<'_>, thread_id: ThreadId, handler: Arc<Recorded>) -> Prov
             id: thread_id.clone(),
             project_id: ProjectId::new(),
             title: "Codex test".to_owned(),
+            title_state: Default::default(),
             model_selection: ModelSelection {
                 provider_instance_id: "codex-mock".to_owned(),
                 model: spec.model.map(str::to_owned),
@@ -631,4 +632,28 @@ async fn crashed_app_server_is_restarted_and_the_thread_resumed() {
         .unwrap();
     let text = assistant_text(&outcome.events);
     assert!(text.contains("resumed thread=thr-1"), "{text}");
+}
+
+#[tokio::test]
+async fn codex_title_generation_uses_a_hidden_read_only_thread() {
+    let provider = provider();
+    let handler = Arc::new(Recorded {
+        decision: PermissionDecision::Accept,
+        seen: Mutex::default(),
+    });
+    let seed = request(&Spec::new("title seed"), ThreadId::new(), handler);
+    let result = timeout(
+        DEADLINE,
+        provider.generate_title(ProviderTitleRequest {
+            thread: seed.thread,
+            prompt: "Create a concise title for this software-engineering conversation.".to_owned(),
+        }),
+    )
+    .await
+    .expect("codex title generation timed out")
+    .expect("codex title generation failed");
+    assert_eq!(
+        result,
+        Some("codex title [approval=never sandbox=readOnly effort=low thread=thr-1]".to_owned())
+    );
 }

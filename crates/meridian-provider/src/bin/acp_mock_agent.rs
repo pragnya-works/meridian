@@ -273,6 +273,12 @@ impl Agent {
             }
             text_chunk("waiting");
             self.waiting = true;
+        } else if prompt.starts_with("Create a concise title") {
+            let response = format!("Mock conversation title [mode={}]", self.mode);
+            let split = response.len().div_ceil(2);
+            text_chunk(&response[..split]);
+            text_chunk(&response[split..]);
+            finish(&self.prompt_id, "end_turn");
         } else {
             self.completion();
         }

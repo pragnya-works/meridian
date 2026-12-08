@@ -42,6 +42,15 @@ pub struct ProviderTurnRequest {
     pub permission_handler: Arc<dyn PermissionHandler>,
 }
 
+/// A one-shot title generation job. It never joins the thread's provider
+/// session, so the prompt cannot consume conversation context or alter the
+/// coding agent's behavior.
+#[derive(Clone)]
+pub struct ProviderTitleRequest {
+    pub thread: Thread,
+    pub prompt: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct ProviderAttachment {
     pub metadata: Attachment,
@@ -58,6 +67,10 @@ impl ProviderAttachment {
             )
     }
 }
+
+/// Title candidates are one short line. Providers cancel a runaway response
+/// near this byte count because the agent protocols have no max-output field.
+pub(crate) const TITLE_OUTPUT_BYTES: usize = 256;
 
 pub(crate) fn prompt_text(text: &str, attachments: &[ProviderAttachment]) -> String {
     if attachments.is_empty() {
@@ -225,6 +238,9 @@ pub struct ProviderCapabilities {
     /// The provider accepts a per-turn reasoning effort option.
     #[serde(default)]
     pub reasoning_effort: bool,
+    /// The provider can answer an isolated one-shot title prompt.
+    #[serde(default)]
+    pub title_generation: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,6 +337,16 @@ pub trait ProviderDriver: Send + Sync {
         _run_id: RunId,
     ) -> Result<(), ProviderError> {
         Ok(())
+    }
+
+    /// Generates a title outside the thread's session. `None` means the
+    /// driver has no isolated completion channel; callers then keep the
+    /// deterministic placeholder rather than paying for a full coding turn.
+    async fn generate_title(
+        &self,
+        _request: ProviderTitleRequest,
+    ) -> Result<Option<String>, ProviderError> {
+        Ok(None)
     }
 
     async fn close_thread(&self, _thread_id: ThreadId) -> Result<(), ProviderError> {
@@ -535,6 +561,7 @@ impl ProviderDriver for ReplayProvider {
             driver: "replay".to_owned(),
             capabilities: ProviderCapabilities {
                 interrupt: true,
+                title_generation: true,
                 ..ProviderCapabilities::default()
             },
         }
@@ -593,6 +620,39 @@ impl ProviderDriver for ReplayProvider {
             .await
             .map_err(|_| ProviderError::EventConsumerStopped)?;
         Ok(())
+    }
+
+    async fn generate_title(
+        &self,
+        request: ProviderTitleRequest,
+    ) -> Result<Option<String>, ProviderError> {
+        // Extract the first user request rather than echoing the instructions.
+        // This keeps replay output deterministic while exercising the same
+        // scheduling, sanitization, persistence, and event path as a model.
+        let arc_title = request
+            .prompt
+            .split("User request arc:\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\nRecent conversation:").next())
+            .and_then(|arc| {
+                arc.lines().rev().find_map(|line| {
+                    let (number, text) = line.split_once('.')?;
+                    number.trim().parse::<u32>().ok()?;
+                    Some(text.trim())
+                })
+            });
+        let first_title = request
+            .prompt
+            .split("First user request:\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\nUser request arc:").next())
+            .map(str::trim);
+        let title = arc_title
+            .or(first_title)
+            .filter(|text| !text.is_empty())
+            .map(|text| format!("Replay: {}", meridian_core::title::derive_title(text)))
+            .unwrap_or_else(|| "Replay conversation".to_owned());
+        Ok(Some(title))
     }
 }
 
