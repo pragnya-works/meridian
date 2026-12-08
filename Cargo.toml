@@ -10,6 +10,7 @@ members = [
   "crates/meridian-store",
   "crates/meridian-testkit",
   "crates/meridian-ui",
+  "crates/meridian-update",
 ]
 
 [workspace.package]
