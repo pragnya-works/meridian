@@ -15,9 +15,11 @@ on:
       - .clippy.toml
       - 'crates/**'
       - scripts/package-macos.sh
+      - scripts/macos-binary-hash.py
       - 'scripts/macos-dmg/**'
       - scripts/publish-macos-preview.sh
       - scripts/publish-macos-r2.sh
+      - tests/macos-binary-hash.py
       - tests/macos-dmg.sh
       - tests/publish-macos-preview.py
       - .github/workflows/ci.yml
@@ -36,8 +38,6 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
-      - name: Check DMG packaging inputs
-        run: bash scripts/package-macos.sh --check-inputs
       # rust-toolchain.toml pins the release. A floating channel such as
       # stable lets a new clippy fail main without any change in the repo.
       - name: Install the pinned Rust toolchain
@@ -45,12 +45,69 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: python3 tests/publish-macos-preview.py
+      - run: python3 tests/macos-binary-hash.py
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  macos-binary:
+    # Preview builds come from main only. The two architecture builds are
+    # independent compile units, so they run on separate runners and meet in dmg.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add "${{ matrix.target }}"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: '${{ matrix.target }}'
+      - name: Hash the binary inputs
+        id: inputs
+        run: echo "hash=$(python3 scripts/macos-binary-hash.py)" >> "$GITHUB_OUTPUT"
+      - name: Restore the compiled binary
+        id: binary-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: target/${{ matrix.target }}/release/meridian
+          key: macos-binary-v1-${{ matrix.target }}-${{ steps.inputs.outputs.hash }}
+      - name: Build the architecture binary
+        if: steps.binary-cache.outputs.cache-hit != 'true'
+        run: cargo build --release --locked -p meridian-cli --bin meridian --target-dir target --target "${{ matrix.target }}"
+      - name: Verify the cached or built architecture
+        run: |
+          binary="target/${{ matrix.target }}/release/meridian"
+          chmod +x "$binary"
+          lipo "$binary" -verify_arch "${{ matrix.arch }}"
+          mkdir -p artifacts/macos-binary
+          cp "$binary" artifacts/macos-binary/meridian
+      - name: Save the compiled binary
+        if: steps.binary-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target/${{ matrix.target }}/release/meridian
+          key: macos-binary-v1-${{ matrix.target }}-${{ steps.inputs.outputs.hash }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-binary-${{ matrix.target }}
+          path: artifacts/macos-binary/meridian
+          retention-days: 2
+
   dmg:
-    # Preview builds come from main only. Manual runs build the artifact
-    # without publishing, so the publish job below also skips dispatch.
+    # Packaging reruns for every preview because the bundle embeds the commit's
+    # build number. The exact verified DMG is cached by commit so workflow
+    # reruns do not repeat packaging or smoke tests.
+    needs: macos-binary
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: macos-15
     env:
@@ -61,22 +118,51 @@ jobs:
           fetch-depth: 0
       - name: Check DMG packaging inputs
         run: bash scripts/package-macos.sh --check-inputs
-      - name: Install the pinned Rust toolchain
-        run: |
-          rustup toolchain install
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - name: Build the universal binary
-        run: cargo build --release --locked -p meridian-cli --bin meridian --target-dir target --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Restore a verified DMG for this commit
+        id: dmg-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            target/macos/Meridian-macOS-universal.dmg
+            target/macos/Meridian-macOS-universal.dmg.sha256
+          key: macos-dmg-v2-${{ github.sha }}
+      - uses: actions/download-artifact@v8
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
+        with:
+          name: macos-binary-aarch64-apple-darwin
+          path: target/aarch64-apple-darwin/release
+      - uses: actions/download-artifact@v8
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
+        with:
+          name: macos-binary-x86_64-apple-darwin
+          path: target/x86_64-apple-darwin/release
+      - name: Read the Python version
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
+        id: python
+        run: echo "version=$(python3 -c 'import platform; print(platform.python_version())')" >> "$GITHUB_OUTPUT"
+      - name: Restore the DMG build tools
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
+        id: tools-cache
+        uses: actions/cache@v6
+        with:
+          path: artifacts/macos-tools
+          key: macos-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.version }}-${{ hashFiles('scripts/macos-dmg/requirements.txt') }}
       - name: Set up the DMG build tools
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
         run: |
-          python3 -m venv artifacts/macos-tools
+          if [[ "${{ steps.tools-cache.outputs.cache-hit }}" != true ]]; then
+            python3 -m venv artifacts/macos-tools
+          fi
           artifacts/macos-tools/bin/python -m pip install -r scripts/macos-dmg/requirements.txt
       # The build number is main's commit count: monotonic on an append-only
       # branch and identical no matter which job or machine recomputes it.
       - name: Package the DMG
-        run: bash scripts/package-macos.sh "$(git rev-list --count HEAD)"
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
+        run: |
+          chmod +x target/aarch64-apple-darwin/release/meridian target/x86_64-apple-darwin/release/meridian
+          bash scripts/package-macos.sh "$(git rev-list --count HEAD)"
       - name: Smoke-test the DMG
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
         run: |
           dmg=Meridian-macOS-universal.dmg
           cpus=(arm64)
@@ -87,6 +173,14 @@ jobs:
           fi
           bash tests/macos-dmg.sh "target/macos/$dmg" "${cpus[@]}"
           (cd target/macos && shasum -a 256 "$dmg" > "$dmg.sha256")
+      - name: Cache the verified DMG
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            target/macos/Meridian-macOS-universal.dmg
+            target/macos/Meridian-macOS-universal.dmg.sha256
+          key: macos-dmg-v2-${{ github.sha }}
       - uses: actions/upload-artifact@v7
         with:
           name: macos-dmg
