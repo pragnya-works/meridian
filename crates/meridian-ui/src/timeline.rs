@@ -146,6 +146,9 @@ const RAIL_X: f32 = 12.0;
 const RAIL_TEXT: f32 = 32.0;
 const RAIL_ROW: f32 = 32.0;
 const RAIL_GAP: f32 = 2.0;
+/// Additional separation between assistant text and the activity it narrates.
+/// With the standard item spacing, the transition is 12pt overall.
+const CONTINUATION_GAP: f32 = 6.0;
 const BLOCK_GAP: f32 = 20.0;
 
 pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
@@ -157,8 +160,20 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
     let mut rail = None;
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
+            let text_before = matches!(
+                entries.get(index - 1),
+                Some(Entry::Item(item)) if item.kind == TurnItemKind::AssistantMessage
+            );
+            let text_after = matches!(
+                entry,
+                Entry::Item(item) if item.kind == TurnItemKind::AssistantMessage
+            );
+            let continues_response =
+                (text_before && entry.on_rail()) || (rail.is_some() && text_after);
             ui.add_space(if rail.is_some() && entry.on_rail() {
                 RAIL_GAP
+            } else if continues_response {
+                CONTINUATION_GAP
             } else {
                 BLOCK_GAP
             });
@@ -188,7 +203,17 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
                 .is_some_and(|thread| thread.queue_paused)
     }) {
         if !entries.is_empty() {
-            ui.add_space(if rail.is_some() { RAIL_GAP } else { BLOCK_GAP });
+            let text_before = matches!(
+                entries.last(),
+                Some(Entry::Item(item)) if item.kind == TurnItemKind::AssistantMessage
+            );
+            ui.add_space(if rail.is_some() {
+                RAIL_GAP
+            } else if text_before {
+                CONTINUATION_GAP
+            } else {
+                BLOCK_GAP
+            });
         }
         let waiting = state
             .runtime_requests
@@ -647,7 +672,14 @@ fn show_item(
             } else {
                 crate::markdown::show(ui, cx.markdown, &item.id, text);
             }
-            if !text.is_empty() {
+            let run_settled = item.run_id.as_ref().is_none_or(|run_id| {
+                state
+                    .runs
+                    .iter()
+                    .find(|run| &run.id == run_id)
+                    .is_none_or(|run| !run.status.is_active())
+            });
+            if !text.is_empty() && item.status != TurnItemStatus::Streaming && run_settled {
                 ui.horizontal(|ui| {
                     let copy = copy_message(ui, item, text, "Copy response");
                     if item.status == TurnItemStatus::Completed && ui.is_rect_visible(copy.rect) {

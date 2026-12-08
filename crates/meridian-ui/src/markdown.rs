@@ -62,6 +62,8 @@ struct Document {
     blocks: Vec<Block>,
     /// Whether each block is directly followed by another block.
     adjacent: Vec<bool>,
+    /// Whether each block is the final content in the document.
+    terminal: Vec<bool>,
 }
 
 type DocumentCache = egui::cache::FrameCache<Option<Arc<Document>>, CodeBlocks>;
@@ -186,13 +188,29 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
             return None;
         }
         markdown.push_str(&source[cursor..]);
+        let mut terminal = vec![false; blocks.len()];
+        if let Some(last) = terminal.last_mut() {
+            *last = !has_visible_markdown(&source[cursor..], options);
+        }
         Some(Arc::new(Document {
             markdown,
             marker,
             blocks,
             adjacent,
+            terminal,
         }))
     }
+}
+
+fn has_visible_markdown(source: &str, options: Options) -> bool {
+    Parser::new_ext(source, options).any(|event| match event {
+        Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text) => {
+            !text.trim().is_empty()
+        }
+        Event::Rule | Event::FootnoteReference(_) | Event::TaskListMarker(_) => true,
+        Event::Start(_) => true,
+        _ => false,
+    })
 }
 
 pub(crate) fn show(
@@ -219,11 +237,18 @@ pub(crate) fn show(
                 if let Some((index, block)) = index.and_then(|i| Some((i, document.blocks.get(i)?)))
                 {
                     let adjacent = document.adjacent[index];
+                    let terminal = document.terminal[index];
                     ui.push_id(("code-block", index), |ui| match block {
                         Block::Code { language, text } => {
-                            code_panel(ui, language.as_deref().unwrap_or(""), text, adjacent);
+                            code_panel(
+                                ui,
+                                language.as_deref().unwrap_or(""),
+                                text,
+                                adjacent,
+                                terminal,
+                            );
                         }
-                        Block::Table(table) => table_panel(ui, table, adjacent),
+                        Block::Table(table) => table_panel(ui, table, adjacent, terminal),
                     });
                 } else {
                     ui.label(html);
@@ -240,7 +265,7 @@ pub(crate) fn show(
 
 const CODE_HEADER: f32 = 36.0;
 
-fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool) {
+fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool, terminal: bool) {
     let text = text.strip_suffix('\n').unwrap_or(text);
     // Markdown lays blocks out in a wrapping row; the panel stacks its parts.
     let width = ui.available_width();
@@ -273,7 +298,7 @@ fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool) {
                         ui.add(Label::new(job).wrap().selectable(true));
                     });
             });
-        block_break(ui, adjacent);
+        block_break(ui, adjacent, terminal);
     });
 }
 
@@ -308,7 +333,10 @@ fn code_header(ui: &mut Ui, language: &str, text: &str) {
 /// between a paragraph and the block that follows it. Commonmark already
 /// adds most of a line before a following block, and only a few points
 /// before a following paragraph.
-fn block_break(ui: &mut Ui, adjacent: bool) {
+fn block_break(ui: &mut Ui, adjacent: bool, terminal: bool) {
+    if terminal {
+        return;
+    }
     ui.add_space(if adjacent { 12.0 } else { 30.0 });
 }
 
@@ -317,7 +345,7 @@ const CELL_Y: f32 = 8.0;
 
 /// Tables keep their columns unwrapped and scroll sideways when wide, with
 /// a quiet header row and hairlines between rows.
-fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool) {
+fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool, terminal: bool) {
     let width = ui.available_width();
     let columns = table
         .header
@@ -386,7 +414,7 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool) {
                         }
                     });
             });
-        block_break(ui, adjacent);
+        block_break(ui, adjacent, terminal);
     });
 }
 
@@ -539,6 +567,29 @@ mod tests {
                 "unclosed"
             ]
         );
+    }
+
+    #[test]
+    fn only_a_block_at_the_end_of_the_document_is_terminal() {
+        let terminal = CodeBlocks
+            .compute("Run:\n\n```sh\ncargo test\n```")
+            .unwrap();
+        assert_eq!(terminal.terminal, [true]);
+
+        let followed = CodeBlocks
+            .compute("Run:\n\n```sh\ncargo test\n```\n\nThen check the result.")
+            .unwrap();
+        assert_eq!(followed.terminal, [false]);
+
+        let adjacent = CodeBlocks
+            .compute("```sh\none\n```\n\n```sh\ntwo\n```")
+            .unwrap();
+        assert_eq!(adjacent.terminal, [false, true]);
+
+        let reference_only = CodeBlocks
+            .compute("```sh\none\n```\n\n[guide]: https://example.org")
+            .unwrap();
+        assert_eq!(reference_only.terminal, [true]);
     }
 
     #[test]
