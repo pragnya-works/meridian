@@ -1,5 +1,5 @@
 import { faq } from './faq.ts';
-import { macosDownload, setupGuideUrl, sourceRepo } from './links.ts';
+import { changelogUrl, macosDownload, setupGuideUrl, sourceRepo } from './links.ts';
 
 export const siteOrigin = 'https://meridian.shubhojeet.me';
 
@@ -9,6 +9,7 @@ const cardAlt = 'Meridian, one place for your coding agents. The macOS app shows
 export const indexRobots = 'index, follow, max-image-preview:large, max-snippet:-1';
 
 const setupDescription = 'Install the Meridian preview for macOS 13 or later, on Apple Silicon or Intel. Connect a coding agent, or point OpenCode at your own model endpoint.';
+const changelogDescription = "Follow Meridian's public changelog and roadmap, with shipped features, active work, and planned capabilities synced from the team's Linear project.";
 
 export const pages = {
   landing: {
@@ -24,6 +25,13 @@ export const pages = {
     description: setupDescription,
     social: setupDescription,
     updated: '2026-12-06',
+  },
+  changelog: {
+    path: changelogUrl,
+    title: 'Meridian changelog and roadmap',
+    description: changelogDescription,
+    social: changelogDescription,
+    updated: '2026-12-07',
   },
 } as const;
 
@@ -145,7 +153,7 @@ export function headMarkup(page: PublicPage | 'missing') {
 }
 
 function sitemapXml() {
-  const urls = [pages.landing, pages.setup].map((page) => `  <url><loc>${siteOrigin}${page.path}</loc><lastmod>${page.updated}</lastmod></url>`).join('\n');
+  const urls = Object.values(pages).map((page) => `  <url><loc>${siteOrigin}${page.path}</loc><lastmod>${page.updated}</lastmod></url>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
 }
 
@@ -175,6 +183,7 @@ The macOS preview runs on Apple Silicon and Intel Macs with macOS 13 or later. P
 
 - [Home](${home}): Product, agent presets, and the macOS download
 - [Setup guide](${setup}): ${pages.setup.description}
+- [Changelog](${siteOrigin}${changelogUrl}): ${pages.changelog.description}
 `;
 }
 

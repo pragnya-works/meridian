@@ -9,9 +9,9 @@ const light = 'rgb(255, 255, 255)';
 test.describe('without JavaScript', () => {
   test.use({ javaScriptEnabled: false });
   for (const scheme of ['light', 'dark'] as const) {
-    test(`both pages follow a ${scheme} system`, async ({ page }) => {
+    test(`every page follows a ${scheme} system`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: scheme });
-      for (const path of ['/', '/setup/']) {
+      for (const path of ['/', '/setup/', '/changelog/']) {
         await page.goto(path);
         expect(await pageBackground(page)).toBe(scheme === 'dark' ? dark : light);
         const icons = await page.locator('.color-scheme-toggle svg').evaluateAll((svgs) => svgs.map((svg) => getComputedStyle(svg).color));

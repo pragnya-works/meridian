@@ -35,7 +35,7 @@ for (const width of [320, 390, 490, 492, 540, 640, 720, 721, 768, 810, 899, 900,
     await expect(hero.locator('.film-window')).toBeInViewport();
     await expect(page.getByRole('banner').getByRole('group', { name: 'Filter feature demos' })).toHaveCount(0);
 
-    if (width <= 720) await expect(page.getByRole('button', { name: 'Menu' })).toBeVisible();
+    if (width <= 900) await expect(page.getByRole('button', { name: 'Menu' })).toBeVisible();
     else await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
 
     await page.evaluate(() => document.fonts.ready);

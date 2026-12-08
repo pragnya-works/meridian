@@ -6,14 +6,32 @@
   "cache": {
     "enabled": true
   },
+  "vars": {
+    "LINEAR_PROJECT_ID": "55a9cb11-362e-4f0c-b3b5-91641cbda6e6",
+    "CHANGELOG_CACHE_SECONDS": "20",
+    "CHANGELOG_SNAPSHOT_KEY": "changelog/public.json"
+  },
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
   "r2_buckets": [
     { "binding": "DOWNLOADS", "bucket_name": "meridian-downloads" }
   ],
+  "previews": {
+    "vars": {
+        "LINEAR_PROJECT_ID": "55a9cb11-362e-4f0c-b3b5-91641cbda6e6",
+      "CHANGELOG_CACHE_SECONDS": "20",
+      "CHANGELOG_SNAPSHOT_KEY": "changelog/preview.json"
+    },
+    "r2_buckets": [
+      { "binding": "DOWNLOADS", "bucket_name": "meridian-downloads" }
+    ]
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "404-page",
-    "run_worker_first": ["/download/macos", "/download/macos/*"]
+    "run_worker_first": ["/download/macos", "/download/macos/*", "/api/changelog", "/api/changelog/*"]
   }
 }

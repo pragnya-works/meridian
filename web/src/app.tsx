@@ -11,7 +11,7 @@ import { HowItWorks } from './components/how-it-works';
 import { Icon } from './components/icons';
 import { ProductHero } from './components/product-hero';
 import { ToastProvider } from './components/toast';
-import { macosDownload, setupGuideUrl } from './links';
+import { changelogUrl, macosDownload, setupGuideUrl } from './links';
 
 const DevAgentation = import.meta.env.DEV
   ? lazy(async () => {
@@ -25,6 +25,7 @@ const navLinks = [
   { href: '#agents', label: 'Agents' },
   { href: '#workflow', label: 'How it works' },
   { href: '#faq', label: 'FAQ' },
+  { href: changelogUrl, label: 'Changelog' },
   { href: setupGuideUrl, label: 'Setup guide' },
 ];
 
@@ -117,6 +118,7 @@ function SiteFooter() {
         </a>
         <p>A local-first workspace for coding agents.</p>
         <nav aria-label="Footer navigation">
+          <a href={changelogUrl}>Changelog</a>
           <a href={setupGuideUrl}>Setup guide</a>
         </nav>
       </div>
