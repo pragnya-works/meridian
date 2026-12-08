@@ -105,6 +105,7 @@ pub fn shadow(alpha: u8) -> Color32 {
 
 pub const RADIUS_SM: u8 = 6;
 pub const RADIUS: u8 = 8;
+pub const RADIUS_MD: u8 = 10;
 pub const RADIUS_LG: u8 = 12;
 pub const RADIUS_XL: u8 = 16;
 

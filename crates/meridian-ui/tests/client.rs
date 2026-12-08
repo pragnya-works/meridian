@@ -562,7 +562,17 @@ impl ProviderDriver for QuestionProvider {
                     multiple: false,
                     required: true,
                     secret: false,
-                    text: TextAnswer::None,
+                    text: TextAnswer::Alongside,
+                },
+                Question {
+                    id: "details".into(),
+                    header: None,
+                    prompt: "What constraints apply?".into(),
+                    options: vec![],
+                    multiple: false,
+                    required: true,
+                    secret: false,
+                    text: TextAnswer::Instead,
                 },
                 Question {
                     id: "custom".into(),
@@ -608,6 +618,40 @@ impl ProviderDriver for QuestionProvider {
         })
         .await
     }
+}
+
+fn painted_text_metrics(output: &egui::FullOutput, needle: &str) -> (egui::Pos2, egui::Vec2) {
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| {
+            if let egui::epaint::Shape::Text(text) = &clipped.shape
+                && text.galley.text() == needle
+            {
+                Some((text.pos, text.galley.size()))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("missing painted text {needle:?}"))
+}
+
+fn painted_text_center_y(output: &egui::FullOutput, needle: &str) -> f32 {
+    let (pos, size) = painted_text_metrics(output, needle);
+    pos.y + size.y / 2.0
+}
+
+fn assert_vertically_centered(
+    output: &egui::FullOutput,
+    needle: &str,
+    bounds: egui::accesskit::Rect,
+) {
+    let input_center = (bounds.y0 + bounds.y1) / 2.0;
+    let text_center = f64::from(painted_text_center_y(output, needle));
+    assert!(
+        (text_center - input_center).abs() <= 0.51,
+        "{needle:?} center {text_center}, input center {input_center}"
+    );
 }
 
 #[test]
@@ -727,7 +771,7 @@ fn desktop_answers_a_pending_form_across_websocket_and_keeps_the_reply_out_of_ev
     });
     desktop.open("Question round trip", &thread_id);
     desktop.window.get_by_label("Agent question");
-    desktop.window.get_by_label("1 of 2");
+    desktop.window.get_by_label("1 of 3");
     assert!(
         desktop
             .window
@@ -779,16 +823,50 @@ fn desktop_answers_a_pending_form_across_websocket_and_keeps_the_reply_out_of_ev
             .accesskit_node()
             .is_disabled()
     );
+    let note = desktop.window.get_by_role_and_label(
+        egui::accesskit::Role::MultilineTextInput,
+        "Custom answer or note",
+    );
+    let note_bounds = note.accesskit_node().bounding_box().unwrap();
+    assert_eq!(note_bounds.y1 - note_bounds.y0, 38.0);
+    note.click();
+    note.type_text("Use the existing replica");
+    desktop.draw();
+    assert_vertically_centered(
+        desktop.window.output(),
+        "Use the existing replica",
+        note_bounds,
+    );
     desktop.click("Next");
-    desktop.window.get_by_label("2 of 2");
+    desktop.window.get_by_label("2 of 3");
+    desktop.window.get_by_label("What constraints apply?");
+    desktop.click("Back");
+    desktop.click("Next");
+    let written = desktop.window.get_by_role_and_label(
+        egui::accesskit::Role::MultilineTextInput,
+        "Write your answer",
+    );
+    let written_bounds = written.accesskit_node().bounding_box().unwrap();
+    assert_eq!(written_bounds.y1 - written_bounds.y0, 58.0);
+    written.click();
+    written.type_text("Canary in staging");
+    desktop.draw();
+    let (written_pos, _) = painted_text_metrics(desktop.window.output(), "Canary in staging");
+    assert!(
+        (f64::from(written_pos.x) - written_bounds.x0).abs() <= 0.01
+            && (f64::from(written_pos.y) - written_bounds.y0).abs() <= 0.01,
+        "written text starts at {written_pos:?}, input bounds {written_bounds:?}"
+    );
+    desktop.click("Next");
+    desktop.window.get_by_label("3 of 3");
     desktop.window.get_by_label("How should we deploy?");
     desktop.click("Back");
     desktop.click("Next");
-    let input = desktop.window.get_by_role_and_label(
-        egui::accesskit::Role::PasswordInput,
-        "Enter a private answer",
-    );
+    let input = desktop
+        .window
+        .get_by_role_and_label(egui::accesskit::Role::PasswordInput, "Private answer");
     let input_bounds = input.accesskit_node().bounding_box().unwrap();
+    assert_eq!(input_bounds.y1 - input_bounds.y0, 38.0);
     let footer_bounds = desktop
         .window
         .get_by_label("Send answers")
@@ -800,8 +878,14 @@ fn desktop_answers_a_pending_form_across_websocket_and_keeps_the_reply_out_of_ev
         "{input_bounds:?} overlaps {footer_bounds:?}"
     );
     input.click();
-    input.type_text("Canary in staging");
+    input.type_text("Deploy token canary");
     desktop.draw();
+    let masked: String = std::iter::repeat_n(
+        egui::epaint::text::PASSWORD_REPLACEMENT_CHAR,
+        "Deploy token canary".chars().count(),
+    )
+    .collect();
+    assert_vertically_centered(desktop.window.output(), &masked, input_bounds);
     let submit = desktop.window.get_by_label("Send answers");
     assert!(!submit.accesskit_node().is_disabled());
     let rect = submit.accesskit_node().bounding_box().unwrap();
@@ -817,8 +901,16 @@ fn desktop_answers_a_pending_form_across_websocket_and_keeps_the_reply_out_of_ev
         .unwrap();
     assert_eq!(received["store"].choices, vec![12]);
     assert_eq!(
-        received["custom"].text,
+        received["store"].text,
+        Some(AnswerText("Use the existing replica".into()))
+    );
+    assert_eq!(
+        received["details"].text,
         Some(AnswerText("Canary in staging".into()))
+    );
+    assert_eq!(
+        received["custom"].text,
+        Some(AnswerText("Deploy token canary".into()))
     );
     desktop.wait("question sent", |model| {
         model.thread.as_ref().is_some_and(|state| {
@@ -835,7 +927,7 @@ fn desktop_answers_a_pending_form_across_websocket_and_keeps_the_reply_out_of_ev
     assert!(
         !serde_json::to_string(&events)
             .unwrap()
-            .contains("Canary in staging")
+            .contains("Deploy token canary")
     );
     drop(desktop);
     rt.block_on(server.shutdown()).unwrap();
