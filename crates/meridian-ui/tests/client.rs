@@ -71,6 +71,10 @@ impl ProviderDriver for GatedProvider {
         "replay"
     }
 
+    fn descriptor(&self) -> ProviderDescriptor {
+        ReplayProvider::default().descriptor()
+    }
+
     async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
         ReplayProvider::default().list_models(cwd).await
     }
@@ -141,6 +145,13 @@ impl ProviderDriver for GatedProvider {
             error: None,
         })
         .await
+    }
+
+    async fn generate_title(
+        &self,
+        request: meridian_provider::ProviderTitleRequest,
+    ) -> Result<Option<String>, ProviderError> {
+        ReplayProvider::default().generate_title(request).await
     }
 }
 
@@ -225,7 +236,7 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
         Box::new(CreateThreadInput {
             thread_id: thread_id.clone(),
             project_id: harness.model.selected_project.clone().unwrap(),
-            title: "UI thread".to_owned(),
+            title: meridian_core::title::derive_title("hello from the native client"),
             model_selection: ModelSelection {
                 provider_instance_id: "replay".to_owned(),
                 model: Some("replay-small".to_owned()),
@@ -236,7 +247,12 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
             branch: None,
             worktree_path: None,
             worktree_isolation: false,
-            initial_message: None,
+            initial_message: Some(meridian_core::orchestration::MessageInput {
+                message_id: MessageId::new(),
+                text: "hello from the native client".to_owned(),
+                attachments: vec![],
+                output_schema: None,
+            }),
         }),
         vec![],
     )]);
@@ -263,19 +279,25 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
     });
 
     let sent = Instant::now();
-    harness.send([ClientCommand::SendMessage {
-        thread_id: thread_id.clone(),
-        message_id: MessageId::new(),
-        text: "hello from the native client".to_owned(),
-        files: vec![],
-    }]);
-    harness.wait_until("first chunk while the provider is blocked", |model| {
-        model.thread.as_ref().and_then(final_reply) == Some("First chunk")
-            && model
-                .thread
-                .as_ref()
-                .is_some_and(|state| state.active_run().is_some())
-    });
+    harness.wait_until(
+        "first chunk and title while the provider is blocked",
+        |model| {
+            model.thread.as_ref().and_then(final_reply) == Some("First chunk")
+                && model
+                    .thread
+                    .as_ref()
+                    .is_some_and(|state| state.active_run().is_some())
+                && model
+                    .threads
+                    .iter()
+                    .any(|thread| thread.title == "Replay: hello from the native client")
+                && model
+                    .thread
+                    .as_ref()
+                    .and_then(|state| state.thread.as_ref())
+                    .is_some_and(|thread| thread.title == "Replay: hello from the native client")
+        },
+    );
     eprintln!("native client saw the first chunk in {:?}", sent.elapsed());
     assert!(!data.path().join("checkpoints").exists());
     assert_eq!(
