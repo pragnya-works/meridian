@@ -190,6 +190,19 @@ fn truncate_words(text: &str, limit: usize) -> String {
     title
 }
 
+/// Text plus attachment names. Attachment-only prompts otherwise produce an
+/// empty context even though their file names often carry the user's intent.
+fn contextual_text(message: &crate::domain::Message) -> String {
+    let mut parts = Vec::new();
+    if !message.text.trim().is_empty() {
+        parts.push(message.text.trim().to_owned());
+    }
+    for attachment in message.attachments.iter().take(4) {
+        parts.push(format!("[attachment: {}]", attachment.name));
+    }
+    parts.join(" ")
+}
+
 /// A bounded transcript for title generation. The user-request arc covers
 /// topic changes across the whole thread; recent assistant context disambiguates
 /// what the current objective means. Long histories are represented by their
@@ -199,7 +212,7 @@ pub fn title_context(state: &ThreadState) -> String {
         .messages
         .iter()
         .filter(|message| {
-            if message.text.trim().is_empty() {
+            if contextual_text(message).is_empty() {
                 return false;
             }
             match message.role {
@@ -228,7 +241,7 @@ pub fn title_context(state: &ThreadState) -> String {
     let mut context = String::new();
     if let Some(first) = users.first() {
         context.push_str("First user request:\n");
-        context.push_str(&excerpt(&first.text, RECENT_ITEM_CHARS));
+        context.push_str(&excerpt(&contextual_text(first), RECENT_ITEM_CHARS));
         context.push_str("\n\nUser request arc:\n");
         let indexes: Box<dyn Iterator<Item = usize>> = if users.len() <= 12 {
             Box::new(0..users.len())
@@ -247,7 +260,7 @@ pub fn title_context(state: &ThreadState) -> String {
             context.push_str(&format!(
                 "{}. {}\n",
                 index + 1,
-                one_line(&users[index].text, ARC_ITEM_CHARS)
+                one_line(&contextual_text(users[index]), ARC_ITEM_CHARS)
             ));
         }
         debug_assert!(shown > 0);
@@ -263,7 +276,7 @@ pub fn title_context(state: &ThreadState) -> String {
             };
             context.push_str(role);
             context.push_str(": ");
-            context.push_str(&one_line(&message.text, RECENT_ITEM_CHARS));
+            context.push_str(&one_line(&contextual_text(message), RECENT_ITEM_CHARS));
             context.push('\n');
         }
     }
@@ -418,6 +431,31 @@ mod tests {
         );
         assert_eq!(clean_generated_title(" \n"), None);
         assert_eq!(clean_generated_title("sk-1234567890abcdefghijklmnop"), None);
+    }
+
+    #[test]
+    fn attachment_names_contribute_to_title_context() {
+        let now = chrono::Utc::now();
+        let message = crate::domain::Message {
+            id: crate::ids::MessageId::new(),
+            thread_id: crate::ids::ThreadId::new(),
+            run_id: None,
+            role: MessageRole::User,
+            text: String::new(),
+            attachments: vec![crate::domain::Attachment {
+                name: "oauth-reproduction.zip".to_owned(),
+                media_type: "application/zip".to_owned(),
+                size: 12,
+                sha256: "fixture".to_owned(),
+            }],
+            status: crate::domain::MessageStatus::Completed,
+            created_at: now,
+            updated_at: now,
+        };
+        assert_eq!(
+            contextual_text(&message),
+            "[attachment: oauth-reproduction.zip]"
+        );
     }
 
     #[test]
