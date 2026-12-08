@@ -967,21 +967,6 @@ fn editor_split(
                     ui.close();
                 }
             }
-            ui.add_space(4.0);
-            ui.painter().line_segment(
-                [
-                    pos2(ui.max_rect().left() + 4.0, ui.cursor().top()),
-                    pos2(ui.max_rect().right() - 4.0, ui.cursor().top()),
-                ],
-                Stroke::new(1.0, theme::border()),
-            );
-            ui.add_space(7.0);
-            ui.label(
-                RichText::new("Open once · Mac default unchanged")
-                    .font(theme::body(11.0))
-                    .color(theme::text_faint()),
-            );
-            ui.add_space(5.0);
         });
     picked.filter(|_| enabled)
 }
@@ -1104,5 +1089,182 @@ pub(super) fn editor_error(ui: &mut Ui, file: &Selected) {
                     .wrap(),
                 );
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Shape;
+    use egui_kittest::kittest::Queryable;
+
+    fn editor(name: &str, agent: bool) -> EditorApp {
+        EditorApp {
+            id: format!("test.{name}"),
+            name: name.into(),
+            bundle_id: None,
+            app_path: None,
+            executables: &[],
+            agent,
+            goto: false,
+            icon: None,
+        }
+    }
+
+    fn editors(count: usize, default: usize) -> EditorSet {
+        EditorSet {
+            default,
+            apps: (0..count)
+                .map(|index| editor(&format!("Editor {index}"), index % 2 == 0))
+                .collect(),
+        }
+    }
+
+    fn selected(path: &str, editors: EditorSet) -> Selected {
+        Selected {
+            path: path.into(),
+            source: None,
+            line: None,
+            reveal_line: false,
+            mode: Mode::File,
+            raw: false,
+            content: Content::Idle,
+            reloading: false,
+            editor: None,
+            editor_error: None,
+            editors: EditorScan::Ready(editors),
+            editor_refresh: None,
+            editor_revalidate: false,
+            editors_dirty: false,
+            editor_textures: std::collections::HashMap::new(),
+        }
+    }
+
+    fn open_editor_menu(
+        path: &str,
+        editors: EditorSet,
+    ) -> egui_kittest::Harness<'static, Selected> {
+        let mut styled = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(420.0, 260.0))
+            .build_ui_state(
+                move |ui, file: &mut Selected| {
+                    if !styled {
+                        theme::install(ui.ctx());
+                        egui_extras::install_image_loaders(ui.ctx());
+                        styled = true;
+                        ui.ctx().request_discard("installing fonts");
+                        return;
+                    }
+                    editor_button(ui, file, Some(Path::new("/tmp")));
+                },
+                selected(path, editors),
+            );
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::Button, "Choose editor")
+            .click();
+        harness.run();
+        harness.run();
+        harness
+    }
+
+    fn text_pos(harness: &egui_kittest::Harness<'_, Selected>, label: &str) -> Option<egui::Pos2> {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text == label => Some(text.pos),
+                _ => None,
+            })
+    }
+
+    fn menu_popup_rect(harness: &egui_kittest::Harness<'_, Selected>, row: Rect) -> Rect {
+        harness
+            .ctx
+            .memory(|memory| {
+                memory
+                    .areas()
+                    .visible_layer_ids()
+                    .into_iter()
+                    .filter(|layer| layer.order == egui::Order::Foreground)
+                    .filter_map(|layer| memory.area_rect(layer.id))
+                    .find(|rect| rect.contains_rect(row))
+            })
+            .expect("the editor menu surface was not painted")
+    }
+
+    fn menu_row_rect(harness: &egui_kittest::Harness<'_, Selected>, name: &str) -> Rect {
+        let label = format!("Open in {name}");
+        harness
+            .query_all_by_role_and_label(Role::Button, &label)
+            .map(|node| node.rect())
+            .filter(|rect| rect.width() > 100.0)
+            .max_by(|a, b| a.bottom().total_cmp(&b.bottom()))
+            .unwrap_or_else(|| panic!("the menu row for {name} is missing"))
+    }
+
+    fn assert_menu_ends_after_rows(harness: &egui_kittest::Harness<'_, Selected>) {
+        let EditorScan::Ready(editors) = &harness.state().editors else {
+            panic!("the editor scan did not stay ready")
+        };
+        for editor in &editors.apps {
+            assert!(
+                text_pos(harness, &editor.name).is_some(),
+                "{} was not painted",
+                editor.name
+            );
+        }
+        let last = &editors.apps.last().unwrap().name;
+        let row = menu_row_rect(harness, last);
+        let popup = menu_popup_rect(harness, row);
+        let side_inset = popup.right() - row.right();
+        let bottom_inset = popup.bottom() - row.bottom();
+        assert!(
+            (bottom_inset - side_inset).abs() <= 0.5,
+            "menu bottom inset {bottom_inset} differs from its side inset {side_inset}, so a footer section is present"
+        );
+        let last_text = text_pos(harness, last).unwrap();
+        assert!(
+            text_pos(harness, "Open once · Mac default unchanged").is_none(),
+            "the footer text is still painted"
+        );
+        assert!(
+            harness
+                .query_by_label("Open once · Mac default unchanged")
+                .is_none(),
+            "the footer text is still accessible"
+        );
+        let separator_below_rows = harness
+            .output()
+            .shapes
+            .iter()
+            .any(|entry| match &entry.shape {
+                Shape::LineSegment { points, .. } => {
+                    (points[0].y - points[1].y).abs() < 0.01
+                        && (points[0].x - points[1].x).abs() > row.width() * 0.5
+                        && points[0].y > last_text.y
+                }
+                _ => false,
+            });
+        assert!(
+            !separator_below_rows,
+            "a footer separator is still painted below the editor rows"
+        );
+    }
+
+    #[test]
+    fn editor_menu_ends_after_the_editor_rows_for_file_types_and_editor_sets() {
+        for (path, count, default) in [
+            ("src/main.rs", 3, 0),
+            ("Makefile", 1, 0),
+            (".env", 2, 1),
+            ("docs/guide.md", 4, 2),
+            ("assets/logo.png", 2, 0),
+        ] {
+            let harness = open_editor_menu(path, editors(count, default));
+            assert_menu_ends_after_rows(&harness);
+        }
     }
 }
