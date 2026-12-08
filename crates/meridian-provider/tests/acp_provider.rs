@@ -984,3 +984,155 @@ async fn acp_title_generation_uses_an_isolated_plan_mode_session() {
         Some("Mock conversation title [mode=plan]".to_owned())
     );
 }
+
+/// An agent that reports its models only after the `session/new` reply, as
+/// Kiro CLI 3.9.0 does, in two updates whose first is not the final default.
+fn late_config_provider() -> AcpProvider {
+    AcpProvider::new(AcpProviderConfig {
+        env: vec![("MOCK_LATE_CONFIG".to_owned(), "1".to_owned())],
+        ..provider_config()
+    })
+}
+
+#[tokio::test]
+async fn models_reported_after_the_session_reply_reach_the_picker() {
+    let provider = late_config_provider();
+    let cwd = std::env::temp_dir().display().to_string();
+    let models = timeout(Duration::from_secs(30), provider.list_models(&cwd))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| (model.id.as_str(), model.is_default))
+            .collect::<Vec<_>>(),
+        [("fast", false), ("smart", true)],
+        "the last report before the session settles is the default"
+    );
+    assert_eq!(
+        models[1].default_reasoning_effort.as_deref(),
+        Some("balanced")
+    );
+    assert_eq!(models[1].reasoning_efforts.len(), 2);
+    let capabilities = provider.descriptor().capabilities;
+    assert!(capabilities.model_selection);
+    assert!(capabilities.reasoning_effort);
+    assert!(capabilities.plan_mode);
+
+    let models = timeout(
+        Duration::from_secs(30),
+        provider.models_for_selection(&cwd, "fast"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let fast = models.iter().find(|model| model.id == "fast").unwrap();
+    assert_eq!(fast.default_reasoning_effort.as_deref(), Some("quick"));
+    assert_eq!(fast.reasoning_efforts[1].label(), "Extra thinking");
+}
+
+#[tokio::test]
+async fn a_turn_selects_a_model_the_agent_reports_after_the_session_reply() {
+    let provider = late_config_provider();
+    let thread = ThreadId::new();
+    let spec = TurnSpec {
+        model: Some("fast"),
+        effort: Some("extra"),
+        ..TurnSpec::new("hi")
+    };
+    let events = run_turn_on(&provider, spec, thread.clone()).await;
+    assert_eq!(
+        assistant_text(&events),
+        "acp mock: hi [model=fast] [effort=extra]"
+    );
+    // With no model asked for, the thread returns to the agent's default,
+    // not the model it reported first. The switch puts the agent on that
+    // model's default level, so no level is sent.
+    let events = run_turn_on(&provider, TurnSpec::new("back"), thread).await;
+    assert_eq!(assistant_text(&events), "acp mock: back [model=smart]");
+}
+
+#[tokio::test]
+async fn a_model_the_agent_does_not_offer_fails_the_turn_instead_of_being_ignored() {
+    let provider = late_config_provider();
+    let spec = TurnSpec {
+        model: Some("retired"),
+        ..TurnSpec::new("hi")
+    };
+    let (tx, _rx) = mpsc::channel(64);
+    let error = timeout(
+        Duration::from_secs(30),
+        provider.start_turn(request(&spec, ThreadId::new()), tx),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("does not offer the model retired"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_list_change_mid_session_reaches_clients() {
+    let provider = Arc::new(late_config_provider());
+    let mut registry = meridian_provider::ProviderRegistry::default();
+    registry.register(provider.clone());
+    let cwd = std::env::temp_dir().display().to_string();
+    timeout(Duration::from_secs(30), provider.list_models(&cwd))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut changes = registry.subscribe_changes();
+
+    let events = run_turn(&provider, TurnSpec::new("add model")).await;
+    assert_eq!(finished(&events), Some(TerminalRunStatus::Completed));
+    let changed = timeout(Duration::from_secs(5), changes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed, "acp-mock");
+    let models = provider.list_models(&cwd).await.unwrap();
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["fast", "smart", "huge"]
+    );
+    assert!(
+        models[1].is_default,
+        "a session's chosen model is not the default"
+    );
+}
+
+#[tokio::test]
+async fn title_generation_finds_a_late_reported_plan_mode_and_model() {
+    let provider = late_config_provider();
+    let cwd = std::env::temp_dir().display().to_string();
+    provider.list_models(&cwd).await.unwrap();
+    let turn = request(
+        &TurnSpec {
+            model: Some("fast"),
+            ..TurnSpec::new("hi")
+        },
+        ThreadId::new(),
+    );
+    let title = timeout(
+        Duration::from_secs(30),
+        provider.generate_title(ProviderTitleRequest {
+            thread: turn.thread,
+            prompt: "Create a concise title for: hi".to_owned(),
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        title.as_deref(),
+        Some("Mock conversation title [mode=plan]")
+    );
+}

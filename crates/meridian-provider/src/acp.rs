@@ -14,6 +14,9 @@ use meridian_acp::{
     AcpClient, AcpClientEvent, AcpError, AcpEvents, ClientCapabilities, FsCapabilities,
     JsonRpcError, StderrTail, spawn_process,
 };
+
+mod config;
+use config::{Catalog, Discovery, LiveConfig, Setting};
 use meridian_core::domain::{
     ContextUsage, InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode,
     TurnItemKind, TurnItemStatus,
@@ -32,8 +35,8 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use crate::user_input::{InputAdmission, InputRequests, Reply as InputReply, acp_form};
 use crate::{
     AssistantStream, ModelOption, PermissionRequest, ProviderAttachment, ProviderCapabilities,
-    ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent, ProviderTitleRequest,
-    ProviderTurnRequest, ReasoningEffortOption, SteerDelivery, TITLE_OUTPUT_BYTES, auto_approves,
+    ProviderChanges, ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent,
+    ProviderTitleRequest, ProviderTurnRequest, SteerDelivery, TITLE_OUTPUT_BYTES, auto_approves,
     turn_cwd,
 };
 
@@ -60,7 +63,12 @@ pub struct AcpProvider {
 
 struct LaunchProfile {
     config: AcpProviderConfig,
-    discovered: std::sync::Mutex<Option<Discovery>>,
+    catalog: std::sync::Mutex<Catalog>,
+    /// One discovery session at a time; the others wait for its result.
+    discovery: Mutex<()>,
+    /// Shared with profiles that replace this one, so clients keep hearing
+    /// about changes.
+    changes: Arc<std::sync::Mutex<Option<ProviderChanges>>>,
     fixed_model: Option<FixedModel>,
 }
 
@@ -71,6 +79,26 @@ struct FixedModel {
 }
 
 type TurnSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<AcpClientEvent>>>>;
+
+/// How long discovery waits for an agent to report models or reasoning levels
+/// after its session starts.
+const DISCOVERY_WAIT: Duration = Duration::from_secs(5);
+/// How long a turn waits for the agent to report the settings it asks for.
+const SETTING_WAIT: Duration = Duration::from_secs(5);
+/// Settings are complete once the agent has reported nothing new for this long.
+const SETTLE_QUIET: Duration = Duration::from_millis(150);
+/// The longest an agent that keeps reporting can delay a session.
+const SETTLE_LIMIT: Duration = Duration::from_secs(2);
+
+/// An agent process whose events are being read.
+struct Connection {
+    child: Child,
+    client: AcpClient,
+    stderr: StderrTail,
+    init: Value,
+    live: Arc<LiveConfig>,
+    sink: TurnSink,
+}
 
 struct AcpSession {
     profile: Arc<LaunchProfile>,
@@ -87,180 +115,8 @@ struct AcpSession {
     active: std::sync::Mutex<Option<ActiveTurn>>,
     child: Mutex<Child>,
     stderr: StderrTail,
+    live: Arc<LiveConfig>,
     settings: Mutex<SessionSettings>,
-}
-
-#[derive(Clone, Debug)]
-struct ReasoningControl {
-    id: String,
-    choices: Vec<ReasoningEffortOption>,
-    current: Option<String>,
-    boolean: bool,
-}
-
-impl ReasoningControl {
-    fn default_value(&self, fixed_model: bool) -> Option<String> {
-        if fixed_model && self.choices.iter().any(|choice| choice.id == "default") {
-            Some("default".into())
-        } else {
-            self.current.clone()
-        }
-    }
-
-    fn from_config(config: &Value) -> Option<Self> {
-        let option = config.as_array()?.iter().find(|option| {
-            matches!(
-                option["category"].as_str(),
-                Some("thought_level" | "thinking")
-            )
-        })?;
-        let id = str_at(option, "/id")?;
-        let boolean = option["type"] == "boolean";
-        let (choices, current) = if boolean {
-            let choices =
-                [("true", "On"), ("false", "Off")].map(|(id, name)| ReasoningEffortOption {
-                    id: id.to_owned(),
-                    name: Some(name.to_owned()),
-                    ..Default::default()
-                });
-            (
-                choices.to_vec(),
-                option["currentValue"]
-                    .as_bool()
-                    .map(|value| value.to_string()),
-            )
-        } else if option["type"] == "select" {
-            let choices = option_values(&option["options"])
-                .filter_map(|choice| {
-                    Some(ReasoningEffortOption {
-                        id: str_at(choice, "/value")?,
-                        name: str_at(choice, "/name"),
-                        description: str_at(choice, "/description").unwrap_or_default(),
-                    })
-                })
-                .collect::<Vec<_>>();
-            (choices, str_at(option, "/currentValue"))
-        } else {
-            return None;
-        };
-        (!choices.is_empty()).then_some(Self {
-            id,
-            choices,
-            current,
-            boolean,
-        })
-    }
-}
-
-/// Model, mode, and reasoning controls an agent advertised for its session.
-#[derive(Clone, Debug, Default)]
-struct Discovery {
-    models: Vec<ModelOption>,
-    /// Agents that expose model choice as a `configOptions` select (for
-    /// example OpenCode) are switched with `session/set_config_option`.
-    model_config_id: Option<String>,
-    current_model: Option<String>,
-    modes: Vec<String>,
-    mode_config_id: Option<String>,
-    current_mode: Option<String>,
-    reasoning: Option<ReasoningControl>,
-}
-
-impl Discovery {
-    fn from_session(result: &Value) -> Self {
-        let mut discovery = Self {
-            models: options(result.pointer("/models/availableModels"), "modelId", "name"),
-            current_model: str_at(result, "/models/currentModelId"),
-            modes: options(result.pointer("/modes/availableModes"), "id", "name")
-                .into_iter()
-                .map(|mode| mode.id)
-                .collect(),
-            current_mode: str_at(result, "/modes/currentModeId"),
-            reasoning: ReasoningControl::from_config(&result["configOptions"]),
-            ..Self::default()
-        };
-        let config_option = |category: &str| {
-            result
-                .get("configOptions")
-                .and_then(Value::as_array)
-                .and_then(|options| {
-                    options.iter().find(|option| {
-                        option.get("category").and_then(Value::as_str) == Some(category)
-                    })
-                })
-        };
-        if discovery.models.is_empty()
-            && let Some(option) = config_option("model")
-        {
-            discovery.model_config_id = str_at(option, "/id");
-            discovery.models = options(option.get("options"), "value", "name");
-            discovery.current_model = str_at(option, "/currentValue");
-        }
-        if discovery.modes.is_empty()
-            && let Some(option) = config_option("mode")
-        {
-            discovery.mode_config_id = str_at(option, "/id");
-            discovery.modes = options(option.get("options"), "value", "name")
-                .into_iter()
-                .map(|mode| mode.id)
-                .collect();
-            discovery.current_mode = str_at(option, "/currentValue");
-        }
-        discovery
-    }
-
-    fn catalog(mut self) -> Vec<ModelOption> {
-        if self.models.is_empty() && self.reasoning.is_some() {
-            self.models.push(ModelOption {
-                name: "Default model".to_owned(),
-                ..Default::default()
-            });
-        }
-        let active = self
-            .current_model
-            .as_deref()
-            .or_else(|| self.models.first().map(|model| model.id.as_str()))
-            .map(str::to_owned);
-        for model in &mut self.models {
-            model.is_default = Some(model.id.as_str()) == active.as_deref();
-            model.reasoning_discovery_pending = !model.is_default;
-            if model.is_default
-                && let Some(reasoning) = &self.reasoning
-            {
-                model.reasoning_efforts = reasoning.choices.clone();
-                model.default_reasoning_effort = reasoning.current.clone();
-            }
-        }
-        self.models
-    }
-
-    async fn select_model(
-        &mut self,
-        client: &AcpClient,
-        session_id: &str,
-        model: &str,
-    ) -> Result<(), ProviderError> {
-        let response = match &self.model_config_id {
-            Some(config_id) => {
-                client
-                    .set_config_option(session_id, config_id, json!(model))
-                    .await
-            }
-            None => client.set_model(session_id, model).await,
-        }
-        .map_err(|error| ProviderError::Runtime(format!("ACP model switch failed: {error}")))?;
-        self.current_model = Some(model.to_owned());
-        // The current model's choices cannot be reused after switching.
-        self.reasoning = ReasoningControl::from_config(&response["configOptions"]);
-        Ok(())
-    }
-
-    fn plan_mode(&self) -> Option<&String> {
-        self.modes
-            .iter()
-            .find(|id| id.as_str() == "plan")
-            .or_else(|| self.modes.iter().find(|id| id.contains("plan")))
-    }
 }
 
 /// Handles for the turn in flight. Its receivers close when the turn ends.
@@ -275,24 +131,42 @@ struct Steer {
     reply: oneshot::Sender<Result<SteerDelivery, ProviderError>>,
 }
 
+/// The values a session started with, which a thread returns to when it
+/// stops asking for others. Each follows what the agent reports until
+/// Meridian first changes that setting.
+#[derive(Default)]
 struct SessionSettings {
-    discovery: Discovery,
     default_mode: Option<String>,
     default_model: Option<String>,
     default_effort: Option<String>,
-    mode: Option<String>,
+    mode_chosen: bool,
+    model_chosen: bool,
+    effort_chosen: bool,
 }
 
 impl AcpSession {
     fn failure(&self, context: &str, error: impl std::fmt::Display) -> ProviderError {
-        let stderr = self.stderr.snapshot();
-        let detail = if stderr.is_empty() {
-            String::new()
-        } else {
-            format!("\nagent stderr:\n{}", last_lines(&stderr, 20))
-        };
-        ProviderError::Runtime(format!("{}: {context}: {error}{detail}", self.agent_name))
+        failure(&self.agent_name, &self.stderr, context, error)
     }
+
+    fn discovery(&self) -> Discovery {
+        self.live.get(&self.session_id)
+    }
+}
+
+fn failure(
+    agent_name: &str,
+    stderr: &StderrTail,
+    context: &str,
+    error: impl std::fmt::Display,
+) -> ProviderError {
+    let stderr = stderr.snapshot();
+    let detail = if stderr.is_empty() {
+        String::new()
+    } else {
+        format!("\nagent stderr:\n{}", last_lines(&stderr, 20))
+    };
+    ProviderError::Runtime(format!("{agent_name}: {context}: {error}{detail}"))
 }
 
 /// Clears the turn sink when a turn ends, including early returns.
@@ -312,7 +186,9 @@ impl AcpProvider {
             instance_id: config.instance_id.clone(),
             profile: RwLock::new(Arc::new(LaunchProfile {
                 config,
-                discovered: std::sync::Mutex::new(None),
+                catalog: std::sync::Mutex::default(),
+                discovery: Mutex::new(()),
+                changes: Arc::default(),
                 fixed_model: None,
             })),
             sessions: Mutex::new(HashMap::new()),
@@ -346,13 +222,16 @@ impl AcpProvider {
     /// Replace a fixed model's launch configuration without interrupting a turn.
     /// Both profiles must use the same agent session storage.
     pub fn replace_fixed_model(&self, updated: Self) {
-        let updated = updated
+        let mut updated = updated
             .profile
             .into_inner()
             .expect("ACP profile lock poisoned");
         let mut current = self.profile.write().expect("ACP profile lock poisoned");
         assert_eq!(self.instance_id, updated.config.instance_id);
         assert!(current.fixed_model.is_some() && updated.fixed_model.is_some());
+        Arc::get_mut(&mut updated)
+            .expect("unshared launch profile")
+            .changes = current.changes.clone();
         *current = updated;
     }
 
@@ -395,15 +274,34 @@ impl AcpProvider {
 }
 
 impl LaunchProfile {
-    fn remember(&self, discovery: &Discovery) {
-        *self
-            .discovered
+    fn catalog(&self) -> Catalog {
+        self.catalog
             .lock()
-            .expect("ACP discovery mutex poisoned") = Some(discovery.clone());
+            .expect("ACP catalog mutex poisoned")
+            .clone()
     }
 
-    /// Starts the agent just long enough to read its session options.
-    async fn probe(&self, cwd: &str, model: Option<&str>) -> Result<Discovery, ProviderError> {
+    /// Merges what a session reported into the catalog and tells clients
+    /// when that changes what they show.
+    fn learn(&self, discovery: &Discovery) {
+        let changed = self
+            .catalog
+            .lock()
+            .expect("ACP catalog mutex poisoned")
+            .learn(discovery);
+        if changed
+            && let Some(changes) = self
+                .changes
+                .lock()
+                .expect("ACP changes mutex poisoned")
+                .as_ref()
+        {
+            changes.notify();
+        }
+    }
+
+    /// Starts the agent and its event pump, and negotiates the protocol.
+    async fn connect(self: &Arc<Self>, cwd: &str) -> Result<Connection, ProviderError> {
         let process = spawn_process(
             &self.config.program,
             &self.config.args,
@@ -412,50 +310,113 @@ impl LaunchProfile {
         )
         .await
         .map_err(|error| self.spawn_error(error))?;
+        let profile = Arc::downgrade(self);
+        let live = Arc::new(LiveConfig::new(move |discovery| {
+            if let Some(profile) = profile.upgrade() {
+                profile.learn(discovery);
+            }
+        }));
+        let sink = TurnSink::default();
+        spawn_pump(
+            process.client.clone(),
+            process.events,
+            sink.clone(),
+            live.clone(),
+        );
         let mut child = process.child;
-        let sink: TurnSink = Arc::default();
-        spawn_pump(process.client.clone(), process.events, sink);
+        let init = match process
+            .client
+            .initialize(
+                "meridian",
+                env!("CARGO_PKG_VERSION"),
+                &client_capabilities(),
+            )
+            .await
+        {
+            Ok(init) => init,
+            Err(error) => {
+                let _ = child.kill().await;
+                return Err(failure(
+                    &self.config.instance_id,
+                    &process.stderr,
+                    "initialize failed",
+                    error,
+                ));
+            }
+        };
+        Ok(Connection {
+            child,
+            client: process.client,
+            stderr: process.stderr,
+            init,
+            live,
+            sink,
+        })
+    }
+
+    /// Starts the agent just long enough to read its session options.
+    async fn probe(
+        self: &Arc<Self>,
+        cwd: &str,
+        model: Option<&str>,
+    ) -> Result<Discovery, ProviderError> {
+        let mut connection = self.connect(cwd).await?;
+        let name = self.config.instance_id.as_str();
         let result = async {
-            let init = process
-                .client
-                .initialize(
-                    "meridian",
-                    env!("CARGO_PKG_VERSION"),
-                    &client_capabilities(),
-                )
-                .await
-                .map_err(|error| ProviderError::Runtime(format!("initialize failed: {error}")))?;
-            let created = process
+            let created = connection
                 .client
                 .session_new(cwd, self.config.mcp_servers.clone())
                 .await
                 .map_err(|error| {
-                    ProviderError::Runtime(format!(
-                        "session/new failed: {error}{}",
-                        auth_hint(&init)
-                    ))
+                    let hint = auth_hint(&connection.init);
+                    failure(
+                        name,
+                        &connection.stderr,
+                        "session/new failed",
+                        format!("{error}{hint}"),
+                    )
                 })?;
-            let mut discovery = Discovery::from_session(&created.result);
+            let session_id = created.session_id.as_str();
+            let live = &connection.live;
+            live.update(session_id, |discovery| {
+                discovery.apply_session(&created.result, created.seq)
+            });
+            // Agents may report their settings after the session reply.
+            let reported = |discovery: &Discovery| match model {
+                Some(model) => discovery.offers_model(model),
+                None => discovery.has_models() || discovery.reasoning().is_some(),
+            };
+            live.wait_until(
+                session_id,
+                tokio::time::Instant::now() + DISCOVERY_WAIT,
+                reported,
+            )
+            .await;
+            settle(live, session_id).await;
             if let Some(model) = model
-                && discovery.current_model.as_deref() != Some(model)
+                && live.read(session_id, Discovery::current_model).as_deref() != Some(model)
             {
-                if !discovery.models.iter().any(|option| option.id == model) {
+                if !live.read(session_id, |discovery| discovery.offers_model(model)) {
                     return Err(ProviderError::Runtime(format!(
-                        "ACP does not advertise model {model}"
+                        "{name} does not offer the model {model}."
                     )));
                 }
-                discovery
-                    .select_model(&process.client, &created.session_id, model)
-                    .await?;
+                select_model(&connection.client, live, session_id, model).await?;
+                live.settle(SETTLE_QUIET, tokio::time::Instant::now() + SETTLE_LIMIT)
+                    .await;
             }
-            Ok(discovery)
+            Ok(live.get(session_id))
         };
         let result = tokio::time::timeout(std::time::Duration::from_secs(20), result).await;
-        let _ = child.kill().await;
-        let discovery = result
-            .map_err(|_| ProviderError::Runtime("ACP model discovery timed out".to_owned()))??;
+        let _ = connection.child.kill().await;
+        let discovery = result.map_err(|_| {
+            ProviderError::Runtime(format!("{name} did not report its models in time."))
+        })??;
         if model.is_none() {
-            self.remember(&discovery);
+            self.catalog
+                .lock()
+                .expect("ACP catalog mutex poisoned")
+                .probed = true;
         }
         Ok(discovery)
     }
@@ -472,61 +433,30 @@ impl LaunchProfile {
         cwd: String,
         resume: Option<&str>,
     ) -> Result<AcpSession, ProviderError> {
-        let process = spawn_process(
-            &self.config.program,
-            &self.config.args,
-            Some(PathBuf::from(&cwd)),
-            &self.config.env,
-        )
-        .await
-        .map_err(|error| self.spawn_error(error))?;
-        let sink: TurnSink = Arc::default();
-        let replay = if resume.is_some() {
-            Some(process.events)
-        } else {
-            spawn_pump(process.client.clone(), process.events, sink.clone());
-            None
-        };
-
+        let connection = self.connect(&cwd).await?;
+        let init = &connection.init;
         let mut session = AcpSession {
             profile: self.clone(),
             cwd,
-            client: process.client,
+            client: connection.client,
             session_id: String::new(),
             agent_name: self.config.instance_id.clone(),
-            opencode: false,
-            images: false,
-            native_steering: false,
+            opencode: init["agentInfo"]["name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("opencode")),
+            images: init
+                .pointer("/agentCapabilities/promptCapabilities/image")
+                .and_then(Value::as_bool)
+                == Some(true),
+            native_steering: init.pointer("/_meta/steering/supported") == Some(&json!(true)),
             turn_lock: Mutex::new(()),
-            sink,
+            sink: connection.sink,
             active: std::sync::Mutex::new(None),
-            child: Mutex::new(process.child),
-            stderr: process.stderr,
-            settings: Mutex::new(SessionSettings {
-                discovery: Discovery::default(),
-                default_mode: None,
-                default_model: None,
-                default_effort: None,
-                mode: None,
-            }),
+            child: Mutex::new(connection.child),
+            stderr: connection.stderr,
+            live: connection.live,
+            settings: Mutex::default(),
         };
-        let init = session
-            .client
-            .initialize(
-                "meridian",
-                env!("CARGO_PKG_VERSION"),
-                &client_capabilities(),
-            )
-            .await
-            .map_err(|error| session.failure("initialize failed", error))?;
-        session.opencode = init["agentInfo"]["name"]
-            .as_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case("opencode"));
-        session.images = init
-            .pointer("/agentCapabilities/promptCapabilities/image")
-            .and_then(Value::as_bool)
-            == Some(true);
-        session.native_steering = init.pointer("/_meta/steering/supported") == Some(&json!(true));
         if let Some(name) = init
             .pointer("/agentInfo/title")
             .or_else(|| init.pointer("/agentInfo/name"))
@@ -534,41 +464,41 @@ impl LaunchProfile {
         {
             session.agent_name = format!("{} ({name})", self.config.instance_id);
         }
-        let discovery = if let Some(id) = resume {
-            let result = session
+        if let Some(id) = resume {
+            // The loaded session keeps the choices of its earlier runs, so
+            // none of its values are the agent's defaults. Mark it before the
+            // replayed history arrives.
+            session.live.update(id, |discovery| {
+                discovery.chosen = true;
+                false
+            });
+            // No turn is running, so the replayed history is dropped: Meridian
+            // already has it. The reply waits until the pump has taken it.
+            let loaded = session
                 .client
                 .session_load(id, &session.cwd, self.config.mcp_servers.clone())
                 .await
                 .map_err(|error| session.failure("session/load failed", error))?;
             session.session_id = id.to_owned();
-            Discovery::from_session(&result)
+            session.live.update(id, |discovery| {
+                discovery.apply_session(&loaded.value, loaded.seq)
+            });
         } else {
             let created = session
                 .client
                 .session_new(&session.cwd, self.config.mcp_servers.clone())
                 .await
                 .map_err(|error| {
-                    let hint = auth_hint(&init);
+                    let hint = auth_hint(init);
                     session.failure("session/new failed", format!("{error}{hint}"))
                 })?;
             session.session_id = created.session_id;
-            Discovery::from_session(&created.result)
-        };
-        if let Some(mut history) = replay {
-            // Load replays history before replying. Meridian already has it.
-            while history.try_recv().is_ok() {}
-            spawn_pump(session.client.clone(), history, session.sink.clone());
+            session.live.update(&session.session_id, |discovery| {
+                discovery.apply_session(&created.result, created.seq)
+            });
         }
-        self.remember(&discovery);
-        let settings = session.settings.get_mut();
-        settings.default_model = discovery.current_model.clone();
-        settings.default_effort = discovery
-            .reasoning
-            .as_ref()
-            .and_then(|control| control.default_value(self.fixed_model.is_some()));
-        settings.mode = discovery.current_mode.clone();
-        settings.default_mode = discovery.current_mode.clone();
-        settings.discovery = discovery;
+        // Agents may report settings after the reply; read them once they stop.
+        settle(&session.live, &session.session_id).await;
         Ok(session)
     }
 
@@ -578,9 +508,34 @@ impl LaunchProfile {
         request: &ProviderTurnRequest,
     ) -> Result<(), ProviderError> {
         let mut settings = session.settings.lock().await;
+        let live = &session.live;
+        let session_id = session.session_id.as_str();
         let selection = &request.thread.model_selection;
+        let wait = tokio::time::Instant::now() + SETTING_WAIT;
+        let asked_model = self
+            .fixed_model
+            .as_ref()
+            .map(|fixed| fixed.model.id.as_str())
+            .or(selection.model.as_deref());
+        // Settings this turn asks for may still be on their way from the agent.
+        if asked_model.is_some() {
+            live.wait_until(session_id, wait, Discovery::has_models)
+                .await;
+        }
+        let discovery = session.discovery();
+        if !settings.model_chosen {
+            settings.default_model = discovery.current_model();
+        }
+        if !settings.effort_chosen {
+            settings.default_effort = discovery
+                .reasoning()
+                .and_then(|control| control.default_value(self.fixed_model.is_some()));
+        }
+        if !settings.mode_chosen {
+            settings.default_mode = discovery.current_mode();
+        }
         if let Some(FixedModel { model, .. }) = &self.fixed_model
-            && (settings.discovery.current_model.as_deref() != Some(model.id.as_str())
+            && (discovery.current_model().as_deref() != Some(model.id.as_str())
                 || selection.model.as_deref().is_some_and(|id| id != model.id))
         {
             return Err(ProviderError::Runtime(
@@ -589,68 +544,78 @@ impl LaunchProfile {
             ));
         }
         let wanted_model = selection.model.clone().or_else(|| {
-            settings.discovery.model_config_id.as_ref()?;
-            settings.default_model.clone()
+            matches!(discovery.model_setting(), Setting::Config(_))
+                .then(|| settings.default_model.clone())
+                .flatten()
         });
         if let Some(model) = wanted_model.as_deref()
-            && settings.discovery.current_model.as_deref() != Some(model)
-            && settings
-                .discovery
-                .models
-                .iter()
-                .any(|option| option.id == model)
+            && discovery.current_model().as_deref() != Some(model)
         {
-            settings
-                .discovery
-                .select_model(&session.client, &session.session_id, model)
-                .await?;
-            settings.default_effort = settings
-                .discovery
-                .reasoning
-                .as_ref()
-                .and_then(|control| control.current.clone());
+            if discovery.offers_model(model) {
+                select_model(&session.client, live, session_id, model)
+                    .await
+                    .map_err(|error| session.failure("model switch failed", error))?;
+                settings.model_chosen = true;
+                settings.default_effort = session
+                    .discovery()
+                    .reasoning()
+                    .and_then(|control| control.current);
+            } else if selection.model.is_some() {
+                return Err(ProviderError::Runtime(format!(
+                    "{} does not offer the model {model}. Choose another model.",
+                    session.agent_name
+                )));
+            }
         }
+
+        let discovery = session.discovery();
         let wanted_mode = match request.thread.interaction_mode {
-            InteractionMode::Plan => settings.discovery.plan_mode().cloned(),
+            InteractionMode::Plan => discovery.plan_mode(),
             InteractionMode::Default => settings.default_mode.clone(),
         };
         if let Some(mode) = wanted_mode
-            && settings.mode.as_deref() != Some(mode.as_str())
+            && discovery.current_mode().as_deref() != Some(mode.as_str())
         {
-            let result = match &settings.discovery.mode_config_id {
-                Some(config_id) => {
+            let setting = discovery.mode_setting();
+            let value = json!(mode);
+            let result = match setting {
+                Setting::Config(id) => {
                     session
                         .client
-                        .set_config_option(&session.session_id, config_id, json!(mode))
+                        .set_config_option(session_id, id, value.clone())
                         .await
                 }
-                None => session.client.set_mode(&session.session_id, &mode).await,
+                _ => session.client.set_mode(session_id, &mode).await,
             };
             match result {
-                Ok(response) => {
-                    settings.mode = Some(mode);
-                    if response.get("configOptions").is_some() {
-                        settings.discovery.reasoning =
-                            ReasoningControl::from_config(&response["configOptions"]);
-                    }
+                Ok(reply) => {
+                    settings.mode_chosen = true;
+                    live.update(session_id, |discovery| {
+                        discovery.apply_reply(setting, &value, &reply);
+                        true
+                    });
                 }
                 Err(error) => tracing::warn!(%error, mode, "ACP mode switch failed"),
             }
         }
+
         let wanted_effort = selection
             .options
             .get("effort")
             .or_else(|| selection.options.get("reasoningEffort"))
             .and_then(Value::as_str);
+        if wanted_effort.is_some() {
+            live.wait_until(session_id, wait, |discovery| {
+                discovery.reasoning().is_some()
+            })
+            .await;
+        }
+        let reasoning = session.discovery().reasoning();
         let wanted_effort = wanted_effort.filter(|wanted| {
             self.fixed_model.is_none()
-                || settings
-                    .discovery
-                    .reasoning
+                || reasoning
                     .as_ref()
-                    .is_some_and(|control| {
-                        control.choices.iter().any(|choice| choice.id == *wanted)
-                    })
+                    .is_some_and(|control| control.offers(wanted))
         });
         let Some(target) = wanted_effort
             .or(settings.default_effort.as_deref())
@@ -658,12 +623,7 @@ impl LaunchProfile {
         else {
             return Ok(());
         };
-        let Some(control) = settings
-            .discovery
-            .reasoning
-            .as_mut()
-            .filter(|control| control.choices.iter().any(|choice| choice.id == target))
-        else {
+        let Some(control) = reasoning.filter(|control| control.offers(&target)) else {
             return if wanted_effort.is_some() {
                 Err(ProviderError::Runtime(format!(
                     "The active ACP model does not offer reasoning level {target}"
@@ -675,23 +635,57 @@ impl LaunchProfile {
         if control.current.as_deref() == Some(&target) {
             return Ok(());
         }
-        let value = if control.boolean {
-            json!(target == "true")
-        } else {
-            json!(target)
-        };
-        let response = session
+        let value = control.wire_value(&target);
+        let reply = session
             .client
-            .set_config_option(&session.session_id, &control.id, value)
+            .set_config_option(session_id, &control.id, value.clone())
             .await
             .map_err(|error| session.failure("reasoning setting failed", error))?;
-        control.current = Some(target);
-        if response.get("configOptions").is_some() {
-            settings.discovery.reasoning =
-                ReasoningControl::from_config(&response["configOptions"]);
-        }
+        settings.effort_chosen = true;
+        live.update(session_id, |discovery| {
+            discovery.chosen = true;
+            discovery.apply_reply(Setting::Config(&control.id), &value, &reply);
+            true
+        });
         Ok(())
     }
+}
+
+/// Waits for the agent's burst of setting reports to end. The session's
+/// current values then count as the agent's defaults.
+async fn settle(live: &LiveConfig, session_id: &str) {
+    live.settle(SETTLE_QUIET, tokio::time::Instant::now() + SETTLE_LIMIT)
+        .await;
+    live.update(session_id, |discovery| {
+        !std::mem::replace(&mut discovery.settled, true)
+    });
+}
+
+/// Switches the session's model the way the agent advertised it.
+async fn select_model(
+    client: &AcpClient,
+    live: &LiveConfig,
+    session_id: &str,
+    model: &str,
+) -> Result<(), ProviderError> {
+    let config_id = live.read(session_id, |discovery| match discovery.model_setting() {
+        Setting::Config(id) => Some(id.to_owned()),
+        _ => None,
+    });
+    let reply = match &config_id {
+        Some(id) => client.set_config_option(session_id, id, json!(model)).await,
+        None => client.set_model(session_id, model).await,
+    }
+    .map_err(|error| ProviderError::Runtime(format!("ACP model switch failed: {error}")))?;
+    let setting = config_id
+        .as_deref()
+        .map_or(Setting::LegacyModel, Setting::Config);
+    live.update(session_id, |discovery| {
+        discovery.chosen = true;
+        discovery.apply_reply(setting, &json!(model), &reply);
+        true
+    });
+    Ok(())
 }
 
 fn client_capabilities() -> ClientCapabilities {
@@ -764,9 +758,28 @@ async fn native_steer(
     }
 }
 
-fn spawn_pump(client: AcpClient, mut events: AcpEvents, sink: TurnSink) {
+/// Reads the agent's events for the life of its process. Setting reports are
+/// applied whether or not a turn is running; everything is then passed to the
+/// running turn, and agent requests with no turn to answer them are refused.
+fn spawn_pump(client: AcpClient, mut events: AcpEvents, sink: TurnSink, live: Arc<LiveConfig>) {
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
+            match &event {
+                AcpClientEvent::Notification {
+                    method,
+                    params,
+                    seq,
+                    ..
+                } if method == "session/update" => {
+                    if let Some(session_id) = params.get("sessionId").and_then(Value::as_str) {
+                        live.update(session_id, |discovery| {
+                            discovery.apply_update(&params["update"], *seq)
+                        });
+                    }
+                }
+                AcpClientEvent::Closed { .. } => live.close(),
+                _ => {}
+            }
             let unrouted = {
                 let sink = sink.lock().expect("ACP sink mutex poisoned");
                 match sink.as_ref() {
@@ -798,12 +811,7 @@ impl ProviderDriver for AcpProvider {
 
     fn descriptor(&self) -> ProviderDescriptor {
         let profile = self.profile();
-        let discovered = profile
-            .discovered
-            .lock()
-            .expect("ACP discovery mutex poisoned")
-            .clone()
-            .unwrap_or_default();
+        let catalog = profile.catalog();
         ProviderDescriptor {
             instance_id: self.instance_id.clone(),
             display_name: profile.config.display_name.clone(),
@@ -812,16 +820,24 @@ impl ProviderDriver for AcpProvider {
                 interrupt: true,
                 steer: true,
                 approvals: true,
-                plan_mode: discovered.plan_mode().is_some(),
-                model_selection: profile.fixed_model.is_some() || !discovered.models.is_empty(),
+                plan_mode: catalog.plan_mode().is_some(),
+                model_selection: profile.fixed_model.is_some() || !catalog.models.is_empty(),
                 reasoning: true,
-                reasoning_effort: discovered.reasoning.is_some(),
+                reasoning_effort: catalog.reasoning.is_some(),
                 // ACP has no completion API. Meridian uses a fresh session only
                 // when the agent advertises a plan/read-only mode that can be
                 // enforced for the isolated prompt.
-                title_generation: discovered.plan_mode().is_some(),
+                title_generation: catalog.plan_mode().is_some(),
             },
         }
+    }
+
+    fn watch_changes(&self, changes: ProviderChanges) {
+        *self
+            .profile()
+            .changes
+            .lock()
+            .expect("ACP changes mutex poisoned") = Some(changes);
     }
 
     async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
@@ -843,7 +859,7 @@ impl ProviderDriver for AcpProvider {
                 ))
             };
         }
-        Ok(profile.probe(cwd, Some(model)).await?.catalog())
+        Ok(Catalog::of(&profile.probe(cwd, Some(model)).await?).options())
     }
 
     async fn start_turn(
@@ -1016,13 +1032,7 @@ impl ProviderDriver for AcpProvider {
         request: ProviderTitleRequest,
     ) -> Result<Option<String>, ProviderError> {
         let profile = self.profile();
-        let plan_mode = profile
-            .discovered
-            .lock()
-            .expect("ACP discovery mutex poisoned")
-            .as_ref()
-            .and_then(|discovery| discovery.plan_mode().cloned());
-        let Some(plan_mode) = plan_mode else {
+        let Some(plan_mode) = profile.catalog().plan_mode() else {
             return Ok(None);
         };
         // ACP has no lightweight completion endpoint. Run the isolated prompt
@@ -1034,75 +1044,69 @@ impl ProviderDriver for AcpProvider {
             .tempdir()
             .map_err(|error| ProviderError::Runtime(format!("title workspace failed: {error}")))?;
         let cwd = directory.path().to_string_lossy().into_owned();
-        let process = spawn_process(
-            &profile.config.program,
-            &profile.config.args,
-            Some(PathBuf::from(&cwd)),
-            &profile.config.env,
-        )
-        .await
-        .map_err(|error| profile.spawn_error(error))?;
-        let mut child = process.child;
-        let client = process.client;
-        let mut events = process.events;
-        let stderr = process.stderr;
+        let mut connection = profile.connect(&cwd).await?;
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        *connection.sink.lock().expect("ACP sink mutex poisoned") = Some(events_tx);
+        let client = connection.client.clone();
+        let live = connection.live.clone();
+        let stderr = connection.stderr.clone();
         let agent_name = profile.config.instance_id.clone();
         let failure = |context: &str, error: &dyn std::fmt::Display| {
-            let tail = stderr.snapshot();
-            let detail = if tail.is_empty() {
-                String::new()
-            } else {
-                format!("\nagent stderr:\n{}", last_lines(&tail, 20))
-            };
-            ProviderError::Runtime(format!("{agent_name}: {context}: {error}{detail}"))
+            failure(&agent_name, &stderr, context, error)
         };
         let result = async {
-            client
-                .initialize("meridian", env!("CARGO_PKG_VERSION"), &client_capabilities())
-                .await
-                .map_err(|error| failure("initialize failed", &error))?;
             let created = client
                 .session_new(&cwd, json!([]))
                 .await
                 .map_err(|error| failure("title session/new failed", &error))?;
             let session_id = created.session_id;
-            let mut discovery = Discovery::from_session(&created.result);
+            live.update(&session_id, |discovery| {
+                discovery.apply_session(&created.result, created.seq)
+            });
             let wanted_model = profile
                 .fixed_model
                 .as_ref()
                 .map(|fixed| fixed.model.id.as_str())
                 .or(request.thread.model_selection.model.as_deref());
+            if wanted_model.is_some() {
+                live.wait_until(
+                    &session_id,
+                    tokio::time::Instant::now() + SETTING_WAIT,
+                    Discovery::has_models,
+                )
+                .await;
+            }
+            settle(&live, &session_id).await;
+            let discovery = live.get(&session_id);
             if let Some(model) = wanted_model
-                && discovery.current_model.as_deref() != Some(model)
-                && discovery.models.iter().any(|option| option.id == model)
+                && discovery.current_model().as_deref() != Some(model)
+                && discovery.offers_model(model)
             {
-                discovery
-                    .select_model(&client, &session_id, model)
+                select_model(&client, &live, &session_id, model)
                     .await
                     .map_err(|error| failure("title model switch failed", &error))?;
             }
-            let mode_result = match &discovery.mode_config_id {
-                Some(config_id) => {
+            let discovery = live.get(&session_id);
+            let mode_result = match discovery.mode_setting() {
+                Setting::Config(config_id) => {
                     client
                         .set_config_option(&session_id, config_id, json!(plan_mode))
                         .await
                 }
-                None => client.set_mode(&session_id, &plan_mode).await,
+                _ => client.set_mode(&session_id, &plan_mode).await,
             };
             mode_result.map_err(|error| failure("title plan mode failed", &error))?;
-            if let Some(control) = &discovery.reasoning {
+            if let Some(control) = discovery.reasoning() {
                 let cheap = ["low", "minimal", "false"]
-                    .iter()
-                    .find(|wanted| control.choices.iter().any(|choice| choice.id == **wanted))
-                    .map(|wanted| (*wanted).to_owned());
+                    .into_iter()
+                    .find(|wanted| control.offers(wanted));
                 if let Some(cheap) = cheap {
-                    let value = if control.boolean {
-                        json!(cheap == "true")
-                    } else {
-                        json!(cheap)
-                    };
+                    live.update(&session_id, |discovery| {
+                        discovery.chosen = true;
+                        false
+                    });
                     let _ = client
-                        .set_config_option(&session_id, &control.id, value)
+                        .set_config_option(&session_id, &control.id, control.wire_value(cheap))
                         .await;
                 }
             }
@@ -1176,7 +1180,7 @@ impl ProviderDriver for AcpProvider {
             }
         }
         .await;
-        let _ = child.kill().await;
+        let _ = connection.child.kill().await;
         result
     }
 
@@ -1248,33 +1252,39 @@ impl ProviderDriver for AcpProvider {
 }
 
 impl LaunchProfile {
-    async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
-        let cached = self
-            .discovered
-            .lock()
-            .expect("ACP discovery mutex poisoned")
-            .clone();
-        if let Some(fixed) = &self.fixed_model {
-            let mut model = fixed.model.clone();
-            if fixed.discover_reasoning {
-                let discovery = match cached {
-                    Some(discovery) => discovery,
-                    None => self.probe(cwd, None).await?,
-                };
-                let control = discovery.reasoning.filter(|_| {
-                    discovery.current_model.as_deref() == Some(model.id.as_str())
-                }).ok_or_else(|| ProviderError::Runtime(
-                    "The coding agent did not advertise reasoning choices for the configured model.".into()
-                ))?;
-                model.default_reasoning_effort = control.default_value(true);
-                model.reasoning_efforts = control.choices;
+    async fn list_models(self: &Arc<Self>, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
+        let catalog = self.discovered_catalog(cwd).await?;
+        let Some(fixed) = &self.fixed_model else {
+            return Ok(catalog.options());
+        };
+        let mut model = fixed.model.clone();
+        if fixed.discover_reasoning {
+            let control = catalog
+                .reasoning
+                .filter(|_| catalog.default_model.as_deref() == Some(model.id.as_str()))
+                .ok_or_else(|| {
+                    ProviderError::Runtime(
+                        "The coding agent did not advertise reasoning choices for the configured model."
+                            .into(),
+                    )
+                })?;
+            model.default_reasoning_effort = control.default_value(true);
+            model.reasoning_efforts = control.choices;
+        }
+        Ok(vec![model])
+    }
+
+    /// The catalog, after a discovery session when no session has reported
+    /// models yet and none has looked.
+    async fn discovered_catalog(self: &Arc<Self>, cwd: &str) -> Result<Catalog, ProviderError> {
+        let unknown = |catalog: &Catalog| !catalog.knows_models() && !catalog.probed;
+        if unknown(&self.catalog()) {
+            let _discovery = self.discovery.lock().await;
+            if unknown(&self.catalog()) {
+                self.probe(cwd, None).await?;
             }
-            return Ok(vec![model]);
         }
-        match cached {
-            Some(discovery) => Ok(discovery.catalog()),
-            None => Ok(self.probe(cwd, None).await?.catalog()),
-        }
+        Ok(self.catalog())
     }
 }
 
@@ -1399,6 +1409,7 @@ impl TurnState {
                 method,
                 params,
                 received_at,
+                ..
             } if method == "session/update" => {
                 if params.get("sessionId").and_then(Value::as_str)
                     != Some(self.session.session_id.as_str())
@@ -1434,11 +1445,8 @@ impl TurnState {
         received_at: Instant,
     ) -> Result<(), ProviderError> {
         match update.get("sessionUpdate").and_then(Value::as_str) {
-            Some("config_option_update") => {
-                self.session.settings.lock().await.discovery.reasoning =
-                    ReasoningControl::from_config(&update["configOptions"]);
-                Ok(())
-            }
+            // The pump applied them before passing the update on.
+            Some("config_option_update" | "current_mode_update") => Ok(()),
             Some("usage_update") => {
                 let Some(used) = update.get("used").and_then(Value::as_u64) else {
                     return Ok(());
@@ -1901,36 +1909,6 @@ fn plan_text(entries: &Value) -> String {
                 .join("\n")
         })
         .unwrap_or_default()
-}
-
-fn option_values(options: &Value) -> impl Iterator<Item = &Value> {
-    options.as_array().into_iter().flatten().flat_map(|choice| {
-        choice["options"]
-            .as_array()
-            .map_or_else(|| std::slice::from_ref(choice), Vec::as_slice)
-    })
-}
-
-fn options(list: Option<&Value>, id_key: &str, name_key: &str) -> Vec<ModelOption> {
-    list.into_iter()
-        .flat_map(option_values)
-        .filter_map(|item| {
-            let id = item.get(id_key).and_then(Value::as_str)?;
-            let name = item.get(name_key).and_then(Value::as_str).unwrap_or(id);
-            Some(ModelOption {
-                id: id.to_owned(),
-                name: name.to_owned(),
-                ..ModelOption::default()
-            })
-        })
-        .collect()
-}
-
-fn str_at(value: &Value, pointer: &str) -> Option<String> {
-    value
-        .pointer(pointer)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
 }
 
 fn auth_hint(init: &Value) -> String {

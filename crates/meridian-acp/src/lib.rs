@@ -27,7 +27,8 @@ const STDERR_TAIL_BYTES: usize = 16 * 1024;
 pub struct AcpEvents(mpsc::UnboundedReceiver<Incoming>);
 type EventSender = mpsc::UnboundedSender<Incoming>;
 
-type Response = Result<Value, JsonRpcError>;
+/// A reply and its position among the agent's messages.
+type Response = (Result<Value, JsonRpcError>, u64);
 type Reply = oneshot::Sender<Response>;
 
 enum Incoming {
@@ -99,6 +100,23 @@ pub struct NewSession {
     /// Full `session/new` result, including optional modes, models, and
     /// config options advertised by the agent.
     pub result: Value,
+    /// Position of the reply among the agent's messages. See [`Sequenced`].
+    pub seq: u64,
+}
+
+/// A result and the position of its message in what the agent sent.
+///
+/// Every message read from the agent is numbered in arrival order, from one.
+/// A reply and a notification can be handled on different tasks, so comparing
+/// their numbers is how a consumer knows which one the agent sent last.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sequenced {
+    pub value: Value,
+    pub seq: u64,
+    /// Position of the last message read before the request was sent. A
+    /// message numbered between this and `seq` arrived while the agent was
+    /// handling the request.
+    pub sent_after: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -138,6 +156,9 @@ pub enum AcpClientEvent {
         params: Value,
         #[serde(skip, default = "Instant::now")]
         received_at: Instant,
+        /// Position among the agent's messages. See [`Sequenced`].
+        #[serde(skip, default)]
+        seq: u64,
     },
     Malformed {
         error: String,
@@ -167,6 +188,8 @@ enum OutgoingMessage {
 struct SharedState {
     pending: Mutex<HashMap<String, PendingReply>>,
     next_id: AtomicU64,
+    /// Position of the last message read from the agent.
+    read_seq: AtomicU64,
     close_reason: Mutex<Option<String>>,
 }
 
@@ -184,11 +207,14 @@ impl SharedState {
         *close_reason = Some(reason.clone());
         let mut pending = self.pending.lock().expect("ACP pending mutex poisoned");
         for (_, PendingReply { reply, .. }) in pending.drain() {
-            let _ = reply.send(Err(JsonRpcError {
-                code: -32000,
-                message: reason.clone(),
-                data: None,
-            }));
+            let _ = reply.send((
+                Err(JsonRpcError {
+                    code: -32000,
+                    message: reason.clone(),
+                    data: None,
+                }),
+                0,
+            ));
         }
         true
     }
@@ -212,13 +238,22 @@ pub struct PendingRequest {
     shared: Arc<SharedState>,
     key: String,
     reply: oneshot::Receiver<Response>,
+    sent_after: u64,
 }
 
 impl PendingRequest {
-    pub async fn response(mut self) -> AcpResult<Value> {
+    pub async fn response(self) -> AcpResult<Value> {
+        Ok(self.sequenced_response().await?.value)
+    }
+
+    pub async fn sequenced_response(mut self) -> AcpResult<Sequenced> {
         match (&mut self.reply).await {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => Err(AcpError::JsonRpc(error.code, error.message)),
+            Ok((Ok(value), seq)) => Ok(Sequenced {
+                value,
+                seq,
+                sent_after: self.sent_after,
+            }),
+            Ok((Err(error), _)) => Err(AcpError::JsonRpc(error.code, error.message)),
             Err(_) => Err(AcpError::TransportClosed(
                 "response channel closed".to_owned(),
             )),
@@ -247,6 +282,7 @@ impl AcpClient {
         let shared = Arc::new(SharedState {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            read_seq: AtomicU64::new(0),
             close_reason: Mutex::new(None),
         });
         tokio::spawn(write_loop(
@@ -265,6 +301,17 @@ impl AcpClient {
 
     pub async fn request(&self, method: impl Into<String>, params: Value) -> AcpResult<Value> {
         self.start_request(method, params).await?.response().await
+    }
+
+    pub async fn sequenced_request(
+        &self,
+        method: impl Into<String>,
+        params: Value,
+    ) -> AcpResult<Sequenced> {
+        self.start_request(method, params)
+            .await?
+            .sequenced_response()
+            .await
     }
 
     /// Enqueues the request before returning its response future.
@@ -297,6 +344,7 @@ impl AcpClient {
             shared: self.shared.clone(),
             key,
             reply: rx,
+            sent_after: self.shared.read_seq.load(Ordering::SeqCst),
         };
         if self
             .outgoing
@@ -397,8 +445,10 @@ impl AcpClient {
         cwd: impl Into<String>,
         mcp_servers: Value,
     ) -> AcpResult<NewSession> {
-        let result = self
-            .request(
+        let Sequenced {
+            value: result, seq, ..
+        } = self
+            .sequenced_request(
                 "session/new",
                 serde_json::json!({ "cwd": cwd.into(), "mcpServers": mcp_servers }),
             )
@@ -410,23 +460,33 @@ impl AcpClient {
             .ok_or_else(|| {
                 AcpError::JsonRpc(-32603, "session/new response missing sessionId".to_owned())
             })?;
-        Ok(NewSession { session_id, result })
+        Ok(NewSession {
+            session_id,
+            result,
+            seq,
+        })
     }
 
+    /// Loads a saved session. The agent replays its history as updates before
+    /// it replies, so the reply is ready only once the event consumer has
+    /// taken those updates. The consumer must keep reading during the load.
     pub async fn session_load(
         &self,
         session_id: &str,
         cwd: impl Into<String>,
         mcp_servers: Value,
-    ) -> AcpResult<Value> {
-        self.request(
-            "session/load",
+    ) -> AcpResult<Sequenced> {
+        self.enqueue_request(
+            "session/load".into(),
             serde_json::json!({
                 "sessionId": session_id,
                 "cwd": cwd.into(),
                 "mcpServers": mcp_servers
             }),
+            true,
         )
+        .await?
+        .sequenced_response()
         .await
     }
 
@@ -476,16 +536,16 @@ impl AcpClient {
         .await
     }
 
-    pub async fn set_mode(&self, session_id: &str, mode_id: &str) -> AcpResult<Value> {
-        self.request(
+    pub async fn set_mode(&self, session_id: &str, mode_id: &str) -> AcpResult<Sequenced> {
+        self.sequenced_request(
             "session/set_mode",
             serde_json::json!({ "sessionId": session_id, "modeId": mode_id }),
         )
         .await
     }
 
-    pub async fn set_model(&self, session_id: &str, model_id: &str) -> AcpResult<Value> {
-        self.request(
+    pub async fn set_model(&self, session_id: &str, model_id: &str) -> AcpResult<Sequenced> {
+        self.sequenced_request(
             "session/set_model",
             serde_json::json!({ "sessionId": session_id, "modelId": model_id }),
         )
@@ -497,8 +557,8 @@ impl AcpClient {
         session_id: &str,
         config_id: &str,
         value: Value,
-    ) -> AcpResult<Value> {
-        self.request(
+    ) -> AcpResult<Sequenced> {
+        self.sequenced_request(
             "session/set_config_option",
             serde_json::json!({ "sessionId": session_id, "configId": config_id, "value": value }),
         )
@@ -582,11 +642,13 @@ where
 {
     let mut bytes = Vec::with_capacity(8192);
     let mut chunk = [0_u8; 8192];
+    let mut seq = 0_u64;
     let close_reason = loop {
         match reader.read(&mut chunk).await {
             Ok(0) => {
                 if !bytes.is_empty() {
-                    process_line(&bytes, &shared, &events);
+                    seq += 1;
+                    process_line(&bytes, seq, &shared, &events);
                 }
                 break "input stream ended".to_owned();
             }
@@ -597,7 +659,8 @@ where
                 }
                 while let Some(position) = bytes.iter().position(|byte| *byte == b'\n') {
                     let line = bytes.drain(..=position).collect::<Vec<_>>();
-                    process_line(&line[..line.len() - 1], &shared, &events);
+                    seq += 1;
+                    process_line(&line[..line.len() - 1], seq, &shared, &events);
                 }
             }
             Err(error) => break format!("read failed: {error}"),
@@ -613,7 +676,8 @@ where
     }
 }
 
-fn process_line(line: &[u8], shared: &Arc<SharedState>, events: &EventSender) {
+fn process_line(line: &[u8], seq: u64, shared: &Arc<SharedState>, events: &EventSender) {
+    shared.read_seq.store(seq, Ordering::SeqCst);
     let line = match std::str::from_utf8(line) {
         Ok(line) => line.trim(),
         Err(error) => {
@@ -660,6 +724,7 @@ fn process_line(line: &[u8], shared: &Arc<SharedState>, events: &EventSender) {
                     method: method.to_owned(),
                     params,
                     received_at: Instant::now(),
+                    seq,
                 },
             );
         }
@@ -686,9 +751,9 @@ fn process_line(line: &[u8], shared: &Arc<SharedState>, events: &EventSender) {
                 Ok(value.get("result").cloned().unwrap_or(Value::Null))
             };
             if ordered {
-                let _ = events.send(Incoming::OrderedResponse(reply, response));
+                let _ = events.send(Incoming::OrderedResponse(reply, (response, seq)));
             } else {
-                let _ = reply.send(response);
+                let _ = reply.send((response, seq));
             }
         }
     }

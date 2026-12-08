@@ -280,3 +280,100 @@ async fn agent_exit_fails_pending_requests_and_reports_closed() {
     assert!(matches!(closed, Some(AcpClientEvent::Closed { .. })));
     assert!(client.close_reason().is_some());
 }
+
+#[tokio::test]
+async fn replies_and_notifications_carry_the_order_the_agent_sent_them() {
+    let (client, mut events, agent_reader, mut agent_writer) = acp_pair();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(agent_reader).lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let value: Value = serde_json::from_str(&line).unwrap();
+            let id = value["id"].clone();
+            let update = |text: &str| {
+                json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":"session-1","update":{"sessionUpdate":text}
+                }})
+            };
+            // One notification before the reply and one after it.
+            write_json(&mut agent_writer, update("before")).await;
+            write_json(
+                &mut agent_writer,
+                json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":[]}}),
+            )
+            .await;
+            write_json(&mut agent_writer, update("after")).await;
+        }
+    });
+
+    let reply = client
+        .set_config_option("session-1", "model", json!("smart"))
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    while seen.len() < 2 {
+        let event = timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let AcpClientEvent::Notification { params, seq, .. } = event {
+            seen.push((params["update"]["sessionUpdate"].clone(), seq));
+        }
+    }
+    assert_eq!(reply.value, json!({"configOptions":[]}));
+    assert_eq!(
+        reply.sent_after, 0,
+        "nothing had arrived when the request was sent"
+    );
+    assert_eq!(
+        seen,
+        vec![
+            (json!("before"), reply.seq - 1),
+            (json!("after"), reply.seq + 1)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn session_load_replies_after_the_replayed_history_is_taken() {
+    let (client, mut events, agent_reader, mut agent_writer) = acp_pair();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(agent_reader).lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let value: Value = serde_json::from_str(&line).unwrap();
+            write_json(
+                &mut agent_writer,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":"session-1","update":{"sessionUpdate":"agent_message_chunk"}
+                }}),
+            )
+            .await;
+            write_json(
+                &mut agent_writer,
+                json!({"jsonrpc":"2.0","id":value["id"],"result":{}}),
+            )
+            .await;
+        }
+    });
+
+    let load = tokio::spawn({
+        let client = client.clone();
+        async move { client.session_load("session-1", "/tmp", json!([])).await }
+    });
+    // The reply waits behind the replayed update until it is consumed.
+    let replayed = timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        replayed,
+        AcpClientEvent::Notification { seq: 1, .. }
+    ));
+    let reader = tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let loaded = timeout(Duration::from_secs(5), load)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.seq, 2);
+    reader.abort();
+}

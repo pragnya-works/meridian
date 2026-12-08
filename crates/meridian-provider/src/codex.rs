@@ -1085,6 +1085,7 @@ impl CodexTurn {
                 method,
                 params,
                 received_at,
+                ..
             } => self.on_notification(&method, params, received_at).await,
             AcpClientEvent::Request { id, method, params } => {
                 self.on_request(id, &method, params).await?;

@@ -20,7 +20,7 @@ use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
@@ -352,11 +352,33 @@ pub trait ProviderDriver: Send + Sync {
     async fn close_thread(&self, _thread_id: ThreadId) -> Result<(), ProviderError> {
         Ok(())
     }
+
+    /// Called when the driver is registered. A driver whose models or
+    /// capabilities can change after it first reports them calls
+    /// [`ProviderChanges::notify`] each time they do.
+    fn watch_changes(&self, _changes: ProviderChanges) {}
 }
 
-#[derive(Clone, Default)]
+/// Tells clients that a provider's descriptor or model catalog changed and
+/// should be read again.
+#[derive(Clone, Debug)]
+pub struct ProviderChanges {
+    instance_id: String,
+    sender: broadcast::Sender<String>,
+}
+
+impl ProviderChanges {
+    pub fn notify(&self) {
+        // No subscriber means no client is connected to refresh.
+        let _ = self.sender.send(self.instance_id.clone());
+    }
+}
+
+#[derive(Clone)]
 pub struct ProviderRegistry {
     drivers: Arc<std::sync::RwLock<BTreeMap<String, Arc<dyn ProviderDriver>>>>,
+    /// Instance ids of providers whose catalog changed.
+    changes: broadcast::Sender<String>,
     /// The driver that owns each in-flight turn. Removing an agent from
     /// `drivers` hides it from new work, and this map keeps the process that
     /// is already running reachable until that turn releases it.
@@ -384,12 +406,31 @@ impl Drop for TurnLease {
     }
 }
 
+impl Default for ProviderRegistry {
+    fn default() -> Self {
+        Self {
+            drivers: Arc::default(),
+            changes: broadcast::channel(64).0,
+            turns: Arc::default(),
+        }
+    }
+}
+
 impl ProviderRegistry {
     pub fn register(&mut self, driver: Arc<dyn ProviderDriver>) {
+        driver.watch_changes(ProviderChanges {
+            instance_id: driver.instance_id().to_owned(),
+            sender: self.changes.clone(),
+        });
         self.drivers
             .write()
             .expect("provider registry poisoned")
             .insert(driver.instance_id().to_owned(), driver);
+    }
+
+    /// Instance ids of registered providers whose catalog changed, as they change.
+    pub fn subscribe_changes(&self) -> broadcast::Receiver<String> {
+        self.changes.subscribe()
     }
 
     pub fn get(&self, instance_id: &str) -> Result<Arc<dyn ProviderDriver>, ProviderError> {

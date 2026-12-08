@@ -7,6 +7,11 @@
 //! `configOptions` selects, like OpenCode, instead of `models`/`modes`.
 //! With `MOCK_STEERING=1` it serves `_session/steering`, which answers a
 //! waiting turn with `steered: <text>`; without it, steering is unknown.
+//! With `MOCK_LATE_CONFIG=1` the `session/new` reply carries only the mode,
+//! as Kiro CLI's does, and the models follow in updates: one lists them with
+//! `fast` current, and a second switches to the saved default `smart` and adds
+//! its reasoning levels. The prompt `add model` then adds a model and reports
+//! it mid-session.
 
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -49,6 +54,8 @@ struct Agent {
     steering: bool,
     /// A `wait` prompt is running and can take a steer.
     waiting: bool,
+    /// Models added by `add model`.
+    added_models: Vec<String>,
 }
 
 impl Agent {
@@ -59,13 +66,36 @@ impl Agent {
             ("quick", "extra", "Extra thinking")
         };
         json!([
-            {"id":"model","category":"model","type":"select","currentValue":self.model.as_deref().unwrap_or("fast"),
-             "options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"}]},
-            {"id":"mode","category":"mode","type":"select","currentValue":self.mode,
-             "options":[{"value":"build","name":"Build"},{"value":"plan","name":"Plan"}]},
+            self.model_option(),
+            self.mode_option(),
             {"id":"reasoning-custom","category":"thought_level","type":"select","currentValue":self.effort.as_deref().unwrap_or(default),
              "options":[{"group":"levels","name":"Levels","options":[{"value":default,"name":"Default level"},{"value":value,"name":name}]}]}
         ])
+    }
+
+    fn model_option(&self) -> Value {
+        let mut models = vec![
+            json!({"value":"fast","name":"Fast"}),
+            json!({"value":"smart","name":"Smart"}),
+        ];
+        models.extend(
+            self.added_models
+                .iter()
+                .map(|model| json!({"value":model,"name":model})),
+        );
+        json!({"id":"model","category":"model","type":"select",
+               "currentValue":self.model.as_deref().unwrap_or("fast"),"options":models})
+    }
+
+    fn mode_option(&self) -> Value {
+        json!({"id":"mode","category":"mode","type":"select","currentValue":self.mode,
+               "options":[{"value":"build","name":"Build"},{"value":"plan","name":"Plan"}]})
+    }
+
+    fn report_config(&self) {
+        update(
+            json!({"sessionUpdate":"config_option_update","configOptions":self.config_options()}),
+        );
     }
 
     fn completion(&self) {
@@ -273,6 +303,10 @@ impl Agent {
             }
             text_chunk("waiting");
             self.waiting = true;
+        } else if prompt == "add model" {
+            self.added_models.push("huge".to_owned());
+            self.report_config();
+            self.completion();
         } else if prompt.starts_with("Create a concise title") {
             let response = format!("Mock conversation title [mode={}]", self.mode);
             let split = response.len().div_ceil(2);
@@ -285,8 +319,11 @@ impl Agent {
     }
 }
 
-fn main() {
-    let config_options = std::env::var("MOCK_CONFIG_OPTIONS").is_ok();
+/// Public so end-to-end tests in other crates can run this agent as a child
+/// of their own test binary.
+pub fn main() {
+    let late_config = std::env::var_os("MOCK_LATE_CONFIG").is_some();
+    let config_options = late_config || std::env::var("MOCK_CONFIG_OPTIONS").is_ok();
     let mut agent = Agent {
         mode: if config_options { "build" } else { "default" }.to_owned(),
         opencode: std::env::var_os("MOCK_OPENCODE_QUESTIONS").is_some(),
@@ -323,6 +360,16 @@ fn main() {
                     "agentInfo":{"name":name,"version":"0.2.0"},
                     "_meta":{"steering":{"supported":agent.steering}}
                 }}));
+            }
+            "session/new" if late_config => {
+                write(json!({"jsonrpc":"2.0","id":id,"result":{
+                    "sessionId": SESSION,
+                    "configOptions":[agent.mode_option()]
+                }}));
+                update(json!({"sessionUpdate":"config_option_update",
+                              "configOptions":[agent.mode_option(), agent.model_option()]}));
+                agent.model = Some("smart".to_owned());
+                agent.report_config();
             }
             "session/new" if config_options => write(json!({"jsonrpc":"2.0","id":id,"result":{
                 "sessionId": SESSION,
