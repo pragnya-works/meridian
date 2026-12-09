@@ -7,7 +7,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use egui::accesskit::Role;
 use egui::epaint::Shape;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{
     InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, Project, Run, RunStatus,
     RuntimeMode, Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
@@ -493,4 +493,249 @@ fn typing_new_lines_grows_the_composer_upward_without_a_dropped_frame() {
     assert_steady(&frames, settled.toolbar);
     let grown = frames.last().unwrap().input.height() - settled.input.height();
     assert!(grown > 20.0, "the composer grew by {grown}\n{frames:#?}");
+}
+
+fn passes(harness: &Harness<'_, Shell>) -> usize {
+    harness.output().platform_output.num_completed_passes
+}
+
+/// How many passes each of the next `frames` frames took.
+fn pass_counts(harness: &mut Harness<'_, Shell>, frames: usize) -> Vec<usize> {
+    (0..frames)
+        .map(|_| {
+            harness.step();
+            passes(harness)
+        })
+        .collect()
+}
+
+fn queue_one(harness: &mut Harness<'_, Shell>, thread: &Thread, text: &str) {
+    let id = MessageId::new();
+    events(
+        harness,
+        vec![
+            DomainEventKind::MessageUpdated {
+                message: message(thread, id.clone(), text),
+            },
+            DomainEventKind::RunUpdated {
+                run: run(thread, 9, RunStatus::Queued, Some(id)),
+            },
+        ],
+    );
+}
+
+fn painted_top(harness: &Harness<'_, Shell>, text: &str) -> Option<f32> {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            Shape::Text(shape) if shape.galley.job.text == text => {
+                Some(shape.visual_bounding_rect().top())
+            }
+            _ => None,
+        })
+}
+
+#[test]
+fn a_busy_thread_that_is_not_changing_draws_every_frame_in_one_pass() {
+    // The live timer, spinner and queued rows repaint continuously; none of
+    // that may cost a second layout pass.
+    let (shell, _) = busy_shell(&["first", "second"]);
+    let mut harness = harness(shell);
+    let counts = pass_counts(&mut harness, 90);
+    assert!(
+        counts.iter().all(|&count| count == 1),
+        "steady frames took extra passes: {counts:?}"
+    );
+}
+
+#[test]
+fn a_queue_change_costs_one_extra_pass_on_one_frame() {
+    let (shell, thread) = busy_shell(&[]);
+    let mut harness = harness(shell);
+    queue_one(&mut harness, &thread, "later");
+    let counts = pass_counts(&mut harness, 30);
+    assert_eq!(
+        counts.iter().filter(|&&count| count > 1).count(),
+        1,
+        "{counts:?}"
+    );
+    assert!(counts.iter().all(|&count| count <= 2), "{counts:?}");
+}
+
+#[test]
+fn typing_within_a_line_never_costs_an_extra_pass() {
+    let (shell, _) = busy_shell(&["queued"]);
+    let mut harness = harness(shell);
+    harness.get_by_role(Role::MultilineTextInput).click();
+    harness.run_steps(3);
+    let mut counts = vec![];
+    for letter in "short message".chars() {
+        harness
+            .get_by_role(Role::MultilineTextInput)
+            .type_text(&letter.to_string());
+        counts.extend(pass_counts(&mut harness, 1));
+    }
+    assert!(counts.iter().all(|&count| count == 1), "{counts:?}");
+}
+
+#[test]
+fn the_plan_dock_glides_without_extra_passes() {
+    let (shell, thread) = busy_shell(&[]);
+    let mut harness = harness(shell);
+    let active = harness.state().model.thread.as_ref().unwrap().runs[0].clone();
+    events(
+        &mut harness,
+        vec![DomainEventKind::TurnItemUpdated {
+            item: TurnItem {
+                id: TurnItemId::new(),
+                thread_id: thread.id.clone(),
+                run_id: Some(active.id.clone()),
+                ordinal: 100,
+                kind: TurnItemKind::Plan,
+                status: TurnItemStatus::Streaming,
+                title: None,
+                text: None,
+                payload: Some(serde_json::json!({
+                    "entries": [
+                        {"content": "Step 1", "status": "in_progress"},
+                        {"content": "Step 2", "status": "pending"},
+                    ]
+                })),
+                created_at: now(),
+                updated_at: now(),
+            },
+        }],
+    );
+    // The dock's height is known before drawing, so its arrival, collapse
+    // and expansion stay single-pass on every animated frame.
+    let mut counts = pass_counts(&mut harness, 40);
+    harness.get_by_label_contains("plan details").click();
+    counts.extend(pass_counts(&mut harness, 30));
+    harness.get_by_label_contains("plan details").click();
+    counts.extend(pass_counts(&mut harness, 30));
+    assert!(counts.iter().all(|&count| count == 1), "{counts:?}");
+}
+
+#[test]
+fn one_enter_sends_one_message_and_keeps_the_composer_focused() {
+    let (shell, thread) = busy_shell(&[]);
+    let mut harness = harness(shell);
+    harness.get_by_role(Role::MultilineTextInput).click();
+    harness
+        .get_by_role(Role::MultilineTextInput)
+        .type_text("once");
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    let sends = harness
+        .state_mut()
+        .take_commands()
+        .into_iter()
+        .filter_map(|command| match command {
+            ClientCommand::SendMessage {
+                message_id, text, ..
+            } => Some((message_id, text)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    let (message_id, text) = sends.into_iter().next().unwrap();
+    events(
+        &mut harness,
+        vec![
+            DomainEventKind::MessageUpdated {
+                message: message(&thread, message_id.clone(), &text),
+            },
+            DomainEventKind::RunUpdated {
+                run: run(&thread, 2, RunStatus::Queued, Some(message_id)),
+            },
+        ],
+    );
+    harness.run_steps(4);
+    assert!(
+        harness
+            .get_by_role(Role::MultilineTextInput)
+            .accesskit_node()
+            .is_focused(),
+        "the composer keeps the keyboard after the redrawn frame"
+    );
+    harness
+        .get_by_role(Role::MultilineTextInput)
+        .type_text("next");
+    harness.run_steps(2);
+    assert_eq!(harness.state().composer_text(), Some("next"));
+}
+
+#[test]
+fn a_transcript_scrolled_up_stays_where_the_reader_left_it() {
+    let (shell, thread) = busy_shell(&[]);
+    let mut harness = harness(shell);
+    harness.hover_at(egui::pos2(700.0, 300.0));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 400.0),
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+        phase: egui::TouchPhase::Move,
+    });
+    harness.run_steps(60);
+    let line = "Transcript line 20";
+    let before = painted_top(&harness, line).expect("the reader scrolled to line 20");
+    assert!(
+        painted_top(&harness, TRANSCRIPT_TAIL).is_none_or(|top| top > 600.0),
+        "the transcript is scrolled away from its end"
+    );
+
+    queue_one(&mut harness, &thread, "later");
+    for frame in 0..10 {
+        harness.step();
+        let top = painted_top(&harness, line).expect("line 20 stays in view");
+        assert!(
+            (top - before).abs() < 0.5,
+            "frame {frame}: line 20 moved from {before} to {top}"
+        );
+    }
+}
+
+#[test]
+fn switching_between_threads_with_different_queues_lands_in_place() {
+    let (shell, busy) = busy_shell(&["one", "two", "three"]);
+    let mut harness = harness(shell);
+    let toolbar = placement(&harness).toolbar;
+    let busy_state = harness.state().model.thread.clone().unwrap();
+    let quiet = Thread {
+        id: ThreadId::new(),
+        title: "Quiet thread".to_owned(),
+        ..busy.clone()
+    };
+    let quiet_state = ThreadState {
+        thread: Some(quiet.clone()),
+        ..busy_state.clone()
+    };
+    let quiet_state = ThreadState {
+        runs: quiet_state.runs[..1].to_vec(),
+        messages: vec![],
+        ..quiet_state
+    };
+    harness
+        .state_mut()
+        .apply(ClientUpdate::Threads(vec![busy.clone(), quiet.clone()]));
+    for (state, queued) in [(&quiet_state, 0), (&busy_state, 3), (&quiet_state, 0)] {
+        let thread_id = state.thread.as_ref().unwrap().id.clone();
+        let commands = harness.state_mut().model.select_thread(thread_id.clone());
+        let Some(ClientCommand::LoadThread { load_id, .. }) = commands.into_iter().next() else {
+            panic!("selecting a thread loads it");
+        };
+        harness.state_mut().apply(ClientUpdate::ThreadState {
+            load_id,
+            thread_id,
+            state: Box::new(state.clone()),
+        });
+        let mut frames = vec![];
+        record(&mut harness, 4, &mut frames);
+        assert_steady(&frames, toolbar);
+        assert_eq!(frames.last().unwrap().queue.len(), queued);
+    }
 }
