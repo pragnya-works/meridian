@@ -29,7 +29,7 @@ jobs:
           cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked --root .cargo-tools
           cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked --root .cargo-tools
       - name: Save pinned advisory tools
-        if: steps.tools-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cargo-tools
