@@ -602,6 +602,9 @@ fn composer(
                     output.response.widget_info(|| {
                         WidgetInfo::labeled(Role::MultilineTextInput, true, "Commit message")
                     });
+                    if output.response.changed() {
+                        git.commit_edited = true;
+                    }
                     if output.response.has_focus()
                         && ui.input_mut(|input| {
                             input.consume_shortcut(&KeyboardShortcut::new(
@@ -661,7 +664,7 @@ fn composer(
                         n => format!("Commit {n} files"),
                     };
                     let response = ui
-                        .add_enabled_ui(!busy && blocked.is_none() && !drafting, |ui| {
+                        .add_enabled_ui(!busy && blocked.is_none(), |ui| {
                             widgets::button(ui, ButtonKind::Primary, Some(Icon::Commit), &label)
                         })
                         .inner;
@@ -1173,7 +1176,7 @@ pub(super) fn confirm_dialog(
     let modal = widgets::dialog("git-confirm-default-branch").show(ctx, |ui| {
         ui.set_width(400.0);
         ui.spacing_mut().item_spacing.y = 12.0;
-        if widgets::dialog_header(ui, Icon::Alert, &title, "Cancel", true) {
+        if widgets::dialog_header(ui, Icon::Alert, &title, "Close", true) {
             choice = Some(false);
         }
         ui.label(

@@ -181,6 +181,9 @@ pub(super) struct Git {
     pub branch: Loaded<Diff>,
     status_due: Option<Instant>,
     pub message: String,
+    /// The user typed while a draft was being written, so its arrival
+    /// must not overwrite the box.
+    pub commit_edited: bool,
     /// Uncommitted files the user left out of the next commit.
     pub excluded: BTreeSet<String>,
     pub commit_draft: Draft,
@@ -318,7 +321,9 @@ impl Git {
                 }
                 match result {
                     Ok(message) => {
-                        self.message.clone_from(message);
+                        if !self.commit_edited {
+                            self.message.clone_from(message);
+                        }
                         self.commit_draft = Draft::Idle;
                     }
                     Err(error) => self.commit_draft = Draft::Failed(error.clone()),
@@ -456,6 +461,7 @@ impl Git {
 
     pub(super) fn draft_commit(&mut self, thread_id: &ThreadId, commands: &mut Vec<ClientCommand>) {
         self.commit_draft = Draft::Running;
+        self.commit_edited = false;
         commands.push(ClientCommand::Git {
             thread_id: thread_id.clone(),
             request: GitRequest::DraftCommit {
@@ -721,5 +727,22 @@ mod tests {
             Some("Another git operation is still running on this thread.")
         );
         assert!(git.requested.is_none());
+    }
+
+    #[test]
+    fn a_late_commit_draft_never_overwrites_what_the_user_typed() {
+        let mut git = Git::default();
+        let thread_id = ThreadId::new();
+        let mut commands = Vec::new();
+        git.draft_commit(&thread_id, &mut commands);
+        // The user types while the agent is still writing.
+        git.commit_edited = true;
+        git.message = "mine".to_owned();
+        git.reply(&GitReply::CommitDraft(Ok("the agent's draft".to_owned())));
+        assert_eq!(git.message, "mine");
+        // A draft the user asks for again does fill the box.
+        git.draft_commit(&thread_id, &mut commands);
+        git.reply(&GitReply::CommitDraft(Ok("the agent's draft".to_owned())));
+        assert_eq!(git.message, "the agent's draft");
     }
 }

@@ -242,6 +242,10 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_isolated(true)
+}
+
+fn fixture_isolated(isolated: bool) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let remote = temp.path().join("remote.git");
     let repo = temp.path().join("repo");
@@ -309,7 +313,7 @@ fn fixture() -> Fixture {
                 interaction_mode: InteractionMode::Default,
                 branch: None,
                 worktree_path: None,
-                worktree_isolation: true,
+                worktree_isolation: isolated,
                 initial_message: Some(MessageInput {
                     message_id: MessageId::new(),
                     text: "feature.txt".to_owned(),
@@ -601,6 +605,83 @@ fn a_rejected_push_stays_on_screen_with_what_to_do_next() {
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
 
     drop(fresh);
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[test]
+fn a_commit_on_the_default_branch_asks_first_in_the_desktop() {
+    let Fixture {
+        temp: _temp,
+        repo,
+        remote: _remote,
+        runtime,
+        server,
+        host: _host,
+        mut desktop,
+        thread_id: _,
+    } = fixture_isolated(false);
+
+    desktop.click(Role::Button, "Changed files");
+    desktop.wait_until("the uncommitted count", |desktop| {
+        desktop.has(Role::Tab, "Uncommitted, 1 file")
+    });
+    desktop.click(Role::Tab, "Uncommitted, 1 file");
+    desktop.wait_until("the uncommitted file", |desktop| {
+        desktop.has(Role::CheckBox, "Include feature.txt")
+    });
+    // The thread works in the project's own checkout, which is on main.
+    let editor = desktop
+        .window
+        .get_by_role_and_label(Role::MultilineTextInput, "Commit message");
+    editor.click();
+    editor.type_text("Add the feature directly");
+    desktop.click(Role::Button, "Commit 1 file");
+    desktop.wait_until("the confirmation", |desktop| {
+        desktop.has(Role::Button, "Commit to main")
+    });
+
+    // Cancelling starts nothing.
+    desktop.click(Role::Button, "Cancel");
+    desktop.window.run_steps(2);
+    assert!(
+        desktop
+            .window
+            .state()
+            .model
+            .thread
+            .as_ref()
+            .is_some_and(|state| { state.git_operations.is_empty() }),
+        "a cancelled confirmation starts no operation"
+    );
+    assert!(
+        desktop.enabled("Commit 1 file"),
+        "the composer stays as it was"
+    );
+
+    // Confirming runs the write on the default branch.
+    desktop.click(Role::Button, "Commit 1 file");
+    desktop.wait_until("the confirmation again", |desktop| {
+        desktop.has(Role::Button, "Commit to main")
+    });
+    desktop.click(Role::Button, "Commit to main");
+    let operation = desktop.settled("the commit", 1);
+    assert_eq!(
+        operation.status,
+        GitOperationStatus::Succeeded,
+        "{operation:?}"
+    );
+    let head = git(&repo, &["rev-parse", "main"]);
+    assert_eq!(
+        operation.outcome.unwrap().commit.as_deref(),
+        Some(head.as_str()),
+        "the commit landed on main itself"
+    );
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%B", "main"]),
+        "Add the feature directly"
+    );
+
     drop(desktop);
     runtime.block_on(server.shutdown()).unwrap();
 }
