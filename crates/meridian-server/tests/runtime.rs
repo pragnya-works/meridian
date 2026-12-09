@@ -83,9 +83,9 @@ impl ProviderDriver for TitleProbeProvider {
         self.replay.start_turn(request, events).await
     }
 
-    async fn generate_title(
+    async fn answer_isolated_prompt(
         &self,
-        request: meridian_provider::ProviderTitleRequest,
+        request: meridian_provider::IsolatedPrompt,
     ) -> Result<Option<String>, meridian_provider::ProviderError> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         self.called.notify_one();
@@ -97,7 +97,7 @@ impl ProviderDriver for TitleProbeProvider {
         if self.garbage_first && call == 1 {
             return Ok(Some("Title: \n".to_owned()));
         }
-        self.replay.generate_title(request).await
+        self.replay.answer_isolated_prompt(request).await
     }
 }
 
@@ -152,11 +152,11 @@ impl ProviderDriver for HeldTurnProvider {
         Ok(())
     }
 
-    async fn generate_title(
+    async fn answer_isolated_prompt(
         &self,
-        request: meridian_provider::ProviderTitleRequest,
+        request: meridian_provider::IsolatedPrompt,
     ) -> Result<Option<String>, meridian_provider::ProviderError> {
-        self.replay.generate_title(request).await
+        self.replay.answer_isolated_prompt(request).await
     }
 }
 

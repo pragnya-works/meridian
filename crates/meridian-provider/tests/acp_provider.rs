@@ -8,8 +8,8 @@ use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
 use meridian_provider::{
-    PermissionHandler, PermissionRequest, ProviderDriver, ProviderError, ProviderEvent,
-    ProviderTitleRequest, ProviderTurnRequest, SteerDelivery,
+    IsolatedPrompt, PermissionHandler, PermissionRequest, ProviderDriver, ProviderError,
+    ProviderEvent, ProviderTurnRequest, SteerDelivery,
 };
 
 use std::sync::Arc;
@@ -966,14 +966,15 @@ async fn acp_title_generation_uses_an_isolated_plan_mode_session() {
     // A normal turn discovers and remembers the agent's modes, just as the
     // runtime does before it schedules a title job.
     run_turn(&provider, TurnSpec::new("seed the session")).await;
-    assert!(provider.descriptor().capabilities.title_generation);
+    assert!(provider.descriptor().capabilities.isolated_prompts);
 
     let seed = request(&TurnSpec::new("title seed"), ThreadId::new());
     let result = timeout(
         Duration::from_secs(10),
-        provider.generate_title(ProviderTitleRequest {
+        provider.answer_isolated_prompt(IsolatedPrompt {
             thread: seed.thread,
             prompt: "Create a concise title for this software-engineering conversation.".to_owned(),
+            limit: meridian_provider::OutputLimit::Line,
         }),
     )
     .await
@@ -1123,9 +1124,10 @@ async fn title_generation_finds_a_late_reported_plan_mode_and_model() {
     );
     let title = timeout(
         Duration::from_secs(30),
-        provider.generate_title(ProviderTitleRequest {
+        provider.answer_isolated_prompt(IsolatedPrompt {
             thread: turn.thread,
             prompt: "Create a concise title for: hi".to_owned(),
+            limit: meridian_provider::OutputLimit::Line,
         }),
     )
     .await

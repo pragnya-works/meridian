@@ -34,10 +34,9 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use crate::user_input::{InputAdmission, InputRequests, Reply as InputReply, acp_form};
 use crate::{
-    AssistantStream, ModelOption, PermissionRequest, ProviderAttachment, ProviderCapabilities,
-    ProviderChanges, ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent,
-    ProviderTitleRequest, ProviderTurnRequest, SteerDelivery, TITLE_OUTPUT_BYTES, auto_approves,
-    turn_cwd,
+    AssistantStream, IsolatedPrompt, ModelOption, PermissionRequest, ProviderAttachment,
+    ProviderCapabilities, ProviderChanges, ProviderDescriptor, ProviderDriver, ProviderError,
+    ProviderEvent, ProviderTurnRequest, SteerDelivery, auto_approves, turn_cwd,
 };
 
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
@@ -827,7 +826,7 @@ impl ProviderDriver for AcpProvider {
                 // ACP has no completion API. Meridian uses a fresh session only
                 // when the agent advertises a plan/read-only mode that can be
                 // enforced for the isolated prompt.
-                title_generation: catalog.plan_mode().is_some(),
+                isolated_prompts: catalog.plan_mode().is_some(),
             },
         }
     }
@@ -1027,9 +1026,9 @@ impl ProviderDriver for AcpProvider {
         .await
     }
 
-    async fn generate_title(
+    async fn answer_isolated_prompt(
         &self,
-        request: ProviderTitleRequest,
+        request: IsolatedPrompt,
     ) -> Result<Option<String>, ProviderError> {
         let profile = self.profile();
         let Some(plan_mode) = profile.catalog().plan_mode() else {
@@ -1040,9 +1039,11 @@ impl ProviderDriver for AcpProvider {
         // enforced, so quoted conversation text cannot turn into file writes
         // or command execution through a prompt-injection attack.
         let directory = tempfile::Builder::new()
-            .prefix("meridian-title-")
+            .prefix("meridian-prompt-")
             .tempdir()
-            .map_err(|error| ProviderError::Runtime(format!("title workspace failed: {error}")))?;
+            .map_err(|error| {
+                ProviderError::Runtime(format!("isolated prompt workspace failed: {error}"))
+            })?;
         let cwd = directory.path().to_string_lossy().into_owned();
         let mut connection = profile.connect(&cwd).await?;
         let (events_tx, mut events) = mpsc::unbounded_channel();
@@ -1058,7 +1059,7 @@ impl ProviderDriver for AcpProvider {
             let created = client
                 .session_new(&cwd, json!([]))
                 .await
-                .map_err(|error| failure("title session/new failed", &error))?;
+                .map_err(|error| failure("isolated prompt session/new failed", &error))?;
             let session_id = created.session_id;
             live.update(&session_id, |discovery| {
                 discovery.apply_session(&created.result, created.seq)
@@ -1084,7 +1085,7 @@ impl ProviderDriver for AcpProvider {
             {
                 select_model(&client, &live, &session_id, model)
                     .await
-                    .map_err(|error| failure("title model switch failed", &error))?;
+                    .map_err(|error| failure("isolated prompt model switch failed", &error))?;
             }
             let discovery = live.get(&session_id);
             let mode_result = match discovery.mode_setting() {
@@ -1095,7 +1096,7 @@ impl ProviderDriver for AcpProvider {
                 }
                 _ => client.set_mode(&session_id, &plan_mode).await,
             };
-            mode_result.map_err(|error| failure("title plan mode failed", &error))?;
+            mode_result.map_err(|error| failure("isolated prompt plan mode failed", &error))?;
             if let Some(control) = discovery.reasoning() {
                 let cheap = ["low", "minimal", "false"]
                     .into_iter()
@@ -1114,7 +1115,7 @@ impl ProviderDriver for AcpProvider {
             let pending = client
                 .start_ordered_prompt(&session_id, prompt)
                 .await
-                .map_err(|error| failure("title session/prompt failed", &error))?;
+                .map_err(|error| failure("isolated prompt session/prompt failed", &error))?;
             let response = pending.response();
             tokio::pin!(response);
             let mut output = String::new();
@@ -1124,7 +1125,7 @@ impl ProviderDriver for AcpProvider {
                     biased;
                     event = events.recv() => {
                         let Some(event) = event else {
-                            return Err(failure("title agent transport closed", &"event stream ended"));
+                            return Err(failure("isolated prompt agent transport closed", &"event stream ended"));
                         };
                         match event {
                             AcpClientEvent::Notification { method, params, .. }
@@ -1140,8 +1141,7 @@ impl ProviderDriver for AcpProvider {
                                     {
                                         output.push_str(&text);
                                         if !cancel_sent
-                                            && (output.len() >= TITLE_OUTPUT_BYTES
-                                                || output.contains('\n'))
+                                            && request.limit.reached(&output)
                                         {
                                             cancel_sent = true;
                                             let _ = client.cancel(&session_id).await;
@@ -1152,25 +1152,25 @@ impl ProviderDriver for AcpProvider {
                             AcpClientEvent::Request { id, method, .. } => {
                                 let _ = client.respond_error(id, JsonRpcError {
                                     code: -32603,
-                                    message: format!("title generation cannot use {method}"),
+                                    message: format!("isolated prompts cannot use {method}"),
                                     data: None,
                                 }).await;
                             }
                             AcpClientEvent::Closed { reason } => {
-                                return Err(failure("title agent transport closed", &reason));
+                                return Err(failure("isolated prompt agent transport closed", &reason));
                             }
                             AcpClientEvent::Malformed { .. } | AcpClientEvent::Notification { .. } => {}
                         }
                     }
                     result = &mut response => {
-                        let result = result.map_err(|error| failure("title session/prompt failed", &error))?;
+                        let result = result.map_err(|error| failure("isolated prompt session/prompt failed", &error))?;
                         let reason = result.get("stopReason").and_then(Value::as_str).unwrap_or("");
                         let text = output.trim().to_owned();
                         return if text.is_empty() {
                             if reason == "cancelled" {
                                 Ok(None)
                             } else {
-                                Err(failure("title generation returned no text", &reason))
+                                Err(failure("isolated prompt returned no text", &reason))
                             }
                         } else {
                             Ok(Some(text))

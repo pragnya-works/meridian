@@ -42,13 +42,34 @@ pub struct ProviderTurnRequest {
     pub permission_handler: Arc<dyn PermissionHandler>,
 }
 
-/// A one-shot title generation job. It never joins the thread's provider
-/// session, so the prompt cannot consume conversation context or alter the
-/// coding agent's behavior.
+/// A one-shot prompt answered outside the thread's provider session: a
+/// title, a commit message or a pull request description. It never joins the
+/// session, so it cannot consume conversation context or alter the coding
+/// agent's behavior. Drivers run it without tools that write or execute.
 #[derive(Clone)]
-pub struct ProviderTitleRequest {
+pub struct IsolatedPrompt {
     pub thread: Thread,
     pub prompt: String,
+    pub limit: OutputLimit,
+}
+
+/// How much of the reply the caller uses. The agent protocols have no
+/// max-output field, so drivers stop the turn once the limit is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputLimit {
+    /// One short line, such as a title.
+    Line,
+    /// Text up to this many bytes.
+    Bytes(usize),
+}
+
+impl OutputLimit {
+    pub(crate) fn reached(self, output: &str) -> bool {
+        match self {
+            Self::Line => output.len() >= LINE_OUTPUT_BYTES || output.contains('\n'),
+            Self::Bytes(limit) => output.len() >= limit,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -68,9 +89,8 @@ impl ProviderAttachment {
     }
 }
 
-/// Title candidates are one short line. Providers cancel a runaway response
-/// near this byte count because the agent protocols have no max-output field.
-pub(crate) const TITLE_OUTPUT_BYTES: usize = 256;
+/// A one-line reply is cut near this byte count.
+const LINE_OUTPUT_BYTES: usize = 256;
 
 pub(crate) fn prompt_text(text: &str, attachments: &[ProviderAttachment]) -> String {
     if attachments.is_empty() {
@@ -238,9 +258,9 @@ pub struct ProviderCapabilities {
     /// The provider accepts a per-turn reasoning effort option.
     #[serde(default)]
     pub reasoning_effort: bool,
-    /// The provider can answer an isolated one-shot title prompt.
+    /// The provider can answer an isolated one-shot prompt.
     #[serde(default)]
-    pub title_generation: bool,
+    pub isolated_prompts: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -339,12 +359,12 @@ pub trait ProviderDriver: Send + Sync {
         Ok(())
     }
 
-    /// Generates a title outside the thread's session. `None` means the
-    /// driver has no isolated completion channel; callers then keep the
-    /// deterministic placeholder rather than paying for a full coding turn.
-    async fn generate_title(
+    /// Answers a prompt outside the thread's session. `None` means the
+    /// driver has no isolated completion channel; callers then fall back
+    /// rather than paying for a full coding turn.
+    async fn answer_isolated_prompt(
         &self,
-        _request: ProviderTitleRequest,
+        _request: IsolatedPrompt,
     ) -> Result<Option<String>, ProviderError> {
         Ok(None)
     }
@@ -587,6 +607,28 @@ impl ReplayProvider {
     fn response_text(prompt: &str) -> String {
         format!("Replay response to: {prompt}")
     }
+
+    /// A deterministic commit message or pull request naming the changed
+    /// files listed in the drafting prompt.
+    fn draft(prompt: &str) -> String {
+        let files = prompt
+            .split("Changed files:\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\nDiff:").next())
+            .map(|files| {
+                files
+                    .lines()
+                    .filter_map(|line| line.split_whitespace().last())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let subject = match files.as_slice() {
+            [] => "Replay change".to_owned(),
+            [only] => format!("Update {only}"),
+            [first, rest @ ..] => format!("Update {first} and {} more", rest.len()),
+        };
+        format!("{subject}\n\nReplay draft covering {} files.", files.len())
+    }
 }
 
 #[async_trait]
@@ -602,7 +644,7 @@ impl ProviderDriver for ReplayProvider {
             driver: "replay".to_owned(),
             capabilities: ProviderCapabilities {
                 interrupt: true,
-                title_generation: true,
+                isolated_prompts: true,
                 ..ProviderCapabilities::default()
             },
         }
@@ -663,10 +705,13 @@ impl ProviderDriver for ReplayProvider {
         Ok(())
     }
 
-    async fn generate_title(
+    async fn answer_isolated_prompt(
         &self,
-        request: ProviderTitleRequest,
+        request: IsolatedPrompt,
     ) -> Result<Option<String>, ProviderError> {
+        if let OutputLimit::Bytes(_) = request.limit {
+            return Ok(Some(Self::draft(&request.prompt)));
+        }
         // Extract the first user request rather than echoing the instructions.
         // This keeps replay output deterministic while exercising the same
         // scheduling, sanitization, persistence, and event path as a model.

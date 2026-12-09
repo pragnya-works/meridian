@@ -26,8 +26,8 @@ use meridian_core::orchestration::{
 use meridian_core::title::{title_context, title_generation_due, title_prompt};
 use meridian_core::user_input::{Answers, InputStatus};
 use meridian_provider::{
-    ModelOption, PermissionHandler, PermissionRequest, ProviderDescriptor, ProviderEvent,
-    ProviderRegistry, ProviderTitleRequest, ProviderTurnRequest, SteerDelivery,
+    IsolatedPrompt, ModelOption, OutputLimit, PermissionHandler, PermissionRequest,
+    ProviderDescriptor, ProviderEvent, ProviderRegistry, ProviderTurnRequest, SteerDelivery,
 };
 use meridian_store::{OutboxEffect, Store, StoreError, StoredEvent};
 use serde::{Deserialize, Serialize};
@@ -1891,7 +1891,7 @@ async fn execute_title_generation(
         Err(meridian_provider::ProviderError::NotRegistered(_)) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if !provider.descriptor().capabilities.title_generation {
+    if !provider.descriptor().capabilities.isolated_prompts {
         return Ok(());
     }
 
@@ -1915,9 +1915,10 @@ async fn execute_title_generation(
     if context.trim().is_empty() {
         return Ok(());
     }
-    let request = ProviderTitleRequest {
+    let request = IsolatedPrompt {
         thread,
         prompt: title_prompt(&context),
+        limit: OutputLimit::Line,
     };
     // Provider startup and agent handshakes are the common transient failures.
     // Retry those once inside the durable job. Timeouts are not retried: the
@@ -1927,7 +1928,7 @@ async fn execute_title_generation(
         attempt += 1;
         match tokio::time::timeout(
             TITLE_PROVIDER_TIMEOUT,
-            provider.generate_title(request.clone()),
+            provider.answer_isolated_prompt(request.clone()),
         )
         .await
         {

@@ -9,8 +9,8 @@ use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::codex::{CodexConfig, CodexProvider};
 use meridian_provider::{
-    ModelOption, PermissionHandler, PermissionRequest, ProviderDriver, ProviderError,
-    ProviderEvent, ProviderTitleRequest, ProviderTurnRequest,
+    IsolatedPrompt, ModelOption, PermissionHandler, PermissionRequest, ProviderDriver,
+    ProviderError, ProviderEvent, ProviderTurnRequest,
 };
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -644,9 +644,10 @@ async fn codex_title_generation_uses_a_hidden_read_only_thread() {
     let seed = request(&Spec::new("title seed"), ThreadId::new(), handler);
     let result = timeout(
         DEADLINE,
-        provider.generate_title(ProviderTitleRequest {
+        provider.answer_isolated_prompt(IsolatedPrompt {
             thread: seed.thread,
             prompt: "Create a concise title for this software-engineering conversation.".to_owned(),
+            limit: meridian_provider::OutputLimit::Line,
         }),
     )
     .await

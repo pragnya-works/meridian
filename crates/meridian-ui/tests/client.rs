@@ -147,11 +147,13 @@ impl ProviderDriver for GatedProvider {
         .await
     }
 
-    async fn generate_title(
+    async fn answer_isolated_prompt(
         &self,
-        request: meridian_provider::ProviderTitleRequest,
+        request: meridian_provider::IsolatedPrompt,
     ) -> Result<Option<String>, ProviderError> {
-        ReplayProvider::default().generate_title(request).await
+        ReplayProvider::default()
+            .answer_isolated_prompt(request)
+            .await
     }
 }
 
