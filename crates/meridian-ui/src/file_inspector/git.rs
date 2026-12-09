@@ -17,7 +17,8 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 /// How often an open panel rereads the checkout, to notice edits made
-/// outside Meridian. A changed status rereads the diffs too.
+/// outside Meridian. Each status reread rereads the diffs too: an edit
+/// that changes no count still changes the patch.
 const STATUS_INTERVAL: Duration = Duration::from_secs(8);
 
 /// Which changes the panel lists.
@@ -105,6 +106,9 @@ pub(super) struct Diff {
     pub against: Option<String>,
     pub truncated: bool,
     pub revisions: Changes,
+    /// The patch the revisions were split from, to tell an unchanged
+    /// reread from a changed one.
+    patch: String,
 }
 
 impl Diff {
@@ -130,7 +134,16 @@ impl Diff {
             against: diff.against,
             truncated: diff.truncated,
             revisions,
+            patch: diff.patch,
         }
+    }
+
+    /// Whether a reread found exactly what is on screen.
+    fn shows(&self, diff: &GitDiff) -> bool {
+        self.truncated == diff.truncated
+            && self.against == diff.against
+            && self.files == diff.files
+            && self.patch == diff.patch
     }
 
     pub(super) fn revision(&self, path: &str) -> Option<&Revision> {
@@ -287,33 +300,32 @@ impl Git {
     fn reply(&mut self, reply: &GitReply) {
         match reply {
             GitReply::Status(result) => {
-                let changed = match (&self.status.value, result) {
-                    (Some(before), Ok(after)) => {
-                        before.head != after.head
-                            || before.branch != after.branch
-                            || before.changed_files != after.changed_files
-                            || before.base != after.base
-                    }
-                    _ => true,
-                };
                 self.status.settle(result.clone().map(|status| *status));
-                if changed {
-                    self.uncommitted.stale = true;
-                    self.branch.stale = true;
-                }
+                // Counts and HEAD miss an edit to a file that was already
+                // changed, so the diffs are reread every time.
+                self.uncommitted.stale = true;
+                self.branch.stale = true;
             }
             GitReply::Diff(scope, result) => {
-                let result = result.clone().map(|diff| Diff::new(*diff));
-                match scope {
-                    DiffScope::Uncommitted => {
-                        self.uncommitted.settle(result);
-                        // Files that are no longer changed cannot stay excluded.
-                        if let Some(diff) = &self.uncommitted.value {
-                            self.excluded
-                                .retain(|path| diff.files.iter().any(|file| &file.path == path));
-                        }
+                let loaded = match scope {
+                    DiffScope::Uncommitted => &mut self.uncommitted,
+                    DiffScope::Branch => &mut self.branch,
+                };
+                match (result, &loaded.value) {
+                    // An unchanged reread keeps the rows and revisions on
+                    // screen, so a poll that finds nothing new rebuilds
+                    // nothing.
+                    (Ok(diff), Some(shown)) if shown.shows(diff) => {
+                        loaded.in_flight = false;
                     }
-                    DiffScope::Branch => self.branch.settle(result),
+                    _ => loaded.settle(result.clone().map(|diff| Diff::new(*diff))),
+                }
+                // Files that are no longer changed cannot stay excluded.
+                if *scope == DiffScope::Uncommitted
+                    && let Some(diff) = &self.uncommitted.value
+                {
+                    self.excluded
+                        .retain(|path| diff.files.iter().any(|file| &file.path == path));
                 }
             }
             GitReply::CommitDraft(result) => {
@@ -665,6 +677,99 @@ mod tests {
         assert!(git.excluded.is_empty());
         git.toggle_all();
         assert!(git.included().is_empty());
+    }
+
+    fn status() -> GitStatus {
+        GitStatus {
+            branch: Some("feature".to_owned()),
+            head: Some("abc".to_owned()),
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            base: None,
+            on_default_branch: false,
+            remote: None,
+            changed_files: 1,
+            conflicted_files: 0,
+            in_progress: None,
+            hosting: None,
+        }
+    }
+
+    fn uncommitted(patch: &str) -> GitReply {
+        GitReply::Diff(
+            DiffScope::Uncommitted,
+            Ok(Box::new(GitDiff {
+                scope: DiffScope::Uncommitted,
+                against: Some("HEAD".to_owned()),
+                files: vec![file("a.rs", None)],
+                patch: patch.to_owned(),
+                truncated: false,
+            })),
+        )
+    }
+
+    const PATCH: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-x\n+y\n";
+
+    /// When the revision on screen for `a.rs` was built.
+    fn built(git: &Git) -> chrono::DateTime<Utc> {
+        let diff = git.uncommitted.value.as_ref().unwrap();
+        diff.revision("a.rs").unwrap().at
+    }
+
+    #[test]
+    fn an_edit_that_changes_no_count_still_reaches_the_open_diff() {
+        let thread_id = ThreadId::new();
+        let mut git = with_files(vec![file("a.rs", None)]);
+        git.status.settle(Ok(status()));
+        let polled = |git: &mut Git| {
+            let mut commands = vec![];
+            git.poll(&thread_id, true, Instant::now(), &mut commands);
+            commands
+                .into_iter()
+                .filter_map(|command| match command {
+                    ClientCommand::Git {
+                        request: GitRequest::Diff(scope),
+                        ..
+                    } => Some(scope),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(polled(&mut git).contains(&DiffScope::Uncommitted));
+        git.reply(&uncommitted(PATCH));
+        assert!(polled(&mut git).is_empty());
+
+        // The same status as before still rereads the diff.
+        git.reply(&GitReply::Status(Ok(Box::new(status()))));
+        assert_eq!(polled(&mut git), [DiffScope::Uncommitted]);
+
+        // Nothing changed: the rows on screen stay as they were.
+        let epoch = chrono::DateTime::<Utc>::UNIX_EPOCH;
+        git.uncommitted
+            .value
+            .as_mut()
+            .unwrap()
+            .revisions
+            .get_mut("a.rs")
+            .unwrap()[0]
+            .at = epoch;
+        git.reply(&uncommitted(PATCH));
+        assert_eq!(built(&git), epoch);
+        assert!(!git.uncommitted.loading());
+
+        // The file's contents changed under the same count.
+        git.reply(&uncommitted(&PATCH.replace("+y", "+z")));
+        assert_ne!(built(&git), epoch);
+        let rows = &git
+            .uncommitted
+            .value
+            .as_ref()
+            .unwrap()
+            .revision("a.rs")
+            .unwrap()
+            .rows;
+        assert!(rows.iter().any(|row| row.line.text.contains('z')));
     }
 
     #[test]
