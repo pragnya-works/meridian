@@ -10,8 +10,7 @@ use crate::widgets::{self, Icon};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use egui::{
-    Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Rect, RichText, Sense, Stroke, Ui,
-    vec2,
+    Align, Color32, CornerRadius, Frame, Key, Layout, Rect, RichText, Sense, Stroke, Ui, vec2,
 };
 use meridian_server::terminal::TerminalEvent;
 use std::num::NonZeroU16;
@@ -175,30 +174,13 @@ impl Terminal {
 
     /// Paints the terminal and returns process actions caused by input or a
     /// cell-size change. `open` is the visible content rect after chrome.
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        connected: bool,
-        docked_right: bool,
-    ) -> Vec<TerminalAction> {
+    pub fn show(&mut self, ui: &mut Ui, connected: bool) -> Vec<TerminalAction> {
         let mut actions = Vec::new();
-        let frame = if docked_right {
-            Frame::new().fill(theme::bg())
-        } else {
-            Frame::new()
-                .fill(theme::code())
-                .stroke(Stroke::new(1.0, theme::border()))
-                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                .inner_margin(Margin::same(0))
-        };
+        let frame = Frame::new().fill(theme::bg());
         frame.show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            self.chrome(ui, docked_right, &mut actions);
-            let margin = if docked_right {
-                vec2(0.0, 0.0)
-            } else {
-                vec2(24.0, 12.0)
-            };
+            self.chrome(ui, &mut actions);
+            let margin = vec2(24.0, 16.0);
             let content = Rect::from_min_size(
                 ui.cursor().min + vec2(margin.x / 2.0, margin.y / 2.0),
                 (ui.available_size() - margin).max(vec2(40.0, 20.0)),
@@ -208,8 +190,8 @@ impl Terminal {
         actions
     }
 
-    fn chrome(&mut self, ui: &mut Ui, docked_right: bool, actions: &mut Vec<TerminalAction>) {
-        let height = if docked_right { 52.0 } else { 34.0 };
+    fn chrome(&mut self, ui: &mut Ui, actions: &mut Vec<TerminalAction>) {
+        let height = 52.0;
         let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
         ui.allocate_rect(rect, Sense::hover());
         ui.painter().hline(
@@ -222,16 +204,11 @@ impl Terminal {
                 .max_rect(rect.shrink2(vec2(12.0, 0.0)))
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = if docked_right { 9.0 } else { 7.0 };
-                widgets::icon(
-                    ui,
-                    Icon::Terminal,
-                    if docked_right { 16.0 } else { 14.0 },
-                    theme::text_muted(),
-                );
+                ui.spacing_mut().item_spacing.x = 9.0;
+                widgets::icon(ui, Icon::Terminal, 16.0, theme::text_muted());
                 ui.label(
                     RichText::new("Terminal")
-                        .font(theme::medium(if docked_right { 13.0 } else { 11.5 }))
+                        .font(theme::medium(13.0))
                         .color(theme::text_strong()),
                 );
                 let (dot, label) = if self.running {
@@ -257,7 +234,7 @@ impl Terminal {
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let control = if docked_right { 32.0 } else { 24.0 };
+                    let control = 32.0;
                     let close = widgets::icon_button(ui, Icon::Cross, control, "Close terminal");
                     if close.clicked() {
                         actions.push(TerminalAction::Close);
@@ -297,15 +274,7 @@ impl Terminal {
         }
         let focused = response.has_focus();
         ui.painter()
-            .rect_filled(grid, CornerRadius::ZERO, theme::code());
-        if focused {
-            ui.painter().rect_stroke(
-                grid.expand(1.0),
-                CornerRadius::ZERO,
-                Stroke::new(1.0, theme::accent().gamma_multiply(0.32)),
-                egui::StrokeKind::Inside,
-            );
-        }
+            .rect_filled(rect, CornerRadius::ZERO, theme::code());
 
         self.pointer(ui, &response, grid, cell, actions);
         if focused {

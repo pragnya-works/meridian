@@ -89,7 +89,6 @@ pub struct ViewState {
     pub(crate) collapsed_projects: HashSet<ProjectId>,
     pub(crate) inspector: Inspector,
     terminals: HashMap<ThreadId, Terminal>,
-    right_terminals: HashSet<ThreadId>,
 }
 
 struct BranchStatus {
@@ -833,6 +832,7 @@ impl Shell {
         self.view
             .terminals
             .insert(thread_id.clone(), Terminal::new());
+        self.view.inspector.close();
         self.outbox
             .push(ClientCommand::OpenTerminal(TerminalOpenInput {
                 thread_id: thread_id.clone(),
@@ -842,7 +842,6 @@ impl Shell {
     }
 
     fn close_terminal(&mut self, thread_id: &ThreadId) {
-        self.view.right_terminals.remove(thread_id);
         if self.view.terminals.remove(thread_id).is_some() {
             self.outbox
                 .push(ClientCommand::CloseTerminal(TerminalCloseInput {
@@ -1094,37 +1093,7 @@ impl Shell {
             }
         });
 
-        if self.view.terminals.contains_key(thread_id)
-            && !self.view.right_terminals.contains(thread_id)
-        {
-            let screen_height = ui.ctx().content_rect().height();
-            let max_height = (screen_height * 0.62).max(180.0);
-            Panel::bottom("thread-terminal")
-                .resizable(true)
-                .default_size(276.0)
-                .size_range(168.0..=max_height)
-                .show_separator_line(false)
-                .frame(Frame::new().fill(theme::bg()).inner_margin(Margin {
-                    left: 20,
-                    right: 20,
-                    top: 2,
-                    bottom: 8,
-                }))
-                .show(ui, |ui| {
-                    let connected = self.model.connection == ConnectionState::Connected;
-                    let Some(terminal) = self.view.terminals.get_mut(thread_id) else {
-                        return;
-                    };
-                    let docked_right = false;
-                    let actions = terminal.show(ui, connected, docked_right);
-                    self.terminal_actions(thread_id, actions);
-                });
-        }
-
-        if self.view.terminals.contains_key(thread_id)
-            && self.view.right_terminals.contains(thread_id)
-            && !self.view.inspector.is_open(thread_id)
-        {
+        if self.view.terminals.contains_key(thread_id) && !self.view.inspector.is_open(thread_id) {
             let screen = ui.ctx().content_rect().width();
             let max = (screen * 0.5).round().max(280.0);
             let default = (screen * 0.42).round().clamp(280.0, max.min(560.0));
@@ -1138,7 +1107,7 @@ impl Shell {
                     let Some(terminal) = self.view.terminals.get_mut(thread_id) else {
                         return;
                     };
-                    let actions = terminal.show(ui, connected, true);
+                    let actions = terminal.show(ui, connected);
                     self.terminal_actions(thread_id, actions);
                 });
         }
