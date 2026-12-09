@@ -665,7 +665,7 @@ fn composer(
                     };
                     let response = ui
                         .add_enabled_ui(!busy && blocked.is_none(), |ui| {
-                            widgets::button(ui, ButtonKind::Primary, Some(Icon::Commit), &label)
+                            widgets::button(ui, ButtonKind::Primary, None, &label)
                         })
                         .inner;
                     let response = match blocked {
@@ -766,11 +766,9 @@ fn actions(
             if let Some(pull_request) = &pull_request {
                 let label = format!("#{}", pull_request.number);
                 let response =
-                    widgets::button(ui, ButtonKind::Secondary, Some(Icon::External), &label)
-                        .on_hover_text(format!(
-                            "Open pull request {} in the browser",
-                            pull_request.url
-                        ));
+                    widgets::button(ui, ButtonKind::Secondary, None, &label).on_hover_text(
+                        format!("Open pull request {} in the browser", pull_request.url),
+                    );
                 if response.clicked() {
                     ui.ctx()
                         .open_url(egui::OpenUrl::new_tab(pull_request.url.clone()));
@@ -789,7 +787,7 @@ fn actions(
                 };
                 let response = ui
                     .add_enabled_ui(!busy && reason.is_none(), |ui| {
-                        widgets::button(ui, kind, Some(Icon::PullRequest), "Pull request")
+                        widgets::button(ui, kind, None, "Pull request")
                     })
                     .inner;
                 let response = match reason {
@@ -817,7 +815,7 @@ fn actions(
                 let reason = (!unpushed).then_some("Nothing to push: the remote has every commit.");
                 let response = ui
                     .add_enabled_ui(!busy && unpushed, |ui| {
-                        widgets::button(ui, kind, Some(Icon::ArrowUp), &label)
+                        widgets::button(ui, kind, None, &label)
                     })
                     .inner;
                 let response = match reason {

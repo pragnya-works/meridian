@@ -138,9 +138,7 @@ pub enum Icon {
     Moon,
     Monitor,
     Robot,
-    Commit,
     PullRequest,
-    External,
     Refresh,
 }
 
@@ -202,9 +200,7 @@ pub(crate) fn icon_image(icon: Icon) -> egui::Image<'static> {
         Icon::Moon => egui::include_image!("../assets/phosphor/moon.svg"),
         Icon::Monitor => egui::include_image!("../assets/phosphor/monitor.svg"),
         Icon::Robot => egui::include_image!("../assets/phosphor/robot.svg"),
-        Icon::Commit => egui::include_image!("../assets/phosphor/git-commit.svg"),
         Icon::PullRequest => egui::include_image!("../assets/phosphor/git-pull-request.svg"),
-        Icon::External => egui::include_image!("../assets/phosphor/arrow-square-out.svg"),
         Icon::Refresh => egui::include_image!("../assets/phosphor/arrow-clockwise.svg"),
     })
 }
@@ -2006,9 +2002,7 @@ mod tests {
             Icon::Moon,
             Icon::Monitor,
             Icon::Robot,
-            Icon::Commit,
             Icon::PullRequest,
-            Icon::External,
             Icon::Refresh,
         ];
         for scale in [1.0, 2.0] {
