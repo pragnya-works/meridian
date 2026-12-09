@@ -217,7 +217,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .release-tools
-          key: release-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
+          key: release-build-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
       - name: Install the pinned Rust toolchain
         if: steps.binary-cache.outputs.cache-hit != 'true'
         run: |
@@ -229,11 +229,11 @@ jobs:
           source scripts/release-tools.env
           cargo install cargo-auditable --version "$CARGO_AUDITABLE_VERSION" --locked --root .release-tools
       - name: Save pinned release tools
-        if: steps.binary-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
+        if: matrix.target == 'aarch64-apple-darwin' && steps.binary-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .release-tools
-          key: release-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
+          key: release-build-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.binary-cache.outputs.cache-hit != 'true'
         with:
@@ -307,7 +307,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .release-tools
-          key: release-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
+          key: release-package-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
       - name: Install the pinned Rust toolchain and release tools
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         run: |
@@ -321,7 +321,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .release-tools
-          key: release-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
+          key: release-package-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
       - name: Restore the DMG build tools
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         id: tools-cache
