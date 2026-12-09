@@ -1572,41 +1572,49 @@ pub(crate) fn shorten_home(path: &str) -> String {
     }
 }
 
-/// A compact single-line path for UI chrome. The leaf names carry the useful
-/// context, so long middle components collapse to one ellipsis instead of
-/// dominating the composer. The full path belongs in the hover tooltip.
+/// A workspace path in monospace chrome. It is shown whole when it fits;
+/// otherwise its middle collapses so the leaf folders, which tell workspaces
+/// apart, stay visible. The full path stays the accessible label and tooltip.
+pub(crate) fn path_label(ui: &mut Ui, path: &str, font: egui::FontId, color: Color32) -> Response {
+    let full = shorten_home(path);
+    let glyph = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+    let fits = (ui.available_width() / glyph).floor().max(0.0) as usize;
+    let shown = compact_path(path, fits);
+    let response = truncated(ui, RichText::new(shown).font(font).color(color));
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &full));
+    response.on_hover_text(path)
+}
+
+/// `path` in at most `max_chars`, keeping its last two components. A path
+/// with nothing to collapse comes back unchanged for the label to truncate.
 pub(crate) fn compact_path(path: &str, max_chars: usize) -> String {
     let path = shorten_home(path);
     if path.chars().count() <= max_chars {
         return path;
     }
-    let parts = path
+    let (prefix, rest) = if let Some(rest) = path.strip_prefix("~/") {
+        ("~/…/", rest)
+    } else if let Some(rest) = path.strip_prefix('/') {
+        ("/…/", rest)
+    } else {
+        ("…/", path.as_str())
+    };
+    let parts = rest
         .split('/')
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>();
-    if parts.is_empty() {
+    let [.., parent, leaf] = parts[..] else {
+        return path;
+    };
+    if parts.len() == 2 {
         return path;
     }
-    let leaf = parts[parts.len() - 1];
-    let parent = parts.get(parts.len() - 2).copied();
-    let mut suffix = parent.map_or_else(|| leaf.to_owned(), |parent| format!("{parent}/{leaf}"));
-    let prefix = if path.starts_with("~/") {
-        "~/…/"
-    } else if path.starts_with('/') {
-        "/…/"
-    } else {
-        "…/"
-    };
+    let mut suffix = format!("{parent}/{leaf}");
     let available = max_chars.saturating_sub(prefix.chars().count());
-    if suffix.chars().count() > available {
+    let count = suffix.chars().count();
+    if count > available {
         let keep = available.saturating_sub(1).max(1);
-        suffix = format!(
-            "…{}",
-            suffix
-                .chars()
-                .skip(suffix.chars().count() - keep)
-                .collect::<String>()
-        );
+        suffix = format!("…{}", suffix.chars().skip(count - keep).collect::<String>());
     }
     format!("{prefix}{suffix}")
 }
@@ -2540,5 +2548,14 @@ mod compact_path_tests {
     #[test]
     fn short_paths_stay_exact() {
         assert_eq!(super::compact_path("/tmp/meridian", 42), "/tmp/meridian");
+    }
+
+    #[test]
+    fn paths_with_no_middle_are_never_lengthened() {
+        assert_eq!(
+            super::compact_path("/a-very-long-single-folder", 10),
+            "/a-very-long-single-folder"
+        );
+        assert_eq!(super::compact_path("/parent/leaf", 8), "/parent/leaf");
     }
 }

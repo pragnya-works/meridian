@@ -501,13 +501,7 @@ fn context_row(
             }
             ui.scope(|ui| {
                 ui.set_max_width(ui.available_width() - icon_room);
-                widgets::truncated(
-                    ui,
-                    RichText::new(widgets::compact_path(cwd, 42))
-                        .font(theme::mono(11.5))
-                        .color(theme::text_faint()),
-                )
-                .on_hover_text(cwd);
+                widgets::path_label(ui, cwd, theme::mono(11.5), theme::text_faint());
             });
             widgets::icon(
                 ui,

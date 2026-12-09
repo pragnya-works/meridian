@@ -2480,19 +2480,12 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
         rect.left() >= 0.0 && rect.right() <= 860.0,
         "editor control: {rect:?}"
     );
+    // The footer may collapse the middle of a long path to fit; its label
+    // stays the whole path.
     let workspace_path = desktop
         .window
-        .output()
-        .shapes
-        .iter()
-        .find_map(|entry| {
-            let egui::Shape::Text(shape) = &entry.shape else {
-                return None;
-            };
-            (shape.galley.job.text == _data.path().to_str().unwrap())
-                .then(|| shape.visual_bounding_rect())
-        })
-        .expect("composer footer workspace path");
+        .get_by_label(_data.path().to_str().unwrap())
+        .rect();
     assert!(
         workspace_path.left() >= 0.0 && workspace_path.right() <= 860.0,
         "composer footer workspace path must stay in bounds: {workspace_path:?}"

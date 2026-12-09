@@ -1449,14 +1449,12 @@ impl Shell {
                         .color(theme::text_muted()),
                 )
                 .on_hover_text(&project.title);
-                let path = widgets::compact_path(&project.workspace_root, 42);
-                widgets::truncated(
+                widgets::path_label(
                     ui,
-                    RichText::new(&path)
-                        .font(theme::mono(12.0))
-                        .color(theme::text_faint()),
-                )
-                .on_hover_text(path);
+                    &project.workspace_root,
+                    theme::mono(12.0),
+                    theme::text_faint(),
+                );
             });
             ui.add_space(20.0);
             let provider_name = self
