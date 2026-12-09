@@ -325,6 +325,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn git_action_labels_are_the_user_visible_names() {
+        assert_eq!(
+            GitAction::Commit {
+                message: "msg".to_owned(),
+                paths: vec![]
+            }
+            .label(),
+            "Commit"
+        );
+        assert_eq!(GitAction::Push.label(), "Push");
+        assert_eq!(
+            GitAction::CreatePullRequest {
+                title: "title".to_owned(),
+                body: String::new(),
+                draft: false
+            }
+            .label(),
+            "Pull request"
+        );
+    }
+
+    #[test]
+    fn draft_limits_are_the_documented_kibibytes() {
+        assert_eq!(DRAFT_DIFF_BYTES, 24 * 1024);
+        assert_eq!(DRAFT_OUTPUT_BYTES, 8 * 1024);
+    }
+
+    #[test]
+    fn prompts_include_optional_context_only_when_present() {
+        let input = DraftInput {
+            conversation: "  fix the flaky test  ",
+            files: "+2 −1 flaky.rs\n",
+            diff: "+fix\n",
+            recent_subjects: &["fix: stabilize runtime".to_owned()],
+        };
+        let prompt = pull_request_prompt(&input);
+        assert!(prompt.starts_with("Write a GitHub pull request title"));
+        assert!(prompt.contains("Recent commit subjects:\n- fix: stabilize runtime\n"));
+        assert!(prompt.contains("What the user asked for:\nfix the flaky test\n"));
+        assert!(prompt.contains("Changed files:\n+2 −1 flaky.rs\n\nDiff:\n+fix\n"));
+
+        let bare = pull_request_prompt(&DraftInput {
+            conversation: "   ",
+            files: input.files,
+            diff: input.diff,
+            recent_subjects: &[],
+        });
+        assert!(!bare.contains("Recent commit subjects:"));
+        assert!(!bare.contains("What the user asked for:"));
+    }
+
+    #[test]
+    fn clipping_respects_byte_limits_and_line_boundaries() {
+        assert_eq!(clip_at_line("abc", 3), "abc");
+        assert_eq!(clip_at_line("abc", 2), "ab");
+        assert_eq!(clip_at_line("abc\ndef\nghi", 7), "abc");
+        assert_eq!(clip_at_line("abc\ndef\nghi", 8), "abc\ndef");
+        assert_eq!(clip_at_line("abcdef", 4), "abcd");
+        assert_eq!(clip_at_line("éééé", 3), "é");
+    }
+
+    #[test]
+    fn reply_unwrapping_requires_matching_quotes_or_a_real_fence() {
+        assert_eq!(unwrap_reply("\"hello\""), "hello");
+        assert_eq!(unwrap_reply("'hello'"), "hello");
+        assert_eq!(unwrap_reply("\"hello'"), "\"hello'");
+        assert_eq!(unwrap_reply("```text\nhello\n```"), "hello");
+        assert_eq!(unwrap_reply("```\nhello"), "hello");
+    }
+
+    #[test]
     fn commit_messages_lose_fences_quotes_and_extra_blank_lines() {
         assert_eq!(
             clean_commit_message("```text\nfeat: add login.\n\n\n\nExplain why.   \n```\n")
