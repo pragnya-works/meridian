@@ -1,0 +1,38 @@
+name: supply-chain
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Restore pinned advisory tools
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cargo-tools
+          key: advisory-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
+      - name: Install pinned advisory tools
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: |
+          source scripts/supply-chain-tools.env
+          cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked --root .cargo-tools
+          cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked --root .cargo-tools
+      - name: Save pinned advisory tools
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cargo-tools
+          key: advisory-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
+      - run: .cargo-tools/bin/cargo-audit audit
+      - run: .cargo-tools/bin/cargo-deny --locked check advisories

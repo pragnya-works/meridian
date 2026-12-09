@@ -27,6 +27,11 @@ on:
       - scripts/retry-starved-ci.py
       - tests/retry-starved-ci.py
       - scripts/prune-ci-caches.py
+      - .github/workflows/supply-chain.yml
+      - tests/check-architecture.py
+      - scripts/check-architecture.py
+      - scripts/supply-chain-tools.env
+      - deny.toml
       - tests/prune-ci-caches.py
       - .github/workflows/ci.yml
       - .github/workflows/ci-followup.yml
@@ -66,8 +71,41 @@ jobs:
       - run: python3 tests/macos-binary-hash.py
       - run: python3 tests/retry-starved-ci.py
       - run: python3 tests/prune-ci-caches.py
+      - run: python3 tests/check-architecture.py
+      - run: python3 scripts/check-architecture.py
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  supply-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: ci-supply-chain-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Restore pinned supply-chain tools
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cargo-tools
+          key: supply-chain-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
+      - name: Install pinned supply-chain tools
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: |
+          source scripts/supply-chain-tools.env
+          cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked --root .cargo-tools
+          cargo install cargo-machete --version "$CARGO_MACHETE_VERSION" --locked --root .cargo-tools
+      - name: Save pinned supply-chain tools
+        if: github.ref == 'refs/heads/main' && steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cargo-tools
+          key: supply-chain-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
+      - run: .cargo-tools/bin/cargo-deny --locked check
+      - run: .cargo-tools/bin/cargo-machete
 
   macos-binary:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
