@@ -1,16 +1,6 @@
 name: ci-followup
 
-# Runs after every ci run, whatever its outcome.
-#
-# Caches: a job restores only the newest cache of its kind, but GitHub keeps
-# the superseded ones for seven days against the repository's 10 GB limit and
-# evicts caches still in use once it is reached. The pruner deletes what no job
-# will restore and holds the total to 2.5 GB.
-#
-# Runners: GitHub sometimes cancels a macOS job after 15 minutes because no
-# runner ever came online. Nothing in the commit failed, so this re-runs just
-# those jobs. The script reads its inputs from the API and stops at any real
-# failure.
+# After every ci run: prune caches to 2.5 GB, then re-run macOS jobs that never got a runner.
 on:
   workflow_run:
     workflows: [ci]
@@ -29,7 +19,7 @@ concurrency:
 jobs:
   followup:
     runs-on: ubuntu-24.04
-    # Covers MAX_ATTEMPTS attempts of up to 15 minutes in the queue plus the build.
+    # Four retry attempts of up to 15 minutes queued, plus the build.
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7

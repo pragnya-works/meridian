@@ -30,8 +30,7 @@ on:
       - tests/prune-ci-caches.py
       - .github/workflows/ci.yml
       - .github/workflows/ci-followup.yml
-      # Every input to the DMG build and the publishers must start this
-      # workflow: main pushes that match release a preview at the end.
+      # Every input to the DMG and the publishers belongs here, or its change ships no preview.
       - '!**/*.md'
   pull_request:
     paths: *rust-inputs
@@ -40,16 +39,9 @@ on:
 permissions:
   contents: read
 
-# Every macOS job waits in GitHub's arm64 queue, and an account runs at most
-# five at once. A newer commit cancels the older run's macOS jobs, queued or
-# running, so stale work never holds those slots; publish keeps its own group.
-# ci-followup.yml re-runs jobs that GitHub cancels without ever giving a runner.
-#
-# Caches: only main saves them, so pull requests restore main's and never add
-# their own. After every run ci-followup.yml deletes superseded generations and
-# holds the total to 2.5 GB, a quarter of GitHub's 10 GB repository limit.
-# Keep every cache key ending in its content hashes; the pruner groups entries
-# by the key with those hashes stripped and keeps the newest of each group.
+# The account gets five macOS runners at once, so a newer push cancels older macOS jobs, even on main.
+# Only main saves caches. End every cache key in its content hashes: scripts/prune-ci-caches.py groups
+# keys by what precedes them and keeps the newest of each group.
 
 jobs:
   rust:
@@ -59,19 +51,12 @@ jobs:
       group: ci-rust-${{ github.event_name }}-${{ github.ref }}
       cancel-in-progress: true
     env:
-      # Line tables keep file and line in test backtraces. Full debug info
-      # made the test build 46% larger and 21% slower, and nothing on a
-      # runner reads it.
+      # Full debug info made the test build 46% larger and 21% slower; line tables keep backtraces.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v7
-      # rust-toolchain.toml pins the release. A floating channel such as
-      # stable lets a new clippy fail main without any change in the repo.
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
-      # A pull request that changes dependencies restores main's cache and
-      # rebuilds only what changed; saving its own copy would cost a minute
-      # of upload and most of a gigabyte for the few crates that differ.
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -85,8 +70,6 @@ jobs:
       - run: cargo test --workspace --locked
 
   macos-binary:
-    # Preview builds come from main only. The two architecture builds are
-    # independent compile units, so they run on separate runners and meet in dmg.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 30
@@ -94,8 +77,7 @@ jobs:
       group: ci-macos-binary-${{ matrix.target }}-${{ github.event_name }}-${{ github.ref }}
       cancel-in-progress: true
     strategy:
-      # One slice losing its runner must not cancel the other, so a retry
-      # rebuilds only the missing slice.
+      # A slice that loses its runner must not cancel the other.
       fail-fast: false
       matrix:
         include:
@@ -116,8 +98,6 @@ jobs:
         with:
           path: target/${{ matrix.target }}/release/meridian
           key: macos-binary-v1-${{ matrix.target }}-${{ steps.inputs.outputs.hash }}
-      # A cached binary needs no compiler, so the toolchain and the dependency
-      # cache, close to half a gigabyte, are fetched only to build.
       - name: Install the pinned Rust toolchain
         if: steps.binary-cache.outputs.cache-hit != 'true'
         run: |
@@ -150,9 +130,6 @@ jobs:
           retention-days: 2
 
   dmg:
-    # Packaging reruns for every preview because the bundle embeds the commit's
-    # build number. The exact verified DMG is cached by commit so workflow
-    # reruns do not repeat packaging or smoke tests.
     needs: macos-binary
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: macos-15
@@ -204,8 +181,7 @@ jobs:
             python3 -m venv artifacts/macos-tools
           fi
           artifacts/macos-tools/bin/python -m pip install -r scripts/macos-dmg/requirements.txt
-      # The build number is main's commit count: monotonic on an append-only
-      # branch and identical no matter which job or machine recomputes it.
+      # The build number is main's commit count, so main must stay append-only.
       - name: Package the DMG
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         run: |
@@ -240,10 +216,7 @@ jobs:
           retention-days: 2
 
   publish:
-    # A preview ships only after the checks and the DMG smoke test pass.
-    # The concurrency group serializes publishing so concurrent pushes can
-    # never move the R2 latest pointer backwards in a read-modify-write race.
-    # Nothing here needs macOS, so it runs on Linux and skips the arm64 queue.
+    # Never cancel a publish: two at once could move the R2 latest pointer backwards.
     needs: [rust, dmg]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -261,7 +234,7 @@ jobs:
         with:
           name: macos-dmg
           path: artifacts/macos
-      # publish-macos-r2.sh signs the DMG with the workspace's update-sign binary.
+      # publish-macos-r2.sh builds update-sign to sign the DMG.
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
