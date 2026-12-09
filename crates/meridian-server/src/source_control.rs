@@ -406,16 +406,11 @@ async fn open_pull_request(
             "This host doesn’t support pull requests.",
         ));
     }
-    let mut outcome = if git::is_pushed(cwd, &remote.name, &branch).await {
-        GitOutcome {
-            commit: git::head(cwd).await,
-            branch: Some(branch.clone()),
-            remote: Some(remote.name.clone()),
-            pull_request: None,
-        }
-    } else {
-        git::push(checkout, true).await?
-    };
+    // Always push rather than trusting the remote-tracking ref: it is only
+    // as fresh as the last fetch, so a force-push or a deletion on the host
+    // would otherwise open a pull request for commits that aren't there.
+    // Pushing an up-to-date branch is a no-op that needs no write access.
+    let mut outcome = git::push(checkout, true).await?;
     if let Some(existing) = adapter.find_pull_request(cwd, &remote.url, &branch).await? {
         outcome.pull_request = Some(existing);
         return Ok(outcome);

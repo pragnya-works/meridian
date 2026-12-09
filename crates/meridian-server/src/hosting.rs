@@ -132,7 +132,11 @@ impl GitHubCli {
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("GH_SPINNER_DISABLED", "1")
             .env("NO_COLOR", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_TERMINAL_PROMPT", "0");
+        for key in crate::git::SCRUBBED_ENV {
+            command.env_remove(key);
+        }
+        command
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -183,8 +187,8 @@ impl HostAdapter for GitHubCli {
         HostingInfo {
             name: "GitHub".to_owned(),
             capabilities: HostCapabilities {
-                pull_requests: true,
-                draft_pull_requests: true,
+                pull_requests: self.program.is_some(),
+                draft_pull_requests: self.program.is_some(),
             },
             setup_hint: self.program.is_none().then(|| GH_MISSING.to_owned()),
         }

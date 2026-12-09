@@ -402,14 +402,6 @@ pub async fn push(
     })
 }
 
-/// Whether the remote branch has every commit of the local one.
-pub async fn is_pushed(cwd: &Path, remote: &str, branch: &str) -> bool {
-    let Some(remote_head) = rev(cwd, &format!("refs/remotes/{remote}/{branch}")).await else {
-        return false;
-    };
-    rev(cwd, "HEAD").await.as_deref() == Some(remote_head.as_str())
-}
-
 /// The branch a write may use: the thread's own branch, never a detached
 /// HEAD, and the default branch only with the user's confirmation.
 pub async fn writable_branch(
