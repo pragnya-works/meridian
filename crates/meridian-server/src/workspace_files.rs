@@ -73,7 +73,11 @@ impl Runtime {
             };
             resolve_inside(&root, &input.path)?
         };
-        read_workspace_file(&path)
+        // Path resolution above is metadata-only. The bytes can be several
+        // megabytes, so they leave the async runtime's worker threads.
+        tokio::task::spawn_blocking(move || read_workspace_file(&path))
+            .await
+            .map_err(|_| RuntimeError::WorkerStopped)?
     }
 
     /// Resolves the directory the thread works in: its managed worktree when
