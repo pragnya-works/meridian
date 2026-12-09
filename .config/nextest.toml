@@ -1,0 +1,6 @@
+# CI uses one retry to distinguish deterministic failures from flakes. A test
+# that passes only after retry still fails CI; flaky behavior must be fixed,
+# not hidden by the retry.
+[profile.ci]
+retries = 1
+flaky-result = "fail"

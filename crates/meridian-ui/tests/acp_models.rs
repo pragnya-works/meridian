@@ -27,6 +27,15 @@ use std::time::{Duration, Instant};
 const AGENT: &str = "late-agent";
 
 fn main() {
+    // This binary doubles as the mock ACP agent, so it cannot use the Rust
+    // test harness. Teach nextest's libtest-compatible list call about the
+    // single test without changing the real run path.
+    if std::env::args().any(|arg| arg == "--list") {
+        if !std::env::args().any(|arg| arg == "--ignored") {
+            println!("desktop_shows_models_an_agent_reports_after_its_session_starts: test");
+        }
+        return;
+    }
     if std::env::var_os("MERIDIAN_ACP_MOCK_AGENT").is_some() {
         mock_agent::main();
         return;
