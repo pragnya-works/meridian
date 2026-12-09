@@ -744,8 +744,13 @@ fn actions(
     // while composing, else open the pull request (it pushes first), else
     // push. Pushing leads only when it publishes something: commits the
     // upstream lacks, or a first push of a branch the base lacks.
-    let offers_pull_request =
-        pull_request.is_none() && can_open && !status.on_default_branch && status.branch.is_some();
+    // The button stays visible when the host is known even if it cannot
+    // open pull requests right now: the disabled state carries the reason,
+    // such as the CLI the user still needs to install.
+    let offers_pull_request = pull_request.is_none()
+        && hosting.is_some()
+        && !status.on_default_branch
+        && status.branch.is_some();
     let pull_request_primary = !composing && offers_pull_request && ahead_of_base;
     let push_worthwhile = status.ahead > 0 || (status.upstream.is_none() && ahead_of_base);
     let push_primary = !composing && unpushed && push_worthwhile && !pull_request_primary;
@@ -780,10 +785,14 @@ fn actions(
                 } else {
                     ButtonKind::Secondary
                 };
-                let reason = if !ahead_of_base {
+                let reason = if !can_open {
+                    hosting
+                        .and_then(|host| host.setup_hint.as_deref())
+                        .or(Some("Pull requests aren’t available for this remote."))
+                } else if !ahead_of_base {
                     Some("Commit first: the branch has nothing its base doesn’t.")
                 } else {
-                    hosting.and_then(|host| host.setup_hint.as_deref())
+                    None
                 };
                 let response = ui
                     .add_enabled_ui(!busy && reason.is_none(), |ui| {
