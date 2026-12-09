@@ -1095,6 +1095,16 @@ impl Orchestrator {
                 if state.active_run().is_none_or(|first| first.id != *run_id) {
                     return Err(CommandRejection::RunNotFirst);
                 }
+                // A commit accepted while this turn was queued owns the
+                // checkout until it settles, even when the worker claimed
+                // the turn before the commit was requested. Commits refuse
+                // a turn that got this far, so the two never overlap.
+                if state.git_operations.iter().any(|operation| {
+                    matches!(operation.action, GitAction::Commit { .. })
+                        && !operation.status.is_terminal()
+                }) {
+                    return Err(CommandRejection::GitOperationInFlight);
+                }
                 run.status = RunStatus::Preparing;
                 let mut events = vec![DomainEvent::new(
                     thread_id.clone(),

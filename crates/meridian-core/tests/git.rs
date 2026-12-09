@@ -268,3 +268,72 @@ fn archived_and_missing_threads_cannot_start_operations() {
         Err(CommandRejection::ThreadMissing)
     );
 }
+
+#[test]
+fn a_queued_turn_and_a_commit_never_overlap() {
+    let (mut state, thread_id) = thread(Some("edit files"));
+    let run_id = state.runs[0].id.clone();
+    let preparing = |state: &ThreadState| {
+        Orchestrator::decide(
+            state,
+            &OrchestrationCommand::ProviderTurnPreparing {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+            },
+            now(),
+        )
+    };
+    // The worker may claim the turn before the commit is requested; the
+    // turn still can't leave the queue while the commit is in flight.
+    let operation_id = GitOperationId::new();
+    let requested = Orchestrator::decide(
+        &state,
+        &request(&thread_id, &operation_id, commit("Commit")),
+        now(),
+    )
+    .unwrap();
+    let mut committing = state.clone();
+    apply(&mut committing, &requested);
+    assert_eq!(
+        preparing(&committing),
+        Err(CommandRejection::GitOperationInFlight)
+    );
+    let settled = Orchestrator::decide(
+        &committing,
+        &OrchestrationCommand::GitOperationSettled {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            operation_id,
+            result: GitOperationResult::Succeeded(GitOutcome::default()),
+        },
+        now(),
+    )
+    .unwrap();
+    apply(&mut committing, &settled);
+    assert!(preparing(&committing).is_ok());
+
+    // A push doesn't touch the working tree and holds nothing back.
+    let mut pushing = state.clone();
+    let push = Orchestrator::decide(
+        &pushing,
+        &request(&thread_id, &GitOperationId::new(), GitAction::Push),
+        now(),
+    )
+    .unwrap();
+    apply(&mut pushing, &push);
+    assert!(preparing(&pushing).is_ok());
+
+    // The other order: a turn that left the queue refuses the commit.
+    let prepared = preparing(&state).unwrap();
+    apply(&mut state, &prepared);
+    assert_eq!(state.runs[0].status, RunStatus::Preparing);
+    assert_eq!(
+        Orchestrator::decide(
+            &state,
+            &request(&thread_id, &GitOperationId::new(), commit("Commit")),
+            now()
+        ),
+        Err(CommandRejection::AgentWorking)
+    );
+}

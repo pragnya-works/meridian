@@ -1295,6 +1295,24 @@ impl OutboxWorker {
             self.attachment_cache.clone(),
         )
         .await;
+        // A commit was accepted after this turn was claimed but before it
+        // left the queue. The turn goes back unrun, and the claim rules
+        // hold it until the commit settles; that effect's completion wakes
+        // the worker again.
+        if failed_turn.is_some()
+            && matches!(
+                result,
+                Err(RuntimeError::CommandRejected(
+                    CommandRejection::GitOperationInFlight
+                ))
+            )
+        {
+            if let Err(store_error) = self.store.release_effect(effect.effect_id).await {
+                tracing::warn!(%store_error, "failed to return a held turn to the outbox");
+            }
+            self.ready.notify_one();
+            return;
+        }
         let error = result.as_ref().err().map(ToString::to_string);
         if let Some(error_message) = &error
             && let Some((thread_id, run_id)) = failed_turn
@@ -2450,5 +2468,188 @@ mod tests {
         drop(rx);
         broker.abandon("req_gone");
         assert_eq!(broker.pending_count(), 0);
+    }
+
+    /// Records that its turn started and finishes it at once.
+    struct StartRecorder(Arc<std::sync::atomic::AtomicBool>);
+
+    #[async_trait]
+    impl meridian_provider::ProviderDriver for StartRecorder {
+        fn instance_id(&self) -> &str {
+            "recorder"
+        }
+
+        fn descriptor(&self) -> ProviderDescriptor {
+            ProviderDescriptor {
+                instance_id: "recorder".to_owned(),
+                display_name: "Recorder".to_owned(),
+                driver: "test".to_owned(),
+                capabilities: Default::default(),
+            }
+        }
+
+        async fn start_turn(
+            &self,
+            request: ProviderTurnRequest,
+            events: mpsc::Sender<ProviderEvent>,
+        ) -> Result<(), meridian_provider::ProviderError> {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            events
+                .send(ProviderEvent::TurnFinished {
+                    thread_id: request.thread.id,
+                    run_id: request.run.id,
+                    status: TerminalRunStatus::Completed,
+                    error: None,
+                })
+                .await
+                .map_err(|_| meridian_provider::ProviderError::EventConsumerStopped)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_claimed_before_a_commit_waits_for_the_commit() {
+        use meridian_core::git::{GitAction, GitFailure, GitFailureKind, GitOperationResult};
+        use meridian_core::ids::GitOperationId;
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let (tx, rx) = mpsc::channel(64);
+        let ready = Arc::new(Notify::new());
+        tokio::spawn(
+            RuntimeActor {
+                store: store.clone(),
+                rx,
+                notifications: broadcast::channel(64).0,
+                permissions: PermissionBroker::default(),
+                outbox_ready: ready.clone(),
+                capture_checkpoints: false,
+            }
+            .run(),
+        );
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut providers = ProviderRegistry::default();
+        providers.register(Arc::new(StartRecorder(started.clone())));
+        let (_shutdown, owner) = watch::channel(());
+        // No `run` loop: the test claims effects itself, in the order
+        // that opens the window.
+        let worker = OutboxWorker {
+            store: store.clone(),
+            providers: Arc::new(providers),
+            tx: tx.clone(),
+            permissions: PermissionBroker::default(),
+            workspace_effects: WorkspaceEffects {
+                worktrees: None,
+                checkpoints: None,
+                capture_checkpoints: false,
+                hosting: hosting::Hosting::default(),
+            },
+            attachment_cache: Arc::new(
+                AttachmentCache::new(Some(temp.path().join("cache"))).unwrap(),
+            ),
+            ready,
+            _database_lock: DatabaseLock::acquire(&store, owner).await.unwrap(),
+        };
+        let now = Utc::now();
+        let project_id = ProjectId::new();
+        store
+            .upsert_project(Project {
+                id: project_id.clone(),
+                title: "Project".to_owned(),
+                workspace_root: temp.path().to_string_lossy().into_owned(),
+                created_at: now,
+                updated_at: now,
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        let thread_id = ThreadId::new();
+        submit_command(
+            tx.clone(),
+            OrchestrationCommand::ThreadCreate {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                project_id,
+                title: "Race".to_owned(),
+                model_selection: ModelSelection {
+                    provider_instance_id: "recorder".to_owned(),
+                    model: None,
+                    options: Default::default(),
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                interaction_mode: InteractionMode::Default,
+                branch: None,
+                worktree_path: None,
+                worktree_isolation: false,
+                initial_message: Some(MessageInput {
+                    message_id: MessageId::new(),
+                    text: "edit files".to_owned(),
+                    attachments: vec![],
+                    output_schema: None,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+        let is_turn =
+            |effect: &OutboxEffect| matches!(effect.intent, EffectIntent::StartProviderTurn { .. });
+        let run_status =
+            || async { store.load_thread(thread_id.clone()).await.unwrap().runs[0].status };
+
+        // The worker claims the turn, then the commit is accepted while
+        // the run is still queued.
+        let mut claimed = store.claim_effects(10).await.unwrap();
+        assert!(claimed.len() == 1 && is_turn(&claimed[0]), "{claimed:?}");
+        let operation_id = GitOperationId::new();
+        submit_command(
+            tx.clone(),
+            OrchestrationCommand::GitOperationRequest {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                operation_id: operation_id.clone(),
+                action: GitAction::Commit {
+                    message: "Commit".to_owned(),
+                    paths: vec![],
+                },
+                allow_default_branch: false,
+            },
+        )
+        .await
+        .unwrap();
+        worker.clone().execute(claimed.remove(0)).await;
+        assert!(
+            !started.load(std::sync::atomic::Ordering::SeqCst),
+            "the agent started while the commit was in flight"
+        );
+        assert_eq!(run_status().await, RunStatus::Queued);
+
+        // Back in the queue unrun, and held there until the commit settles.
+        let claimable = store.claim_effects(10).await.unwrap();
+        assert!(
+            claimable.len() == 1
+                && matches!(claimable[0].intent, EffectIntent::RunGitOperation { .. }),
+            "{claimable:?}"
+        );
+        submit_command(
+            tx.clone(),
+            OrchestrationCommand::GitOperationSettled {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                operation_id,
+                result: GitOperationResult::Failed(GitFailure::new(
+                    GitFailureKind::NothingToCommit,
+                    "There are no changes to commit.",
+                )),
+            },
+        )
+        .await
+        .unwrap();
+        store
+            .complete_effect(claimable[0].effect_id.clone(), None)
+            .await
+            .unwrap();
+        let mut claimed = store.claim_effects(10).await.unwrap();
+        assert!(claimed.len() == 1 && is_turn(&claimed[0]), "{claimed:?}");
+        worker.clone().execute(claimed.remove(0)).await;
+        assert!(started.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(run_status().await, RunStatus::Completed);
     }
 }

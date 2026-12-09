@@ -119,6 +119,10 @@ enum StoreRequest {
         error: Option<String>,
         reply: oneshot::Sender<StoreResult<()>>,
     },
+    ReleaseEffect {
+        effect_id: String,
+        reply: oneshot::Sender<StoreResult<()>>,
+    },
     ForgetFinishedEffects {
         thread_id: ThreadId,
         reply: oneshot::Sender<StoreResult<()>>,
@@ -268,6 +272,9 @@ impl Store {
                     reply,
                 } => {
                     let _ = reply.send(complete_effect(connection, &effect_id, error.as_deref()));
+                }
+                StoreRequest::ReleaseEffect { effect_id, reply } => {
+                    let _ = reply.send(release_effect(connection, &effect_id));
                 }
                 StoreRequest::ForgetFinishedEffects { thread_id, reply } => {
                     let _ = reply.send(forget_finished_effects(connection, &thread_id));
@@ -455,6 +462,16 @@ impl Store {
         self.send(|reply| StoreRequest::CompleteEffect {
             effect_id: effect_id.into(),
             error,
+            reply,
+        })
+        .await
+    }
+
+    /// Returns a claimed effect to the queue unrun, for the claim rules to
+    /// hold until whatever it waits on is done.
+    pub async fn release_effect(&self, effect_id: impl Into<String>) -> StoreResult<()> {
+        self.send(|reply| StoreRequest::ReleaseEffect {
+            effect_id: effect_id.into(),
             reply,
         })
         .await
@@ -1371,6 +1388,15 @@ fn requeue_running_effects(connection: &mut Connection) -> StoreResult<usize> {
         [],
     )?;
     Ok(count)
+}
+
+fn release_effect(connection: &mut Connection, effect_id: &str) -> StoreResult<()> {
+    connection.execute(
+        "UPDATE outbox_effects SET status='pending',started_at=NULL
+          WHERE effect_id=?1 AND status='running'",
+        params![effect_id],
+    )?;
+    Ok(())
 }
 
 fn complete_effect(
