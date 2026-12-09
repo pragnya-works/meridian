@@ -54,10 +54,10 @@ jobs:
       # Full debug info made the test build 46% larger and 21% slower; line tables keep backtraces.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
@@ -88,13 +88,13 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Hash the binary inputs
         id: inputs
         run: echo "hash=$(python3 scripts/macos-binary-hash.py)" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled binary
         id: binary-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/${{ matrix.target }}/release/meridian
           key: macos-binary-v1-${{ matrix.target }}-${{ steps.inputs.outputs.hash }}
@@ -103,7 +103,7 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add "${{ matrix.target }}"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.binary-cache.outputs.cache-hit != 'true'
         with:
           key: '${{ matrix.target }}'
@@ -119,11 +119,11 @@ jobs:
           cp "$binary" artifacts/macos-binary/meridian
       - name: Save the compiled binary
         if: steps.binary-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/${{ matrix.target }}/release/meridian
           key: macos-binary-v1-${{ matrix.target }}-${{ steps.inputs.outputs.hash }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-binary-${{ matrix.target }}
           path: artifacts/macos-binary/meridian
@@ -140,25 +140,25 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Check DMG packaging inputs
         run: bash scripts/package-macos.sh --check-inputs
       - name: Restore a verified DMG for this commit
         id: dmg-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target/macos/Meridian-macOS-universal.dmg
             target/macos/Meridian-macOS-universal.dmg.sha256
           key: macos-dmg-v2-${{ github.sha }}
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         with:
           name: macos-binary-aarch64-apple-darwin
           path: target/aarch64-apple-darwin/release
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         with:
           name: macos-binary-x86_64-apple-darwin
@@ -170,7 +170,7 @@ jobs:
       - name: Restore the DMG build tools
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         id: tools-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: artifacts/macos-tools
           key: macos-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.version }}-${{ hashFiles('scripts/macos-dmg/requirements.txt') }}
@@ -201,13 +201,13 @@ jobs:
           (cd target/macos && shasum -a 256 "$dmg" > "$dmg.sha256")
       - name: Cache the verified DMG
         if: steps.dmg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target/macos/Meridian-macOS-universal.dmg
             target/macos/Meridian-macOS-universal.dmg.sha256
           key: macos-dmg-v2-${{ github.sha }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-dmg
           path: |
@@ -227,17 +227,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-dmg
           path: artifacts/macos
       # publish-macos-r2.sh builds update-sign to sign the DMG.
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Publish the verified preview
         env:
           GH_TOKEN: ${{ github.token }}
