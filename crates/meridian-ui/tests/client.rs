@@ -3052,39 +3052,45 @@ fn a_terminal_flood_stays_bounded_and_the_view_resyncs_to_the_end() {
     desktop.open("Alpha thread", &alpha);
     open_live_terminal(&mut desktop);
 
-    // Far more output than the server's live channel holds, with an end
-    // marker the UI must still reach.
+    // More chunks than every buffer between the shell and the view holds:
+    // the server's live channel (1024), the connection's outbound queue (512)
+    // and the client's update queue (256), with room for socket buffers.
+    const OVERFLOW_CHUNKS: u64 = 4096;
     let mut server_side = orchestration.terminal_events();
-    terminal_type(
-        &mut desktop,
-        "yes flood-line | head -c 16000000; printf 'flood-%s\\n' finished",
-    );
+    terminal_type(&mut desktop, "yes flood-line");
     terminal_key(&mut desktop, egui::Key::Enter);
-    // The UI stays busy until the shell has printed everything, so its
-    // bounded queue fills and this connection falls behind the server.
+    // The UI applies nothing meanwhile, so its bounded queue fills and this
+    // connection falls behind the server.
     runtime.block_on(async {
-        let mut tail = String::new();
+        let mut chunks = 0;
         tokio::time::timeout(Duration::from_secs(60), async {
-            while !tail.contains("flood-finished") {
+            while chunks < OVERFLOW_CHUNKS {
                 match server_side.recv().await {
-                    Ok(TerminalEvent::Output { data, .. }) => {
-                        use base64::Engine as _;
-                        let bytes = base64::engine::general_purpose::STANDARD
-                            .decode(data)
-                            .unwrap();
-                        tail.push_str(&String::from_utf8_lossy(&bytes));
-                        let keep = tail.len().saturating_sub(64);
-                        tail.drain(..tail.floor_char_boundary(keep));
-                    }
+                    Ok(TerminalEvent::Output { .. }) => chunks += 1,
                     Ok(TerminalEvent::Exit { .. }) => panic!("the shell exited"),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        chunks += skipped;
+                    }
                     Err(error) => panic!("terminal events closed: {error}"),
                 }
             }
         })
         .await
-        .expect("the flood to finish on the server");
+        .unwrap_or_else(|_| panic!("only {chunks} chunks of flood output"));
     });
+    // The client is blocked on its full queue, so stop the flood and print an
+    // end marker through the server instead.
+    let stop = |text: &str| {
+        use base64::Engine as _;
+        orchestration
+            .terminal_input(meridian_server::terminal::TerminalInput {
+                thread_id: alpha.clone(),
+                data: base64::engine::general_purpose::STANDARD.encode(text),
+            })
+            .unwrap();
+    };
+    stop("\x03");
+    stop("printf 'flood-%s\\n' finished\n");
 
     let mut resynced = false;
     let deadline = Instant::now() + Duration::from_secs(30);
