@@ -76,6 +76,8 @@ pub struct Terminal {
     pending_events: Vec<TerminalEvent>,
     selection: Option<Selection>,
     dragging: bool,
+    mouse_down: bool,
+    last_mouse_cell: Option<CellPoint>,
     focus_next: bool,
 }
 
@@ -98,6 +100,8 @@ impl Terminal {
             status: "Starting shell".to_owned(),
             selection: None,
             dragging: false,
+            mouse_down: false,
+            last_mouse_cell: None,
             focus_next: true,
         }
     }
@@ -302,6 +306,7 @@ impl Terminal {
         let mouse_mode = self.parser.screen().mouse_protocol_mode();
         let mouse_capture =
             mouse_mode != MouseProtocolMode::None && !ui.input(|input| input.modifiers.shift);
+        let modifiers = ui.input(|input| input.modifiers);
         let point = response.interact_pointer_pos().and_then(|pos| {
             grid.contains(pos).then(|| CellPoint {
                 row: ((pos.y - grid.top()) / cell.y).floor().max(0.0) as u16,
@@ -310,16 +315,50 @@ impl Terminal {
         });
 
         if mouse_capture {
-            if let Some(point) = point {
-                if response.drag_started() {
-                    self.send_mouse(0, point, true, actions);
-                }
-                if response.drag_stopped() {
-                    self.send_mouse(0, point, false, actions);
+            let pressed =
+                ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary));
+            let released =
+                ui.input(|input| input.pointer.button_released(egui::PointerButton::Primary));
+            if pressed
+                && response.hovered()
+                && let Some(point) = point
+            {
+                self.mouse_down = true;
+                self.last_mouse_cell = Some(point);
+                self.send_mouse(0, point, true, modifiers, actions);
+            }
+            if self.mouse_down
+                && matches!(
+                    mouse_mode,
+                    MouseProtocolMode::ButtonMotion | MouseProtocolMode::AnyMotion
+                )
+                && let Some(point) = point
+                && self.last_mouse_cell != Some(point)
+            {
+                self.last_mouse_cell = Some(point);
+                self.send_mouse(32, point, true, modifiers, actions);
+            }
+            if !self.mouse_down
+                && mouse_mode == MouseProtocolMode::AnyMotion
+                && let Some(point) = point
+                && self.last_mouse_cell != Some(point)
+            {
+                self.last_mouse_cell = Some(point);
+                self.send_mouse(35, point, true, modifiers, actions);
+            }
+            if self.mouse_down && released {
+                self.mouse_down = false;
+                self.last_mouse_cell = None;
+                if mouse_mode != MouseProtocolMode::Press
+                    && let Some(point) = point
+                {
+                    self.send_mouse(0, point, false, modifiers, actions);
                 }
             }
             self.selection = None;
         } else {
+            self.mouse_down = false;
+            self.last_mouse_cell = None;
             if response.drag_started()
                 && let Some(point) = point
             {
@@ -351,7 +390,7 @@ impl Terminal {
             if mouse_capture {
                 let button = if scroll > 0.0 { 64 } else { 65 };
                 if let Some(point) = point {
-                    self.send_mouse(button, point, true, actions);
+                    self.send_mouse(button, point, true, modifiers, actions);
                 }
             } else {
                 let lines = (scroll / cell.y).round() as i32;
@@ -369,26 +408,38 @@ impl Terminal {
         button: u8,
         point: CellPoint,
         press: bool,
+        modifiers: egui::Modifiers,
         actions: &mut Vec<TerminalAction>,
     ) {
         let encoding = self.parser.screen().mouse_protocol_encoding();
         let x = point.col + 1;
         let y = point.row + 1;
+        let mut modifier_bits = 0;
+        if modifiers.shift {
+            modifier_bits += 4;
+        }
+        if modifiers.alt {
+            modifier_bits += 8;
+        }
+        if modifiers.ctrl {
+            modifier_bits += 16;
+        }
+        let button = button + modifier_bits;
         let bytes = match encoding {
             MouseProtocolEncoding::Sgr => {
                 format!("\x1b[<{button};{x};{y}{}", if press { 'M' } else { 'm' }).into_bytes()
             }
             MouseProtocolEncoding::Default | MouseProtocolEncoding::Utf8 => {
-                if !press {
-                    return;
-                }
+                let button = if press { button } else { 3 + modifier_bits };
+                let encode_coord =
+                    |coord: u16| -> u8 { u8::try_from(coord.saturating_add(32)).unwrap_or(255) };
                 let mut bytes = vec![
                     0x1b,
                     b'[',
                     b'M',
                     button + 32,
-                    (x as u8).saturating_add(32),
-                    (y as u8).saturating_add(32),
+                    encode_coord(x),
+                    encode_coord(y),
                 ];
                 if bytes[3] == b'\x7f' {
                     bytes[3] = 0;
