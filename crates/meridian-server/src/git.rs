@@ -296,15 +296,17 @@ pub async fn commit(
     let stageable: Vec<&str> = paths
         .iter()
         .map(String::as_str)
-        .filter(|path| {
-            indexed.contains(*path) || cwd.join(path).symlink_metadata().is_ok()
-        })
+        .filter(|path| indexed.contains(*path) || cwd.join(path).symlink_metadata().is_ok())
         .collect();
     if paths.is_empty() {
-        git_with(cwd, &["add", "-A", "--", "."], Options::read().env(&literal))
-            .await?
-            .success()
-            .map_err(|failure| GitFailure::new(GitFailureKind::Other, failure.message))?;
+        git_with(
+            cwd,
+            &["add", "-A", "--", "."],
+            Options::read().env(&literal),
+        )
+        .await?
+        .success()
+        .map_err(|failure| GitFailure::new(GitFailureKind::Other, failure.message))?;
     } else if !stageable.is_empty() {
         let mut add = vec!["add", "-A", "--"];
         add.extend(stageable);

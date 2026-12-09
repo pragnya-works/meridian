@@ -266,7 +266,8 @@ impl Git {
             && self.committing.as_ref() == Some(&operation.id)
         {
             self.message.clear();
-            self.excluded.clear();
+            // Exclusions stay: a file the user left out is still changed,
+            // and the diff reread drops the ones that were committed.
             self.commit_draft = Draft::Idle;
         }
         if operation.status == GitOperationStatus::Succeeded

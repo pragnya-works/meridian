@@ -543,7 +543,7 @@ pub(super) fn dock(ui: &mut Ui, git: &mut Git, dock: Dock<'_>, commands: &mut Ve
                 .as_ref()
                 .is_some_and(|diff| !diff.files.is_empty());
             if git.source == Source::Uncommitted && uncommitted {
-                composer(ui, git, &status, &dock, busy, commands);
+                composer(ui, git, &dock, busy, commands);
             }
             actions(ui, git, &status, &dock, busy, uncommitted, commands);
         });
@@ -552,7 +552,6 @@ pub(super) fn dock(ui: &mut Ui, git: &mut Git, dock: Dock<'_>, commands: &mut Ve
 fn composer(
     ui: &mut Ui,
     git: &mut Git,
-    status: &GitStatus,
     dock: &Dock<'_>,
     busy: bool,
     commands: &mut Vec<ClientCommand>,
@@ -614,9 +613,29 @@ fn composer(
                         submit = true;
                     }
                 });
+            let included = git.included().len();
+            let working = git::agent_working(dock.state);
+            let blocked = if working {
+                Some("The agent is editing files. Commit when the turn finishes.")
+            } else if git.message.trim().is_empty() {
+                Some("Write a commit message first.")
+            } else if included == 0 {
+                Some("Choose at least one file to commit.")
+            } else {
+                None
+            };
             ui.horizontal(|ui| {
-                ui.set_height(24.0);
+                ui.set_height(28.0);
                 ui.spacing_mut().item_spacing.x = 6.0;
+                let label = if drafting { "Drafting…" } else { "Draft" };
+                let enabled = !drafting && dock.connected && !git.included().is_empty();
+                let draft = ui
+                    .add_enabled_ui(enabled, |ui| small_button(ui, Icon::Sparkle, label, drafting))
+                    .inner
+                    .on_hover_text("Have the thread’s agent write a message from the diff and the conversation");
+                if draft.clicked() {
+                    git.draft_commit(dock.thread_id, commands);
+                }
                 if let Draft::Failed(error) = &git.commit_draft {
                     ui.add(
                         Label::new(
@@ -637,86 +656,31 @@ fn composer(
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let label = if drafting { "Drafting…" } else { "Draft" };
-                    let enabled = !drafting && dock.connected && !git.included().is_empty();
-                    let draft = ui
-                        .add_enabled_ui(enabled, |ui| small_button(ui, Icon::Sparkle, label, drafting))
-                        .inner
-                        .on_hover_text("Have the thread’s agent write a message from the diff and the conversation");
-                    if draft.clicked() {
-                        git.draft_commit(dock.thread_id, commands);
+                    let label = match included {
+                        1 => "Commit 1 file".to_owned(),
+                        n => format!("Commit {n} files"),
+                    };
+                    let response = ui
+                        .add_enabled_ui(!busy && blocked.is_none() && !drafting, |ui| {
+                            widgets::button(ui, ButtonKind::Primary, Some(Icon::Commit), &label)
+                        })
+                        .inner;
+                    let response = match blocked {
+                        Some(reason) => response.on_disabled_hover_text(reason),
+                        None => response.on_hover_ui(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Commit");
+                                widgets::keycap(ui, "⌘ ↵");
+                            });
+                        }),
+                    };
+                    if response.clicked() || (submit && !busy && blocked.is_none()) {
+                        let action = git.commit_action();
+                        git.start(dock.thread_id, action, false, commands);
                     }
                 });
             });
         });
-
-    let included = git.included().len();
-    let working = git::agent_working(dock.state);
-    let blocked = if working {
-        Some("The agent is editing files. Commit when the turn finishes.")
-    } else if git.message.trim().is_empty() {
-        Some("Write a commit message first.")
-    } else if included == 0 {
-        Some("Choose at least one file to commit.")
-    } else {
-        None
-    };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        branch_chip(ui, status);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = match included {
-                1 => "Commit 1 file".to_owned(),
-                n => format!("Commit {n} files"),
-            };
-            let response = ui
-                .add_enabled_ui(!busy && blocked.is_none() && !drafting, |ui| {
-                    widgets::button(ui, ButtonKind::Primary, Some(Icon::Commit), &label)
-                })
-                .inner;
-            let response = match blocked {
-                Some(reason) => response.on_disabled_hover_text(reason),
-                None => response.on_hover_ui(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Commit");
-                        widgets::keycap(ui, "⌘ ↵");
-                    });
-                }),
-            };
-            if response.clicked() || (submit && !busy && blocked.is_none()) {
-                let action = git.commit_action();
-                git.start(dock.thread_id, action, false, commands);
-            }
-        });
-    });
-}
-
-/// The checked-out branch as a quiet mono chip.
-fn branch_chip(ui: &mut Ui, status: &GitStatus) {
-    let name = status.branch.as_deref().unwrap_or("detached HEAD");
-    let max = (ui.available_width() * 0.55).max(60.0);
-    let galley = widgets::single_line(ui, name, theme::mono(11.5), theme::text_muted(), max - 26.0);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(galley.size().x + 28.0, 24.0), Sense::hover());
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(theme::RADIUS_SM),
-        theme::code(),
-        Stroke::new(1.0, theme::border()),
-        StrokeKind::Inside,
-    );
-    widgets::paint_icon(
-        ui,
-        Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(12.0, 12.0)),
-        Icon::Branch,
-        theme::text_faint(),
-    );
-    ui.painter().galley(
-        pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        theme::text_muted(),
-    );
-    response.on_hover_text(name);
 }
 
 /// A compact ghost button for controls inside a field.
@@ -781,11 +745,14 @@ fn actions(
         && (status.upstream.is_none() || status.ahead > 0);
     let composing = git.source == Source::Uncommitted && uncommitted;
     // One primary action at a time, the next step of the ship lane: commit
-    // while composing, else open the pull request (it pushes first), else push.
+    // while composing, else open the pull request (it pushes first), else
+    // push. Pushing leads only when it publishes something: commits the
+    // upstream lacks, or a first push of a branch the base lacks.
     let offers_pull_request =
         pull_request.is_none() && can_open && !status.on_default_branch && status.branch.is_some();
     let pull_request_primary = !composing && offers_pull_request && ahead_of_base;
-    let push_primary = !composing && unpushed && !pull_request_primary;
+    let push_worthwhile = status.ahead > 0 || (status.upstream.is_none() && ahead_of_base);
+    let push_primary = !composing && unpushed && push_worthwhile && !pull_request_primary;
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
         ui.spacing_mut().item_spacing.x = 8.0;
