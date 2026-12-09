@@ -1,0 +1,10 @@
+# Mutation testing is deliberately scoped to meridian-core. Provider and UI
+# behavior already has end-to-end coverage; the durable decision logic is the
+# part where mutation testing adds signal.
+test_tool = "nextest"
+test_package = ["meridian-core"]
+timeout_multiplier = 4.0
+minimum_test_timeout = 20.0
+# Honor the workspace ignore rules so copied mutation trees do not carry
+# target directories, fuzz build output, or local artifacts.
+gitignore = true

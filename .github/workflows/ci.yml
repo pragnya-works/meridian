@@ -33,6 +33,7 @@ on:
       - scripts/supply-chain-tools.env
       - scripts/release-tools.env
       - scripts/test-tools.env
+      - scripts/run-core-mutants-diff.sh
       - scripts/check-coverage.py
       - tests/check-coverage.py
       - scripts/check-binary-size.py
@@ -120,6 +121,35 @@ jobs:
           path: artifacts/coverage/coverage.json
           if-no-files-found: ignore
           retention-days: 14
+
+  core-mutants:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Restore pinned test tools
+        id: mutation-tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .test-tools
+          key: test-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/test-tools.env', 'rust-toolchain.toml') }}
+      - name: Install pinned mutation tools
+        if: steps.mutation-tools-cache.outputs.cache-hit != 'true'
+        run: |
+          source scripts/test-tools.env
+          cargo install cargo-nextest --version "$CARGO_NEXTEST_VERSION" --locked --root .test-tools
+          cargo install cargo-mutants --version "$CARGO_MUTANTS_VERSION" --locked --root .test-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - name: Mutate core lines changed by this pull request
+        run: |
+          export PATH="$PWD/.test-tools/bin:$PATH"
+          scripts/run-core-mutants-diff.sh "origin/${{ github.base_ref }}"
 
   supply-chain:
     runs-on: ubuntu-24.04

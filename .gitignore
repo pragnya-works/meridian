@@ -9,3 +9,6 @@ artifacts/
 .artifacts/
 
 fuzz/target/
+
+# Local cargo-mutants output
+mutants.out/
