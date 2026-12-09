@@ -17,7 +17,6 @@ use std::num::NonZeroU16;
 use vt100::{Color, CursorStyle, MouseProtocolEncoding, MouseProtocolMode};
 
 const FONT_SIZE: f32 = 12.5;
-const LINE_HEIGHT: f32 = 1.42;
 const SCROLLBACK: usize = 10_000;
 const MIN_ROWS: u16 = 4;
 const MIN_COLS: u16 = 20;
@@ -180,12 +179,9 @@ impl Terminal {
         frame.show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             self.chrome(ui, &mut actions);
-            let margin = vec2(24.0, 16.0);
-            let content = Rect::from_min_size(
-                ui.cursor().min + vec2(margin.x / 2.0, margin.y / 2.0),
-                (ui.available_size() - margin).max(vec2(40.0, 20.0)),
-            );
-            self.canvas(ui, content, connected, &mut actions);
+            let surface = Rect::from_min_size(ui.cursor().min, ui.available_size());
+            let content = surface.shrink2(vec2(12.0, 8.0));
+            self.canvas(ui, surface, content, connected, &mut actions);
         });
         actions
     }
@@ -248,12 +244,14 @@ impl Terminal {
     fn canvas(
         &mut self,
         ui: &mut Ui,
+        surface: Rect,
         rect: Rect,
         connected: bool,
         actions: &mut Vec<TerminalAction>,
     ) {
         let font = theme::mono(FONT_SIZE);
-        let cell = vec2(FONT_SIZE * 0.62, FONT_SIZE * LINE_HEIGHT);
+        let cell =
+            ui.fonts_mut(|fonts| vec2(fonts.glyph_width(&font, '0'), fonts.row_height(&font)));
         let cols = ((rect.width() / cell.x).floor() as u16).clamp(MIN_COLS, MAX_COLS);
         let rows = ((rect.height() / cell.y).floor() as u16).clamp(MIN_ROWS, MAX_ROWS);
         if rows != self.rows || cols != self.cols {
@@ -264,7 +262,7 @@ impl Terminal {
             rect.min,
             vec2(f32::from(cols) * cell.x, f32::from(rows) * cell.y),
         );
-        let response = ui.allocate_rect(grid, Sense::click_and_drag());
+        let response = ui.allocate_rect(surface, Sense::click_and_drag());
         if self.focus_next {
             response.request_focus();
             self.focus_next = false;
@@ -274,7 +272,7 @@ impl Terminal {
         }
         let focused = response.has_focus();
         ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, theme::code());
+            .rect_filled(surface, CornerRadius::ZERO, theme::code());
 
         self.pointer(ui, &response, grid, cell, actions);
         if focused {
@@ -290,7 +288,7 @@ impl Terminal {
             );
         }
         self.paint(ui, grid, cell, &font, focused);
-        ui.advance_cursor_after_rect(Rect::from_min_max(grid.min, rect.max));
+        ui.advance_cursor_after_rect(surface);
     }
 
     fn pointer(
@@ -491,6 +489,27 @@ impl Terminal {
 
     fn paint(&mut self, ui: &Ui, grid: Rect, cell: egui::Vec2, font: &egui::FontId, focused: bool) {
         let screen = self.parser.screen();
+        let cursor_position =
+            (self.running && !screen.hide_cursor()).then(|| screen.cursor_position());
+        let cursor_style = screen.cursor_style();
+        let block_cursor = matches!(
+            cursor_style,
+            CursorStyle::Default | CursorStyle::BlinkBlock | CursorStyle::SteadyBlock
+        );
+        let blinking = matches!(
+            cursor_style,
+            CursorStyle::Default
+                | CursorStyle::BlinkBlock
+                | CursorStyle::BlinkUnderline
+                | CursorStyle::BlinkVerticalBar
+        );
+        let cursor_visible = cursor_position.is_some()
+            && (!blinking || !focused || (ui.input(|input| input.time) * 2.0).fract() < 0.5);
+        if blinking && focused {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+
         for row in 0..self.rows {
             for col in 0..self.cols {
                 let Some(terminal_cell) = screen.cell(row, col) else {
@@ -513,6 +532,13 @@ impl Terminal {
                 let mut bg = color(terminal_cell.bgcolor(), false);
                 if terminal_cell.inverse() {
                     std::mem::swap(&mut fg, &mut bg);
+                }
+                let cursor_cell =
+                    cursor_visible && block_cursor && cursor_position == Some((row, col));
+                if cursor_cell && !selected {
+                    let cursor_color = if fg != bg { fg } else { theme::text() };
+                    fg = theme::code();
+                    bg = cursor_color;
                 }
                 if selected {
                     fg = theme::on_primary();
@@ -549,8 +575,8 @@ impl Terminal {
                         }
                     });
                     ui.painter().text(
-                        origin + vec2(0.0, (cell.y - FONT_SIZE) * 0.5),
-                        egui::Align2::LEFT_TOP,
+                        rect.left_center(),
+                        egui::Align2::LEFT_CENTER,
                         &contents,
                         font.clone(),
                         paint,
@@ -558,8 +584,8 @@ impl Terminal {
                     if terminal_cell.bold() {
                         // A cheap synthetic weight keeps bitmap fallback fonts legible.
                         ui.painter().text(
-                            origin + vec2(0.35, (cell.y - FONT_SIZE) * 0.5),
-                            egui::Align2::LEFT_TOP,
+                            rect.left_center() + vec2(0.35, 0.0),
+                            egui::Align2::LEFT_CENTER,
                             &contents,
                             font.clone(),
                             paint.gamma_multiply(0.38),
@@ -576,43 +602,29 @@ impl Terminal {
             }
         }
 
-        if self.running && !screen.hide_cursor() {
-            let (row, col) = screen.cursor_position();
-            if row < self.rows && col < self.cols {
-                let origin = grid.min + vec2(f32::from(col) * cell.x, f32::from(row) * cell.y);
-                let accent = theme::accent();
-                match screen.cursor_style() {
-                    CursorStyle::BlinkUnderline | CursorStyle::SteadyUnderline => {
-                        ui.painter().hline(
-                            origin.x..=(origin.x + cell.x),
-                            origin.y + cell.y - 2.0,
-                            Stroke::new(2.0, accent),
-                        );
-                    }
-                    CursorStyle::BlinkVerticalBar | CursorStyle::SteadyVerticalBar => {
-                        ui.painter().vline(
-                            origin.x + 1.0,
-                            origin.y..=(origin.y + cell.y),
-                            Stroke::new(2.0, accent),
-                        );
-                    }
-                    _ => {
-                        let blink_on = !matches!(screen.cursor_style(), CursorStyle::BlinkBlock)
-                            || !focused
-                            || (ui.input(|input| input.time) * 2.0).fract() < 0.82;
-                        if blink_on {
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(origin, vec2(cell.x, cell.y)),
-                                CornerRadius::same(2),
-                                accent.gamma_multiply(0.28),
-                            );
-                        }
-                        if matches!(screen.cursor_style(), CursorStyle::BlinkBlock) {
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_millis(500));
-                        }
-                    }
+        if cursor_visible
+            && !block_cursor
+            && let Some((row, col)) = cursor_position
+            && row < self.rows
+            && col < self.cols
+        {
+            let origin = grid.min + vec2(f32::from(col) * cell.x, f32::from(row) * cell.y);
+            match cursor_style {
+                CursorStyle::BlinkUnderline | CursorStyle::SteadyUnderline => {
+                    ui.painter().hline(
+                        origin.x..=(origin.x + cell.x),
+                        origin.y + cell.y - 2.0,
+                        Stroke::new(2.0, theme::text()),
+                    );
                 }
+                CursorStyle::BlinkVerticalBar | CursorStyle::SteadyVerticalBar => {
+                    ui.painter().vline(
+                        origin.x + 1.0,
+                        (origin.y + 1.0)..=(origin.y + cell.y - 1.0),
+                        Stroke::new(2.0, theme::text()),
+                    );
+                }
+                _ => {}
             }
         }
     }
