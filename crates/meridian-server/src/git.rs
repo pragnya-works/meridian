@@ -127,6 +127,9 @@ pub struct GitDiff {
     pub truncated: bool,
 }
 
+/// The checkout's state. File counts cover only `cwd` and below: a project
+/// rooted in a folder of a larger repository sees its own files, the same
+/// set its diffs list and its commits take.
 pub async fn status(cwd: &Path) -> Result<GitStatus, GitFailure> {
     let output = git(
         cwd,
@@ -136,6 +139,8 @@ pub async fn status(cwd: &Path) -> Result<GitStatus, GitFailure> {
             "--branch",
             "-z",
             "--untracked-files=all",
+            "--",
+            ".",
         ],
     )
     .await?;
@@ -316,8 +321,16 @@ pub async fn commit(
             .map_err(|failure| GitFailure::new(GitFailureKind::Other, failure.message))?;
     }
 
+    // Paths are relative to `cwd`, and committing everything means
+    // everything in `cwd`'s folder: what the uncommitted diff lists.
+    // Changes staged outside a project's folder stay staged.
+    let scope: Vec<&str> = if paths.is_empty() {
+        vec!["."]
+    } else {
+        paths.iter().map(String::as_str).collect()
+    };
     let mut staged = vec!["diff", "--cached", "--quiet", "--"];
-    staged.extend(paths.iter().map(String::as_str));
+    staged.extend(&scope);
     let nothing_staged = git_with(cwd, &staged, Options::read().env(&literal))
         .await?
         .status
@@ -330,9 +343,15 @@ pub async fn commit(
     }
 
     let mut args = vec!["commit", "--file=-"];
-    if !paths.is_empty() {
+    // At the repository's top the whole index is in scope, and a plain
+    // commit can still conclude a merge, which a partial one cannot.
+    let at_top = paths.is_empty()
+        && read(cwd, &["rev-parse", "--show-prefix"])
+            .await
+            .is_some_and(|prefix| prefix.is_empty());
+    if !at_top {
         args.extend(["--only", "--"]);
-        args.extend(paths.iter().map(String::as_str));
+        args.extend(&scope);
     }
     let output = git_with(
         cwd,
@@ -598,7 +617,10 @@ async fn collect_diff(
     env: &[(&str, &OsStr)],
 ) -> Result<(Vec<DiffFile>, String, bool), GitFailure> {
     let run = |extra: &[&str]| {
-        let mut full = vec!["diff", "--no-color", "--no-ext-diff", "-M"];
+        // `--relative` keeps a project rooted below the repository's top to
+        // its own folder and names files from there, the way every other
+        // path Meridian exchanges is named. At the top it changes nothing.
+        let mut full = vec!["diff", "--no-color", "--no-ext-diff", "-M", "--relative"];
         full.extend_from_slice(extra);
         full.extend_from_slice(args);
         full.push("--");
