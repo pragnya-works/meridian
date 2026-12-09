@@ -86,6 +86,8 @@ type Opened = (String, String, String, String, bool);
 #[derive(Default)]
 struct RecordingHost {
     opened: Mutex<Vec<Opened>>,
+    /// Refuses the next pull request with this failure.
+    refuse_next: Mutex<Option<GitFailure>>,
 }
 
 #[async_trait::async_trait]
@@ -120,6 +122,9 @@ impl HostAdapter for RecordingHost {
         _remote_url: &str,
         request: &PullRequestRequest<'_>,
     ) -> Result<PullRequestRef, GitFailure> {
+        if let Some(failure) = self.refuse_next.lock().unwrap().take() {
+            return Err(failure);
+        }
         let mut opened = self.opened.lock().unwrap();
         opened.push((
             request.head.to_owned(),
@@ -133,6 +138,15 @@ impl HostAdapter for RecordingHost {
             url: format!("https://github.com/o/r/pull/{}", 41 + opened.len()),
         })
     }
+}
+
+/// The value of the text input that currently starts with `prefix`.
+fn input_value(desktop: &Desktop, prefix: &str) -> Option<String> {
+    desktop
+        .window
+        .query_all_by_role(Role::TextInput)
+        .filter_map(|node| node.value())
+        .find(|value| value.starts_with(prefix))
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -680,6 +694,100 @@ fn a_commit_on_the_default_branch_asks_first_in_the_desktop() {
     assert_eq!(
         git(&repo, &["log", "-1", "--format=%B", "main"]),
         "Add the feature directly"
+    );
+
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[test]
+fn a_pull_request_that_failed_reopens_with_what_was_sent() {
+    let Fixture {
+        temp: _temp,
+        repo: _repo,
+        remote: _remote,
+        runtime,
+        server,
+        host,
+        mut desktop,
+        thread_id,
+    } = fixture();
+    let branch = format!("meridian/{thread_id}");
+    desktop.click(Role::Button, "Changed files");
+    desktop.wait_until("the uncommitted count", |desktop| {
+        desktop.has(Role::Tab, "Uncommitted, 1 file")
+    });
+    desktop.click(Role::Tab, "Uncommitted, 1 file");
+    desktop.wait_until("the commit message box", |desktop| {
+        desktop.has(Role::MultilineTextInput, "Commit message")
+    });
+    let editor = desktop
+        .window
+        .get_by_role_and_label(Role::MultilineTextInput, "Commit message");
+    editor.click();
+    editor.type_text("Add the feature");
+    desktop.draw();
+    desktop.click(Role::Button, "Commit 1 file");
+    assert_eq!(
+        desktop.settled("the commit", 1).status,
+        GitOperationStatus::Succeeded
+    );
+
+    *host.refuse_next.lock().unwrap() = Some(GitFailure::new(
+        meridian_core::git::GitFailureKind::Other,
+        "Validation failed: a pull request needs a reviewer.",
+    ));
+    desktop.wait_until("the pull request action", |desktop| {
+        desktop.enabled("Pull request")
+    });
+    desktop.click(Role::Button, "Pull request");
+    desktop.wait_until("the drafted pull request", |desktop| {
+        desktop.enabled("Create pull request")
+    });
+    // The user rewords the title and opens it as a draft.
+    let title = desktop
+        .window
+        .query_all_by_role(Role::TextInput)
+        .find(|node| node.value().as_deref() == Some("Update feature.txt"))
+        .unwrap();
+    title.focus();
+    desktop.window.key_press(egui::Key::End);
+    title.type_text(" for review");
+    desktop.draw();
+    desktop.click(Role::CheckBox, "Open as a draft pull request");
+    desktop.click(Role::Button, "Create pull request");
+    let refused = desktop.settled("the refused pull request", 2);
+    assert_eq!(refused.status, GitOperationStatus::Failed, "{refused:?}");
+    desktop.wait_until("the failure card", |desktop| {
+        desktop.shows("Couldn’t open the pull request")
+            && desktop.shows("a pull request needs a reviewer")
+    });
+    assert!(
+        !desktop.has(Role::Button, "Create pull request"),
+        "the dialog stays closed until the user opens it"
+    );
+
+    // Opened again, the dialog holds what was sent, not a new draft.
+    desktop.click(Role::Button, "Pull request");
+    desktop.wait_until("the restored pull request", |desktop| {
+        desktop.enabled("Create pull request")
+    });
+    assert_eq!(
+        input_value(&desktop, "Update feature.txt").as_deref(),
+        Some("Update feature.txt for review")
+    );
+    desktop.click(Role::Button, "Create pull request");
+    let opened = desktop.settled("the pull request", 3);
+    assert_eq!(opened.status, GitOperationStatus::Succeeded, "{opened:?}");
+    assert_eq!(
+        host.opened.lock().unwrap().as_slice(),
+        [(
+            branch,
+            "main".to_owned(),
+            "Update feature.txt for review".to_owned(),
+            "Replay draft covering 1 files.".to_owned(),
+            true
+        )]
     );
 
     drop(desktop);

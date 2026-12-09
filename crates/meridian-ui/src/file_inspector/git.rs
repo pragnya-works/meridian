@@ -201,6 +201,9 @@ pub(super) struct Git {
     pub excluded: BTreeSet<String>,
     pub commit_draft: Draft,
     pub pull_request: Option<PullRequestForm>,
+    /// What the user sent for a pull request that failed, for the next
+    /// time they open the dialog to fix it.
+    kept_pull_request: Option<PullRequestForm>,
     pub confirm: Option<Confirm>,
     /// The operation this panel asked for and the server has not yet
     /// recorded, or its refusal.
@@ -336,8 +339,24 @@ impl Git {
             // and the diff reread drops the ones that were committed.
             self.commit_draft = Draft::Idle;
         }
-        if succeeded && matches!(operation.action, GitAction::CreatePullRequest { .. }) {
-            self.pull_request = None;
+        match &operation.action {
+            GitAction::CreatePullRequest { .. } if succeeded => {
+                self.pull_request = None;
+                self.kept_pull_request = None;
+            }
+            GitAction::CreatePullRequest { title, body, draft }
+                if ours && self.pull_request.is_none() =>
+            {
+                self.kept_pull_request = Some(PullRequestForm {
+                    title: title.clone(),
+                    body: body.clone(),
+                    draft: *draft,
+                    // The user's words: a redraft must be asked for.
+                    edited: true,
+                    ..PullRequestForm::default()
+                });
+            }
+            _ => {}
         }
     }
 
@@ -536,11 +555,20 @@ impl Git {
         });
     }
 
+    /// Opens the pull request dialog: with what failed last time, else
+    /// with a fresh draft from the agent.
     pub(super) fn open_pull_request(
         &mut self,
         thread_id: &ThreadId,
         commands: &mut Vec<ClientCommand>,
     ) {
+        if let Some(form) = self.kept_pull_request.take() {
+            self.pull_request = Some(PullRequestForm {
+                focus: true,
+                ..form
+            });
+            return;
+        }
         self.pull_request = Some(PullRequestForm {
             drafting: Draft::Running,
             focus: true,
@@ -689,6 +717,7 @@ fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use meridian_core::git::PullRequestDraft;
     use meridian_server::git::FileChange;
 
     fn file(path: &str, previous: Option<&str>) -> DiffFile {
@@ -957,6 +986,56 @@ mod tests {
         git.start(&thread_id, GitAction::Push, false, &mut vec![]);
         loaded(&mut git, &thread_id, vec![]);
         assert!(git.requested.is_some() && git.started.is_some());
+    }
+
+    #[test]
+    fn a_failed_pull_request_reopens_with_what_the_user_sent() {
+        let thread_id = ThreadId::new();
+        let mut git = Git::default();
+        let mut commands = vec![];
+        git.open_pull_request(&thread_id, &mut commands);
+        assert!(matches!(
+            commands.as_slice(),
+            [ClientCommand::Git {
+                request: GitRequest::DraftPullRequest,
+                ..
+            }]
+        ));
+        // The dialog sends the form and closes, as `pull_request_dialog`
+        // does.
+        git.pull_request.take();
+        let action = GitAction::CreatePullRequest {
+            title: "Add the parser".to_owned(),
+            body: "Parses the grammar.".to_owned(),
+            draft: true,
+        };
+        let id = accepted(&mut git, &thread_id, action.clone());
+        git.operation_updated(&operation(&id, action.clone(), GitOperationStatus::Failed));
+        assert!(git.pull_request.is_none(), "the dialog stays closed");
+
+        let mut commands = vec![];
+        git.open_pull_request(&thread_id, &mut commands);
+        assert!(commands.is_empty(), "no draft replaces the user's words");
+        let form = git.pull_request.as_ref().unwrap();
+        assert_eq!(
+            (form.title.as_str(), form.body.as_str(), form.draft),
+            ("Add the parser", "Parses the grammar.", true)
+        );
+        assert!(form.edited && form.focus && !form.drafting.running());
+        git.reply(&GitReply::PullRequestDraft(Ok(PullRequestDraft {
+            title: "Something else".to_owned(),
+            body: String::new(),
+        })));
+        assert_eq!(git.pull_request.as_ref().unwrap().title, "Add the parser");
+
+        // Sent again and opened: the next pull request starts fresh.
+        git.pull_request.take();
+        let retry = accepted(&mut git, &thread_id, action.clone());
+        git.operation_updated(&operation(&retry, action, GitOperationStatus::Succeeded));
+        let mut commands = vec![];
+        git.open_pull_request(&thread_id, &mut commands);
+        assert_eq!(commands.len(), 1);
+        assert_eq!(git.pull_request.as_ref().unwrap().title, "");
     }
 
     #[test]
