@@ -1141,7 +1141,7 @@ fn operation_notice(
 
 fn failure_title(action: &GitAction, kind: GitFailureKind) -> &'static str {
     match kind {
-        GitFailureKind::Diverged => "The remote branch moved on",
+        GitFailureKind::Diverged => "The remote branch moved ahead",
         GitFailureKind::AuthRequired => "Sign-in needed",
         GitFailureKind::ProtectedBranch => "Default branch needs confirmation",
         GitFailureKind::NothingToCommit => "Nothing to commit",

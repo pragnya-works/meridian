@@ -570,7 +570,7 @@ fn a_rejected_push_stays_on_screen_with_what_to_do_next() {
     let rejected = desktop.settled("the rejected push", 4);
     assert_eq!(rejected.status, GitOperationStatus::Failed);
     desktop.wait_until("the failure card", |desktop| {
-        desktop.shows("The remote branch moved on") && desktop.shows("Pull or rebase")
+        desktop.shows("The remote branch moved ahead") && desktop.shows("Pull or rebase")
     });
 
     // The failure is durable: a fresh window on the same server shows it.
@@ -593,11 +593,11 @@ fn a_rejected_push_stays_on_screen_with_what_to_do_next() {
     });
     fresh.click(Role::Button, "Changed files");
     fresh.wait_until("the durable failure", |desktop| {
-        desktop.shows("The remote branch moved on")
+        desktop.shows("The remote branch moved ahead")
     });
     // Dismissing hides it; nothing was forced onto the remote.
     fresh.click(Role::Button, "Dismiss");
-    assert!(!fresh.shows("The remote branch moved on"));
+    assert!(!fresh.shows("The remote branch moved ahead"));
     assert_eq!(
         git(&remote, &["rev-parse", &format!("refs/heads/{branch}")]),
         git(&other, &["rev-parse", "HEAD"])
