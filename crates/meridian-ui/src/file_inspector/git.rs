@@ -206,8 +206,9 @@ pub(super) struct Git {
     /// recorded, or its refusal.
     pub requested: Option<GitOperationId>,
     pub refused: Option<String>,
-    /// The commit whose message box is cleared once it succeeds.
-    committing: Option<GitOperationId>,
+    /// The write this panel started, kept until it settles so its outcome
+    /// can update what the panel is editing.
+    started: Option<GitOperationId>,
     /// The finished operation the user closed.
     pub dismissed: Option<GitOperationId>,
 }
@@ -278,22 +279,24 @@ impl Git {
             return;
         }
         self.invalidate();
-        if operation.status == GitOperationStatus::Succeeded
-            && self.committing.as_ref() == Some(&operation.id)
+        let ours = self.started.take_if(|id| *id == operation.id).is_some();
+        let succeeded = operation.status == GitOperationStatus::Succeeded;
+        if ours
+            && succeeded
+            && let GitAction::Commit { message, .. } = &operation.action
         {
-            self.message.clear();
+            // The box stays editable while the commit runs. Words typed
+            // since are the next message, not the one that landed.
+            if self.message.trim() == message {
+                self.message.clear();
+                self.commit_edited = false;
+            }
             // Exclusions stay: a file the user left out is still changed,
             // and the diff reread drops the ones that were committed.
             self.commit_draft = Draft::Idle;
-            self.commit_edited = false;
         }
-        if operation.status == GitOperationStatus::Succeeded
-            && matches!(operation.action, GitAction::CreatePullRequest { .. })
-        {
+        if succeeded && matches!(operation.action, GitAction::CreatePullRequest { .. }) {
             self.pull_request = None;
-        }
-        if self.committing.as_ref() == Some(&operation.id) {
-            self.committing = None;
         }
     }
 
@@ -369,9 +372,7 @@ impl Git {
                 }
                 if let Err(error) = result {
                     self.requested = None;
-                    if self.committing.as_ref() == Some(operation_id) {
-                        self.committing = None;
-                    }
+                    self.started = None;
                     self.refused = Some(sentence(error));
                 }
             }
@@ -544,15 +545,12 @@ impl Git {
         }
         let operation_id = GitOperationId::new();
         let request = match action {
-            GitAction::Commit { message, paths } => {
-                self.committing = Some(operation_id.clone());
-                GitRequest::Commit {
-                    operation_id: operation_id.clone(),
-                    message,
-                    paths,
-                    allow_default_branch,
-                }
-            }
+            GitAction::Commit { message, paths } => GitRequest::Commit {
+                operation_id: operation_id.clone(),
+                message,
+                paths,
+                allow_default_branch,
+            },
             GitAction::Push => GitRequest::Push {
                 operation_id: operation_id.clone(),
                 allow_default_branch,
@@ -564,7 +562,8 @@ impl Git {
                 draft,
             },
         };
-        self.requested = Some(operation_id);
+        self.requested = Some(operation_id.clone());
+        self.started = Some(operation_id);
         self.refused = None;
         self.confirm = None;
         commands.push(ClientCommand::Git {
@@ -770,6 +769,67 @@ mod tests {
             .unwrap()
             .rows;
         assert!(rows.iter().any(|row| row.line.text.contains('z')));
+    }
+
+    fn operation(
+        id: &GitOperationId,
+        action: GitAction,
+        status: GitOperationStatus,
+    ) -> GitOperation {
+        GitOperation {
+            id: id.clone(),
+            thread_id: ThreadId::new(),
+            action,
+            allow_default_branch: false,
+            status,
+            head_before: None,
+            outcome: None,
+            failure: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            completed_at: None,
+        }
+    }
+
+    /// Starts a commit of `message` as the panel does, and has the server
+    /// record it.
+    fn commit(git: &mut Git, message: &str) -> (GitOperationId, GitAction) {
+        git.message = message.to_owned();
+        let action = git.commit_action();
+        git.start(&ThreadId::new(), action.clone(), false, &mut vec![]);
+        let id = git.requested.clone().unwrap();
+        git.operation_updated(&operation(&id, action.clone(), GitOperationStatus::Running));
+        (id, action)
+    }
+
+    #[test]
+    fn words_typed_while_a_commit_lands_are_kept() {
+        let mut git = with_files(vec![file("a.rs", None)]);
+        let (id, action) = commit(&mut git, "Add the parser\n");
+        git.message = "Add the parser\n\nNext: the lexer".to_owned();
+        git.commit_edited = true;
+        git.operation_updated(&operation(&id, action, GitOperationStatus::Succeeded));
+        assert_eq!(git.message, "Add the parser\n\nNext: the lexer");
+        assert!(git.commit_edited, "a late draft must not overwrite them");
+
+        // Untouched, or typed and erased back to what was committed: the
+        // box empties for the next commit and a draft may fill it.
+        for typed in [false, true] {
+            let (id, action) = commit(&mut git, "Add the lexer");
+            if typed {
+                git.message.push('!');
+                git.message.pop();
+                git.commit_edited = true;
+            }
+            git.operation_updated(&operation(&id, action, GitOperationStatus::Succeeded));
+            assert_eq!(git.message, "");
+            assert!(!git.commit_edited);
+        }
+
+        // A failed commit leaves the box alone.
+        let (id, action) = commit(&mut git, "Add the emitter");
+        git.operation_updated(&operation(&id, action, GitOperationStatus::Failed));
+        assert_eq!(git.message, "Add the emitter");
     }
 
     #[test]
