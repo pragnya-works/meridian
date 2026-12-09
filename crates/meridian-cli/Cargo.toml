@@ -10,6 +10,9 @@ rust-version.workspace = true
 name = "meridian"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 clap.workspace = true
 meridian-mcp = { path = "../meridian-mcp" }
