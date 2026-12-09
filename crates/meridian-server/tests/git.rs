@@ -1082,6 +1082,8 @@ async fn a_project_below_the_repository_top_reads_and_commits_only_its_folder() 
         .await
         .unwrap();
     assert_eq!(branch.against.as_deref(), Some("origin/main"));
+    assert_eq!(branch.commits, Some(2), "counted with the files");
+    assert_eq!(empty.commits, None);
     assert_eq!(
         listed(&branch),
         [

@@ -459,6 +459,7 @@ mod tests {
                     diff --git a/old.rs b/new.rs\n+n\n"
                 .to_owned(),
             truncated: false,
+            commits: None,
         };
         keep_paths(&mut diff, &["b.rs".to_owned(), "old.rs".to_owned()]);
         assert_eq!(

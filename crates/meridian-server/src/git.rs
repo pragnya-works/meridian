@@ -129,6 +129,10 @@ pub struct GitDiff {
     /// The patch was cut at [`MAX_PATCH_BYTES`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// For a branch diff, the commits it spans, counted with the diff so
+    /// the two always describe the same moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits: Option<u32>,
 }
 
 /// The checkout's state. File counts cover only `cwd` and below: a project
@@ -213,6 +217,7 @@ pub async fn diff(cwd: &Path, scope: DiffScope) -> Result<GitDiff, GitFailure> {
                 files,
                 patch,
                 truncated,
+                commits: None,
             })
         }
         DiffScope::Branch => {
@@ -238,6 +243,7 @@ pub async fn diff(cwd: &Path, scope: DiffScope) -> Result<GitDiff, GitFailure> {
                 files,
                 patch,
                 truncated,
+                commits: Some(base.ahead),
             })
         }
     }

@@ -177,7 +177,6 @@ pub(super) fn file_list(ui: &mut Ui, git: &Git, scope: DiffScope) -> Option<List
         }
         return None;
     };
-    let git_status = git.status.value.as_ref();
     if diff.files.is_empty() {
         match scope {
             DiffScope::Uncommitted => status(
@@ -230,9 +229,9 @@ pub(super) fn file_list(ui: &mut Ui, git: &Git, scope: DiffScope) -> Option<List
                 }
             }
             DiffScope::Branch => {
-                let commits = git_status
-                    .and_then(|status| status.base.as_ref())
-                    .map_or(0, |base| base.ahead);
+                // From the diff's own reply: a status reread lands first,
+                // and its count would run ahead of the files shown.
+                let commits = diff.commits.unwrap_or_default();
                 let against = diff.against.as_deref().unwrap_or("base");
                 format!(
                     "{} · {} ahead of {against}",
@@ -721,6 +720,9 @@ fn small_button(ui: &mut Ui, label: &str) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The narrowest the sync line may get beside the buttons.
+const SYNC_LINE_MIN: f32 = 160.0;
+
 /// The sync line: where the branch stands against its remote, then push and
 /// pull request actions. The next step in the ship lane is the primary one.
 fn actions(
@@ -763,46 +765,61 @@ fn actions(
         !composing && offers_pull_request && ahead_of_base && pull_request.is_none();
     let push_worthwhile = status.ahead > 0 || (status.upstream.is_none() && ahead_of_base);
     let push_primary = !composing && unpushed && push_worthwhile && !pull_request_primary;
-    ui.horizontal(|ui| {
-        ui.set_min_height(32.0);
-        ui.spacing_mut().item_spacing.x = 8.0;
-        // The right-to-left buttons do not narrow the row for the sync line,
-        // so its width is measured by hand to keep the text off them.
-        let mut actions_width = 0.0;
-        let mut actions = 0;
-        if let Some(pull_request) = &pull_request {
-            actions_width += widgets::button_width(ui, None, &format!("#{}", pull_request.number));
-            actions += 1;
-        }
-        if offers_pull_request {
-            actions_width += widgets::button_width(ui, None, "Pull request");
-            actions += 1;
-        }
-        if status.remote.is_some() && status.branch.is_some() {
-            let label = if status.ahead > 0 && status.upstream.is_some() {
-                format!("Push {}", status.ahead)
-            } else {
-                "Push".to_owned()
-            };
-            actions_width += widgets::button_width(ui, None, &label);
-            actions += 1;
-        }
-        if actions > 0 {
-            actions_width += 8.0 * actions as f32;
-        }
-        let (icon, line, color) = sync_line(status);
+    // The right-to-left buttons do not narrow the row for the sync line,
+    // so their width is measured by hand to keep the text off them.
+    let mut actions_width = 0.0;
+    let mut actions = 0;
+    if let Some(pull_request) = &pull_request {
+        actions_width += widgets::button_width(ui, None, &format!("#{}", pull_request.number));
+        actions += 1;
+    }
+    if offers_pull_request {
+        actions_width += widgets::button_width(ui, None, "Pull request");
+        actions += 1;
+    }
+    if status.remote.is_some() && status.branch.is_some() {
+        let label = if status.ahead > 0 && status.upstream.is_some() {
+            format!("Push {}", status.ahead)
+        } else {
+            "Push".to_owned()
+        };
+        actions_width += widgets::button_width(ui, None, &label);
+        actions += 1;
+    }
+    if actions > 0 {
+        actions_width += 8.0 * actions as f32;
+    }
+    let (icon, line, color) = sync_line(status);
+    let sync = |ui: &mut Ui, width: f32| {
         widgets::icon(ui, icon, widgets::ICON_INLINE, color);
-        let line_width = (ui.available_width() - actions_width - 6.0).max(30.0);
-        let (line_rect, _) = ui.allocate_exact_size(vec2(line_width, 18.0), Sense::hover());
+        let (line_rect, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
         let mut line_ui = ui.new_child(UiBuilder::new().max_rect(line_rect));
         line_ui.add(
             Label::new(
-                RichText::new(line)
+                RichText::new(line.clone())
                     .font(theme::body(12.0))
                     .color(theme::text_muted()),
             )
             .truncate(),
         );
+    };
+    // Where the line would be squeezed to a few words, it takes its own
+    // row above the buttons instead.
+    let inline = widgets::ICON_INLINE + 8.0;
+    let stacked = ui.available_width() - actions_width - inline - 6.0 < SYNC_LINE_MIN;
+    if stacked {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            sync(ui, (ui.available_width() - inline).max(0.0));
+        });
+        ui.add_space(4.0);
+    }
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.0);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if !stacked {
+            sync(ui, ui.available_width() - actions_width - inline - 6.0);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(pull_request) = &pull_request {
                 let label = format!("#{}", pull_request.number);

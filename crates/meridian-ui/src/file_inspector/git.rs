@@ -105,6 +105,8 @@ pub(super) struct Diff {
     pub files: Vec<DiffFile>,
     pub against: Option<String>,
     pub truncated: bool,
+    /// The commits a branch diff spans, read with its files.
+    pub commits: Option<u32>,
     pub revisions: Changes,
     /// The patch the revisions were split from, to tell an unchanged
     /// reread from a changed one.
@@ -133,6 +135,7 @@ impl Diff {
             files: diff.files,
             against: diff.against,
             truncated: diff.truncated,
+            commits: diff.commits,
             revisions,
             patch: diff.patch,
         }
@@ -141,6 +144,7 @@ impl Diff {
     /// Whether a reread found exactly what is on screen.
     fn shows(&self, diff: &GitDiff) -> bool {
         self.truncated == diff.truncated
+            && self.commits == diff.commits
             && self.against == diff.against
             && self.files == diff.files
             && self.patch == diff.patch
@@ -749,6 +753,7 @@ mod tests {
             patch: "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-x\n+y\n"
                 .to_owned(),
             truncated: false,
+            commits: None,
         })));
         git
     }
@@ -791,6 +796,7 @@ mod tests {
                 files: vec![file("a.rs", None)],
                 patch: patch.to_owned(),
                 truncated: false,
+                commits: None,
             })),
         )
     }
@@ -1055,6 +1061,7 @@ mod tests {
                 files: vec![file("a.rs", None)],
                 patch: String::new(),
                 truncated: false,
+                commits: None,
             })),
         ));
         assert!(git.excluded.is_empty());
