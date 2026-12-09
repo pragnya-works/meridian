@@ -487,7 +487,14 @@ impl Terminal {
         (!out.is_empty()).then_some(out)
     }
 
-    fn paint(&mut self, ui: &Ui, grid: Rect, cell: egui::Vec2, font: &egui::FontId, focused: bool) {
+    fn paint(
+        &mut self,
+        ui: &Ui,
+        grid: Rect,
+        cell: egui::Vec2,
+        font: &egui::FontId,
+        _focused: bool,
+    ) {
         let screen = self.parser.screen();
         let cursor_position =
             (self.running && !screen.hide_cursor()).then(|| screen.cursor_position());
@@ -496,19 +503,7 @@ impl Terminal {
             cursor_style,
             CursorStyle::Default | CursorStyle::BlinkBlock | CursorStyle::SteadyBlock
         );
-        let blinking = matches!(
-            cursor_style,
-            CursorStyle::Default
-                | CursorStyle::BlinkBlock
-                | CursorStyle::BlinkUnderline
-                | CursorStyle::BlinkVerticalBar
-        );
-        let cursor_visible = cursor_position.is_some()
-            && (!blinking || !focused || (ui.input(|input| input.time) * 2.0).fract() < 0.5);
-        if blinking && focused {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(500));
-        }
+        let cursor_visible = cursor_position.is_some();
 
         for row in 0..self.rows {
             for col in 0..self.cols {
