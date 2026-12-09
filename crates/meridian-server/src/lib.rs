@@ -8,6 +8,7 @@ mod database_lock;
 pub mod git;
 pub mod hosting;
 mod source_control;
+pub mod terminal;
 pub mod transport;
 pub mod workspace_files;
 pub mod worktree;
@@ -38,6 +39,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use terminal::TerminalService;
 use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch};
 use worktree::PreparedWorktree;
 
@@ -207,6 +209,8 @@ pub enum RuntimeError {
     WorkspaceFile(String),
     #[error("{}", .0.message)]
     Git(meridian_core::git::GitFailure),
+    #[error("{0}")]
+    Terminal(terminal::TerminalError),
 }
 
 pub type RuntimeResult<T> = Result<T, RuntimeError>;
@@ -501,6 +505,7 @@ pub struct Runtime {
     custom_models: Option<Arc<custom_models::CustomModels>>,
     agents: Option<Arc<agents::Agents>>,
     attachment_slots: Arc<Semaphore>,
+    terminal: TerminalService,
     retention: RetentionSweep,
     hosting: hosting::Hosting,
     _lifetime: watch::Sender<()>,
@@ -622,6 +627,7 @@ impl Runtime {
             custom_models,
             agents,
             attachment_slots: Arc::new(Semaphore::new(2)),
+            terminal: TerminalService::default(),
             retention,
             hosting,
             _lifetime: lifetime,
@@ -1149,6 +1155,45 @@ impl Runtime {
             text,
         })
         .await
+    }
+
+    pub fn terminal_events(&self) -> broadcast::Receiver<terminal::TerminalEvent> {
+        self.terminal.subscribe()
+    }
+
+    pub async fn open_terminal(
+        &self,
+        input: terminal::TerminalOpenInput,
+    ) -> RuntimeResult<terminal::TerminalSnapshot> {
+        let Some(thread) = self.store.get_thread(input.thread_id.clone()).await? else {
+            return Err(RuntimeError::Terminal(
+                terminal::TerminalError::SessionMissing,
+            ));
+        };
+        let Some(project) = self.store.get_project(thread.project_id.clone()).await? else {
+            return Err(RuntimeError::ProjectMissing);
+        };
+        let cwd = thread.worktree_path.unwrap_or(project.workspace_root);
+        if !std::path::Path::new(&cwd).is_dir() {
+            return Err(RuntimeError::Terminal(terminal::TerminalError::SpawnFailed));
+        }
+        self.terminal
+            .open(input.thread_id, input.rows, input.cols, &cwd)
+            .map_err(RuntimeError::Terminal)
+    }
+
+    pub fn terminal_input(&self, input: terminal::TerminalInput) -> RuntimeResult<()> {
+        self.terminal.input(&input).map_err(RuntimeError::Terminal)
+    }
+
+    pub fn resize_terminal(&self, input: terminal::TerminalResizeInput) -> RuntimeResult<()> {
+        self.terminal.resize(&input).map_err(RuntimeError::Terminal)
+    }
+
+    pub fn close_terminal(&self, thread_id: ThreadId) -> RuntimeResult<()> {
+        self.terminal
+            .close(&thread_id)
+            .map_err(RuntimeError::Terminal)
     }
 
     pub fn permission_broker(&self) -> &PermissionBroker {

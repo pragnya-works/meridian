@@ -17,6 +17,7 @@ hex.workspace = true
 meridian-core = { path = "../meridian-core" }
 meridian-provider = { path = "../meridian-provider" }
 meridian-store = { path = "../meridian-store" }
+portable-pty.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 serde.workspace = true
 serde_json.workspace = true

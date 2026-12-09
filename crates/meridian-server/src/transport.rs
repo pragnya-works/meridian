@@ -94,6 +94,11 @@ pub enum ServerEnvelope {
     ProviderChanged {
         provider_instance_id: String,
     },
+    Terminal {
+        event: crate::terminal::TerminalEvent,
+    },
+    /// Terminal output was dropped for this connection; open the terminal again.
+    TerminalSyncRequired,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -492,6 +497,34 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
         }
     });
 
+    let terminal_outbound = outbound.clone();
+    let mut terminal_events = runtime.terminal_events();
+    let terminal_forwarder = tokio::spawn(async move {
+        loop {
+            match terminal_events.recv().await {
+                Ok(event) => {
+                    if terminal_outbound
+                        .send(ServerEnvelope::Terminal { event })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if terminal_outbound
+                        .send(ServerEnvelope::TerminalSyncRequired)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
     let mut background_requests = tokio::task::JoinSet::new();
     while let Some(message) = socket_receiver.next().await {
         while background_requests.try_join_next().is_some() {}
@@ -553,6 +586,7 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
 
     event_forwarder.abort();
     change_forwarder.abort();
+    terminal_forwarder.abort();
     writer.abort();
 }
 
@@ -881,6 +915,39 @@ async fn dispatch_request(
                 code: -32603,
                 message: error.to_string(),
             })
+        }
+        "terminal.open" => {
+            let input: crate::terminal::TerminalOpenInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .open_terminal(input)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "terminal.input" => {
+            let input: crate::terminal::TerminalInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(runtime.terminal_input(input).map_err(WireError::internal)?)
+        }
+        "terminal.resize" => {
+            let input: crate::terminal::TerminalResizeInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .resize_terminal(input)
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "terminal.close" => {
+            let input: crate::terminal::TerminalCloseInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .close_terminal(input.thread_id)
+                    .map_err(WireError::internal)?,
+            )
         }
         "events.after" => {
             let input: EventsAfterInput =
