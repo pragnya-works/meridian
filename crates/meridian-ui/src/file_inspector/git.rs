@@ -272,6 +272,7 @@ impl Git {
             // Exclusions stay: a file the user left out is still changed,
             // and the diff reread drops the ones that were committed.
             self.commit_draft = Draft::Idle;
+            self.commit_edited = false;
         }
         if operation.status == GitOperationStatus::Succeeded
             && matches!(operation.action, GitAction::CreatePullRequest { .. })
