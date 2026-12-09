@@ -106,6 +106,8 @@ pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result
                 shell.apply(ClientUpdate::Error(format!(
                     "Appearance settings could not be read, so Meridian is using its defaults. {error}"
                 )));
+            } else if let Some(notice) = take_crash_notice(&appearance_file) {
+                shell.apply(ClientUpdate::Error(notice));
             }
             Ok(Box::new(MeridianApp {
                 client,
@@ -115,6 +117,28 @@ pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result
             }))
         }),
     )
+}
+
+/// Returns a once-only local crash notice and marks the newest report as seen.
+/// Nothing is uploaded; the path is shown so the user can inspect or share it.
+fn take_crash_notice(appearance_file: &Path) -> Option<String> {
+    let folder = appearance_file.parent()?.join("crashes");
+    let mut reports = std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "txt"))
+        .collect::<Vec<_>>();
+    reports.sort();
+    let report = reports.pop()?;
+    let seen = report.with_extension("seen");
+    if std::fs::rename(&report, &seen).is_err() {
+        return None;
+    }
+    Some(format!(
+        "Meridian closed unexpectedly last time. A local crash report is at {}. Nothing was sent anywhere; review it and share it manually only if you choose to.",
+        seen.display()
+    ))
 }
 
 /// Time per frame for applying client updates before painting.
@@ -266,6 +290,23 @@ mod tests {
             Ok(appearance::Mode::Dark)
         );
         assert!(!save_changed_appearance(harness.state_mut(), &path).unwrap());
+    }
+
+    #[test]
+    fn a_crash_report_is_surfaced_once_and_never_sent() {
+        let folder = tempfile::tempdir().unwrap();
+        let appearance = folder.path().join("appearance.json");
+        let crashes = folder.path().join("crashes");
+        std::fs::create_dir_all(&crashes).unwrap();
+        let report = crashes.join("crash-1-1.txt");
+        std::fs::write(&report, "local panic details").unwrap();
+
+        let notice = take_crash_notice(&appearance).unwrap();
+        assert!(notice.contains("Nothing was sent anywhere"));
+        assert!(notice.contains("crash-1-1.seen"));
+        assert!(!report.exists());
+        assert!(crashes.join("crash-1-1.seen").exists());
+        assert_eq!(take_crash_notice(&appearance), None);
     }
 
     #[test]
