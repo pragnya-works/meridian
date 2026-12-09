@@ -2771,7 +2771,7 @@ fn the_terminal_button_opens_sizes_and_closes_the_integrated_terminal() {
 }
 
 #[test]
-fn the_terminal_docks_right_and_yields_that_sidebar_to_changed_files() {
+fn the_terminal_uses_the_right_sidebar_and_yields_it_to_changed_files() {
     let (shell, _project, _thread) = shell_with_thread("Terminal dock test");
     let mut harness = harness(shell);
     harness.run();
@@ -2779,18 +2779,18 @@ fn the_terminal_docks_right_and_yields_that_sidebar_to_changed_files() {
         .get_by_role_and_label(Role::Button, "Terminal")
         .click();
     steps(&mut harness, 2);
-    harness
-        .get_by_role_and_label(Role::Button, "Dock terminal on the right")
-        .click();
-    steps(&mut harness, 2);
-    harness.get_by_role_and_label(Role::Button, "Dock terminal at the bottom");
+    assert!(
+        harness
+            .query_all_by_label("Dock terminal on the right")
+            .next()
+            .is_none()
+    );
 
     harness
         .get_by_role_and_label(Role::Button, "Changed files")
         .click();
     steps(&mut harness, 2);
     harness.get_by_label("Changed files");
-    harness.get_by_role_and_label(Role::Button, "Dock terminal on the right");
 }
 
 #[test]

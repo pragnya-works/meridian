@@ -877,15 +877,6 @@ impl Shell {
                             cols,
                         }));
                 }
-                TerminalAction::ToggleDock => {
-                    if self.view.right_terminals.contains(thread_id) {
-                        self.view.right_terminals.remove(thread_id);
-                    } else {
-                        self.view.right_terminals.insert(thread_id.clone());
-                        // Two right-hand utility surfaces would squeeze the transcript.
-                        self.view.inspector.close();
-                    }
-                }
                 TerminalAction::Close => {
                     self.close_terminal(thread_id);
                 }
@@ -1132,6 +1123,7 @@ impl Shell {
 
         if self.view.terminals.contains_key(thread_id)
             && self.view.right_terminals.contains(thread_id)
+            && !self.view.inspector.is_open(thread_id)
         {
             let screen = ui.ctx().content_rect().width();
             let max = (screen * 0.5).round().max(280.0);
@@ -1277,7 +1269,6 @@ impl Shell {
                         if files_open {
                             self.view.inspector.close();
                         } else {
-                            self.view.right_terminals.remove(&thread.id);
                             self.view.inspector.open_changes(&thread.id);
                         }
                         ui.ctx().request_repaint();

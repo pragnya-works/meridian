@@ -29,7 +29,6 @@ const MAX_COLS: u16 = 640;
 pub enum TerminalAction {
     Input(Vec<u8>),
     Resize { rows: u16, cols: u16 },
-    ToggleDock,
     Close,
 }
 
@@ -196,7 +195,7 @@ impl Terminal {
             ui.set_min_size(ui.available_size());
             self.chrome(ui, docked_right, &mut actions);
             let margin = if docked_right {
-                vec2(24.0, 16.0)
+                vec2(0.0, 0.0)
             } else {
                 vec2(24.0, 12.0)
             };
@@ -262,14 +261,6 @@ impl Terminal {
                     let close = widgets::icon_button(ui, Icon::Cross, control, "Close terminal");
                     if close.clicked() {
                         actions.push(TerminalAction::Close);
-                    }
-                    let (icon, label) = if docked_right {
-                        (Icon::ChevronDown, "Dock terminal at the bottom")
-                    } else {
-                        (Icon::ChevronRight, "Dock terminal on the right")
-                    };
-                    if widgets::icon_button(ui, icon, control, label).clicked() {
-                        actions.push(TerminalAction::ToggleDock);
                     }
                 });
             },
