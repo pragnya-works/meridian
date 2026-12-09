@@ -10,8 +10,9 @@ pub type PublicKey = [u8; 32];
 pub type Signature = [u8; 64];
 
 pub fn generate_keypair() -> (SecretKey, PublicKey) {
-    use rand_core::OsRng;
-    let signing = ed25519_dalek::SigningKey::generate(&mut OsRng);
+    let mut secret = [0; 32];
+    getrandom::fill(&mut secret).expect("system randomness unavailable");
+    let signing = ed25519_dalek::SigningKey::from_bytes(&secret);
     (signing.to_bytes(), signing.verifying_key().to_bytes())
 }
 

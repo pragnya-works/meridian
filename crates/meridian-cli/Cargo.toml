@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-meridian-core = { path = "../meridian-core" }
 meridian-mcp = { path = "../meridian-mcp" }
 meridian-provider = { path = "../meridian-provider" }
 meridian-server = { path = "../meridian-server" }
