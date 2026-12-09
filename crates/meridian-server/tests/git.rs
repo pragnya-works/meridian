@@ -1,0 +1,757 @@
+//! Commit, push and pull requests through the runtime against real Git
+//! repositories and a local bare remote.
+
+use async_trait::async_trait;
+use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeMode};
+use meridian_core::git::{
+    GitAction, GitFailureKind, GitOperation, GitOperationStatus, PullRequestRef,
+};
+use meridian_core::ids::{GitOperationId, MessageId, ProjectId, ThreadId};
+use meridian_core::orchestration::{DomainEventKind, MessageInput};
+use meridian_provider::{
+    IsolatedPrompt, ProviderCapabilities, ProviderDescriptor, ProviderDriver, ProviderError,
+    ProviderEvent, ProviderRegistry, ProviderTurnRequest, ReplayProvider,
+};
+use meridian_server::git::{self, Checkout, DiffScope, FileChange};
+use meridian_server::hosting::{
+    HostAdapter, HostCapabilities, Hosting, HostingInfo, PullRequestRequest,
+};
+use meridian_server::{CreateProjectInput, CreateThreadInput, Runtime};
+use meridian_store::{Store, StoredEvent};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::sync::broadcast;
+use tokio::time::{Duration, timeout};
+
+/// Writes the file its prompt names, then finishes the turn. Drafts come
+/// from the replay provider.
+struct WritingAgent;
+
+#[async_trait]
+impl ProviderDriver for WritingAgent {
+    fn instance_id(&self) -> &str {
+        "writer"
+    }
+
+    fn descriptor(&self) -> ProviderDescriptor {
+        ProviderDescriptor {
+            instance_id: "writer".to_owned(),
+            display_name: "Writer".to_owned(),
+            driver: "test".to_owned(),
+            capabilities: ProviderCapabilities {
+                isolated_prompts: true,
+                ..ProviderCapabilities::default()
+            },
+        }
+    }
+
+    async fn start_turn(
+        &self,
+        request: ProviderTurnRequest,
+        events: tokio::sync::mpsc::Sender<ProviderEvent>,
+    ) -> Result<(), ProviderError> {
+        let (thread_id, run_id) = (request.thread.id.clone(), request.run.id.clone());
+        let cwd = request
+            .thread
+            .worktree_path
+            .clone()
+            .unwrap_or(request.workspace_root.clone());
+        std::fs::write(Path::new(&cwd).join(&request.prompt.text), "agent work\n")
+            .map_err(|error| ProviderError::Runtime(error.to_string()))?;
+        events
+            .send(ProviderEvent::TurnFinished {
+                thread_id,
+                run_id,
+                status: meridian_core::orchestration::TerminalRunStatus::Completed,
+                error: None,
+            })
+            .await
+            .map_err(|_| ProviderError::EventConsumerStopped)
+    }
+
+    async fn answer_isolated_prompt(
+        &self,
+        request: IsolatedPrompt,
+    ) -> Result<Option<String>, ProviderError> {
+        ReplayProvider::default()
+            .answer_isolated_prompt(request)
+            .await
+    }
+}
+
+/// A host that serves every remote and records what it was asked to open.
+#[derive(Default)]
+struct RecordingHost {
+    opened: Mutex<Vec<(String, String, String, bool)>>,
+}
+
+#[async_trait]
+impl HostAdapter for RecordingHost {
+    fn info(&self) -> HostingInfo {
+        HostingInfo {
+            name: "Test host".to_owned(),
+            capabilities: HostCapabilities {
+                pull_requests: true,
+                draft_pull_requests: true,
+            },
+            setup_hint: None,
+        }
+    }
+
+    fn serves(&self, _url: &str) -> bool {
+        true
+    }
+
+    async fn find_pull_request(
+        &self,
+        _cwd: &Path,
+        _remote_url: &str,
+        head: &str,
+    ) -> Result<Option<PullRequestRef>, meridian_core::git::GitFailure> {
+        let opened = self.opened.lock().unwrap();
+        Ok(opened
+            .iter()
+            .position(|(opened_head, ..)| opened_head == head)
+            .map(|index| pull_request(index + 1)))
+    }
+
+    async fn create_pull_request(
+        &self,
+        _cwd: &Path,
+        _remote_url: &str,
+        request: &PullRequestRequest<'_>,
+    ) -> Result<PullRequestRef, meridian_core::git::GitFailure> {
+        let mut opened = self.opened.lock().unwrap();
+        opened.push((
+            request.head.to_owned(),
+            request.base.to_owned(),
+            request.title.to_owned(),
+            request.draft,
+        ));
+        Ok(pull_request(opened.len()))
+    }
+}
+
+fn pull_request(number: usize) -> PullRequestRef {
+    PullRequestRef {
+        number: number as u64,
+        url: format!("https://example.test/pull/{number}"),
+    }
+}
+
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// A repository on `main` with one commit, pushed to a bare `origin`.
+fn repository(root: &Path) -> (PathBuf, PathBuf) {
+    let remote = root.join("remote.git");
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(
+        root,
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+            remote.to_str().unwrap(),
+        ],
+    );
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "dev@example.com"]);
+    git(&repo, &["config", "user.name", "Dev"]);
+    std::fs::write(repo.join("README.md"), "base\n").unwrap();
+    git(&repo, &["add", "README.md"]);
+    git(&repo, &["commit", "-qm", "Initial commit"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    git(&repo, &["remote", "set-head", "origin", "main"]);
+    (repo, remote)
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    repo: PathBuf,
+    remote: PathBuf,
+    runtime: Runtime,
+    events: broadcast::Receiver<Vec<StoredEvent>>,
+    host: Arc<RecordingHost>,
+    project_id: ProjectId,
+}
+
+async fn fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let (repo, remote) = repository(temp.path());
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(WritingAgent));
+    let host = Arc::new(RecordingHost::default());
+    let runtime = Runtime::with_workspace_and_hosting(
+        Store::open_in_memory().await.unwrap(),
+        providers,
+        temp.path().join("data"),
+        false,
+        Hosting::new(vec![host.clone()]),
+    )
+    .await
+    .unwrap();
+    let events = runtime.subscribe_events();
+    let project_id = ProjectId::new();
+    runtime
+        .create_project(CreateProjectInput {
+            project_id: project_id.clone(),
+            title: "Repo".to_owned(),
+            workspace_root: repo.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap();
+    Fixture {
+        _temp: temp,
+        repo,
+        remote,
+        runtime,
+        events,
+        host,
+        project_id,
+    }
+}
+
+impl Fixture {
+    /// A thread whose finished first turn wrote `file`.
+    async fn thread(&mut self, file: &str, isolated: bool) -> ThreadId {
+        let thread_id = ThreadId::new();
+        self.runtime
+            .create_thread(CreateThreadInput {
+                thread_id: thread_id.clone(),
+                project_id: self.project_id.clone(),
+                title: "Ship it".to_owned(),
+                model_selection: ModelSelection {
+                    provider_instance_id: "writer".to_owned(),
+                    model: None,
+                    options: Default::default(),
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                interaction_mode: InteractionMode::Default,
+                branch: None,
+                worktree_path: None,
+                worktree_isolation: isolated,
+                initial_message: Some(MessageInput {
+                    message_id: MessageId::new(),
+                    text: file.to_owned(),
+                    attachments: vec![],
+                    output_schema: None,
+                }),
+            })
+            .await
+            .unwrap();
+        let run_id = self
+            .runtime
+            .load_thread(thread_id.clone())
+            .await
+            .unwrap()
+            .runs[0]
+            .id
+            .clone();
+        self.wait(|kind| {
+            matches!(kind, DomainEventKind::RunUpdated { run }
+                if run.id == run_id && run.status == RunStatus::Completed)
+        })
+        .await;
+        thread_id
+    }
+
+    async fn worktree(&self, thread_id: &ThreadId) -> PathBuf {
+        let thread = self
+            .runtime
+            .load_thread(thread_id.clone())
+            .await
+            .unwrap()
+            .thread
+            .unwrap();
+        PathBuf::from(thread.worktree_path.unwrap())
+    }
+
+    async fn wait(&mut self, matches: impl Fn(&DomainEventKind) -> bool) {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                match self.events.recv().await {
+                    Ok(batch) if batch.iter().any(|stored| matches(&stored.event.kind)) => return,
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("event stream closed"),
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for an event");
+    }
+
+    /// Requests an operation and waits for its committed outcome.
+    async fn run(
+        &mut self,
+        thread_id: &ThreadId,
+        action: GitAction,
+        allow_default_branch: bool,
+    ) -> GitOperation {
+        let operation_id = GitOperationId::new();
+        self.runtime
+            .request_git_operation(
+                thread_id.clone(),
+                operation_id.clone(),
+                action,
+                allow_default_branch,
+            )
+            .await
+            .unwrap();
+        self.wait(|kind| {
+            matches!(kind, DomainEventKind::GitOperationUpdated { operation }
+                if operation.id == operation_id && operation.status.is_terminal())
+        })
+        .await;
+        // The durable record, not the event, is what every client reads.
+        self.runtime
+            .load_thread(thread_id.clone())
+            .await
+            .unwrap()
+            .git_operations
+            .into_iter()
+            .find(|operation| operation.id == operation_id)
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_worktree_thread_commits_pushes_and_opens_a_pull_request() {
+    let mut fixture = fixture().await;
+    let thread_id = fixture.thread("feature.txt", true).await;
+    let worktree = fixture.worktree(&thread_id).await;
+    let branch = format!("meridian/{thread_id}");
+    let main_head = git(&fixture.repo, &["rev-parse", "HEAD"]);
+
+    let status = fixture.runtime.git_status(thread_id.clone()).await.unwrap();
+    assert_eq!(status.branch.as_deref(), Some(branch.as_str()));
+    assert_eq!(status.changed_files, 1);
+    assert!(!status.on_default_branch);
+    let base = status.base.unwrap();
+    assert_eq!(
+        (base.name.as_str(), base.reference.as_str()),
+        ("main", "origin/main")
+    );
+    assert_eq!(status.hosting.unwrap().name, "Test host");
+
+    let uncommitted = fixture
+        .runtime
+        .git_diff(thread_id.clone(), DiffScope::Uncommitted)
+        .await
+        .unwrap();
+    assert_eq!(uncommitted.files.len(), 1);
+    assert_eq!(uncommitted.files[0].path, "feature.txt");
+    assert_eq!(uncommitted.files[0].change, FileChange::Added);
+    assert!(uncommitted.patch.contains("+agent work"));
+    // Reading the untracked file must not stage it in the thread's index.
+    assert_eq!(git(&worktree, &["diff", "--cached", "--name-only"]), "");
+
+    let message = fixture
+        .runtime
+        .draft_commit_message(thread_id.clone(), vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        message,
+        "Update feature.txt\n\nReplay draft covering 1 files."
+    );
+    let commit = fixture
+        .run(
+            &thread_id,
+            GitAction::Commit {
+                message: "Add the feature\n\nThe agent wrote it.".to_owned(),
+                paths: vec![],
+            },
+            false,
+        )
+        .await;
+    assert_eq!(commit.status, GitOperationStatus::Succeeded, "{commit:?}");
+    let sha = git(
+        &fixture.repo,
+        &["rev-parse", &format!("refs/heads/{branch}")],
+    );
+    assert_eq!(
+        commit.outcome.unwrap().commit.as_deref(),
+        Some(sha.as_str())
+    );
+    assert_eq!(
+        git(&worktree, &["log", "-1", "--format=%B"]),
+        "Add the feature\n\nThe agent wrote it."
+    );
+    assert_eq!(
+        git(&worktree, &["log", "-1", "--format=%an <%ae>"]),
+        "Dev <dev@example.com>"
+    );
+    // The project's own checkout never moved.
+    assert_eq!(git(&fixture.repo, &["rev-parse", "HEAD"]), main_head);
+    assert_eq!(git(&fixture.repo, &["status", "--porcelain"]), "");
+
+    let branch_diff = fixture
+        .runtime
+        .git_diff(thread_id.clone(), DiffScope::Branch)
+        .await
+        .unwrap();
+    assert_eq!(branch_diff.against.as_deref(), Some("origin/main"));
+    assert_eq!(branch_diff.files[0].path, "feature.txt");
+
+    let push = fixture.run(&thread_id, GitAction::Push, false).await;
+    assert_eq!(push.status, GitOperationStatus::Succeeded, "{push:?}");
+    let remote_ref = git(
+        &fixture.remote,
+        &["rev-parse", &format!("refs/heads/{branch}")],
+    );
+    assert_eq!(remote_ref, sha);
+    assert_eq!(
+        git(&fixture.remote, &["rev-parse", "refs/heads/main"]),
+        main_head
+    );
+    assert_eq!(
+        git(&worktree, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        format!("origin/{branch}")
+    );
+
+    let draft = fixture
+        .runtime
+        .draft_pull_request(thread_id.clone())
+        .await
+        .unwrap();
+    assert_eq!(draft.title, "Update feature.txt");
+    let opened = fixture
+        .run(
+            &thread_id,
+            GitAction::CreatePullRequest {
+                title: draft.title.clone(),
+                body: draft.body,
+                draft: true,
+            },
+            false,
+        )
+        .await;
+    assert_eq!(opened.status, GitOperationStatus::Succeeded, "{opened:?}");
+    assert_eq!(opened.outcome.unwrap().pull_request, Some(pull_request(1)));
+    assert_eq!(
+        *fixture.host.opened.lock().unwrap(),
+        vec![(branch.clone(), "main".to_owned(), draft.title, true)]
+    );
+
+    // Asking again returns the open pull request instead of a second one.
+    let again = fixture
+        .run(
+            &thread_id,
+            GitAction::CreatePullRequest {
+                title: "Another".to_owned(),
+                body: String::new(),
+                draft: false,
+            },
+            false,
+        )
+        .await;
+    assert_eq!(again.outcome.unwrap().pull_request, Some(pull_request(1)));
+    assert_eq!(fixture.host.opened.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_rejected_push_is_durable_state_and_force_is_never_used() {
+    let mut fixture = fixture().await;
+    let thread_id = fixture.thread("feature.txt", true).await;
+    let worktree = fixture.worktree(&thread_id).await;
+    let branch = format!("meridian/{thread_id}");
+    let commit = |message: &str| GitAction::Commit {
+        message: message.to_owned(),
+        paths: vec![],
+    };
+    assert_eq!(
+        fixture.run(&thread_id, commit("First"), false).await.status,
+        GitOperationStatus::Succeeded
+    );
+    assert_eq!(
+        fixture.run(&thread_id, GitAction::Push, false).await.status,
+        GitOperationStatus::Succeeded
+    );
+
+    // Someone else pushes to the thread's branch.
+    let other = fixture._temp.path().join("other");
+    git(
+        fixture._temp.path(),
+        &[
+            "clone",
+            "-q",
+            "-b",
+            &branch,
+            fixture.remote.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["config", "user.email", "other@example.com"]);
+    git(&other, &["config", "user.name", "Other"]);
+    std::fs::write(other.join("theirs.txt"), "theirs\n").unwrap();
+    git(&other, &["add", "theirs.txt"]);
+    git(&other, &["commit", "-qm", "Theirs"]);
+    git(&other, &["push", "-q"]);
+    let theirs = git(&other, &["rev-parse", "HEAD"]);
+
+    std::fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
+    assert_eq!(
+        fixture.run(&thread_id, commit("Mine"), false).await.status,
+        GitOperationStatus::Succeeded
+    );
+    let rejected = fixture.run(&thread_id, GitAction::Push, false).await;
+    assert_eq!(rejected.status, GitOperationStatus::Failed);
+    let failure = rejected.failure.unwrap();
+    assert_eq!(
+        failure.kind,
+        GitFailureKind::Diverged,
+        "{}",
+        failure.message
+    );
+    assert_eq!(
+        git(
+            &fixture.remote,
+            &["rev-parse", &format!("refs/heads/{branch}")]
+        ),
+        theirs,
+        "the remote keeps the other commit"
+    );
+
+    git(&fixture.repo, &["remote", "remove", "origin"]);
+    let missing = fixture.run(&thread_id, GitAction::Push, false).await;
+    assert_eq!(missing.failure.unwrap().kind, GitFailureKind::NoRemote);
+}
+
+#[tokio::test]
+async fn the_project_checkout_writes_to_its_default_branch_only_when_confirmed() {
+    let mut fixture = fixture().await;
+    let thread_id = fixture.thread("notes.txt", false).await;
+    let main_head = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    let status = fixture.runtime.git_status(thread_id.clone()).await.unwrap();
+    assert!(status.on_default_branch);
+
+    let commit = GitAction::Commit {
+        message: "Add notes".to_owned(),
+        paths: vec!["notes.txt".to_owned()],
+    };
+    let refused = fixture.run(&thread_id, commit.clone(), false).await;
+    assert_eq!(
+        refused.failure.map(|failure| failure.kind),
+        Some(GitFailureKind::ProtectedBranch)
+    );
+    assert_eq!(git(&fixture.repo, &["rev-parse", "HEAD"]), main_head);
+
+    let confirmed = fixture.run(&thread_id, commit, true).await;
+    assert_eq!(
+        confirmed.status,
+        GitOperationStatus::Succeeded,
+        "{confirmed:?}"
+    );
+    assert_eq!(
+        git(&fixture.repo, &["log", "-1", "--format=%s"]),
+        "Add notes"
+    );
+    let pushed = fixture.run(&thread_id, GitAction::Push, false).await;
+    assert_eq!(
+        pushed.failure.map(|failure| failure.kind),
+        Some(GitFailureKind::ProtectedBranch),
+        "pushing main needs its own confirmation"
+    );
+}
+
+#[tokio::test]
+async fn a_commit_repeated_after_a_restart_is_not_made_twice() {
+    let temp = tempfile::tempdir().unwrap();
+    let (repo, _remote) = repository(temp.path());
+    git(&repo, &["switch", "-q", "-c", "feature"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+    let checkout = Checkout {
+        cwd: &repo,
+        branch: Some("feature"),
+    };
+    let before = git::head(&repo).await;
+    let paths = ["a.txt".to_owned()];
+    let first = git::commit(checkout, "Add a", &paths, false, before.as_deref())
+        .await
+        .unwrap();
+    // The worker ran again with the HEAD it recorded the first time.
+    let repeated = git::commit(checkout, "Add a", &paths, false, before.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(repeated.commit, first.commit);
+    assert_eq!(git(&repo, &["rev-list", "--count", "main..feature"]), "1");
+    // Only the selected file was committed; the other stays untracked.
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "?? b.txt");
+
+    let nothing = git::commit(checkout, "Add a", &paths, false, None).await;
+    assert_eq!(nothing.unwrap_err().kind, GitFailureKind::NothingToCommit);
+    let elsewhere = Checkout {
+        cwd: &repo,
+        branch: Some("meridian/thr_other"),
+    };
+    assert_eq!(
+        git::commit(elsewhere, "Add b", &[], false, None)
+            .await
+            .unwrap_err()
+            .kind,
+        GitFailureKind::BranchMismatch
+    );
+}
+
+#[tokio::test]
+async fn a_failing_commit_hook_is_reported_with_its_output() {
+    let mut fixture = fixture().await;
+    let thread_id = fixture.thread("feature.txt", true).await;
+    let hooks = fixture.repo.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho 'lint: 2 problems' >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let failed = fixture
+        .run(
+            &thread_id,
+            GitAction::Commit {
+                message: "Add the feature".to_owned(),
+                paths: vec![],
+            },
+            false,
+        )
+        .await;
+    let failure = failed.failure.unwrap();
+    assert_eq!(failure.kind, GitFailureKind::CommitRejected);
+    assert!(
+        failure.message.contains("lint: 2 problems"),
+        "{}",
+        failure.message
+    );
+    let worktree = fixture.worktree(&thread_id).await;
+    assert_eq!(git(&worktree, &["rev-list", "--count", "main..HEAD"]), "0");
+}
+
+#[tokio::test]
+async fn an_operation_interrupted_by_a_restart_finishes_once() {
+    use meridian_core::orchestration::{OrchestrationCommand, Orchestrator};
+    let temp = tempfile::tempdir().unwrap();
+    let (repo, _remote) = repository(temp.path());
+    git(&repo, &["switch", "-q", "-c", "feature"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    let database = temp.path().join("state.sqlite");
+    let project_id = ProjectId::new();
+    let thread_id = ThreadId::new();
+    let operation_id = GitOperationId::new();
+    let before = git(&repo, &["rev-parse", "HEAD"]);
+    {
+        // The first host process: the worker started the commit and Git
+        // made it, then the process died before recording the outcome.
+        let store = Store::open(&database).await.unwrap();
+        let now = chrono::Utc::now();
+        store
+            .upsert_project(meridian_core::domain::Project {
+                id: project_id.clone(),
+                title: "Repo".to_owned(),
+                workspace_root: repo.to_string_lossy().into_owned(),
+                created_at: now,
+                updated_at: now,
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        for command in [
+            OrchestrationCommand::ThreadCreate {
+                command_id: meridian_core::ids::CommandId::new(),
+                thread_id: thread_id.clone(),
+                project_id: project_id.clone(),
+                title: "Restart".to_owned(),
+                model_selection: ModelSelection {
+                    provider_instance_id: "writer".to_owned(),
+                    model: None,
+                    options: Default::default(),
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                interaction_mode: InteractionMode::Default,
+                branch: None,
+                worktree_path: None,
+                worktree_isolation: false,
+                initial_message: None,
+            },
+            OrchestrationCommand::GitOperationRequest {
+                command_id: meridian_core::ids::CommandId::new(),
+                thread_id: thread_id.clone(),
+                operation_id: operation_id.clone(),
+                action: GitAction::Commit {
+                    message: "Add a".to_owned(),
+                    paths: vec![],
+                },
+                allow_default_branch: false,
+            },
+            OrchestrationCommand::GitOperationStarted {
+                command_id: meridian_core::ids::CommandId::new(),
+                thread_id: thread_id.clone(),
+                operation_id: operation_id.clone(),
+                head: Some(before.clone()),
+            },
+        ] {
+            let state = store.load_thread(thread_id.clone()).await.unwrap();
+            let decision = Orchestrator::decide(&state, &command, now).unwrap();
+            store.append_command(command, decision).await.unwrap();
+        }
+        assert_eq!(store.claim_effects(10).await.unwrap().len(), 1);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "Add a"]);
+    }
+    let committed = git(&repo, &["rev-parse", "HEAD"]);
+
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(WritingAgent));
+    let runtime = Runtime::with_workspace_and_hosting(
+        Store::open(&database).await.unwrap(),
+        providers,
+        temp.path().join("data"),
+        false,
+        Hosting::default(),
+    )
+    .await
+    .unwrap();
+    let mut events = runtime.subscribe_events();
+    let operation = timeout(Duration::from_secs(20), async {
+        loop {
+            let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+            let operation = state.git_operations[0].clone();
+            if operation.status.is_terminal() {
+                return operation;
+            }
+            let _ = events.recv().await;
+        }
+    })
+    .await
+    .expect("the restarted worker never finished the commit");
+    assert_eq!(
+        operation.status,
+        GitOperationStatus::Succeeded,
+        "{operation:?}"
+    );
+    assert_eq!(
+        operation.outcome.unwrap().commit.as_deref(),
+        Some(committed.as_str())
+    );
+    assert_eq!(git(&repo, &["rev-list", "--count", "main..feature"]), "1");
+}

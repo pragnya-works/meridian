@@ -1,6 +1,7 @@
 //! Authenticated HTTP and WebSocket transport for runtime clients.
 
 use crate::attachments::AttachmentUpload;
+use crate::git::DiffScope;
 use crate::workspace_files::WorkspaceFileInput;
 use crate::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, RuntimeError,
@@ -14,7 +15,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::PermissionDecision;
-use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
+use meridian_core::git::GitAction;
+use meridian_core::ids::{GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::user_input::Answers;
 use meridian_store::StoredEvent;
 use serde::{Deserialize, Serialize};
@@ -132,6 +134,50 @@ pub struct ThreadGetInput {
 struct WorkspaceBranchInput {
     project_id: ProjectId,
     thread_id: Option<ThreadId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitDiffInput {
+    pub thread_id: ThreadId,
+    pub scope: DiffScope,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitDraftCommitInput {
+    pub thread_id: ThreadId,
+    /// The files the commit will include; empty means every change.
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCommitInput {
+    pub thread_id: ThreadId,
+    pub operation_id: GitOperationId,
+    pub message: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub allow_default_branch: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPushInput {
+    pub thread_id: ThreadId,
+    pub operation_id: GitOperationId,
+    #[serde(default)]
+    pub allow_default_branch: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPullRequestInput {
+    pub thread_id: ThreadId,
+    pub operation_id: GitOperationId,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub draft: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -461,7 +507,13 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
             Ok(request)
                 if matches!(
                     request.method.as_str(),
-                    "provider.models" | "provider.testCustomModel" | "workspace.branch"
+                    "provider.models"
+                        | "provider.testCustomModel"
+                        | "workspace.branch"
+                        | "git.status"
+                        | "git.diff"
+                        | "git.draftCommit"
+                        | "git.draftPullRequest"
                 ) =>
             {
                 // Let Send and Stop pass slow lookups.
@@ -568,6 +620,95 @@ async fn dispatch_request(
             to_value(
                 runtime
                     .workspace_file(input)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "git.status" => {
+            let input: ThreadGetInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .git_status(input.thread_id)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "git.diff" => {
+            let input: GitDiffInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .git_diff(input.thread_id, input.scope)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "git.draftCommit" => {
+            let input: GitDraftCommitInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .draft_commit_message(input.thread_id, input.paths)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "git.draftPullRequest" => {
+            let input: ThreadGetInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .draft_pull_request(input.thread_id)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "git.commit" => {
+            let input: GitCommitInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let action = GitAction::Commit {
+                message: input.message,
+                paths: input.paths,
+            };
+            to_value(
+                runtime
+                    .request_git_operation(
+                        input.thread_id,
+                        input.operation_id,
+                        action,
+                        input.allow_default_branch,
+                    )
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "git.push" => {
+            let input: GitPushInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .request_git_operation(
+                        input.thread_id,
+                        input.operation_id,
+                        GitAction::Push,
+                        input.allow_default_branch,
+                    )
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "git.createPullRequest" => {
+            let input: GitPullRequestInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let action = GitAction::CreatePullRequest {
+                title: input.title,
+                body: input.body,
+                draft: input.draft,
+            };
+            to_value(
+                runtime
+                    .request_git_operation(input.thread_id, input.operation_id, action, false)
                     .await
                     .map_err(WireError::internal)?,
             )

@@ -871,12 +871,14 @@ impl Output {
         }
     }
 
+    /// Everything Git said: push reports rejections on stdout with
+    /// `--porcelain`, and commit prints "nothing to commit" there.
     fn detail(&self) -> String {
-        if self.stderr.trim().is_empty() {
-            self.stdout.clone()
-        } else {
-            self.stderr.clone()
-        }
+        [self.stderr.trim(), self.stdout.trim()]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
