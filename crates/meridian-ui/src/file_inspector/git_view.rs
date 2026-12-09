@@ -732,7 +732,8 @@ fn actions(
     uncommitted: bool,
     commands: &mut Vec<ClientCommand>,
 ) {
-    let pull_request = git::open_pull_request(dock.state).cloned();
+    let recorded = git::recorded_pull_request(dock.state);
+    let pull_request = recorded.map(|(pull_request, _)| pull_request.clone());
     let hosting = status.hosting.as_ref();
     let can_open = hosting.is_some_and(|host| host.capabilities.pull_requests);
     let ahead_of_base = status.base.as_ref().is_some_and(|base| base.ahead > 0);
@@ -747,11 +748,19 @@ fn actions(
     // The button stays visible when the host is known even if it cannot
     // open pull requests right now: the disabled state carries the reason,
     // such as the CLI the user still needs to install.
-    let offers_pull_request = pull_request.is_none()
+    // A recorded pull request may have been merged or closed on the host,
+    // and commits made since then need a new one. Only the host knows, so
+    // the action comes back beside the link, never as the primary one:
+    // while the old one is still open the server returns it instead.
+    let commits_since_pull_request =
+        recorded.is_some_and(|(_, commit)| commit.is_none() || commit != status.head.as_deref());
+    let offers_pull_request = (pull_request.is_none()
+        || (commits_since_pull_request && ahead_of_base))
         && hosting.is_some()
         && !status.on_default_branch
         && status.branch.is_some();
-    let pull_request_primary = !composing && offers_pull_request && ahead_of_base;
+    let pull_request_primary =
+        !composing && offers_pull_request && ahead_of_base && pull_request.is_none();
     let push_worthwhile = status.ahead > 0 || (status.upstream.is_none() && ahead_of_base);
     let push_primary = !composing && unpushed && push_worthwhile && !pull_request_primary;
     ui.horizontal(|ui| {
@@ -764,7 +773,8 @@ fn actions(
         if let Some(pull_request) = &pull_request {
             actions_width += widgets::button_width(ui, None, &format!("#{}", pull_request.number));
             actions += 1;
-        } else if offers_pull_request {
+        }
+        if offers_pull_request {
             actions_width += widgets::button_width(ui, None, "Pull request");
             actions += 1;
         }
@@ -804,7 +814,8 @@ fn actions(
                     ui.ctx()
                         .open_url(egui::OpenUrl::new_tab(pull_request.url.clone()));
                 }
-            } else if offers_pull_request {
+            }
+            if offers_pull_request {
                 let primary = pull_request_primary;
                 let kind = if primary {
                     ButtonKind::Primary
@@ -825,12 +836,17 @@ fn actions(
                         widgets::button(ui, kind, None, "Pull request")
                     })
                     .inner;
-                let response = match reason {
-                    Some(reason) => response.on_disabled_hover_text(reason),
-                    None => response.on_hover_text(match hosting {
-                        Some(host) => format!("Open a pull request on {}", host.name),
-                        None => "Open a pull request".to_owned(),
-                    }),
+                let host = hosting.map_or("the host", |host| host.name.as_str());
+                let response = match (reason, &pull_request) {
+                    (Some(reason), _) => response.on_disabled_hover_text(reason),
+                    (None, Some(recorded)) => response.on_hover_text(format!(
+                        "Open a pull request on {host} for the newer commits. If #{} is still \
+                         open, it’s used instead.",
+                        recorded.number
+                    )),
+                    (None, None) => {
+                        response.on_hover_text(format!("Open a pull request on {host}"))
+                    }
                 };
                 if response.clicked() {
                     git.open_pull_request(dock.thread_id, commands);

@@ -678,13 +678,18 @@ pub(super) fn agent_working(state: &ThreadState) -> bool {
         .any(|run| run.status.is_active() && run.status != RunStatus::Queued)
 }
 
-/// The pull request this branch already has, from its newest successful
-/// pull request operation.
-pub(super) fn open_pull_request(state: &ThreadState) -> Option<&PullRequestRef> {
+/// The pull request this branch was last given, from its newest successful
+/// pull request operation, and the commit the branch was at then. The
+/// host may have merged or closed it since.
+pub(super) fn recorded_pull_request(
+    state: &ThreadState,
+) -> Option<(&PullRequestRef, Option<&str>)> {
     state.git_operations.iter().rev().find_map(|operation| {
-        (operation.status == GitOperationStatus::Succeeded)
-            .then(|| operation.outcome.as_ref()?.pull_request.as_ref())
-            .flatten()
+        let outcome = operation
+            .outcome
+            .as_ref()
+            .filter(|_| operation.status == GitOperationStatus::Succeeded)?;
+        Some((outcome.pull_request.as_ref()?, outcome.commit.as_deref()))
     })
 }
 

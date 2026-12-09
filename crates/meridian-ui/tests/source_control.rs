@@ -793,3 +793,95 @@ fn a_pull_request_that_failed_reopens_with_what_was_sent() {
     drop(desktop);
     runtime.block_on(server.shutdown()).unwrap();
 }
+
+#[test]
+fn new_commits_after_a_pull_request_can_open_another() {
+    let Fixture {
+        temp: _temp,
+        repo: _repo,
+        remote: _remote,
+        runtime,
+        server,
+        host,
+        mut desktop,
+        thread_id: _,
+    } = fixture();
+    desktop.click(Role::Button, "Changed files");
+    desktop.wait_until("the uncommitted count", |desktop| {
+        desktop.has(Role::Tab, "Uncommitted, 1 file")
+    });
+    desktop.click(Role::Tab, "Uncommitted, 1 file");
+    desktop.wait_until("the commit message box", |desktop| {
+        desktop.has(Role::MultilineTextInput, "Commit message")
+    });
+    let commit = |desktop: &mut Desktop, message: &str, count: usize| {
+        let editor = desktop
+            .window
+            .get_by_role_and_label(Role::MultilineTextInput, "Commit message");
+        editor.click();
+        editor.type_text(message);
+        desktop.draw();
+        desktop.click(Role::Button, "Commit 1 file");
+        assert_eq!(
+            desktop.settled("the commit", count).status,
+            GitOperationStatus::Succeeded
+        );
+    };
+    commit(&mut desktop, "Add the feature", 1);
+    desktop.wait_until("the pull request action", |desktop| {
+        desktop.enabled("Pull request")
+    });
+    desktop.click(Role::Button, "Pull request");
+    desktop.wait_until("the drafted pull request", |desktop| {
+        desktop.enabled("Create pull request")
+    });
+    desktop.click(Role::Button, "Create pull request");
+    assert_eq!(
+        desktop.settled("the pull request", 2).status,
+        GitOperationStatus::Succeeded
+    );
+    // Everything on the branch is in it: the link alone.
+    desktop.wait_until("the pull request link", |desktop| {
+        desktop.has(Role::Button, "#42")
+    });
+    assert!(!desktop.has(Role::Button, "Pull request"));
+
+    // The host merged it; the thread keeps working on the branch.
+    let worktree = PathBuf::from(
+        desktop
+            .window
+            .state()
+            .model
+            .thread
+            .as_ref()
+            .and_then(|state| state.thread.as_ref()?.worktree_path.clone())
+            .unwrap(),
+    );
+    std::fs::write(worktree.join("follow_up.txt"), "more\n").unwrap();
+    desktop.click(Role::Button, "Reread the checkout");
+    desktop.wait_until("the follow-up file", |desktop| {
+        desktop.has(Role::CheckBox, "Include follow_up.txt")
+    });
+    commit(&mut desktop, "Follow up", 3);
+    desktop.wait_until("the action beside the link", |desktop| {
+        desktop.enabled("Pull request") && desktop.has(Role::Button, "#42")
+    });
+    desktop.click(Role::Button, "Pull request");
+    desktop.wait_until("the drafted pull request", |desktop| {
+        desktop.enabled("Create pull request")
+    });
+    desktop.click(Role::Button, "Create pull request");
+    assert_eq!(
+        desktop.settled("the second pull request", 4).status,
+        GitOperationStatus::Succeeded
+    );
+    assert_eq!(host.opened.lock().unwrap().len(), 2);
+    desktop.wait_until("the new link alone", |desktop| {
+        desktop.has(Role::Button, "#43")
+            && !desktop.has(Role::Button, "#42")
+            && !desktop.has(Role::Button, "Pull request")
+    });
+
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
