@@ -503,7 +503,7 @@ fn context_row(
                 ui.set_max_width(ui.available_width() - icon_room);
                 widgets::truncated(
                     ui,
-                    RichText::new(widgets::shorten_home(cwd))
+                    RichText::new(widgets::compact_path(cwd, 42))
                         .font(theme::mono(11.5))
                         .color(theme::text_faint()),
                 )

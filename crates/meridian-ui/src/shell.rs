@@ -1489,7 +1489,7 @@ impl Shell {
                         .color(theme::text_muted()),
                 )
                 .on_hover_text(&project.title);
-                let path = widgets::shorten_home(&project.workspace_root);
+                let path = widgets::compact_path(&project.workspace_root, 42);
                 widgets::truncated(
                     ui,
                     RichText::new(&path)

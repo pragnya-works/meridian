@@ -1572,6 +1572,45 @@ pub(crate) fn shorten_home(path: &str) -> String {
     }
 }
 
+/// A compact single-line path for UI chrome. The leaf names carry the useful
+/// context, so long middle components collapse to one ellipsis instead of
+/// dominating the composer. The full path belongs in the hover tooltip.
+pub(crate) fn compact_path(path: &str, max_chars: usize) -> String {
+    let path = shorten_home(path);
+    if path.chars().count() <= max_chars {
+        return path;
+    }
+    let parts = path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    if parts.is_empty() {
+        return path;
+    }
+    let leaf = parts[parts.len() - 1];
+    let parent = parts.get(parts.len() - 2).copied();
+    let mut suffix = parent.map_or_else(|| leaf.to_owned(), |parent| format!("{parent}/{leaf}"));
+    let prefix = if path.starts_with("~/") {
+        "~/…/"
+    } else if path.starts_with('/') {
+        "/…/"
+    } else {
+        "…/"
+    };
+    let available = max_chars.saturating_sub(prefix.chars().count());
+    if suffix.chars().count() > available {
+        let keep = available.saturating_sub(1).max(1);
+        suffix = format!(
+            "…{}",
+            suffix
+                .chars()
+                .skip(suffix.chars().count() - keep)
+                .collect::<String>()
+        );
+    }
+    format!("{prefix}{suffix}")
+}
+
 /// Single-line label that truncates with an ellipsis instead of wrapping.
 pub fn truncated(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     ui.add(egui::Label::new(text).truncate())
@@ -2484,5 +2523,22 @@ mod tests {
         assert_eq!(duration_label(850), "850ms");
         assert_eq!(duration_label(12_340), "12.3s");
         assert_eq!(duration_label(185_000), "3m 05s");
+    }
+}
+
+#[cfg(test)]
+mod compact_path_tests {
+    #[test]
+    fn compact_paths_keep_leaf_context_without_long_middle_segments() {
+        let path = "/Users/me/Desktop/workspace/meridian/.artifacts/worktrees/integrated-pty-terminal-1209/.artifacts/manual-workspace";
+        let compact = super::compact_path(path, 42);
+        assert!(compact.chars().count() <= 42);
+        assert!(compact.ends_with("manual-workspace"));
+        assert!(compact.contains('…'));
+    }
+
+    #[test]
+    fn short_paths_stay_exact() {
+        assert_eq!(super::compact_path("/tmp/meridian", 42), "/tmp/meridian");
     }
 }
