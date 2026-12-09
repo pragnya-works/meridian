@@ -23,6 +23,7 @@ const MAX_INPUT_BYTES: usize = 64 * 1024;
 const REPLAY_BYTES: usize = 512 * 1024;
 const OUTPUT_CHUNK_BYTES: usize = 16 * 1024;
 const WRITER_QUEUE: usize = 128;
+const MAX_SESSIONS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalOpenInput {
@@ -94,6 +95,8 @@ pub enum TerminalError {
     InvalidInputEncoding,
     #[error("terminal session is not open")]
     SessionMissing,
+    #[error("too many terminal sessions are open")]
+    TooManySessions,
     #[error("could not start the terminal")]
     SpawnFailed,
     #[error("terminal I/O failed")]
@@ -281,6 +284,14 @@ impl TerminalSession {
     }
 }
 
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        if let Ok(mut killer) = self.killer.lock() {
+            let _ = killer.kill();
+        }
+    }
+}
+
 /// Host-side terminal sessions keyed by their Meridian thread. The service is
 /// intentionally small: transport validates workspace ownership, while this
 /// type owns process lifetime, bounded replay, resize, and input ordering.
@@ -325,6 +336,9 @@ impl TerminalService {
             }
             sessions.remove(&thread_id);
         }
+        if sessions.len() >= MAX_SESSIONS {
+            return Err(TerminalError::TooManySessions);
+        }
         let session = Arc::new(TerminalSession::spawn(
             rows,
             cols,
@@ -338,6 +352,9 @@ impl TerminalService {
     }
 
     pub fn input(&self, input: &TerminalInput) -> Result<(), TerminalError> {
+        if input.data.len() > MAX_INPUT_BYTES * 4 / 3 + 8 {
+            return Err(TerminalError::InputTooLarge);
+        }
         let bytes = BASE64
             .decode(&input.data)
             .map_err(|_| TerminalError::InvalidInputEncoding)?;
