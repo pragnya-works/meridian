@@ -8,3 +8,15 @@ minimum_test_timeout = 20.0
 # Honor the workspace ignore rules so copied mutation trees do not carry
 # target directories, fuzz build output, or local artifacts.
 gitignore = true
+
+# Equivalent-mutant exceptions. Each entry names exactly one mutation and the
+# invariant that makes it unkillable; do not broaden them to whole functions.
+exclude_re = [
+    # In valid projections turn_items are already ordinal-sorted. These two
+    # mutations can only trigger a redundant sort for an unchanged user item;
+    # real ordinal moves still set `moved` through the same-id predicate.
+    '^crates/meridian-core/src/orchestration\.rs:\d+:43: replace == with != in ThreadState::apply$',
+    '^crates/meridian-core/src/orchestration\.rs:\d+:54: replace && with \|\| in ThreadState::apply$',
+    # This mutation rewrites `+ 1` to `* 1`; multiplication by one is identical.
+    '^crates/meridian-core/src/title\.rs:\d+:57: replace \+ with \* in derive_title$',
+]

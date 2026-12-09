@@ -1091,3 +1091,298 @@ fn title_generation_is_not_scheduled_for_an_already_generated_revision() {
             .any(|effect| matches!(effect, EffectIntent::GenerateThreadTitle { .. }))
     );
 }
+
+fn thread_update_command(
+    thread_id: ThreadId,
+    model_selection: Option<ModelSelection>,
+    worktree_path: Option<String>,
+) -> OrchestrationCommand {
+    OrchestrationCommand::ThreadUpdate {
+        command_id: CommandId::new(),
+        thread_id,
+        title: None,
+        model_selection,
+        runtime_mode: None,
+        interaction_mode: None,
+        worktree_isolation: None,
+        branch: None,
+        worktree_path,
+    }
+}
+
+#[test]
+fn a_worktree_path_makes_a_thread_update_isolated_even_without_the_flag() {
+    let (mut state, thread_id, _) = started_thread();
+    let update = thread_update_command(thread_id, None, Some("/tmp/meridian-worktree".to_owned()));
+    let decision = Orchestrator::decide(&state, &update, now()).unwrap();
+    apply(&mut state, &decision);
+    assert!(state.thread.as_ref().unwrap().worktree_isolation);
+}
+
+#[test]
+fn queued_runs_do_not_block_a_provider_switch_while_the_queue_is_paused() {
+    let (mut state, thread_id, target_run_id, _) = running_thread_with_followup();
+    state
+        .runs
+        .iter_mut()
+        .find(|run| run.id == target_run_id)
+        .unwrap()
+        .status = RunStatus::Completed;
+    state.thread.as_mut().unwrap().queue_paused = true;
+    let switch = thread_update_command(
+        thread_id,
+        Some(ModelSelection {
+            provider_instance_id: "codex".to_owned(),
+            model: None,
+            options: Default::default(),
+        }),
+        None,
+    );
+    let decision = Orchestrator::decide(&state, &switch, now()).unwrap();
+    assert!(decision.effects.iter().any(|effect| matches!(
+        effect,
+        EffectIntent::CloseProviderSession { provider_instance_id, .. }
+            if provider_instance_id == "replay"
+    )));
+}
+
+#[test]
+fn queued_steering_rejects_a_running_turn_other_than_its_target() {
+    let (state, thread_id, _, followup_run_id) = running_thread_with_followup();
+    assert_eq!(
+        Orchestrator::decide(
+            &state,
+            &OrchestrationCommand::ProviderSteerStarted {
+                command_id: CommandId::new(),
+                thread_id,
+                run_id: followup_run_id,
+                target_run_id: meridian_core::ids::RunId::new(),
+            },
+            now(),
+        ),
+        Err(CommandRejection::RunNotSteerable)
+    );
+}
+
+#[test]
+fn closing_input_with_sending_status_is_a_noop_while_delivery_is_in_flight() {
+    let (mut state, thread_id, run_id) = started_thread();
+    let request_id = add_user_input(&mut state, &thread_id, &run_id);
+    let resolve = Orchestrator::decide(
+        &state,
+        &OrchestrationCommand::UserInputResolve {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            request_id: request_id.clone(),
+            answers: None,
+        },
+        now(),
+    )
+    .unwrap();
+    apply(&mut state, &resolve);
+    let decision = Orchestrator::decide(
+        &state,
+        &OrchestrationCommand::ProviderUserInputClosed {
+            command_id: CommandId::new(),
+            thread_id,
+            request_id,
+            status: InputStatus::Sending,
+        },
+        now(),
+    )
+    .unwrap();
+    assert!(decision.events.is_empty());
+    assert_eq!(
+        state.runtime_requests[0].input_status,
+        Some(InputStatus::Sending)
+    );
+    assert!(state.runtime_requests[0].resolved_at.is_some());
+}
+
+#[test]
+fn completed_non_user_turns_do_not_schedule_title_generation() {
+    let (mut state, thread_id, original_run_id) = started_thread();
+    state
+        .runs
+        .iter_mut()
+        .find(|run| run.id == original_run_id)
+        .unwrap()
+        .status = RunStatus::Completed;
+    let mut system_run = state.runs[0].clone();
+    system_run.id = meridian_core::ids::RunId::new();
+    system_run.ordinal = 2;
+    system_run.status = RunStatus::Running;
+    system_run.trigger_message_id = None;
+    let system_run_id = system_run.id.clone();
+    state.runs.push(system_run);
+    state.thread.as_mut().unwrap().title_state.origin =
+        meridian_core::domain::ThreadTitleOrigin::Automatic;
+    state
+        .thread
+        .as_mut()
+        .unwrap()
+        .title_state
+        .scheduled_revision = 0;
+    state
+        .thread
+        .as_mut()
+        .unwrap()
+        .title_state
+        .generated_revision = 0;
+
+    let finish = Orchestrator::decide(
+        &state,
+        &OrchestrationCommand::ProviderTurnFinished {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id: system_run_id,
+            status: TerminalRunStatus::Completed,
+            error: None,
+        },
+        now(),
+    )
+    .unwrap();
+    assert!(
+        !finish
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, EffectIntent::GenerateThreadTitle { .. }))
+    );
+}
+
+#[test]
+fn terminal_finish_settles_streaming_output_only_for_the_finished_run() {
+    let (mut state, thread_id, run_id) = started_thread();
+    let started = start_turn(&state, &thread_id);
+    apply(&mut state, &started);
+    let target_item_id = meridian_core::ids::TurnItemId::new();
+    tool_update(
+        &mut state,
+        &thread_id,
+        &run_id,
+        &target_item_id,
+        meridian_core::domain::TurnItemKind::ToolCall,
+        "build",
+        false,
+    );
+    let other_run_id = meridian_core::ids::RunId::new();
+
+    let mut target_message = state.messages[0].clone();
+    target_message.id = MessageId::new();
+    target_message.run_id = Some(run_id.clone());
+    target_message.status = meridian_core::domain::MessageStatus::Streaming;
+    let target_message_id = target_message.id.clone();
+    state.messages.push(target_message);
+    let mut other_message = state.messages[0].clone();
+    other_message.id = MessageId::new();
+    other_message.run_id = Some(other_run_id.clone());
+    other_message.status = meridian_core::domain::MessageStatus::Streaming;
+    let other_message_id = other_message.id.clone();
+    state.messages.push(other_message);
+
+    let mut other_item = state
+        .turn_items
+        .iter()
+        .find(|item| item.id == target_item_id)
+        .unwrap()
+        .clone();
+    other_item.id = meridian_core::ids::TurnItemId::new();
+    other_item.run_id = Some(other_run_id);
+    other_item.status = meridian_core::domain::TurnItemStatus::Streaming;
+    let other_item_id = other_item.id.clone();
+    state.turn_items.push(other_item);
+
+    let finish = Orchestrator::decide(
+        &state,
+        &OrchestrationCommand::ProviderTurnFinished {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id,
+            status: TerminalRunStatus::Completed,
+            error: None,
+        },
+        now(),
+    )
+    .unwrap();
+    apply(&mut state, &finish);
+
+    let message_status = |id| {
+        state
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .unwrap()
+            .status
+            .clone()
+    };
+    assert_eq!(
+        message_status(target_message_id),
+        meridian_core::domain::MessageStatus::Completed
+    );
+    assert_eq!(
+        message_status(other_message_id),
+        meridian_core::domain::MessageStatus::Streaming
+    );
+    let item_status = |id| {
+        state
+            .turn_items
+            .iter()
+            .find(|item| item.id == id)
+            .unwrap()
+            .status
+            .clone()
+    };
+    assert_eq!(
+        item_status(target_item_id),
+        meridian_core::domain::TurnItemStatus::Completed
+    );
+    assert_eq!(
+        item_status(other_item_id),
+        meridian_core::domain::TurnItemStatus::Streaming
+    );
+}
+
+#[test]
+fn terminal_finish_cancels_open_requests_only_for_the_finished_run() {
+    let (mut state, thread_id, run_id) = started_thread();
+    let target_request = add_user_input(&mut state, &thread_id, &run_id);
+    let other_run_id = meridian_core::ids::RunId::new();
+    let mut other_request = state
+        .runtime_requests
+        .iter()
+        .find(|request| request.id == target_request)
+        .unwrap()
+        .clone();
+    other_request.id = RuntimeRequestId::new();
+    other_request.run_id = Some(other_run_id);
+    let other_request_id = other_request.id.clone();
+    state.runtime_requests.push(other_request);
+
+    let finish = Orchestrator::decide(
+        &state,
+        &OrchestrationCommand::ProviderTurnFinished {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id,
+            status: TerminalRunStatus::Failed,
+            error: None,
+        },
+        now(),
+    )
+    .unwrap();
+    apply(&mut state, &finish);
+
+    let request = |id: &RuntimeRequestId| {
+        state
+            .runtime_requests
+            .iter()
+            .find(|request| request.id == *id)
+            .unwrap()
+    };
+    assert_eq!(
+        request(&target_request).input_status,
+        Some(InputStatus::Closed)
+    );
+    assert_eq!(request(&other_request_id).input_status, None);
+    assert!(request(&other_request_id).resolved_at.is_none());
+}

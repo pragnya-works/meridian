@@ -563,6 +563,7 @@ next line"
         let state = crate::domain::ThreadState {
             runs: vec![
                 run(thread_id.clone(), crate::domain::RunStatus::Completed, true),
+                run(thread_id.clone(), crate::domain::RunStatus::Completed, true),
                 run(
                     thread_id.clone(),
                     crate::domain::RunStatus::Completed,
@@ -573,7 +574,7 @@ next line"
             ],
             ..Default::default()
         };
-        assert_eq!(completed_user_turns(&state, &settling_id), 2);
+        assert_eq!(completed_user_turns(&state, &settling_id), 3);
     }
 
     #[test]
@@ -655,6 +656,7 @@ next line"
 settled request"
         ));
         assert!(context.contains("1. settled request"));
+        assert!(context.contains("User: settled request"));
         assert!(context.contains("Assistant: assistant answer"));
         assert!(!context.contains("active request"));
         assert!(!context.contains("system note"));
@@ -683,10 +685,12 @@ settled request"
             "request-3
 "
         ));
-        assert!(context.contains(
-            "- … 1 earlier requests omitted …
-"
-        ));
+        assert_eq!(
+            context
+                .matches("- … 1 earlier requests omitted …\n")
+                .count(),
+            1
+        );
         assert!(context.contains("5. request-4"));
         assert!(context.contains("13. request-12"));
     }
@@ -720,8 +724,59 @@ conversation body"
         assert!(secret_shaped_word("sk-1234567890abcdef"));
         assert!(!secret_shaped_word("sk-short"));
         assert!(secret_shaped_word("aA1aaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        assert!(secret_shaped_word("a1!aaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
         assert!(!secret_shaped_word("aa11aaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
         assert!(!secret_shaped_word("short"));
+    }
+
+    #[test]
+    fn long_contexts_omit_nothing_at_the_twelve_request_boundary() {
+        let thread_id = crate::ids::ThreadId::new();
+        let mut state = crate::domain::ThreadState::default();
+        for index in 0..12 {
+            let run = run(thread_id.clone(), crate::domain::RunStatus::Completed, true);
+            let run_id = run.id.clone();
+            state.runs.push(run);
+            state.messages.push(message(
+                &thread_id,
+                MessageRole::User,
+                &format!("request-{index}"),
+                Some(run_id),
+            ));
+        }
+        let context = title_context(&state);
+        assert!(!context.contains("earlier requests omitted"));
+        assert!(context.contains("12. request-11"));
+    }
+
+    #[test]
+    fn derived_titles_hit_the_exact_word_boundary_before_cutting() {
+        let first = "a".repeat(27);
+        let accepted_second = "b".repeat(27);
+        let rejected_second = "b".repeat(28);
+        let extra = "c".repeat(10);
+        assert_eq!(
+            derive_title(&format!("{first} {accepted_second} {extra}")),
+            format!("{first} {accepted_second}…")
+        );
+        assert_eq!(
+            derive_title(&format!("{first} {rejected_second} {extra}")),
+            format!("{first}…")
+        );
+    }
+
+    #[test]
+    fn truncate_words_uses_the_space_in_word_boundary_arithmetic() {
+        assert_eq!(truncate_words("aaaa bbbb", 9), "aaaa bbbb");
+        assert_eq!(truncate_words("aaaa bbbb", 8), "aaaa");
+        assert_eq!(truncate_words("aaaaaaaaaa", 4), "aaaa");
+    }
+
+    #[test]
+    fn generated_title_cleaning_hits_prefix_control_and_length_boundaries() {
+        assert_eq!(clean_generated_title("ab"), Some("ab".to_owned()));
+        assert_eq!(clean_generated_title("title:"), Some("title:".to_owned()));
+        assert_eq!(clean_generated_title("a\\b\u{7}c"), Some("abc".to_owned()));
     }
 
     #[test]
@@ -733,6 +788,10 @@ conversation body"
         assert_eq!(
             scrub_secret_like_text("password=hunter2 authorization: bearer ordinary"),
             "[redacted] [redacted] [redacted] ordinary"
+        );
+        assert_eq!(
+            scrub_secret_like_text("--token-- hunter2 ordinary"),
+            "token [redacted] ordinary"
         );
     }
 }

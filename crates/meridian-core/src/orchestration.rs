@@ -1866,7 +1866,6 @@ fn schedule_title_generation(
     let eligible = current.title_state.origin == ThreadTitleOrigin::Automatic || legacy_automatic;
     if eligible
         && title_checkpoint_crossed(current.title_state.scheduled_revision, revision)
-        && current.title_state.scheduled_revision < revision
         && current.title_state.generated_revision < revision
     {
         let mut thread = current.clone();

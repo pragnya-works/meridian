@@ -175,6 +175,16 @@ mod tests {
     #[test]
     fn a_well_formed_question_form_is_valid() {
         assert!(form().is_valid());
+        let mut choices_only = form();
+        choices_only.questions[0].text = TextAnswer::None;
+        assert!(choices_only.is_valid());
+    }
+
+    #[test]
+    fn answer_text_debug_output_is_always_redacted() {
+        let secret = AnswerText("sensitive answer".to_owned());
+        assert_eq!(format!("{secret:?}"), "[redacted]");
+        assert!(!format!("{secret:?}").contains("sensitive"));
     }
 
     #[test]
@@ -264,6 +274,11 @@ mod tests {
             text: Some(AnswerText("free text".to_owned())),
         })));
 
+        assert!(form().accepts(&answers(Answer {
+            choices: vec![],
+            text: Some(AnswerText("x".repeat(MAX_ANSWER_CHARS))),
+        })));
+
         let mut no_text = form();
         no_text.questions[0].text = TextAnswer::None;
         assert!(!no_text.accepts(&answers(Answer {
@@ -293,5 +308,10 @@ mod tests {
             text: None,
         })));
         assert!(!form().accepts(&BTreeMap::new()));
+        let empty_form = QuestionForm {
+            intro: None,
+            questions: vec![],
+        };
+        assert!(!empty_form.accepts(&Answers::new()));
     }
 }

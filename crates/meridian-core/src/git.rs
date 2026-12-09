@@ -387,6 +387,25 @@ mod tests {
     }
 
     #[test]
+    fn diff_truncation_marker_appears_only_after_the_exact_byte_limit() {
+        let exact = "a".repeat(DRAFT_DIFF_BYTES);
+        let input = DraftInput {
+            conversation: "",
+            files: "file.rs
+",
+            diff: &exact,
+            recent_subjects: &[],
+        };
+        assert!(!pull_request_prompt(&input).contains("[diff truncated]"));
+        let over = format!("{}a", exact);
+        let input = DraftInput {
+            diff: &over,
+            ..input
+        };
+        assert!(pull_request_prompt(&input).contains("[diff truncated]"));
+    }
+
+    #[test]
     fn reply_unwrapping_requires_matching_quotes_or_a_real_fence() {
         assert_eq!(unwrap_reply("\"hello\""), "hello");
         assert_eq!(unwrap_reply("'hello'"), "hello");

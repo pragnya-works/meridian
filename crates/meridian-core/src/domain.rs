@@ -637,4 +637,65 @@ mod tests {
         assert_eq!(state.next_checkpoint_ordinal(), 1);
         assert_eq!(state.next_item_ordinal(), 1);
     }
+
+    #[test]
+    fn directly_constructed_zero_context_windows_have_no_fraction() {
+        let usage = ContextUsage {
+            used_tokens: 25,
+            window_tokens: Some(0),
+        };
+        assert_eq!(usage.fraction(), None);
+    }
+
+    #[test]
+    fn ordinals_follow_the_highest_existing_run_checkpoint_and_item() {
+        let now = Utc::now();
+        let thread_id = ThreadId::new();
+        let run_id = RunId::new();
+        let state = ThreadState {
+            runs: vec![Run {
+                id: run_id.clone(),
+                thread_id: thread_id.clone(),
+                ordinal: 7,
+                status: RunStatus::Completed,
+                trigger_message_id: None,
+                root_node_id: None,
+                created_at: now,
+                started_at: None,
+                completed_at: None,
+                error: None,
+                metadata: Default::default(),
+            }],
+            checkpoints: vec![Checkpoint {
+                id: CheckpointId::new(),
+                thread_id: thread_id.clone(),
+                run_id,
+                ordinal: 4,
+                status: CheckpointStatus::Completed,
+                commit_id: None,
+                parent_commit_id: None,
+                files: vec![],
+                diff: None,
+                error: None,
+                created_at: now,
+            }],
+            turn_items: vec![TurnItem {
+                id: TurnItemId::new(),
+                thread_id,
+                run_id: None,
+                ordinal: 9,
+                kind: TurnItemKind::AssistantMessage,
+                status: TurnItemStatus::Completed,
+                title: None,
+                text: None,
+                payload: None,
+                created_at: now,
+                updated_at: now,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(state.next_run_ordinal(), 8);
+        assert_eq!(state.next_checkpoint_ordinal(), 5);
+        assert_eq!(state.next_item_ordinal(), 10);
+    }
 }
