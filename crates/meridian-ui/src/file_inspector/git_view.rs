@@ -757,9 +757,35 @@ fn actions(
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
         ui.spacing_mut().item_spacing.x = 8.0;
+        // The right-to-left buttons do not narrow the row for the sync line,
+        // so its width is measured by hand to keep the text off them.
+        let mut actions_width = 0.0;
+        let mut actions = 0;
+        if let Some(pull_request) = &pull_request {
+            actions_width += widgets::button_width(ui, None, &format!("#{}", pull_request.number));
+            actions += 1;
+        } else if offers_pull_request {
+            actions_width += widgets::button_width(ui, None, "Pull request");
+            actions += 1;
+        }
+        if status.remote.is_some() && status.branch.is_some() {
+            let label = if status.ahead > 0 && status.upstream.is_some() {
+                format!("Push {}", status.ahead)
+            } else {
+                "Push".to_owned()
+            };
+            actions_width += widgets::button_width(ui, None, &label);
+            actions += 1;
+        }
+        if actions > 0 {
+            actions_width += 8.0 * actions as f32;
+        }
         let (icon, line, color) = sync_line(status);
         widgets::icon(ui, icon, widgets::ICON_INLINE, color);
-        ui.add(
+        let line_width = (ui.available_width() - actions_width - 6.0).max(30.0);
+        let (line_rect, _) = ui.allocate_exact_size(vec2(line_width, 18.0), Sense::hover());
+        let mut line_ui = ui.new_child(UiBuilder::new().max_rect(line_rect));
+        line_ui.add(
             Label::new(
                 RichText::new(line)
                     .font(theme::body(12.0))
