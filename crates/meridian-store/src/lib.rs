@@ -235,7 +235,7 @@ impl Store {
                 } => {
                     let _ = reply.send(connection.query_row(
                         "SELECT content FROM message_attachments WHERE message_id=?1 AND ordinal=?2",
-                        params![message_id.as_str(), index],
+                        params![message_id.as_str(), index as i64],
                         |row| row.get(0),
                     ).optional().map_err(Into::into));
                 }
@@ -838,7 +838,7 @@ fn append_command(
             for (index, file) in files.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO message_attachments(message_id,ordinal,size,content) VALUES (?1,?2,?3,?4)",
-                    params![message_id.as_str(), index, file.len(), file],
+                    params![message_id.as_str(), index as i64, file.len() as i64, file],
                 )?;
             }
         }
