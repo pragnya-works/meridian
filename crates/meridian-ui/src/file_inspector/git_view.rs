@@ -926,7 +926,19 @@ fn sync_line(status: &GitStatus) -> (Icon, String, Color32) {
             theme::text_faint(),
         );
     }
-    match &status.upstream {
+    // The header already names the branch, so an upstream of the same name
+    // is named by its remote alone. One with another name is spelled out.
+    let upstream =
+        status
+            .upstream
+            .as_deref()
+            .map(|upstream| match (&status.remote, &status.branch) {
+                (Some(remote), Some(branch)) if upstream == format!("{}/{branch}", remote.name) => {
+                    remote.name.as_str()
+                }
+                _ => upstream,
+            });
+    match upstream {
         None => (
             Icon::Branch,
             "Not on the remote yet".to_owned(),

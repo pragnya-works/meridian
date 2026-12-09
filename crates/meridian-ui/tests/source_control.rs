@@ -462,9 +462,11 @@ fn a_worktree_thread_ships_from_review_to_pull_request_in_the_desktop() {
         git(&remote, &["rev-parse", &format!("refs/heads/{branch}")]),
         sha
     );
+    // The header names the branch; the sync line names only its remote.
     desktop.wait_until("the synced upstream", |desktop| {
-        desktop.shows(&format!("Up to date with origin/{branch}"))
+        desktop.shows("Up to date with origin")
     });
+    assert!(!desktop.shows(&format!("Up to date with origin/{branch}")));
     assert!(!desktop.enabled("Push"), "nothing is left to push");
 
     desktop.click(Role::Button, "Pull request");
