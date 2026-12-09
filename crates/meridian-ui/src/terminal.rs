@@ -12,7 +12,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use egui::{
     Align, Color32, CornerRadius, Frame, Key, Layout, Rect, RichText, Sense, Stroke, Ui, vec2,
 };
-use meridian_server::terminal::TerminalEvent;
+use meridian_server::terminal::{TerminalEvent, TerminalSnapshot};
+use std::collections::VecDeque;
 use std::num::NonZeroU16;
 use vt100::{Color, CursorStyle, MouseProtocolEncoding, MouseProtocolMode};
 
@@ -22,6 +23,8 @@ const MIN_ROWS: u16 = 4;
 const MIN_COLS: u16 = 20;
 const MAX_ROWS: u16 = 240;
 const MAX_COLS: u16 = 640;
+/// Live output held while a snapshot is on its way, in encoded bytes.
+const PENDING_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalAction {
@@ -71,9 +74,20 @@ pub struct Terminal {
     cols: u16,
     pub running: bool,
     pub status: String,
-    attached: bool,
-    attached_sequence: u64,
-    pending_events: Vec<TerminalEvent>,
+    /// The shell this view shows, and the last output chunk applied from it.
+    /// `None` until a snapshot arrives, and again while a new one is fetched.
+    attached: Option<(u64, u64)>,
+    /// Live events that arrived while no snapshot was applied. Some of them
+    /// are newer than the snapshot on its way and must not be lost.
+    pending_events: VecDeque<TerminalEvent>,
+    pending_bytes: usize,
+    /// The newest pending output dropped to keep `pending_events` bounded.
+    dropped_through: Option<(u64, u64)>,
+    /// Output was lost while a snapshot was already on its way, possibly after
+    /// the server took it, so another snapshot must follow.
+    stale: bool,
+    /// Scroll distance not yet worth a whole line.
+    scroll_remainder: f32,
     selection: Option<Selection>,
     dragging: bool,
     mouse_down: bool,
@@ -94,9 +108,12 @@ impl Terminal {
             rows: rows.get(),
             cols: cols.get(),
             running: true,
-            attached: false,
-            attached_sequence: 0,
-            pending_events: Vec::new(),
+            attached: None,
+            pending_events: VecDeque::new(),
+            pending_bytes: 0,
+            dropped_through: None,
+            stale: false,
+            scroll_remainder: 0.0,
             status: "Starting shell".to_owned(),
             selection: None,
             dragging: false,
@@ -110,38 +127,73 @@ impl Terminal {
         (self.rows, self.cols)
     }
 
-    pub fn attach(&mut self, rows: u16, cols: u16, replay: &str, running: bool, sequence: u64) {
-        *self = Self::with_size(rows, cols);
-        self.running = running;
-        self.attached_sequence = sequence;
-        self.status = if running {
+    /// Keeps the current screen but holds live output until the next
+    /// snapshot, which replaces it.
+    pub fn reattach(&mut self) {
+        self.attached = None;
+    }
+
+    /// Handles lost live output. Returns `true` when the caller should request
+    /// a snapshot; one already on its way is followed by another on arrival
+    /// instead, so a flood keeps at most one request in flight.
+    pub fn output_lost(&mut self) -> bool {
+        if self.attached.is_none() {
+            self.stale = true;
+            return false;
+        }
+        self.reattach();
+        true
+    }
+
+    /// Shows a snapshot and then the live output that raced it. Returns
+    /// `false` when output newer than the snapshot was dropped while waiting,
+    /// so the caller must fetch another snapshot.
+    pub fn attach(&mut self, snapshot: &TerminalSnapshot) -> bool {
+        let pending = std::mem::take(&mut self.pending_events);
+        let dropped = self.dropped_through.take();
+        let stale = self.stale;
+        let focus_next = self.focus_next;
+        *self = Self::with_size(snapshot.rows, snapshot.cols);
+        self.focus_next = focus_next;
+        self.running = snapshot.running;
+        self.status = if snapshot.running {
             "Running".to_owned()
         } else {
             "Exited".to_owned()
         };
-        if let Ok(bytes) = BASE64.decode(replay)
+        if let Ok(bytes) = BASE64.decode(&snapshot.replay)
             && !bytes.is_empty()
         {
             self.parser.process(&bytes);
         }
-        self.attached = true;
-        let pending = std::mem::take(&mut self.pending_events);
+        self.attached = Some((snapshot.session, snapshot.sequence));
         for event in pending {
             self.observe(&event);
         }
+        !stale
+            && !dropped.is_some_and(|(session, sequence)| {
+                session == snapshot.session && sequence > snapshot.sequence
+            })
     }
 
     pub fn observe(&mut self, event: &TerminalEvent) {
-        if !self.attached {
-            self.pending_events.push(event.clone());
+        let Some((session, applied)) = self.attached else {
+            self.hold(event);
             return;
-        }
+        };
         match event {
-            TerminalEvent::Output { sequence, data, .. } => {
-                if *sequence <= self.attached_sequence {
+            TerminalEvent::Output {
+                session: from,
+                sequence,
+                data,
+                ..
+            } => {
+                // Output from an earlier shell of this thread, or already in
+                // the snapshot's replay.
+                if *from != session || *sequence <= applied {
                     return;
                 }
-                self.attached_sequence = *sequence;
+                self.attached = Some((session, *sequence));
                 if let Ok(bytes) = BASE64.decode(data) {
                     // A shell expects output to reveal the live edge again.
                     self.parser.screen_mut().set_scrollback(0);
@@ -150,8 +202,14 @@ impl Terminal {
                 }
             }
             TerminalEvent::Exit {
-                exit_code, signal, ..
+                session: from,
+                exit_code,
+                signal,
+                ..
             } => {
+                if *from != session {
+                    return;
+                }
                 self.running = false;
                 self.status = match (exit_code, signal) {
                     (_, Some(signal)) => format!("Stopped by {signal}"),
@@ -159,6 +217,26 @@ impl Terminal {
                     (Some(code), _) => format!("Exited with code {code}"),
                     (None, None) => "Exited".to_owned(),
                 };
+            }
+        }
+    }
+
+    fn hold(&mut self, event: &TerminalEvent) {
+        let size = |event: &TerminalEvent| match event {
+            TerminalEvent::Output { data, .. } => data.len(),
+            TerminalEvent::Exit { .. } => 0,
+        };
+        self.pending_bytes += size(event);
+        self.pending_events.push_back(event.clone());
+        while self.pending_bytes > PENDING_BYTES
+            && let Some(oldest) = self.pending_events.pop_front()
+        {
+            self.pending_bytes -= size(&oldest);
+            if let TerminalEvent::Output {
+                session, sequence, ..
+            } = oldest
+            {
+                self.dropped_through = Some((session, sequence));
             }
         }
     }
@@ -260,13 +338,19 @@ impl Terminal {
         let rows = ((rect.height() / cell.y).floor() as u16).clamp(MIN_ROWS, MAX_ROWS);
         if rows != self.rows || cols != self.cols {
             self.resize_local(rows, cols);
-            actions.push(TerminalAction::Resize { rows, cols });
+            // An exited shell has no process left to tell.
+            if self.running {
+                actions.push(TerminalAction::Resize { rows, cols });
+            }
         }
         let grid = Rect::from_min_size(
             rect.min,
             vec2(f32::from(cols) * cell.x, f32::from(rows) * cell.y),
         );
         let response = ui.allocate_rect(surface, Sense::click_and_drag());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Terminal, true, "Terminal output")
+        });
         if self.focus_next {
             response.request_focus();
             self.focus_next = false;
@@ -275,18 +359,39 @@ impl Terminal {
             response.request_focus();
         }
         let focused = response.has_focus();
+        if focused {
+            // Tab, arrows and Escape belong to the shell, not to egui's focus
+            // navigation; without this they move focus out of the terminal.
+            ui.memory_mut(|memory| {
+                memory.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    },
+                );
+            });
+        }
         ui.painter()
             .rect_filled(surface, CornerRadius::ZERO, theme::code());
 
-        self.pointer(ui, &response, grid, cell, actions);
+        // Input to an exited shell has nowhere to go; the view stays
+        // selectable and scrollable.
+        let mut input = Vec::new();
+        self.pointer(ui, &response, grid, cell, &mut input);
         if focused {
-            self.keyboard(ui, actions);
+            self.keyboard(ui, &mut input);
+        }
+        if self.running {
+            actions.append(&mut input);
         }
         if !connected {
             ui.painter().text(
                 grid.center(),
                 egui::Align2::CENTER_CENTER,
-                "Reconnecting…",
+                "Disconnected",
                 font.clone(),
                 theme::text_muted(),
             );
@@ -307,12 +412,17 @@ impl Terminal {
         let mouse_capture =
             mouse_mode != MouseProtocolMode::None && !ui.input(|input| input.modifiers.shift);
         let modifiers = ui.input(|input| input.modifiers);
-        let point = response.interact_pointer_pos().and_then(|pos| {
-            grid.contains(pos).then(|| CellPoint {
-                row: ((pos.y - grid.top()) / cell.y).floor().max(0.0) as u16,
-                col: ((pos.x - grid.left()) / cell.x).floor().max(0.0) as u16,
-            })
-        });
+        // A drag keeps reporting where it is; plain motion and the wheel use
+        // the hover position, which `interact_pointer_pos` leaves empty.
+        let point = response
+            .interact_pointer_pos()
+            .or_else(|| response.hover_pos())
+            .and_then(|pos| {
+                grid.contains(pos).then(|| CellPoint {
+                    row: ((pos.y - grid.top()) / cell.y).floor().max(0.0) as u16,
+                    col: ((pos.x - grid.left()) / cell.x).floor().max(0.0) as u16,
+                })
+            });
 
         if mouse_capture {
             let pressed =
@@ -385,20 +495,31 @@ impl Terminal {
             }
         }
 
+        // Trackpads and smoothed wheels deliver a line as several small
+        // deltas, so whole lines are taken from an accumulated distance.
         let scroll = ui.input(|input| input.smooth_scroll_delta.y);
-        if response.hovered() && scroll.abs() > 0.1 {
-            if mouse_capture {
-                let button = if scroll > 0.0 { 64 } else { 65 };
-                if let Some(point) = point {
-                    self.send_mouse(button, point, true, modifiers, actions);
+        if !response.hovered() {
+            self.scroll_remainder = 0.0;
+        } else if scroll != 0.0 {
+            self.scroll_remainder += scroll;
+            let lines = (self.scroll_remainder / cell.y).trunc();
+            self.scroll_remainder -= lines * cell.y;
+            let lines = lines as i32;
+            if lines != 0 {
+                if mouse_capture {
+                    let button = if lines > 0 { 64 } else { 65 };
+                    if let Some(point) = point {
+                        for _ in 0..lines.unsigned_abs() {
+                            self.send_mouse(button, point, true, modifiers, actions);
+                        }
+                    }
+                } else {
+                    let screen = self.parser.screen();
+                    let current = screen.scrollback() as i32;
+                    let max = screen.scrollback_len() as i32;
+                    let next = (current + lines).clamp(0, max) as usize;
+                    self.parser.screen_mut().set_scrollback(next);
                 }
-            } else {
-                let lines = (scroll / cell.y).round() as i32;
-                let screen = self.parser.screen();
-                let current = screen.scrollback() as i32;
-                let max = screen.scrollback_len() as i32;
-                let next = (current + lines).clamp(0, max) as usize;
-                self.parser.screen_mut().set_scrollback(next);
             }
         }
     }
@@ -547,8 +668,9 @@ impl Terminal {
         _focused: bool,
     ) {
         let screen = self.parser.screen();
-        let cursor_position =
-            (self.running && !screen.hide_cursor()).then(|| screen.cursor_position());
+        // The cursor sits on the live screen, not on scrolled-back history.
+        let cursor_position = (self.running && !screen.hide_cursor() && screen.scrollback() == 0)
+            .then(|| screen.cursor_position());
         let cursor_style = screen.cursor_style();
         let block_cursor = matches!(
             cursor_style,

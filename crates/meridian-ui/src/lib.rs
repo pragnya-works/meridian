@@ -117,6 +117,9 @@ pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result
     )
 }
 
+/// Time per frame for applying client updates before painting.
+const UPDATE_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+
 struct MeridianApp {
     client: UiClient,
     shell: Shell,
@@ -176,9 +179,17 @@ fn save_changed_appearance(shell: &mut Shell, path: &Path) -> std::io::Result<bo
 }
 
 impl MeridianApp {
-    fn drain_updates(&mut self) {
+    /// Applies what arrived since the last frame, within a frame's budget. The
+    /// client refills its bounded queue as this drains, so a flood of terminal
+    /// output could otherwise keep the loop going and never paint.
+    fn drain_updates(&mut self, ctx: &egui::Context) {
+        let started = std::time::Instant::now();
         while let Ok(update) = self.client.updates.try_recv() {
             self.shell.apply(update);
+            if started.elapsed() >= UPDATE_BUDGET {
+                ctx.request_repaint();
+                break;
+            }
         }
         if let Some(updater) = &self.updater {
             while let Ok(state) = updater.states.try_recv() {
@@ -215,7 +226,7 @@ impl eframe::App for MeridianApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.drain_updates();
+        self.drain_updates(ui.ctx());
         self.shell.ui(ui);
         self.flush_commands();
         self.save_appearance();

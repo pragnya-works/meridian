@@ -512,6 +512,10 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    // The client reopens from a fresh snapshot, so the rest of
+                    // the backlog is stale. Skipping it sends one notice per
+                    // overflow instead of one per lap of the ring buffer.
+                    terminal_events = terminal_events.resubscribe();
                     if terminal_outbound
                         .send(ServerEnvelope::TerminalSyncRequired)
                         .await
@@ -943,9 +947,7 @@ async fn dispatch_request(
         "terminal.close" => {
             let input: crate::terminal::TerminalCloseInput =
                 serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            runtime
-                .close_terminal(input.thread_id)
-                .map_err(WireError::internal)?;
+            runtime.close_terminal(input.thread_id);
             Ok(Value::Bool(true))
         }
         "events.after" => {

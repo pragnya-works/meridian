@@ -9,8 +9,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use meridian_core::ids::ThreadId;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use tokio::sync::broadcast;
@@ -54,13 +55,17 @@ pub struct TerminalCloseInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSnapshot {
     pub thread_id: ThreadId,
+    /// Identifies this shell. A thread's terminal can be closed and reopened,
+    /// and the old shell's last output and exit can still be in flight.
+    pub session: u64,
     pub rows: u16,
     pub cols: u16,
     pub running: bool,
     /// A bounded trailing byte stream for attaching clients. It can be empty
     /// for a newly spawned shell or after output overflowed earlier history.
     pub replay: String,
-    /// Output sequence at the end of replay. Clients ignore older live chunks.
+    /// Output sequence at the end of replay, counted within `session`.
+    /// Clients ignore live chunks at or below it.
     pub sequence: u64,
 }
 
@@ -69,13 +74,15 @@ pub struct TerminalSnapshot {
 pub enum TerminalEvent {
     Output {
         thread_id: ThreadId,
-        /// Monotonic chunk sequence within this server process.
+        session: u64,
+        /// Monotonic chunk sequence within `session`.
         sequence: u64,
         /// Base64-encoded PTY bytes.
         data: String,
     },
     Exit {
         thread_id: ThreadId,
+        session: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,12 +126,15 @@ fn checked_size(rows: u16, cols: u16) -> Result<PtySize, TerminalError> {
 struct SessionState {
     rows: u16,
     cols: u16,
-    replay: Vec<u8>,
+    /// A ring, so trimming the oldest bytes costs what was added, not the
+    /// whole buffer, on every read.
+    replay: VecDeque<u8>,
     sequence: u64,
     running: bool,
 }
 
 struct TerminalSession {
+    id: u64,
     master: Mutex<Box<dyn MasterPty + Send>>,
     input: mpsc::SyncSender<Vec<u8>>,
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
@@ -133,6 +143,7 @@ struct TerminalSession {
 
 impl TerminalSession {
     fn spawn(
+        id: u64,
         rows: u16,
         cols: u16,
         cwd: &str,
@@ -178,7 +189,7 @@ impl TerminalSession {
         let state = Arc::new(Mutex::new(SessionState {
             rows: size.rows,
             cols: size.cols,
-            replay: Vec::new(),
+            replay: VecDeque::with_capacity(REPLAY_BYTES),
             sequence: 0,
             running: true,
         }));
@@ -196,7 +207,7 @@ impl TerminalSession {
                                 let mut state =
                                     output_state.lock().expect("terminal state poisoned");
                                 state.sequence += 1;
-                                state.replay.extend_from_slice(&chunk);
+                                state.replay.extend(&chunk);
                                 if state.replay.len() > REPLAY_BYTES {
                                     let extra = state.replay.len() - REPLAY_BYTES;
                                     state.replay.drain(..extra);
@@ -207,6 +218,7 @@ impl TerminalSession {
                             // There can legitimately be no attached clients.
                             let _ = events.send(TerminalEvent::Output {
                                 thread_id: thread_id.clone(),
+                                session: id,
                                 sequence,
                                 data,
                             });
@@ -223,6 +235,7 @@ impl TerminalSession {
                 }
                 let _ = events.send(TerminalEvent::Exit {
                     thread_id,
+                    session: id,
                     exit_code: status.as_ref().map(|status| status.exit_code()),
                     signal: status.and_then(|status| status.signal().map(str::to_owned)),
                 });
@@ -230,6 +243,7 @@ impl TerminalSession {
             .map_err(|_| TerminalError::SpawnFailed)?;
 
         Ok(Self {
+            id,
             master: Mutex::new(pair.master),
             input,
             killer: Mutex::new(killer),
@@ -250,11 +264,15 @@ impl TerminalSession {
         Ok(())
     }
 
+    fn running(&self) -> bool {
+        self.state.lock().expect("terminal state poisoned").running
+    }
+
     fn write(&self, bytes: Vec<u8>) -> Result<(), TerminalError> {
         if bytes.len() > MAX_INPUT_BYTES {
             return Err(TerminalError::InputTooLarge);
         }
-        if !self.state.lock().expect("terminal state poisoned").running {
+        if !self.running() {
             return Err(TerminalError::SessionMissing);
         }
         self.input.try_send(bytes).map_err(|error| match error {
@@ -272,13 +290,14 @@ impl TerminalSession {
     }
 
     fn snapshot(&self, thread_id: ThreadId) -> TerminalSnapshot {
-        let state = self.state.lock().expect("terminal state poisoned");
+        let mut state = self.state.lock().expect("terminal state poisoned");
         TerminalSnapshot {
             thread_id,
+            session: self.id,
             rows: state.rows,
             cols: state.cols,
             running: state.running,
-            replay: BASE64.encode(&state.replay),
+            replay: BASE64.encode(state.replay.make_contiguous()),
             sequence: state.sequence,
         }
     }
@@ -299,6 +318,7 @@ impl Drop for TerminalSession {
 pub struct TerminalService {
     sessions: Arc<Mutex<HashMap<ThreadId, Arc<TerminalSession>>>>,
     events: broadcast::Sender<TerminalEvent>,
+    next_session: Arc<AtomicU64>,
 }
 
 impl Default for TerminalService {
@@ -307,6 +327,7 @@ impl Default for TerminalService {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             events,
+            next_session: Arc::new(AtomicU64::new(1)),
         }
     }
 }
@@ -324,22 +345,19 @@ impl TerminalService {
         cwd: &str,
     ) -> Result<TerminalSnapshot, TerminalError> {
         let mut sessions = self.sessions.lock().expect("terminal sessions poisoned");
-        if let Some(existing) = sessions.get(&thread_id) {
-            if existing
-                .state
-                .lock()
-                .expect("terminal state poisoned")
-                .running
-            {
-                existing.resize(rows, cols)?;
-                return Ok(existing.snapshot(thread_id));
-            }
-            sessions.remove(&thread_id);
+        if let Some(existing) = sessions.get(&thread_id)
+            && existing.running()
+        {
+            existing.resize(rows, cols)?;
+            return Ok(existing.snapshot(thread_id));
         }
+        // A shell that exited on its own holds no slot.
+        sessions.retain(|_, session| session.running());
         if sessions.len() >= MAX_SESSIONS {
             return Err(TerminalError::TooManySessions);
         }
         let session = Arc::new(TerminalSession::spawn(
+            self.next_session.fetch_add(1, Ordering::Relaxed),
             rows,
             cols,
             cwd,
@@ -379,15 +397,17 @@ impl TerminalService {
         session.resize(input.rows, input.cols)
     }
 
-    pub fn close(&self, thread_id: &ThreadId) -> Result<(), TerminalError> {
+    /// Ends the thread's shell. Closing a terminal that already exited, or
+    /// was never opened, leaves the same state, so it is not an error.
+    pub fn close(&self, thread_id: &ThreadId) {
         let session = self
             .sessions
             .lock()
             .expect("terminal sessions poisoned")
-            .remove(thread_id)
-            .ok_or(TerminalError::SessionMissing)?;
-        session.kill();
-        Ok(())
+            .remove(thread_id);
+        if let Some(session) = session {
+            session.kill();
+        }
     }
 
     #[cfg(test)]

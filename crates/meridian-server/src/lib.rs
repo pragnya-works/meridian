@@ -598,10 +598,12 @@ impl Runtime {
         };
         tokio::spawn(actor.run());
 
+        let terminal = TerminalService::default();
         let retention = RetentionSweep {
             store: store.clone(),
             tx: tx.clone(),
             workspace_effects: workspace_effects.clone(),
+            terminal: terminal.clone(),
         };
         tokio::spawn(retention.clone().run(shutdown.clone()));
         let hosting = workspace_effects.hosting.clone();
@@ -627,7 +629,7 @@ impl Runtime {
             custom_models,
             agents,
             attachment_slots: Arc::new(Semaphore::new(2)),
-            terminal: TerminalService::default(),
+            terminal,
             retention,
             hosting,
             _lifetime: lifetime,
@@ -1009,7 +1011,7 @@ impl Runtime {
                 archived_before: None,
             })
             .await?;
-        let _ = self.terminal.close(&thread_id);
+        self.terminal.close(&thread_id);
         Ok(accepted)
     }
 
@@ -1193,10 +1195,8 @@ impl Runtime {
         self.terminal.resize(&input).map_err(RuntimeError::Terminal)
     }
 
-    pub fn close_terminal(&self, thread_id: ThreadId) -> RuntimeResult<()> {
-        self.terminal
-            .close(&thread_id)
-            .map_err(RuntimeError::Terminal)
+    pub fn close_terminal(&self, thread_id: ThreadId) {
+        self.terminal.close(&thread_id);
     }
 
     pub fn permission_broker(&self) -> &PermissionBroker {
@@ -1214,6 +1214,7 @@ struct RetentionSweep {
     store: Store,
     tx: mpsc::Sender<RuntimeRequest>,
     workspace_effects: WorkspaceEffects,
+    terminal: TerminalService,
 }
 
 impl RetentionSweep {
@@ -1256,13 +1257,17 @@ impl RetentionSweep {
                     self.tx.clone(),
                     OrchestrationCommand::ThreadDelete {
                         command_id: CommandId::new(),
-                        thread_id: thread.id,
+                        thread_id: thread.id.clone(),
                         archived_before: Some(cutoff),
                     },
                 )
                 .await
                 {
-                    Ok(accepted) => deleted += usize::from(accepted.last_sequence > 0),
+                    Ok(accepted) if accepted.last_sequence > 0 => {
+                        self.terminal.close(&thread.id);
+                        deleted += 1;
+                    }
+                    Ok(_) => {}
                     // Deleted or reopened by the user since the page was read.
                     Err(RuntimeError::CommandRejected(
                         CommandRejection::ThreadMissing | CommandRejection::ThreadBusy,

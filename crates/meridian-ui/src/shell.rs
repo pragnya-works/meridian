@@ -217,13 +217,16 @@ impl Shell {
             ClientUpdate::TerminalOpened { thread_id, result } => match result {
                 Ok(snapshot) => {
                     if let Some(terminal) = self.view.terminals.get_mut(thread_id) {
-                        terminal.attach(
-                            snapshot.rows,
-                            snapshot.cols,
-                            &snapshot.replay,
-                            snapshot.running,
-                            snapshot.sequence,
-                        );
+                        if !terminal.attach(snapshot) {
+                            terminal.reattach();
+                            let (rows, cols) = terminal.dimensions();
+                            self.outbox
+                                .push(ClientCommand::OpenTerminal(TerminalOpenInput {
+                                    thread_id: thread_id.clone(),
+                                    rows,
+                                    cols,
+                                }));
+                        }
                     } else {
                         self.outbox
                             .push(ClientCommand::CloseTerminal(TerminalCloseInput {
@@ -248,7 +251,12 @@ impl Shell {
                 }
             }
             ClientUpdate::TerminalSyncRequired => {
-                for (thread_id, terminal) in &self.view.terminals {
+                // An exited shell has no output left to miss, and reopening it
+                // would start a new one.
+                for (thread_id, terminal) in &mut self.view.terminals {
+                    if !terminal.running || !terminal.output_lost() {
+                        continue;
+                    }
                     let (rows, cols) = terminal.dimensions();
                     self.outbox
                         .push(ClientCommand::OpenTerminal(TerminalOpenInput {
@@ -441,6 +449,8 @@ impl Shell {
             .rename
             .take_if(|rename| &rename.thread_id == thread_id);
         self.view.delete.take_if(|id| id == thread_id);
+        // The server ends a deleted thread's shell itself.
+        self.view.terminals.remove(thread_id);
     }
 
     fn composer_sending(&self, key: &ComposerKey) -> bool {
@@ -850,9 +860,17 @@ impl Shell {
         }
     }
 
+    /// Whether the thread's terminal is the panel on screen. Changed files
+    /// share the right sidebar and cover a terminal without ending it.
+    fn terminal_visible(&self, thread_id: &ThreadId) -> bool {
+        self.view.terminals.contains_key(thread_id) && !self.view.inspector.is_open(thread_id)
+    }
+
     fn toggle_terminal(&mut self, thread_id: &ThreadId) {
-        if self.view.terminals.contains_key(thread_id) {
+        if self.terminal_visible(thread_id) {
             self.close_terminal(thread_id);
+        } else if self.view.terminals.contains_key(thread_id) {
+            self.view.inspector.close();
         } else {
             self.open_terminal(thread_id);
         }
@@ -1093,7 +1111,7 @@ impl Shell {
             }
         });
 
-        if self.view.terminals.contains_key(thread_id) && !self.view.inspector.is_open(thread_id) {
+        if self.terminal_visible(thread_id) {
             let screen = ui.ctx().content_rect().width();
             let max = (screen * 0.5).round().max(280.0);
             let default = (screen * 0.42).round().clamp(280.0, max.min(560.0));
@@ -1212,7 +1230,7 @@ impl Shell {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let menu = widgets::icon_button(ui, Icon::Dots, 28.0, "Thread actions");
-                    let terminal_open = self.view.terminals.contains_key(&thread.id);
+                    let terminal_open = self.terminal_visible(&thread.id);
                     let terminal = widgets::icon_button_with(
                         ui,
                         Icon::Terminal,

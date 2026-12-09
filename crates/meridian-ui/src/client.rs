@@ -294,7 +294,7 @@ pub struct UiClient {
 impl UiClient {
     pub fn connect(server_url: String, master_token: String, waker: Waker) -> Self {
         let (commands, command_rx) = tokio_mpsc::unbounded_channel();
-        let (updates_tx, updates) = std_mpsc::channel();
+        let (updates_tx, updates) = std_mpsc::sync_channel(UPDATE_BACKLOG);
         let notifier = Notifier {
             updates: updates_tx,
             waker,
@@ -337,13 +337,21 @@ impl Drop for UiClient {
     }
 }
 
+/// How many updates may wait for the UI thread. Terminal output arrives in
+/// chunks of up to 16 KiB, so this caps the backlog at a few MiB.
+const UPDATE_BACKLOG: usize = 256;
+
 #[derive(Clone)]
 struct Notifier {
-    updates: std_mpsc::Sender<ClientUpdate>,
+    updates: std_mpsc::SyncSender<ClientUpdate>,
     waker: Waker,
 }
 
 impl Notifier {
+    /// Blocks this client thread while the UI is behind. The websocket then
+    /// stops being read, and the server's bounded channels apply their own
+    /// overflow policy (`ResyncRequired`, `TerminalSyncRequired`) instead of
+    /// the backlog growing here without limit.
     fn send(&self, update: ClientUpdate) {
         if self.updates.send(update).is_ok() {
             (self.waker)();
@@ -1156,6 +1164,15 @@ async fn run_connection(
                             "Connect over TLS or run Meridian locally to save agent environment settings."
                                 .into(),
                         ),
+                    });
+                    continue;
+                }
+                if let ClientCommand::OpenTerminal(input) = &command
+                    && !private_connection
+                {
+                    notifier.send(ClientUpdate::TerminalOpened {
+                        thread_id: input.thread_id.clone(),
+                        result: Err("Connect over TLS or run Meridian locally to use the terminal.".into()),
                     });
                     continue;
                 }

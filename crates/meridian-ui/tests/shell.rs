@@ -2806,6 +2806,7 @@ fn terminal_output_with_a_missing_glyph_does_not_panic_the_ui() {
         thread_id: thread.id.clone(),
         result: Ok(meridian_server::terminal::TerminalSnapshot {
             thread_id: thread.id.clone(),
+            session: 1,
             rows: 12,
             cols: 80,
             running: true,
@@ -2818,4 +2819,333 @@ fn terminal_output_with_a_missing_glyph_does_not_panic_the_ui() {
     });
     steps(&mut harness, 2);
     harness.get_by_label("Live");
+}
+
+fn b64(text: &str) -> String {
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, text)
+}
+
+fn terminal_snapshot(
+    thread: &Thread,
+    session: u64,
+    sequence: u64,
+    replay: &str,
+) -> meridian_server::terminal::TerminalSnapshot {
+    meridian_server::terminal::TerminalSnapshot {
+        thread_id: thread.id.clone(),
+        session,
+        rows: 24,
+        cols: 80,
+        running: true,
+        replay: b64(replay),
+        sequence,
+    }
+}
+
+fn terminal_output(thread: &Thread, session: u64, sequence: u64, text: &str) -> ClientUpdate {
+    ClientUpdate::Terminal(meridian_server::terminal::TerminalEvent::Output {
+        thread_id: thread.id.clone(),
+        session,
+        sequence,
+        data: b64(text),
+    })
+}
+
+/// The glyphs painted inside the terminal surface, one line per cell row.
+fn terminal_screen(harness: &Harness<'_, Shell>) -> String {
+    let surface = harness.get_by_label("Terminal output").rect();
+    let mut cells = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text)
+                if surface.contains(text.pos) && text.galley.text().chars().count() <= 2 =>
+            {
+                Some((
+                    text.pos.y.round() as i32,
+                    text.pos.x.round() as i32,
+                    text.galley.text().to_owned(),
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    cells.sort();
+    // Bold cells are painted twice, a fraction of a point apart.
+    cells.dedup_by(|next, kept| next.0 == kept.0 && (next.1 - kept.1).abs() <= 1);
+    let mut screen = String::new();
+    let mut row = None;
+    for (y, _, glyph) in cells {
+        if row.is_some_and(|row| row != y) {
+            screen.push('\n');
+        }
+        row = Some(y);
+        screen.push_str(&glyph);
+    }
+    screen
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn open_terminal(harness: &mut Harness<'_, Shell>) {
+    harness
+        .get_by_role_and_label(Role::Button, "Terminal")
+        .click();
+    steps(harness, 2);
+    harness.state_mut().take_commands();
+}
+
+fn terminal_inputs(commands: &[ClientCommand]) -> Vec<Vec<u8>> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            ClientCommand::TerminalInput(input) => Some(
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &input.data)
+                    .unwrap(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+fn key(harness: &mut Harness<'_, Shell>, key: egui::Key) {
+    harness.event(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    steps(harness, 1);
+}
+
+#[test]
+fn terminal_output_that_races_the_open_reply_is_kept() {
+    let (shell, _project, thread) = shell_with_thread("Terminal race test");
+    let mut harness = harness(shell);
+    harness.run();
+    open_terminal(&mut harness);
+    // The server took its snapshot at sequence 1; chunk 2 reached the client
+    // before the reply did, and chunk 1 is already part of the replay.
+    harness
+        .state_mut()
+        .apply(terminal_output(&thread, 7, 2, "-live"));
+    harness
+        .state_mut()
+        .apply(terminal_output(&thread, 7, 1, "-dup"));
+    harness.state_mut().apply(ClientUpdate::TerminalOpened {
+        thread_id: thread.id.clone(),
+        result: Ok(terminal_snapshot(&thread, 7, 1, "replay")),
+    });
+    steps(&mut harness, 2);
+    assert_eq!(terminal_screen(&harness), "replay-live");
+}
+
+#[test]
+fn a_reopened_terminal_ignores_the_previous_shells_output_and_exit() {
+    let (shell, _project, thread) = shell_with_thread("Terminal reopen test");
+    let mut harness = harness(shell);
+    harness.run();
+    open_terminal(&mut harness);
+    harness.state_mut().apply(ClientUpdate::TerminalOpened {
+        thread_id: thread.id.clone(),
+        result: Ok(terminal_snapshot(&thread, 2, 0, "new$ ")),
+    });
+    // The closed shell (session 1) is still flushing as it dies.
+    harness
+        .state_mut()
+        .apply(terminal_output(&thread, 1, 40, "old output"));
+    harness.state_mut().apply(ClientUpdate::Terminal(
+        meridian_server::terminal::TerminalEvent::Exit {
+            thread_id: thread.id.clone(),
+            session: 1,
+            exit_code: Some(129),
+            signal: None,
+        },
+    ));
+    steps(&mut harness, 2);
+    harness.get_by_label("Live");
+    assert_eq!(terminal_screen(&harness), "new$");
+
+    harness.event(egui::Event::Text("x".into()));
+    steps(&mut harness, 1);
+    assert_eq!(
+        terminal_inputs(&harness.state_mut().take_commands()),
+        vec![b"x".to_vec()]
+    );
+}
+
+#[test]
+fn tab_escape_and_arrows_reach_the_shell_and_keep_its_focus() {
+    let (shell, _project, thread) = shell_with_thread("Terminal keys test");
+    let mut harness = harness(shell);
+    harness.run();
+    open_terminal(&mut harness);
+    harness.state_mut().apply(ClientUpdate::TerminalOpened {
+        thread_id: thread.id.clone(),
+        result: Ok(terminal_snapshot(&thread, 1, 0, "$ ")),
+    });
+    steps(&mut harness, 1);
+    for pressed in [
+        egui::Key::Tab,
+        egui::Key::Escape,
+        egui::Key::ArrowUp,
+        egui::Key::ArrowDown,
+        egui::Key::ArrowLeft,
+        egui::Key::ArrowRight,
+    ] {
+        key(&mut harness, pressed);
+    }
+    harness.event(egui::Event::Text("y".into()));
+    steps(&mut harness, 1);
+    assert_eq!(
+        terminal_inputs(&harness.state_mut().take_commands()),
+        [
+            &b"\t"[..],
+            b"\x1b",
+            b"\x1b[A",
+            b"\x1b[B",
+            b"\x1b[D",
+            b"\x1b[C",
+            b"y"
+        ]
+        .map(<[u8]>::to_vec)
+    );
+}
+
+#[test]
+fn an_exited_shell_takes_no_input_or_resizes_but_still_scrolls() {
+    let (shell, _project, thread) = shell_with_thread("Terminal exit test");
+    let mut harness = harness(shell);
+    harness.run();
+    open_terminal(&mut harness);
+    let history = (1..=200)
+        .map(|line| format!("line-{line}\r\n"))
+        .collect::<String>();
+    harness.state_mut().apply(ClientUpdate::TerminalOpened {
+        thread_id: thread.id.clone(),
+        result: Ok(terminal_snapshot(&thread, 1, 0, &history)),
+    });
+    harness.state_mut().apply(ClientUpdate::Terminal(
+        meridian_server::terminal::TerminalEvent::Exit {
+            thread_id: thread.id.clone(),
+            session: 1,
+            exit_code: Some(0),
+            signal: None,
+        },
+    ));
+    steps(&mut harness, 2);
+    harness.get_by_label("Exited");
+    harness.state_mut().take_commands();
+
+    harness.event(egui::Event::Text("ignored".into()));
+    key(&mut harness, egui::Key::Enter);
+    harness.set_size(egui::vec2(1100.0, 700.0));
+    steps(&mut harness, 2);
+    assert!(
+        !harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(
+                command,
+                ClientCommand::TerminalInput(_) | ClientCommand::ResizeTerminal(_)
+            )),
+        "an exited shell has no process to write to or resize"
+    );
+
+    // A trackpad moves a few points per frame; together they scroll lines.
+    let surface = harness.get_by_label("Terminal output").rect();
+    harness.event(egui::Event::PointerMoved(surface.center()));
+    for _ in 0..30 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 4.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        });
+        steps(&mut harness, 1);
+    }
+    steps(&mut harness, 10);
+    harness.get_by_label("Scrollback");
+    assert!(!terminal_screen(&harness).contains("line-200"));
+}
+
+#[test]
+fn the_terminal_button_reveals_a_terminal_hidden_behind_changed_files() {
+    let (shell, _project, thread) = shell_with_thread("Terminal reveal test");
+    let mut harness = harness(shell);
+    harness.run();
+    open_terminal(&mut harness);
+    harness.state_mut().apply(ClientUpdate::TerminalOpened {
+        thread_id: thread.id.clone(),
+        result: Ok(terminal_snapshot(&thread, 1, 0, "kept$ ")),
+    });
+    harness
+        .get_by_role_and_label(Role::Button, "Changed files")
+        .click();
+    steps(&mut harness, 2);
+    assert!(harness.query_by_label("Terminal output").is_none());
+
+    harness
+        .get_by_role_and_label(Role::Button, "Terminal")
+        .click();
+    steps(&mut harness, 2);
+    assert!(
+        !harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::CloseTerminal(_))),
+        "showing a hidden terminal must not end its shell"
+    );
+    assert_eq!(terminal_screen(&harness), "kept$");
+}
+
+#[test]
+fn output_lost_during_an_open_fetches_one_more_snapshot_instead_of_many() {
+    let (shell, _project, thread) = shell_with_thread("Terminal overflow test");
+    let mut harness = harness(shell);
+    harness.run();
+    open_terminal(&mut harness);
+    let reopens = |commands: Vec<ClientCommand>| {
+        commands
+            .iter()
+            .filter(|command| matches!(command, ClientCommand::OpenTerminal(_)))
+            .count()
+    };
+    // The first snapshot is still on its way, so a second request now would
+    // only duplicate it; the arrival must be followed by one fresh request.
+    harness
+        .state_mut()
+        .apply(ClientUpdate::TerminalSyncRequired);
+    harness
+        .state_mut()
+        .apply(ClientUpdate::TerminalSyncRequired);
+    assert_eq!(reopens(harness.state_mut().take_commands()), 0);
+    harness.state_mut().apply(ClientUpdate::TerminalOpened {
+        thread_id: thread.id.clone(),
+        result: Ok(terminal_snapshot(&thread, 1, 5, "stale")),
+    });
+    assert_eq!(reopens(harness.state_mut().take_commands()), 1);
+    harness.state_mut().apply(ClientUpdate::TerminalOpened {
+        thread_id: thread.id.clone(),
+        result: Ok(terminal_snapshot(&thread, 1, 9, "current")),
+    });
+    assert_eq!(reopens(harness.state_mut().take_commands()), 0);
+    steps(&mut harness, 2);
+    assert_eq!(terminal_screen(&harness), "current");
+
+    // Once attached, lost output asks for exactly one snapshot.
+    harness
+        .state_mut()
+        .apply(ClientUpdate::TerminalSyncRequired);
+    harness
+        .state_mut()
+        .apply(ClientUpdate::TerminalSyncRequired);
+    assert_eq!(reopens(harness.state_mut().take_commands()), 1);
 }
