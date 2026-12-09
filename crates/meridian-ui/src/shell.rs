@@ -103,6 +103,15 @@ struct PendingMessage {
     draft: Draft,
 }
 
+/// How the transcript's scroll area ended its last pass.
+#[derive(Clone, Copy)]
+struct TranscriptEnd {
+    viewport: f32,
+    content: f32,
+    /// Scrolled to the last line, so a new viewport keeps that line in place.
+    pinned: bool,
+}
+
 pub type FolderPicker = Box<dyn Fn() -> Option<PathBuf>>;
 pub type FilePicker = Box<dyn Fn() -> Vec<PathBuf>>;
 
@@ -939,8 +948,11 @@ impl Shell {
             .frame(composer_frame);
         // A bottom panel is placed from last frame's height, so a growing
         // dock would push the composer down for a frame. Its height is known
-        // before drawing, so the panel is sized from it directly.
-        if let Some(rest) = self.view.composer_rest {
+        // before drawing, so the panel is sized from it directly. Everything
+        // else is measured as it is drawn, and a pass that measures a new
+        // height is laid out again before it is painted.
+        let placed_rest = self.view.composer_rest;
+        if let Some(rest) = placed_rest {
             composer_panel = composer_panel
                 .exact_size(rest + dock_height + composer_frame.total_margin().sum().y);
         }
@@ -1057,8 +1069,11 @@ impl Shell {
                     &mut self.outbox,
                 )
             });
-            self.view.composer_rest =
-                Some(ui.cursor().top() - column_top - ui.spacing().item_spacing.y - dock_height);
+            let rest = ui.cursor().top() - column_top - ui.spacing().item_spacing.y - dock_height;
+            if placed_rest.is_none_or(|placed| (placed - rest).abs() > 0.5) {
+                widgets::redo_pass(ui.ctx(), "the composer panel changed height");
+            }
+            self.view.composer_rest = Some(rest);
             self.view.composers.insert(key.clone(), draft);
             if let Some(preview) = output.preview {
                 self.view.preview = Some(preview);
@@ -1179,26 +1194,59 @@ impl Shell {
             }
             let transcript_padding = if compact_composer { 10.0 } else { 24.0 };
             let mut file_selection = None;
-            egui::ScrollArea::vertical()
+            // egui keeps a scroll area on its end only after it has drawn at
+            // the old offset, so the composer growing or shrinking would show
+            // the transcript cut off or floating for a frame. Pinning it from
+            // the new viewport keeps its last line in place.
+            let end_id = Id::unique(("timeline-end", thread_id));
+            let viewport_height = ui.available_height();
+            let mut transcript = egui::ScrollArea::vertical()
                 .id_salt(("timeline", thread_id.to_string()))
                 .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.add_space(transcript_padding);
-                    column(ui, theme::COLUMN_WIDTH, |ui| {
-                        let mut cx = TimelineContext {
-                            toggled: &mut self.view.toggled,
-                            markdown: &mut self.view.markdown,
-                            commands: &mut self.outbox,
-                            preview: &mut self.view.preview,
-                            preview_jobs: &self.preview_jobs,
-                            file_selection: &mut file_selection,
-                            now,
-                        };
-                        timeline::show(ui, state, &mut cx);
-                    });
-                    ui.add_space(transcript_padding);
-                });
+                // Exactly the room it is given, so the viewport it reports is
+                // the one measured here even in a very short window.
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, false]);
+            let pin = ui
+                .data(|data| data.get_temp::<TranscriptEnd>(end_id))
+                .filter(|end| end.pinned && (end.viewport - viewport_height).abs() > 0.5);
+            if let Some(end) = pin {
+                transcript =
+                    transcript.vertical_scroll_offset((end.content - viewport_height).max(0.0));
+            }
+            let scrolled = ui
+                .scope(|ui| {
+                    if pin.is_some() {
+                        // egui bounds the offset by last pass's viewport, so a
+                        // shorter one would read the pinned offset as overscroll
+                        // and spring it back.
+                        ui.spacing_mut().scroll.kinetic.rubber_band = false;
+                    }
+                    transcript.show(ui, |ui| {
+                        ui.add_space(transcript_padding);
+                        column(ui, theme::COLUMN_WIDTH, |ui| {
+                            let mut cx = TimelineContext {
+                                toggled: &mut self.view.toggled,
+                                markdown: &mut self.view.markdown,
+                                commands: &mut self.outbox,
+                                preview: &mut self.view.preview,
+                                preview_jobs: &self.preview_jobs,
+                                file_selection: &mut file_selection,
+                                now,
+                            };
+                            timeline::show(ui, state, &mut cx);
+                        });
+                        ui.add_space(transcript_padding);
+                    })
+                })
+                .inner;
+            let end = TranscriptEnd {
+                viewport: scrolled.inner_rect.height(),
+                content: scrolled.content_size.y,
+                pinned: scrolled.state.clamped_offset().y
+                    >= scrolled.content_size.y - scrolled.inner_rect.height() - 0.5,
+            };
+            ui.data_mut(|data| data.insert_temp(end_id, end));
             let viewport = ui.max_rect();
             fade(ui, viewport.with_max_y(viewport.top() + 16.0), true);
             fade(ui, viewport.with_min_y(viewport.bottom() - 24.0), false);

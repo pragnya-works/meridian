@@ -603,6 +603,17 @@ impl AreaSizes {
     }
 }
 
+/// Throws this pass away and lays the frame out again before anything is
+/// painted. egui runs a bounded number of passes per frame; when this pass is
+/// already the last one, the next frame is requested instead, so a layout that
+/// was placed from a stale size never stays on screen.
+pub(crate) fn redo_pass(context: &egui::Context, reason: &'static str) {
+    context.request_discard(reason);
+    if !context.will_discard() {
+        context.request_repaint();
+    }
+}
+
 const PRESIZED: &str = "presized";
 
 /// Places an anchored area from the size it is about to be drawn at.

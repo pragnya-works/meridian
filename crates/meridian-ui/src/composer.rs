@@ -327,11 +327,19 @@ pub fn show(
             .max_height(if input.compact { 58.0 } else { 220.0 })
             .min_scrolled_height(if input.compact { 58.0 } else { 64.0 })
             .show(ui, |ui| {
+                // The sent draft has left the box, so the placeholder says
+                // it is on its way; a status line here would reflow the box
+                // twice for one send.
+                let hint = if input.sending {
+                    "Sending…"
+                } else {
+                    input.hint
+                };
                 let response = ui.add(
                     egui::TextEdit::multiline(&mut input.draft.text)
                         .id(id)
                         .frame(Frame::NONE.inner_margin(Margin::symmetric(8, 0)))
-                        .hint_text(RichText::new(input.hint).color(theme::text_faint()))
+                        .hint_text(RichText::new(hint).color(theme::text_faint()))
                         .font(theme::body(14.0))
                         .text_color(theme::text_strong())
                         .desired_rows(if input.compact { 1 } else { 2 })
@@ -344,16 +352,7 @@ pub fn show(
             });
         Frame::new()
             .inner_margin(Margin::symmetric(8, 0))
-            .show(ui, |ui| {
-                show_draft_error(ui, input.draft);
-                if input.sending {
-                    ui.label(
-                        RichText::new("Sending…")
-                            .font(theme::body(12.0))
-                            .color(theme::text_muted()),
-                    );
-                }
-            });
+            .show(ui, |ui| show_draft_error(ui, input.draft));
         ui.add_space(if input.compact { 4.0 } else { 10.0 });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
