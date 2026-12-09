@@ -205,6 +205,8 @@ pub(super) struct Git {
     /// The operation this panel asked for and the server has not yet
     /// recorded, or its refusal.
     pub requested: Option<GitOperationId>,
+    /// The server accepted `requested`; its record may still be on the way.
+    acknowledged: bool,
     pub refused: Option<String>,
     /// The write this panel started, kept until it settles so its outcome
     /// can update what the panel is editing.
@@ -236,8 +238,13 @@ impl Git {
                 reply,
             } if replied == thread_id => self.reply(reply),
             ClientUpdate::ThreadState {
-                thread_id: loaded, ..
-            } if loaded == thread_id => self.invalidate(),
+                thread_id: loaded,
+                state,
+                ..
+            } if loaded == thread_id => {
+                self.reconcile(state);
+                self.invalidate();
+            }
             ClientUpdate::Events(events) => {
                 for event in events
                     .iter()
@@ -268,6 +275,40 @@ impl Git {
                 self.invalidate();
             }
             _ => {}
+        }
+    }
+
+    /// Catches up on the writes the panel waits for from a freshly loaded
+    /// state, for the events a resync skipped.
+    fn reconcile(&mut self, state: &ThreadState) {
+        let mut waiting: Vec<GitOperationId> = self
+            .requested
+            .iter()
+            .chain(&self.started)
+            .cloned()
+            .collect();
+        waiting.dedup();
+        for id in waiting {
+            match state
+                .git_operations
+                .iter()
+                .find(|operation| operation.id == id)
+            {
+                Some(operation) => self.operation_updated(operation),
+                // Thread loads, write requests and events reach the panel
+                // in the order the server handled them, so a state loaded
+                // after the server took the write lists it unless the write
+                // is gone. One not acknowledged yet may still be on its way.
+                None if self.requested.as_ref() != Some(&id) || self.acknowledged => {
+                    if self.requested.as_ref() == Some(&id) {
+                        self.requested = None;
+                    }
+                    if self.started.as_ref() == Some(&id) {
+                        self.started = None;
+                    }
+                }
+                None => {}
+            }
         }
     }
 
@@ -370,6 +411,7 @@ impl Git {
                 if self.requested.as_ref() != Some(operation_id) {
                     return;
                 }
+                self.acknowledged = result.is_ok();
                 if let Err(error) = result {
                     self.requested = None;
                     self.started = None;
@@ -563,6 +605,7 @@ impl Git {
             },
         };
         self.requested = Some(operation_id.clone());
+        self.acknowledged = false;
         self.started = Some(operation_id);
         self.refused = None;
         self.confirm = None;
@@ -830,6 +873,80 @@ mod tests {
         let (id, action) = commit(&mut git, "Add the emitter");
         git.operation_updated(&operation(&id, action, GitOperationStatus::Failed));
         assert_eq!(git.message, "Add the emitter");
+    }
+
+    fn loaded(git: &mut Git, thread_id: &ThreadId, operations: Vec<GitOperation>) {
+        git.observe(
+            thread_id,
+            &ClientUpdate::ThreadState {
+                thread_id: thread_id.clone(),
+                load_id: 1,
+                state: Box::new(ThreadState {
+                    git_operations: operations,
+                    ..ThreadState::default()
+                }),
+            },
+        );
+    }
+
+    /// Asks for `action` and has the server accept it, then loses the
+    /// events that would have followed.
+    fn accepted(git: &mut Git, thread_id: &ThreadId, action: GitAction) -> GitOperationId {
+        git.start(thread_id, action, false, &mut vec![]);
+        let id = git.requested.clone().unwrap();
+        git.reply(&GitReply::Requested {
+            operation_id: id.clone(),
+            result: Ok(()),
+        });
+        id
+    }
+
+    #[test]
+    fn a_reloaded_state_settles_writes_whose_events_were_missed() {
+        let thread_id = ThreadId::new();
+        let mut git = with_files(vec![file("a.rs", None)]);
+
+        // Recorded and still running: the operation card takes over.
+        let push = accepted(&mut git, &thread_id, GitAction::Push);
+        let running = operation(&push, GitAction::Push, GitOperationStatus::Running);
+        loaded(&mut git, &thread_id, vec![running]);
+        assert!(git.requested.is_none());
+        assert!(!busy(&ThreadState::default(), &git));
+        loaded(
+            &mut git,
+            &thread_id,
+            vec![operation(
+                &push,
+                GitAction::Push,
+                GitOperationStatus::Succeeded,
+            )],
+        );
+        assert!(git.started.is_none());
+
+        // Finished while the panel wasn't hearing: the box empties as if
+        // the event had arrived.
+        git.message = "Add the parser".to_owned();
+        let action = git.commit_action();
+        let commit = accepted(&mut git, &thread_id, action.clone());
+        loaded(
+            &mut git,
+            &thread_id,
+            vec![operation(&commit, action, GitOperationStatus::Succeeded)],
+        );
+        assert_eq!(git.message, "");
+        assert!(git.requested.is_none() && git.started.is_none());
+
+        // Accepted, yet absent from a newer state: it is gone.
+        accepted(&mut git, &thread_id, GitAction::Push);
+        loaded(&mut git, &thread_id, vec![]);
+        assert!(git.requested.is_none() && git.started.is_none());
+        assert!(!busy(&ThreadState::default(), &git));
+
+        // Not answered yet: the state may predate the request, so the panel
+        // keeps waiting for the reply.
+        git.start(&thread_id, GitAction::Push, false, &mut vec![]);
+        loaded(&mut git, &thread_id, vec![]);
+        assert!(git.requested.is_some() && git.started.is_some());
     }
 
     #[test]
