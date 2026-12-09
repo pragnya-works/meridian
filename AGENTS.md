@@ -33,6 +33,10 @@ macOS arm64 runners are scarce and sometimes never come online; GitHub then canc
 
 The user explicitly requested small commits directly on `main` for this repository. Verify before every push.
 
+## Linear and pull requests
+
+Work is tracked in the Meridian Linear project (team prefix `PRA`). Every pull request links its ticket by appending the identifier in parentheses at the end of the title — `feat: … (PRA-47)` — and stating `Fulfills **PRA-47**.` at the top of the summary, matching the convention in `pragnya-works/Edward`. Linear's GitHub integration attaches the PR from the title; no Linear URL goes in the body. To find the ticket for a branch without a Linear API key, read the public snapshot at `https://meridian.shubhojeet.me/api/changelog` and match the leaf issue titles to the PR's branch and scope.
+
 ## Desktop UI conventions
 
 - Colors, radii and type come from `crates/meridian-ui/src/theme.rs`. Surfaces are one graphite ramp; primary actions are off-white (`PRIMARY`); the periwinkle `ACCENT` is only for focus, selection and live work.

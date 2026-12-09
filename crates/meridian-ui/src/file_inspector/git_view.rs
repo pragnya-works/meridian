@@ -633,7 +633,7 @@ fn composer(
                 let label = if drafting { "Drafting…" } else { "Draft" };
                 let enabled = !drafting && dock.connected && !git.included().is_empty();
                 let draft = ui
-                    .add_enabled_ui(enabled, |ui| small_button(ui, Icon::Sparkle, label, drafting))
+                    .add_enabled_ui(enabled, |ui| small_button(ui, label))
                     .inner
                     .on_hover_text("Have the thread’s agent write a message from the diff and the conversation");
                 if draft.clicked() {
@@ -687,12 +687,12 @@ fn composer(
 }
 
 /// A compact ghost button for controls inside a field.
-fn small_button(ui: &mut Ui, icon: Icon, label: &str, spinning: bool) -> Response {
+fn small_button(ui: &mut Ui, label: &str) -> Response {
     let galley =
         ui.painter()
             .layout_no_wrap(label.to_owned(), theme::medium(12.0), theme::text_muted());
     let (rect, response) =
-        ui.allocate_exact_size(vec2(galley.size().x + 30.0, 24.0), Sense::click());
+        ui.allocate_exact_size(vec2(galley.size().x + 20.0, 24.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
     ui.painter().rect_filled(
@@ -700,20 +700,13 @@ fn small_button(ui: &mut Ui, icon: Icon, label: &str, spinning: bool) -> Respons
         CornerRadius::same(theme::RADIUS_SM),
         Color32::TRANSPARENT.lerp_to_gamma(theme::surface_hover(), hover),
     );
-    let color = if ui.is_enabled() || spinning {
+    let color = if ui.is_enabled() {
         theme::text_muted().lerp_to_gamma(theme::text_strong(), hover)
     } else {
         theme::text_faint()
     };
-    let glyph = Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(13.0, 13.0));
-    if spinning {
-        let mut child = ui.new_child(UiBuilder::new().max_rect(glyph));
-        widgets::spinner(&mut child, 12.0, theme::accent());
-    } else {
-        widgets::paint_icon(ui, glyph, icon, color);
-    }
     ui.painter().galley(
-        pos2(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0),
+        pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0),
         galley,
         color,
     );
@@ -1281,9 +1274,7 @@ pub(super) fn pull_request_dialog(
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if drafting { "Drafting…" } else { "Redraft" };
                 if ui
-                    .add_enabled_ui(!drafting, |ui| {
-                        small_button(ui, Icon::Sparkle, label, drafting)
-                    })
+                    .add_enabled_ui(!drafting, |ui| small_button(ui, label))
                     .inner
                     .on_hover_text("Have the thread’s agent write the title and description")
                     .clicked()
