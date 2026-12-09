@@ -859,22 +859,28 @@ fn new_commits_after_a_pull_request_can_open_another() {
             .and_then(|state| state.thread.as_ref()?.worktree_path.clone())
             .unwrap(),
     );
+    // A follow-up committed from a terminal, so the pull request's card
+    // is still the newest one on screen.
     std::fs::write(worktree.join("follow_up.txt"), "more\n").unwrap();
+    git(&worktree, &["add", "follow_up.txt"]);
+    git(&worktree, &["commit", "-qm", "Follow up"]);
     desktop.click(Role::Button, "Reread the checkout");
-    desktop.wait_until("the follow-up file", |desktop| {
-        desktop.has(Role::CheckBox, "Include follow_up.txt")
-    });
-    commit(&mut desktop, "Follow up", 3);
     desktop.wait_until("the action beside the link", |desktop| {
         desktop.enabled("Pull request") && desktop.has(Role::Button, "#42")
     });
+    // Past the commits it was opened with, the card no longer claims the
+    // host still has it open.
+    desktop.wait_until("the past-tense card", |desktop| {
+        desktop.shows("Opened pull request #42")
+    });
+    assert!(!desktop.shows("Pull request #42 is open"));
     desktop.click(Role::Button, "Pull request");
     desktop.wait_until("the drafted pull request", |desktop| {
         desktop.enabled("Create pull request")
     });
     desktop.click(Role::Button, "Create pull request");
     assert_eq!(
-        desktop.settled("the second pull request", 4).status,
+        desktop.settled("the second pull request", 3).status,
         GitOperationStatus::Succeeded
     );
     assert_eq!(host.opened.lock().unwrap().len(), 2);

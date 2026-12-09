@@ -1129,8 +1129,18 @@ fn operation_notice(
                     &[],
                 ),
                 GitAction::CreatePullRequest { title, .. } => match &outcome.pull_request {
+                    // "Is open" holds only for the commits it was opened
+                    // with; past them the host may have merged or closed it.
                     Some(pull_request) => (
-                        format!("Pull request #{} is open", pull_request.number),
+                        match (
+                            outcome.commit.as_deref(),
+                            git.status.value.as_ref().and_then(|s| s.head.as_deref()),
+                        ) {
+                            (Some(opened_at), Some(head)) if opened_at != head => {
+                                format!("Opened pull request #{}", pull_request.number)
+                            }
+                            _ => format!("Pull request #{} is open", pull_request.number),
+                        },
                         title.clone(),
                         &["View pull request"],
                     ),
