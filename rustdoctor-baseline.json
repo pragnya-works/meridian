@@ -1,0 +1,12 @@
+{
+  "recorded_at": "2026-12-09",
+  "reason": "Monthly diagnostic trend after reasoned suppressions; update deliberately after review.",
+  "score": 75,
+  "dimensions": {
+    "security": 100,
+    "reliability": 75,
+    "maintainability": 74,
+    "performance": 100,
+    "dependencies": 1
+  }
+}

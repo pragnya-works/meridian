@@ -265,6 +265,7 @@ pub fn spawn_relaunch_helper(pid: u32, app: &Path) -> Result<(), InstallError> {
     );
     let child = Command::new("/bin/sh")
         .arg("-c")
+        // rust-doctor: allow(rust_doctor::source::dynamic_shell_command) -- pid is an inert u32 and the path is POSIX shell-escaped; shell_escaping_survives_hostile_paths tests the boundary.
         .arg(script)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

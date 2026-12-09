@@ -1,0 +1,9 @@
+# rust-doctor is a monthly diagnostic, never a CI gate. These overrides only
+# remove findings whose rule output is inapplicable to the file's purpose.
+[[overrides]]
+paths = ["crates/meridian-cli/**"]
+rules = { "clippy::print_stdout" = "off", "clippy::print_stderr" = "off" }
+
+[[overrides]]
+paths = ["crates/meridian-update/src/bin/**"]
+rules = { "clippy::print_stdout" = "off", "clippy::print_stderr" = "off" }
