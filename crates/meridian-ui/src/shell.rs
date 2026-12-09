@@ -89,6 +89,7 @@ pub struct ViewState {
     pub(crate) collapsed_projects: HashSet<ProjectId>,
     pub(crate) inspector: Inspector,
     terminals: HashMap<ThreadId, Terminal>,
+    right_terminals: HashSet<ThreadId>,
 }
 
 struct BranchStatus {
@@ -841,6 +842,7 @@ impl Shell {
     }
 
     fn close_terminal(&mut self, thread_id: &ThreadId) {
+        self.view.right_terminals.remove(thread_id);
         if self.view.terminals.remove(thread_id).is_some() {
             self.outbox
                 .push(ClientCommand::CloseTerminal(TerminalCloseInput {
@@ -854,6 +856,40 @@ impl Shell {
             self.close_terminal(thread_id);
         } else {
             self.open_terminal(thread_id);
+        }
+    }
+
+    fn terminal_actions(&mut self, thread_id: &ThreadId, actions: Vec<TerminalAction>) {
+        for action in actions {
+            match action {
+                TerminalAction::Input(bytes) => {
+                    self.outbox
+                        .push(ClientCommand::TerminalInput(TerminalInput {
+                            thread_id: thread_id.clone(),
+                            data: BASE64.encode(bytes),
+                        }));
+                }
+                TerminalAction::Resize { rows, cols } => {
+                    self.outbox
+                        .push(ClientCommand::ResizeTerminal(TerminalResizeInput {
+                            thread_id: thread_id.clone(),
+                            rows,
+                            cols,
+                        }));
+                }
+                TerminalAction::ToggleDock => {
+                    if self.view.right_terminals.contains(thread_id) {
+                        self.view.right_terminals.remove(thread_id);
+                    } else {
+                        self.view.right_terminals.insert(thread_id.clone());
+                        // Two right-hand utility surfaces would squeeze the transcript.
+                        self.view.inspector.close();
+                    }
+                }
+                TerminalAction::Close => {
+                    self.close_terminal(thread_id);
+                }
+            }
         }
     }
 
@@ -1067,7 +1103,9 @@ impl Shell {
             }
         });
 
-        if self.view.terminals.contains_key(thread_id) {
+        if self.view.terminals.contains_key(thread_id)
+            && !self.view.right_terminals.contains(thread_id)
+        {
             let screen_height = ui.ctx().content_rect().height();
             let max_height = (screen_height * 0.62).max(180.0);
             Panel::bottom("thread-terminal")
@@ -1086,30 +1124,30 @@ impl Shell {
                     let Some(terminal) = self.view.terminals.get_mut(thread_id) else {
                         return;
                     };
-                    let actions = terminal.show(ui, connected);
-                    for action in actions {
-                        match action {
-                            TerminalAction::Input(bytes) => {
-                                self.outbox
-                                    .push(ClientCommand::TerminalInput(TerminalInput {
-                                        thread_id: thread_id.clone(),
-                                        data: BASE64.encode(bytes),
-                                    }));
-                            }
-                            TerminalAction::Resize { rows, cols } => {
-                                self.outbox.push(ClientCommand::ResizeTerminal(
-                                    TerminalResizeInput {
-                                        thread_id: thread_id.clone(),
-                                        rows,
-                                        cols,
-                                    },
-                                ));
-                            }
-                            TerminalAction::Close => {
-                                self.close_terminal(thread_id);
-                            }
-                        }
-                    }
+                    let docked_right = false;
+                    let actions = terminal.show(ui, connected, docked_right);
+                    self.terminal_actions(thread_id, actions);
+                });
+        }
+
+        if self.view.terminals.contains_key(thread_id)
+            && self.view.right_terminals.contains(thread_id)
+        {
+            let screen = ui.ctx().content_rect().width();
+            let max = (screen * 0.5).round().max(280.0);
+            let default = (screen * 0.42).round().clamp(280.0, max.min(560.0));
+            Panel::right("file-inspector")
+                .resizable(true)
+                .default_size(default)
+                .size_range(280.0..=max)
+                .frame(Frame::new().fill(theme::bg()))
+                .show(ui, |ui| {
+                    let connected = self.model.connection == ConnectionState::Connected;
+                    let Some(terminal) = self.view.terminals.get_mut(thread_id) else {
+                        return;
+                    };
+                    let actions = terminal.show(ui, connected, true);
+                    self.terminal_actions(thread_id, actions);
                 });
         }
 
@@ -1239,6 +1277,7 @@ impl Shell {
                         if files_open {
                             self.view.inspector.close();
                         } else {
+                            self.view.right_terminals.remove(&thread.id);
                             self.view.inspector.open_changes(&thread.id);
                         }
                         ui.ctx().request_repaint();

@@ -2729,3 +2729,93 @@ fn the_welcome_screen_points_to_agents_when_none_are_on() {
         "Manage agents opens Settings on the Agents page"
     );
 }
+
+#[test]
+fn the_terminal_button_opens_sizes_and_closes_the_integrated_terminal() {
+    let (shell, _project, thread) = shell_with_thread("Terminal test");
+    let mut harness = harness(shell);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Terminal")
+        .click();
+    steps(&mut harness, 2);
+
+    let commands = harness.state_mut().take_commands();
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        ClientCommand::OpenTerminal(input)
+            if input.thread_id == thread.id && input.rows == 24 && input.cols == 80
+    )));
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        ClientCommand::ResizeTerminal(input)
+            if input.thread_id == thread.id && input.rows >= 4 && input.cols >= 20
+    )));
+    harness.get_by_role_and_label(Role::Button, "Terminal");
+    harness.get_by_label("Live");
+
+    harness
+        .get_by_role_and_label(Role::Button, "Close terminal")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(
+                command,
+                ClientCommand::CloseTerminal(input) if input.thread_id == thread.id
+            ))
+    );
+}
+
+#[test]
+fn the_terminal_docks_right_and_yields_that_sidebar_to_changed_files() {
+    let (shell, _project, _thread) = shell_with_thread("Terminal dock test");
+    let mut harness = harness(shell);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Terminal")
+        .click();
+    steps(&mut harness, 2);
+    harness
+        .get_by_role_and_label(Role::Button, "Dock terminal on the right")
+        .click();
+    steps(&mut harness, 2);
+    harness.get_by_role_and_label(Role::Button, "Dock terminal at the bottom");
+
+    harness
+        .get_by_role_and_label(Role::Button, "Changed files")
+        .click();
+    steps(&mut harness, 2);
+    harness.get_by_label("Changed files");
+    harness.get_by_role_and_label(Role::Button, "Dock terminal on the right");
+}
+
+#[test]
+fn terminal_output_with_a_missing_glyph_does_not_panic_the_ui() {
+    let (shell, _project, thread) = shell_with_thread("Terminal glyph test");
+    let mut harness = harness(shell);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Terminal")
+        .click();
+    steps(&mut harness, 2);
+    harness.state_mut().apply(ClientUpdate::TerminalOpened {
+        thread_id: thread.id.clone(),
+        result: Ok(meridian_server::terminal::TerminalSnapshot {
+            thread_id: thread.id.clone(),
+            rows: 12,
+            cols: 80,
+            running: true,
+            replay: base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                "✓ output with unsupported glyphs\r\n$ ",
+            ),
+            sequence: 1,
+        }),
+    });
+    steps(&mut harness, 2);
+    harness.get_by_label("Live");
+}

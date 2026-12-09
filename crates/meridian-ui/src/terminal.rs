@@ -29,6 +29,7 @@ const MAX_COLS: u16 = 640;
 pub enum TerminalAction {
     Input(Vec<u8>),
     Resize { rows: u16, cols: u16 },
+    ToggleDock,
     Close,
 }
 
@@ -175,27 +176,42 @@ impl Terminal {
 
     /// Paints the terminal and returns process actions caused by input or a
     /// cell-size change. `open` is the visible content rect after chrome.
-    pub fn show(&mut self, ui: &mut Ui, connected: bool) -> Vec<TerminalAction> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        connected: bool,
+        docked_right: bool,
+    ) -> Vec<TerminalAction> {
         let mut actions = Vec::new();
-        let frame = Frame::new()
-            .fill(theme::code())
-            .stroke(Stroke::new(1.0, theme::border()))
-            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-            .inner_margin(Margin::same(0));
+        let frame = if docked_right {
+            Frame::new().fill(theme::bg())
+        } else {
+            Frame::new()
+                .fill(theme::code())
+                .stroke(Stroke::new(1.0, theme::border()))
+                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                .inner_margin(Margin::same(0))
+        };
         frame.show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            self.chrome(ui, &mut actions);
+            self.chrome(ui, docked_right, &mut actions);
+            let margin = if docked_right {
+                vec2(24.0, 16.0)
+            } else {
+                vec2(24.0, 12.0)
+            };
             let content = Rect::from_min_size(
-                ui.cursor().min + vec2(12.0, 6.0),
-                (ui.available_size() - vec2(24.0, 12.0)).max(vec2(40.0, 20.0)),
+                ui.cursor().min + vec2(margin.x / 2.0, margin.y / 2.0),
+                (ui.available_size() - margin).max(vec2(40.0, 20.0)),
             );
             self.canvas(ui, content, connected, &mut actions);
         });
         actions
     }
 
-    fn chrome(&mut self, ui: &mut Ui, actions: &mut Vec<TerminalAction>) {
-        let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 34.0));
+    fn chrome(&mut self, ui: &mut Ui, docked_right: bool, actions: &mut Vec<TerminalAction>) {
+        let height = if docked_right { 52.0 } else { 34.0 };
+        let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
         ui.allocate_rect(rect, Sense::hover());
         ui.painter().hline(
             rect.x_range(),
@@ -207,12 +223,17 @@ impl Terminal {
                 .max_rect(rect.shrink2(vec2(12.0, 0.0)))
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                widgets::icon(ui, Icon::Terminal, 14.0, theme::text_muted());
+                ui.spacing_mut().item_spacing.x = if docked_right { 9.0 } else { 7.0 };
+                widgets::icon(
+                    ui,
+                    Icon::Terminal,
+                    if docked_right { 16.0 } else { 14.0 },
+                    theme::text_muted(),
+                );
                 ui.label(
                     RichText::new("Terminal")
-                        .font(theme::medium(11.5))
-                        .color(theme::text()),
+                        .font(theme::medium(if docked_right { 13.0 } else { 11.5 }))
+                        .color(theme::text_strong()),
                 );
                 let (dot, label) = if self.running {
                     (theme::success(), "Live")
@@ -220,9 +241,10 @@ impl Terminal {
                     (theme::text_faint(), self.status.as_str())
                 };
                 ui.add_space(2.0);
+                let (dot_rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                 ui.painter()
-                    .circle(ui.cursor().min + vec2(4.0, 10.0), 3.0, dot, Stroke::NONE);
-                ui.add_space(10.0);
+                    .circle(dot_rect.center(), 3.0, dot, Stroke::NONE);
+                ui.add_space(2.0);
                 ui.label(
                     RichText::new(label)
                         .font(theme::body(11.0))
@@ -236,9 +258,18 @@ impl Terminal {
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let close = widgets::icon_button(ui, Icon::Cross, 24.0, "Close terminal");
+                    let control = if docked_right { 32.0 } else { 24.0 };
+                    let close = widgets::icon_button(ui, Icon::Cross, control, "Close terminal");
                     if close.clicked() {
                         actions.push(TerminalAction::Close);
+                    }
+                    let (icon, label) = if docked_right {
+                        (Icon::ChevronDown, "Dock terminal at the bottom")
+                    } else {
+                        (Icon::ChevronRight, "Dock terminal on the right")
+                    };
+                    if widgets::icon_button(ui, icon, control, label).clicked() {
+                        actions.push(TerminalAction::ToggleDock);
                     }
                 });
             },
@@ -417,6 +448,11 @@ impl Terminal {
         let events = ui.input(|input| input.events.clone());
         for event in events {
             match event {
+                egui::Event::Copy if cfg!(target_os = "macos") => {
+                    if let Some(text) = self.selected_text() {
+                        ui.ctx().copy_text(text);
+                    }
+                }
                 egui::Event::Text(text) => {
                     actions.push(TerminalAction::Input(text.into_bytes()));
                 }
@@ -530,10 +566,32 @@ impl Terminal {
                     if terminal_cell.dim() {
                         paint = paint.gamma_multiply(0.56);
                     }
+                    // Pty output is arbitrary Unicode. Missing glyphs must become
+                    // replacement characters; they must never panic the desktop UI.
+                    let mut contents = terminal_cell.contents().to_owned();
+                    ui.fonts_mut(|fonts| {
+                        if !fonts.has_glyphs(font, &contents) {
+                            let replacement = if fonts.has_glyph(font, '�') {
+                                '�'
+                            } else {
+                                '?'
+                            };
+                            contents = contents
+                                .chars()
+                                .map(|c| {
+                                    if c.is_control() || fonts.has_glyph(font, c) {
+                                        c
+                                    } else {
+                                        replacement
+                                    }
+                                })
+                                .collect();
+                        }
+                    });
                     ui.painter().text(
                         origin + vec2(0.0, (cell.y - FONT_SIZE) * 0.5),
                         egui::Align2::LEFT_TOP,
-                        terminal_cell.contents(),
+                        &contents,
                         font.clone(),
                         paint,
                     );
@@ -542,7 +600,7 @@ impl Terminal {
                         ui.painter().text(
                             origin + vec2(0.35, (cell.y - FONT_SIZE) * 0.5),
                             egui::Align2::LEFT_TOP,
-                            terminal_cell.contents(),
+                            &contents,
                             font.clone(),
                             paint.gamma_multiply(0.38),
                         );
