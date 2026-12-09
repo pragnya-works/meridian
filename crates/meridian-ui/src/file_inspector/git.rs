@@ -502,6 +502,7 @@ impl Git {
         if !self.excluded.remove(path) {
             self.excluded.insert(path.to_owned());
         }
+        self.selection_changed();
     }
 
     pub(super) fn toggle_all(&mut self) {
@@ -512,6 +513,15 @@ impl Git {
             self.excluded = diff.files.iter().map(|file| file.path.clone()).collect();
         } else {
             self.excluded.clear();
+        }
+        self.selection_changed();
+    }
+
+    /// A draft being written describes the files chosen when it was asked
+    /// for; once the choice changes, its reply is dropped.
+    fn selection_changed(&mut self) {
+        if self.commit_draft.running() {
+            self.commit_draft = Draft::Idle;
         }
     }
 
@@ -1027,5 +1037,41 @@ mod tests {
         git.draft_commit(&thread_id, &mut commands);
         git.reply(&GitReply::CommitDraft(Ok("the agent's draft".to_owned())));
         assert_eq!(git.message, "the agent's draft");
+    }
+
+    #[test]
+    fn a_draft_for_files_the_user_has_since_changed_is_dropped() {
+        let thread_id = ThreadId::new();
+        let mut git = with_files(vec![file("a.rs", None), file("b.rs", None)]);
+        let draft_paths = |git: &mut Git| {
+            let mut commands = vec![];
+            git.draft_commit(&thread_id, &mut commands);
+            match commands.as_slice() {
+                [
+                    ClientCommand::Git {
+                        request: GitRequest::DraftCommit { paths },
+                        ..
+                    },
+                ] => paths.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        for change in [Git::toggle_all as fn(&mut Git), |git| git.toggle("b.rs")] {
+            git.excluded.clear();
+            assert!(draft_paths(&mut git).is_empty());
+            change(&mut git);
+            assert!(!git.commit_draft.running());
+            git.reply(&GitReply::CommitDraft(Ok("Describe a and b".to_owned())));
+            assert_eq!(git.message, "");
+        }
+
+        // Asking again drafts for the files chosen now.
+        assert_eq!(draft_paths(&mut git), ["a.rs"]);
+        git.reply(&GitReply::CommitDraft(Ok("Describe a".to_owned())));
+        assert_eq!(git.message, "Describe a");
+        // A failed draft keeps its reason through a toggle.
+        git.commit_draft = Draft::Failed("No agent".to_owned());
+        git.toggle("a.rs");
+        assert!(matches!(git.commit_draft, Draft::Failed(_)));
     }
 }
