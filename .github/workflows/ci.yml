@@ -35,6 +35,9 @@ on:
       - scripts/test-tools.env
       - scripts/check-coverage.py
       - tests/check-coverage.py
+      - scripts/check-binary-size.py
+      - tests/check-binary-size.py
+      - binary-size-baseline.json
       - coverage-baseline.json
       - .config/nextest.toml
       - about.toml
@@ -217,6 +220,7 @@ jobs:
           lipo "$binary" -verify_arch "${{ matrix.arch }}"
           mkdir -p artifacts/macos-binary
           cp "$binary" artifacts/macos-binary/meridian
+          python3 scripts/check-binary-size.py "$binary" "${{ matrix.target }}"
       - name: Save the compiled binary
         if: steps.binary-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
