@@ -2427,11 +2427,16 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
             })
         })
         .expect("the editor control is present");
-    assert_eq!(
-        editor.rect().width(),
-        60.0,
-        "loading and ready editor controls must keep the split width"
-    );
+    if editor
+        .accesskit_node()
+        .label()
+        .is_some_and(|label| label.starts_with("Open in "))
+    {
+        let menu = desktop.window.get_by_label("Choose editor").rect();
+        assert_eq!((editor.rect().width(), menu.width()), (36.0, 24.0));
+    } else {
+        assert_eq!(editor.rect().width(), 60.0);
+    }
     assert!(
         desktop
             .window
