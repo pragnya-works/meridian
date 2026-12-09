@@ -656,19 +656,40 @@ async fn a_failing_commit_hook_is_reported_with_its_output() {
 
 #[tokio::test]
 async fn an_operation_interrupted_by_a_restart_finishes_once() {
-    use meridian_core::orchestration::{OrchestrationCommand, Orchestrator};
     let temp = tempfile::tempdir().unwrap();
     let (repo, _remote) = repository(temp.path());
     git(&repo, &["switch", "-q", "-c", "feature"]);
+    finishes_once_after_a_restart(temp.path(), &repo).await;
+    assert_eq!(git(&repo, &["rev-list", "--count", "main..feature"]), "1");
+}
+
+#[tokio::test]
+async fn a_first_commit_interrupted_by_a_restart_finishes_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "feature"]);
+    git(&repo, &["config", "user.email", "dev@example.com"]);
+    git(&repo, &["config", "user.name", "Dev"]);
+    finishes_once_after_a_restart(temp.path(), &repo).await;
+    assert_eq!(git(&repo, &["rev-list", "--count", "HEAD"]), "1");
+}
+
+/// The first host process starts a commit on `repo`'s `feature` branch and
+/// Git makes it, then the process dies before recording the outcome. The
+/// next process must record that commit, not make another or fail.
+async fn finishes_once_after_a_restart(root: &Path, repo: &Path) {
+    use meridian_core::orchestration::{OrchestrationCommand, Orchestrator};
+    let repo = repo.to_path_buf();
     std::fs::write(repo.join("a.txt"), "a\n").unwrap();
-    let database = temp.path().join("state.sqlite");
+    let database = root.join("state.sqlite");
     let project_id = ProjectId::new();
     let thread_id = ThreadId::new();
     let operation_id = GitOperationId::new();
-    let before = git(&repo, &["rev-parse", "HEAD"]);
+    // What the worker records as it starts.
+    let before = git::head_before_write(&repo).await;
+    assert!(before.is_some());
     {
-        // The first host process: the worker started the commit and Git
-        // made it, then the process died before recording the outcome.
         let store = Store::open(&database).await.unwrap();
         let now = chrono::Utc::now();
         store
@@ -714,7 +735,7 @@ async fn an_operation_interrupted_by_a_restart_finishes_once() {
                 command_id: meridian_core::ids::CommandId::new(),
                 thread_id: thread_id.clone(),
                 operation_id: operation_id.clone(),
-                head: Some(before.clone()),
+                head: before.clone(),
             },
         ] {
             let state = store.load_thread(thread_id.clone()).await.unwrap();
@@ -732,7 +753,7 @@ async fn an_operation_interrupted_by_a_restart_finishes_once() {
     let runtime = Runtime::with_workspace_and_hosting(
         Store::open(&database).await.unwrap(),
         providers,
-        temp.path().join("data"),
+        root.join("data"),
         false,
         Hosting::default(),
     )
@@ -760,7 +781,6 @@ async fn an_operation_interrupted_by_a_restart_finishes_once() {
         operation.outcome.unwrap().commit.as_deref(),
         Some(committed.as_str())
     );
-    assert_eq!(git(&repo, &["rev-list", "--count", "main..feature"]), "1");
 }
 
 #[tokio::test]
@@ -1134,4 +1154,152 @@ async fn paths_are_named_from_the_project_at_any_depth() {
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
     let branch = git::diff(&deep, DiffScope::Branch).await.unwrap();
     assert_eq!(listed(&branch), [(FileChange::Added, None, "deep.txt")]);
+}
+
+#[tokio::test]
+async fn a_first_commit_is_told_apart_from_no_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "feature"]);
+    git(&repo, &["config", "user.email", "dev@example.com"]);
+    git(&repo, &["config", "user.name", "Dev"]);
+    let checkout = Checkout {
+        cwd: &repo,
+        branch: Some("feature"),
+    };
+    let before = git::head_before_write(&repo).await;
+    assert_eq!(before.as_deref(), Some(git::UNBORN_HEAD));
+
+    // Never started: the branch is still unborn, so this is a first commit.
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    let first = git::commit(checkout, "Start", &[], false, before.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(first.commit, git::head(&repo).await);
+    // Started before: the commit it made is the result.
+    let repeated = git::commit(checkout, "Start", &[], false, before.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(repeated.commit, first.commit);
+    assert_eq!(git(&repo, &["rev-list", "--count", "HEAD"]), "1");
+
+    // Someone else's first commit is not this operation's.
+    let other = temp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "feature"]);
+    git(&other, &["config", "user.email", "dev@example.com"]);
+    git(&other, &["config", "user.name", "Dev"]);
+    let before = git::head_before_write(&other).await;
+    std::fs::write(other.join("mine.txt"), "mine\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "Mine"]);
+    std::fs::write(other.join("ours.txt"), "ours\n").unwrap();
+    let ours = git::commit(
+        Checkout {
+            cwd: &other,
+            branch: Some("feature"),
+        },
+        "Ours",
+        &[],
+        false,
+        before.as_deref(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ours.commit, git::head(&other).await);
+    assert_eq!(
+        git(&other, &["log", "--format=%s"])
+            .lines()
+            .collect::<Vec<_>>(),
+        ["Ours", "Mine"]
+    );
+}
+
+#[tokio::test]
+async fn the_worker_records_an_unborn_branch_as_its_starting_head() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "feature"]);
+    git(&repo, &["config", "user.email", "dev@example.com"]);
+    git(&repo, &["config", "user.name", "Dev"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(WritingAgent));
+    let runtime = Runtime::with_workspace_and_hosting(
+        Store::open_in_memory().await.unwrap(),
+        providers,
+        temp.path().join("data"),
+        false,
+        Hosting::default(),
+    )
+    .await
+    .unwrap();
+    let mut events = runtime.subscribe_events();
+    let project_id = ProjectId::new();
+    runtime
+        .create_project(CreateProjectInput {
+            project_id: project_id.clone(),
+            title: "Repo".to_owned(),
+            workspace_root: repo.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap();
+    let thread_id = ThreadId::new();
+    runtime
+        .create_thread(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id,
+            title: "First".to_owned(),
+            model_selection: ModelSelection {
+                provider_instance_id: "writer".to_owned(),
+                model: None,
+                options: Default::default(),
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            worktree_isolation: false,
+            initial_message: None,
+        })
+        .await
+        .unwrap();
+    let operation_id = GitOperationId::new();
+    runtime
+        .request_git_operation(
+            thread_id.clone(),
+            operation_id.clone(),
+            GitAction::Commit {
+                message: "Start".to_owned(),
+                paths: vec![],
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let operation = timeout(Duration::from_secs(20), async {
+        loop {
+            let batch = events.recv().await.unwrap();
+            for stored in batch {
+                if let DomainEventKind::GitOperationUpdated { operation } = stored.event.kind
+                    && operation.id == operation_id
+                    && operation.status.is_terminal()
+                {
+                    return operation;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the commit never finished");
+    assert_eq!(
+        operation.status,
+        GitOperationStatus::Succeeded,
+        "{operation:?}"
+    );
+    // A restart after this commit would see HEAD moved from "no commit".
+    assert_eq!(operation.head_before.as_deref(), Some(git::UNBORN_HEAD));
+    assert_eq!(operation.outcome.unwrap().commit, git::head(&repo).await);
 }

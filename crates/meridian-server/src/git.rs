@@ -22,6 +22,10 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// complete so the reviewer still sees every changed path.
 pub const MAX_PATCH_BYTES: usize = 2 * 1024 * 1024;
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/// What an operation records as its starting HEAD on a branch with no
+/// commits yet. It is the empty tree's hash, so it can never be a commit
+/// at HEAD; it is only ever compared, never given to Git as a revision.
+pub const UNBORN_HEAD: &str = EMPTY_TREE;
 
 /// Where an operation runs, and the branch it must stay on.
 #[derive(Clone, Copy, Debug)]
@@ -252,10 +256,24 @@ pub async fn head(cwd: &Path) -> Option<String> {
     rev(cwd, "HEAD").await
 }
 
+/// HEAD before a write, for [`commit`] to recognize its own earlier
+/// attempt: the commit, or [`UNBORN_HEAD`] when the branch has none yet.
+/// None only when HEAD can't be read at all.
+pub async fn head_before_write(cwd: &Path) -> Option<String> {
+    if let Some(head) = head(cwd).await {
+        return Some(head);
+    }
+    read(cwd, &["symbolic-ref", "--quiet", "HEAD"])
+        .await
+        .map(|_| UNBORN_HEAD.to_owned())
+}
+
 /// Stages and commits. An empty `paths` list commits every change.
-/// `head_before` is HEAD when this operation first started: if HEAD has
-/// moved since and carries this message, an earlier attempt already
-/// committed and that commit is the result.
+/// `head_before` is HEAD when this operation first started, from
+/// [`head_before_write`]: if HEAD has moved since and carries this message,
+/// an earlier attempt already committed and that commit is the result. A
+/// commit-msg hook that rewrites the message defeats the match, and the
+/// repeat then finds nothing left to commit.
 pub async fn commit(
     checkout: Checkout<'_>,
     message: &str,

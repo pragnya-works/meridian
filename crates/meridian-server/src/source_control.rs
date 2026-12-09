@@ -280,7 +280,7 @@ pub(crate) async fn execute_git_operation(
     let result = match thread_checkout(&store, &thread).await {
         Err(failure) => Err(failure),
         Ok(checkout) => {
-            let head = git::head(&checkout.cwd).await;
+            let head = git::head_before_write(&checkout.cwd).await;
             let started = submit_command(
                 tx.clone(),
                 OrchestrationCommand::GitOperationStarted {
