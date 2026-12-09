@@ -181,6 +181,26 @@ pub(super) struct PullRequestForm {
     /// The user typed, so a draft arriving later must not overwrite it.
     pub edited: bool,
     pub focus: bool,
+    /// Holds what an attempt that failed sent, not a fresh draft.
+    pub kept: bool,
+}
+
+impl PullRequestForm {
+    /// The form as a pull request operation sent it, to fix and send again.
+    fn sent(action: &GitAction) -> Option<Self> {
+        let GitAction::CreatePullRequest { title, body, draft } = action else {
+            return None;
+        };
+        Some(Self {
+            title: title.clone(),
+            body: body.clone(),
+            draft: *draft,
+            // The user's words: a redraft must be asked for.
+            edited: true,
+            kept: true,
+            ..Self::default()
+        })
+    }
 }
 
 /// A write that targets the repository's default branch, waiting for the
@@ -348,17 +368,8 @@ impl Git {
                 self.pull_request = None;
                 self.kept_pull_request = None;
             }
-            GitAction::CreatePullRequest { title, body, draft }
-                if ours && self.pull_request.is_none() =>
-            {
-                self.kept_pull_request = Some(PullRequestForm {
-                    title: title.clone(),
-                    body: body.clone(),
-                    draft: *draft,
-                    // The user's words: a redraft must be asked for.
-                    edited: true,
-                    ..PullRequestForm::default()
-                });
+            GitAction::CreatePullRequest { .. } if ours && self.pull_request.is_none() => {
+                self.kept_pull_request = PullRequestForm::sent(&operation.action);
             }
             _ => {}
         }
@@ -584,6 +595,22 @@ impl Git {
         });
     }
 
+    /// Reopens a pull request that failed with what it sent, for the user
+    /// to fix: their edits since if the panel kept them, else the durable
+    /// operation's own values.
+    pub(super) fn edit_pull_request(&mut self, operation: &GitOperation) {
+        let kept = self
+            .kept_pull_request
+            .take()
+            .or_else(|| PullRequestForm::sent(&operation.action));
+        if let Some(form) = kept {
+            self.pull_request = Some(PullRequestForm {
+                focus: true,
+                ..form
+            });
+        }
+    }
+
     pub(super) fn redraft_pull_request(
         &mut self,
         thread_id: &ThreadId,
@@ -592,6 +619,7 @@ impl Git {
         if let Some(form) = &mut self.pull_request {
             form.drafting = Draft::Running;
             form.edited = false;
+            form.kept = false;
             commands.push(ClientCommand::Git {
                 thread_id: thread_id.clone(),
                 request: GitRequest::DraftPullRequest,
@@ -695,6 +723,18 @@ pub(super) fn recorded_pull_request(
             .filter(|_| operation.status == GitOperationStatus::Succeeded)?;
         Some((outcome.pull_request.as_ref()?, outcome.commit.as_deref()))
     })
+}
+
+/// A failure that says nothing about what was sent: the same request may
+/// work once the network, the sign-in or the tool is back.
+pub(super) fn transient(kind: GitFailureKind) -> bool {
+    matches!(
+        kind,
+        GitFailureKind::Network
+            | GitFailureKind::TimedOut
+            | GitFailureKind::AuthRequired
+            | GitFailureKind::HostToolMissing
+    )
 }
 
 /// A failure is worth retrying as is when the cause may have gone away.
@@ -999,6 +1039,10 @@ mod tests {
         assert!(git.requested.is_some() && git.started.is_some());
     }
 
+    fn form_kept(git: &Git) -> bool {
+        git.pull_request.as_ref().is_some_and(|form| form.kept)
+    }
+
     #[test]
     fn a_failed_pull_request_reopens_with_what_the_user_sent() {
         let thread_id = ThreadId::new();
@@ -1038,6 +1082,20 @@ mod tests {
             body: String::new(),
         })));
         assert_eq!(git.pull_request.as_ref().unwrap().title, "Add the parser");
+
+        assert!(form_kept(&git));
+        // From the failure card, even with nothing kept in the panel, as
+        // after a restart: the durable operation's values come back.
+        git.pull_request.take();
+        let failed = operation(&id, action.clone(), GitOperationStatus::Failed);
+        git.kept_pull_request = None;
+        git.edit_pull_request(&failed);
+        let form = git.pull_request.as_ref().unwrap();
+        assert_eq!(form.title, "Add the parser");
+        assert!(form.kept && form.edited && form.focus);
+        // Asking the agent replaces it on purpose.
+        git.redraft_pull_request(&thread_id, &mut vec![]);
+        assert!(!form_kept(&git));
 
         // Sent again and opened: the next pull request starts fresh.
         git.pull_request.take();

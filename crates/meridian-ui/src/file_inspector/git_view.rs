@@ -1163,8 +1163,15 @@ fn operation_notice(
             let title = failure_title(&operation.action, failure.kind);
             let mut actions: Vec<&str> = Vec::new();
             let confirm = failure.kind == GitFailureKind::ProtectedBranch;
+            // The host refused what was sent, so sending it again unchanged
+            // would fail the same way: the user gets their form back.
+            let edit = matches!(operation.action, GitAction::CreatePullRequest { .. })
+                && git::retryable(failure.kind)
+                && !git::transient(failure.kind);
             if confirm {
                 actions.push("Review and confirm");
+            } else if edit {
+                actions.push("Edit and try again");
             } else if git::retryable(failure.kind) {
                 actions.push("Try again");
             }
@@ -1172,7 +1179,9 @@ fn operation_notice(
             if output.clicked == Some(0) {
                 git.dismissed = Some(operation.id.clone());
                 let action = operation.action.clone();
-                if confirm {
+                if edit {
+                    git.edit_pull_request(operation);
+                } else if confirm {
                     git.confirm = Some(Confirm {
                         action,
                         branch: git
@@ -1360,7 +1369,17 @@ pub(super) fn pull_request_dialog(
             notice(ui, Tone::Danger, "Setup needed", hint, &[]);
         }
         let drafting = form.drafting.running();
-        field_label(ui, "Title");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            field_label(ui, "Title");
+            if form.kept {
+                ui.label(
+                    RichText::new("Kept from the attempt that failed")
+                        .font(theme::body(11.5))
+                        .color(theme::text_faint()),
+                );
+            }
+        });
         let title_id = ui.make_persistent_id("git-pr-title");
         widgets::input_bar().show(ui, |ui| {
             let response = ui.add_enabled(

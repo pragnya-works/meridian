@@ -769,8 +769,10 @@ fn a_pull_request_that_failed_reopens_with_what_was_sent() {
         "the dialog stays closed until the user opens it"
     );
 
-    // Opened again, the dialog holds what was sent, not a new draft.
-    desktop.click(Role::Button, "Pull request");
+    // The host refused the content, so the card offers the form back
+    // rather than sending it again unchanged.
+    assert!(!desktop.has(Role::Button, "Try again"));
+    desktop.click(Role::Button, "Edit and try again");
     desktop.wait_until("the restored pull request", |desktop| {
         desktop.enabled("Create pull request")
     });
@@ -778,6 +780,7 @@ fn a_pull_request_that_failed_reopens_with_what_was_sent() {
         input_value(&desktop, "Update feature.txt").as_deref(),
         Some("Update feature.txt for review")
     );
+    assert!(desktop.shows("Kept from the attempt that failed"));
     desktop.click(Role::Button, "Create pull request");
     let opened = desktop.settled("the pull request", 3);
     assert_eq!(opened.status, GitOperationStatus::Succeeded, "{opened:?}");
