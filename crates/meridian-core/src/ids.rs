@@ -78,6 +78,7 @@ pub struct InvalidIdError {
 id_type!(CheckpointId, "chk");
 id_type!(CommandId, "cmd");
 id_type!(EventId, "evt");
+id_type!(GitOperationId, "gop");
 id_type!(MessageId, "msg");
 id_type!(NodeId, "node");
 id_type!(ProjectId, "proj");

@@ -2,7 +2,8 @@ use chrono::{TimeZone, Utc};
 use meridian_core::domain::{
     InteractionMode, MessageRole, ModelSelection, Project, RunStatus, RuntimeMode, ThreadState,
 };
-use meridian_core::ids::{CommandId, MessageId, ProjectId, ThreadId};
+use meridian_core::git::{GitAction, GitOperationResult, GitOperationStatus, GitOutcome};
+use meridian_core::ids::{CommandId, GitOperationId, MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
     CommandDecision, DomainEventKind, EffectIntent, MessageInput, OrchestrationCommand,
     Orchestrator, TerminalRunStatus,
@@ -57,6 +58,9 @@ fn apply(state: &mut ThreadState, decision: &CommandDecision) {
             }
             DomainEventKind::CheckpointUpdated { checkpoint } => {
                 state.checkpoints.push(checkpoint.clone())
+            }
+            DomainEventKind::GitOperationUpdated { operation } => {
+                state.git_operations.push(operation.clone())
             }
             DomainEventKind::ThreadDeleted => *state = ThreadState::default(),
         }
@@ -178,6 +182,87 @@ async fn outbox_holds_the_next_turn_through_provider_cleanup_and_checkpoint_capt
         panic!("expected the second turn")
     };
     assert_eq!(second.run_id.as_ref(), Some(second_id));
+}
+
+#[tokio::test]
+async fn a_pending_commit_holds_the_next_turn_and_its_record_survives_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("state.sqlite");
+    let store = Store::open(&database).await.unwrap();
+    let thread_id = ThreadId::new();
+    let append = async |command: OrchestrationCommand| {
+        let state = store
+            .load_thread(command.thread_id().clone())
+            .await
+            .unwrap();
+        let decision = Orchestrator::decide(&state, &command, now()).unwrap();
+        store.append_command(command, decision).await.unwrap();
+    };
+    // The thread's first turn is queued; the user commits before it starts.
+    append(create_command(thread_id.clone())).await;
+    let operation_id = GitOperationId::new();
+    append(OrchestrationCommand::GitOperationRequest {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        operation_id: operation_id.clone(),
+        action: GitAction::Commit {
+            message: "Save work".to_owned(),
+            paths: vec![],
+        },
+        allow_default_branch: false,
+    })
+    .await;
+
+    let claimed = store.claim_effects(10).await.unwrap();
+    let [git] = claimed.as_slice() else {
+        panic!("the turn must wait for the commit, got {claimed:?}")
+    };
+    assert!(matches!(git.intent, EffectIntent::RunGitOperation { .. }));
+    for command in [
+        OrchestrationCommand::GitOperationStarted {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            operation_id: operation_id.clone(),
+            head: Some("abc".to_owned()),
+        },
+        OrchestrationCommand::GitOperationSettled {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            operation_id: operation_id.clone(),
+            result: GitOperationResult::Succeeded(GitOutcome {
+                commit: Some("def".to_owned()),
+                ..GitOutcome::default()
+            }),
+        },
+    ] {
+        append(command).await;
+    }
+    store
+        .complete_effect(git.effect_id.clone(), None)
+        .await
+        .unwrap();
+    let claimed = store.claim_effects(10).await.unwrap();
+    assert!(
+        matches!(claimed.as_slice(), [turn] if matches!(turn.intent, EffectIntent::StartProviderTurn { .. })),
+        "the settled commit releases the turn, got {claimed:?}"
+    );
+
+    drop(store);
+    let reopened = Store::open(&database).await.unwrap();
+    let state = reopened.load_thread(thread_id).await.unwrap();
+    let [operation] = state.git_operations.as_slice() else {
+        panic!("expected the commit record")
+    };
+    assert_eq!(operation.id, operation_id);
+    assert_eq!(operation.status, GitOperationStatus::Succeeded);
+    assert_eq!(operation.head_before.as_deref(), Some("abc"));
+    assert_eq!(
+        operation
+            .outcome
+            .as_ref()
+            .and_then(|outcome| outcome.commit.as_deref()),
+        Some("def")
+    );
 }
 
 fn rows_for_thread(database: &std::path::Path, thread_id: &ThreadId) -> Vec<(String, i64)> {

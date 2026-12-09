@@ -4,9 +4,10 @@ use crate::domain::{
     ProviderRequestKind, Run, RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
     ThreadTitleOrigin, ThreadTitleState, TurnItem, TurnItemKind, TurnItemStatus,
 };
+use crate::git::{GitAction, GitOperation, GitOperationResult, GitOperationStatus};
 use crate::ids::{
-    CheckpointId, CommandId, EventId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
-    TurnItemId,
+    CheckpointId, CommandId, EventId, GitOperationId, MessageId, ProjectId, RunId,
+    RuntimeRequestId, ThreadId, TurnItemId,
 };
 use crate::title::{
     clean_generated_title, completed_user_turns, derived_initial_title, legacy_title_is_automatic,
@@ -258,6 +259,31 @@ pub enum OrchestrationCommand {
         run_id: RunId,
         capture: CheckpointCapture,
     },
+    /// A user asks for a commit, push or pull request on the thread's
+    /// checkout. `operation_id` is chosen by the client so a retried request
+    /// cannot start the operation twice.
+    GitOperationRequest {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        operation_id: GitOperationId,
+        action: GitAction,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_default_branch: bool,
+    },
+    /// The git worker began the operation. `head` is HEAD at that moment.
+    GitOperationStarted {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        operation_id: GitOperationId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+    },
+    GitOperationSettled {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        operation_id: GitOperationId,
+        result: GitOperationResult,
+    },
 }
 
 impl OrchestrationCommand {
@@ -309,7 +335,10 @@ impl OrchestrationCommand {
             | Self::ProviderTurnItemUpdate { command_id, .. }
             | Self::ProviderTurnFinished { command_id, .. }
             | Self::ProviderContextUsage { command_id, .. }
-            | Self::CheckpointCaptured { command_id, .. } => command_id,
+            | Self::CheckpointCaptured { command_id, .. }
+            | Self::GitOperationRequest { command_id, .. }
+            | Self::GitOperationStarted { command_id, .. }
+            | Self::GitOperationSettled { command_id, .. } => command_id,
         }
     }
 
@@ -339,7 +368,10 @@ impl OrchestrationCommand {
             | Self::ProviderTurnItemUpdate { thread_id, .. }
             | Self::ProviderTurnFinished { thread_id, .. }
             | Self::ProviderContextUsage { thread_id, .. }
-            | Self::CheckpointCaptured { thread_id, .. } => thread_id,
+            | Self::CheckpointCaptured { thread_id, .. }
+            | Self::GitOperationRequest { thread_id, .. }
+            | Self::GitOperationStarted { thread_id, .. }
+            | Self::GitOperationSettled { thread_id, .. } => thread_id,
         }
     }
 
@@ -373,6 +405,9 @@ impl OrchestrationCommand {
             Self::ProviderTurnFinished { .. } => "provider.turn-finished",
             Self::ProviderContextUsage { .. } => "provider.context-usage",
             Self::CheckpointCaptured { .. } => "checkpoint.captured",
+            Self::GitOperationRequest { .. } => "git.request",
+            Self::GitOperationStarted { .. } => "git.started",
+            Self::GitOperationSettled { .. } => "git.settled",
         }
     }
 }
@@ -428,6 +463,9 @@ pub enum DomainEventKind {
     },
     CheckpointUpdated {
         checkpoint: Checkpoint,
+    },
+    GitOperationUpdated {
+        operation: GitOperation,
     },
     /// The thread and everything recorded for it were removed. This is the
     /// only event the store keeps for a deleted thread.
@@ -516,6 +554,11 @@ pub enum EffectIntent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachment_message_ids: Vec<MessageId>,
     },
+    /// Executes a commit, push or pull request recorded on the thread.
+    RunGitOperation {
+        thread_id: ThreadId,
+        operation_id: GitOperationId,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -558,6 +601,18 @@ pub enum CommandRejection {
     EmptyTitle,
     #[error("thread has an active run; interrupt it first")]
     ThreadBusy,
+    #[error("another git operation is still running on this thread")]
+    GitOperationInFlight,
+    #[error("git operation does not exist")]
+    GitOperationMissing,
+    #[error("git operation already finished")]
+    GitOperationFinished,
+    #[error("commit message is empty")]
+    EmptyCommitMessage,
+    #[error("pull request title is empty")]
+    EmptyPullRequestTitle,
+    #[error("the agent is working; commit after the turn finishes")]
+    AgentWorking,
 }
 
 impl ThreadState {
@@ -598,6 +653,9 @@ impl ThreadState {
             }
             DomainEventKind::CheckpointUpdated { checkpoint } => {
                 upsert_by(&mut self.checkpoints, checkpoint, |item| &item.id);
+            }
+            DomainEventKind::GitOperationUpdated { operation } => {
+                upsert_by(&mut self.git_operations, operation, |item| &item.id);
             }
             DomainEventKind::ThreadDeleted => *self = Self::default(),
         }
@@ -1555,7 +1613,175 @@ impl Orchestrator {
                     effects: vec![],
                 })
             }
+            OrchestrationCommand::GitOperationRequest {
+                thread_id,
+                operation_id,
+                action,
+                allow_default_branch,
+                ..
+            } => request_git_operation(
+                state,
+                thread_id,
+                operation_id,
+                action,
+                *allow_default_branch,
+                now,
+            ),
+            OrchestrationCommand::GitOperationStarted {
+                thread_id,
+                operation_id,
+                head,
+                ..
+            } => {
+                existing_thread(state, thread_id)?;
+                let mut operation = git_operation(state, operation_id)?.clone();
+                // A worker that restarted mid-operation starts it again; the
+                // first HEAD it saw is the one that tells what already ran.
+                operation.status = GitOperationStatus::Running;
+                if operation.head_before.is_none() {
+                    operation.head_before.clone_from(head);
+                }
+                operation.updated_at = now;
+                Ok(git_decision(thread_id, operation, now, vec![]))
+            }
+            OrchestrationCommand::GitOperationSettled {
+                thread_id,
+                operation_id,
+                result,
+                ..
+            } => {
+                existing_thread(state, thread_id)?;
+                let mut operation = git_operation(state, operation_id)?.clone();
+                match result {
+                    GitOperationResult::Succeeded(outcome) => {
+                        operation.status = GitOperationStatus::Succeeded;
+                        operation.outcome = Some(outcome.clone());
+                    }
+                    GitOperationResult::Failed(failure) => {
+                        operation.status = GitOperationStatus::Failed;
+                        operation.failure = Some(failure.clone());
+                    }
+                }
+                operation.updated_at = now;
+                operation.completed_at = Some(now);
+                Ok(git_decision(thread_id, operation, now, vec![]))
+            }
         }
+    }
+}
+
+fn request_git_operation(
+    state: &ThreadState,
+    thread_id: &ThreadId,
+    operation_id: &GitOperationId,
+    action: &GitAction,
+    allow_default_branch: bool,
+    now: DateTime<Utc>,
+) -> Result<CommandDecision, CommandRejection> {
+    let thread = existing_thread(state, thread_id)?;
+    // A retried request names the operation it already started.
+    if state.git_operations.iter().any(|op| op.id == *operation_id) {
+        return Ok(CommandDecision::default());
+    }
+    if thread.archived_at.is_some() {
+        return Err(CommandRejection::ThreadArchived);
+    }
+    if state
+        .git_operations
+        .iter()
+        .any(|op| !op.status.is_terminal())
+    {
+        return Err(CommandRejection::GitOperationInFlight);
+    }
+    let action = match action {
+        GitAction::Commit { message, paths } => {
+            let message = message.trim();
+            if message.is_empty() {
+                return Err(CommandRejection::EmptyCommitMessage);
+            }
+            // Committing while the agent edits would record a half-made change.
+            if state
+                .runs
+                .iter()
+                .any(|run| run.status.is_active() && run.status != RunStatus::Queued)
+            {
+                return Err(CommandRejection::AgentWorking);
+            }
+            let mut paths = paths.clone();
+            paths.sort();
+            paths.dedup();
+            GitAction::Commit {
+                message: message.to_owned(),
+                paths,
+            }
+        }
+        GitAction::Push => GitAction::Push,
+        GitAction::CreatePullRequest { title, body, draft } => {
+            let title = title.trim();
+            if title.is_empty() {
+                return Err(CommandRejection::EmptyPullRequestTitle);
+            }
+            GitAction::CreatePullRequest {
+                title: title.to_owned(),
+                body: body.trim().to_owned(),
+                draft: *draft,
+            }
+        }
+    };
+    let operation = GitOperation {
+        id: operation_id.clone(),
+        thread_id: thread_id.clone(),
+        action,
+        allow_default_branch,
+        status: GitOperationStatus::Pending,
+        head_before: None,
+        outcome: None,
+        failure: None,
+        created_at: now,
+        updated_at: now,
+        completed_at: None,
+    };
+    Ok(git_decision(
+        thread_id,
+        operation,
+        now,
+        vec![EffectIntent::RunGitOperation {
+            thread_id: thread_id.clone(),
+            operation_id: operation_id.clone(),
+        }],
+    ))
+}
+
+/// An operation the worker may still report on.
+fn git_operation<'a>(
+    state: &'a ThreadState,
+    operation_id: &GitOperationId,
+) -> Result<&'a GitOperation, CommandRejection> {
+    let operation = state
+        .git_operations
+        .iter()
+        .find(|op| op.id == *operation_id)
+        .ok_or(CommandRejection::GitOperationMissing)?;
+    if operation.status.is_terminal() {
+        return Err(CommandRejection::GitOperationFinished);
+    }
+    Ok(operation)
+}
+
+fn git_decision(
+    thread_id: &ThreadId,
+    operation: GitOperation,
+    now: DateTime<Utc>,
+    effects: Vec<EffectIntent>,
+) -> CommandDecision {
+    CommandDecision {
+        events: vec![DomainEvent::new(
+            thread_id.clone(),
+            None,
+            now,
+            DomainEventKind::GitOperationUpdated { operation },
+        )],
+        effects,
     }
 }
 

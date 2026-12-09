@@ -4,6 +4,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use meridian_core::domain::{
     Attachment, Checkpoint, Message, Project, Run, RuntimeRequest, Thread, ThreadState, TurnItem,
 };
+use meridian_core::git::{GitAction, GitOperation};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
     CommandDecision, DomainEvent, DomainEventKind, EffectIntent, OrchestrationCommand,
@@ -669,6 +670,16 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
           UNIQUE(thread_id, ordinal)
         );
         CREATE INDEX IF NOT EXISTS idx_projection_checkpoints_thread ON projection_checkpoints(thread_id, ordinal);
+
+        CREATE TABLE IF NOT EXISTS projection_git_operations (
+          operation_id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          action TEXT NOT NULL,
+          status TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_projection_git_operations_thread ON projection_git_operations(thread_id, created_at);
         "#,
     )?;
     connection.execute(
@@ -836,6 +847,7 @@ fn append_command(
             EffectIntent::GenerateThreadTitle { .. } => (None, "generate_thread_title"),
             EffectIntent::CloseProviderSession { .. } => (None, "close_provider_session"),
             EffectIntent::DeleteThreadFiles { .. } => (None, "delete_thread_files"),
+            EffectIntent::RunGitOperation { .. } => (None, "run_git_operation"),
             EffectIntent::DeliverUserInput { run_id, .. } => {
                 (Some(run_id.to_string()), "deliver_user_input")
             }
@@ -849,7 +861,8 @@ fn append_command(
             | EffectIntent::GenerateThreadTitle { thread_id, .. }
             | EffectIntent::CloseProviderSession { thread_id, .. }
             | EffectIntent::DeleteThreadFiles { thread_id, .. }
-            | EffectIntent::DeliverUserInput { thread_id, .. } => thread_id.to_string(),
+            | EffectIntent::DeliverUserInput { thread_id, .. }
+            | EffectIntent::RunGitOperation { thread_id, .. } => thread_id.to_string(),
         };
         tx.execute(
             "INSERT INTO outbox_effects(effect_id,command_id,thread_id,run_id,effect_type,status,input_json,created_at)
@@ -901,6 +914,7 @@ fn event_type(kind: &DomainEventKind) -> &'static str {
         DomainEventKind::TurnItemUpdated { .. } => "turn-item.updated",
         DomainEventKind::RuntimeRequestUpdated { .. } => "runtime-request.updated",
         DomainEventKind::CheckpointUpdated { .. } => "checkpoint.updated",
+        DomainEventKind::GitOperationUpdated { .. } => "git-operation.updated",
         DomainEventKind::ThreadDeleted => "thread.deleted",
     }
 }
@@ -917,6 +931,9 @@ fn apply_projection(tx: &rusqlite::Transaction<'_>, event: &DomainEvent) -> Stor
             upsert_runtime_request_tx(tx, request)?
         }
         DomainEventKind::CheckpointUpdated { checkpoint } => upsert_checkpoint_tx(tx, checkpoint)?,
+        DomainEventKind::GitOperationUpdated { operation } => {
+            upsert_git_operation_tx(tx, operation)?
+        }
         DomainEventKind::ThreadDeleted => delete_thread_tx(tx, event)?,
     }
     Ok(())
@@ -934,6 +951,7 @@ fn delete_thread_tx(tx: &rusqlite::Transaction<'_>, event: &DomainEvent) -> Stor
         "projection_turn_items",
         "projection_runtime_requests",
         "projection_checkpoints",
+        "projection_git_operations",
         "projection_threads",
         "command_receipts",
     ] {
@@ -1085,6 +1103,28 @@ fn upsert_checkpoint_tx(
     Ok(())
 }
 
+fn upsert_git_operation_tx(
+    tx: &rusqlite::Transaction<'_>,
+    operation: &GitOperation,
+) -> StoreResult<()> {
+    let action = match operation.action {
+        GitAction::Commit { .. } => "commit",
+        GitAction::Push => "push",
+        GitAction::CreatePullRequest { .. } => "create-pull-request",
+    };
+    tx.execute(
+        "INSERT INTO projection_git_operations(operation_id,thread_id,action,status,created_at,payload_json)
+         VALUES (?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(operation_id) DO UPDATE SET status=excluded.status,payload_json=excluded.payload_json",
+        params![
+            operation.id.to_string(), operation.thread_id.to_string(), action,
+            serde_json::to_string(&operation.status)?, rfc3339(operation.created_at),
+            serde_json::to_string(operation)?
+        ],
+    )?;
+    Ok(())
+}
+
 fn get_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<Option<Thread>> {
     let thread_payload: Option<String> = connection
         .query_row(
@@ -1158,6 +1198,18 @@ fn load_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<Thr
         .map(|payload| serde_json::from_str(&payload))
         .collect::<Result<Vec<Checkpoint>, _>>()?;
 
+    let mut statement = connection.prepare(
+        "SELECT payload_json FROM projection_git_operations WHERE thread_id=?1 ORDER BY created_at,operation_id",
+    )?;
+    let git_operations = statement
+        .query_map(params![thread_id.to_string()], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|payload| serde_json::from_str(&payload))
+        .collect::<Result<Vec<GitOperation>, _>>()?;
+
     Ok(ThreadState {
         thread,
         messages,
@@ -1165,6 +1217,7 @@ fn load_thread(connection: &Connection, thread_id: &ThreadId) -> StoreResult<Thr
         turn_items,
         runtime_requests,
         checkpoints,
+        git_operations,
     })
 }
 
@@ -1254,6 +1307,10 @@ fn claim_effects(connection: &mut Connection, limit: usize) -> StoreResult<Vec<O
                 AND (job.effect_type <> 'start_provider_turn' OR NOT EXISTS (
                   SELECT 1 FROM outbox_effects closing WHERE closing.thread_id=job.thread_id
                     AND closing.effect_type='close_provider_session' AND closing.status IN ('pending','running')
+                ))
+                AND (job.effect_type <> 'start_provider_turn' OR run.status <> '\"queued\"' OR NOT EXISTS (
+                  SELECT 1 FROM projection_git_operations git WHERE git.thread_id=job.thread_id
+                    AND git.action='commit' AND git.status IN ('\"pending\"','\"running\"')
                 ))
                 AND (job.effect_type NOT IN ('start_provider_turn','capture_checkpoint') OR NOT EXISTS (
                   SELECT 1 FROM outbox_effects earlier JOIN projection_runs prior ON prior.run_id=earlier.run_id

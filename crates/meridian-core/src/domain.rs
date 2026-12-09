@@ -464,6 +464,8 @@ pub struct ThreadState {
     pub runtime_requests: Vec<RuntimeRequest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checkpoints: Vec<Checkpoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub git_operations: Vec<crate::git::GitOperation>,
 }
 
 impl ThreadState {

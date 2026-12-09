@@ -5,6 +5,9 @@ pub mod attachments;
 pub mod checkpoint;
 pub mod custom_models;
 mod database_lock;
+pub mod git;
+pub mod hosting;
+mod source_control;
 pub mod transport;
 pub mod workspace_files;
 pub mod worktree;
@@ -202,6 +205,8 @@ pub enum RuntimeError {
     Attachment(String),
     #[error("{0}")]
     WorkspaceFile(String),
+    #[error("{}", .0.message)]
+    Git(meridian_core::git::GitFailure),
 }
 
 pub type RuntimeResult<T> = Result<T, RuntimeError>;
@@ -307,6 +312,7 @@ struct WorkspaceEffects {
     /// checkpoints are removed even after capture was turned off.
     checkpoints: Option<CheckpointStore>,
     capture_checkpoints: bool,
+    hosting: hosting::Hosting,
 }
 
 impl WorkspaceEffects {
@@ -496,6 +502,7 @@ pub struct Runtime {
     agents: Option<Arc<agents::Agents>>,
     attachment_slots: Arc<Semaphore>,
     retention: RetentionSweep,
+    hosting: hosting::Hosting,
     _lifetime: watch::Sender<()>,
 }
 
@@ -513,6 +520,25 @@ impl Runtime {
         data_dir: PathBuf,
         checkpoints: bool,
     ) -> RuntimeResult<Self> {
+        Self::with_workspace_and_hosting(
+            store,
+            providers,
+            data_dir,
+            checkpoints,
+            hosting::Hosting::detect(),
+        )
+        .await
+    }
+
+    /// Like [`Runtime::with_workspace`], with the adapters that open pull
+    /// requests on the repositories' hosts.
+    pub async fn with_workspace_and_hosting(
+        store: Store,
+        providers: ProviderRegistry,
+        data_dir: PathBuf,
+        checkpoints: bool,
+        hosting: hosting::Hosting,
+    ) -> RuntimeResult<Self> {
         let agents = agents::Agents::open(data_dir.join("providers.json"), providers.clone())
             .await
             .map_err(RuntimeError::Agent)?;
@@ -529,6 +555,7 @@ impl Runtime {
                 worktrees: Some(data_dir.join("worktrees")),
                 checkpoints: Some(CheckpointStore::new(data_dir.join("checkpoints"))),
                 capture_checkpoints: checkpoints,
+                hosting,
             },
             Some(Arc::new(custom_models)),
             Some(Arc::new(agents)),
@@ -572,6 +599,7 @@ impl Runtime {
             workspace_effects: workspace_effects.clone(),
         };
         tokio::spawn(retention.clone().run(shutdown.clone()));
+        let hosting = workspace_effects.hosting.clone();
         let worker = OutboxWorker {
             store: store.clone(),
             providers: providers.clone(),
@@ -595,6 +623,7 @@ impl Runtime {
             agents,
             attachment_slots: Arc::new(Semaphore::new(2)),
             retention,
+            hosting,
             _lifetime: lifetime,
         })
     }
@@ -1496,6 +1525,19 @@ async fn execute_effect(
         .await
         .map_err(|_| RuntimeError::WorkerStopped)?
         .map_err(RuntimeError::Worktree),
+        EffectIntent::RunGitOperation {
+            thread_id,
+            operation_id,
+        } => {
+            source_control::execute_git_operation(
+                thread_id,
+                operation_id,
+                store,
+                tx,
+                &workspace_effects.hosting,
+            )
+            .await
+        }
         EffectIntent::InterruptProviderTurn { thread_id, run_id } => {
             let state = store.load_thread(thread_id.clone()).await?;
             if !state
@@ -2191,6 +2233,7 @@ mod tests {
             worktrees: Some(temp.path().join("worktrees")),
             checkpoints: Some(CheckpointStore::new(temp.path().join("checkpoints"))),
             capture_checkpoints: false,
+            hosting: hosting::Hosting::default(),
         };
         let cache = AttachmentCache::new(Some(temp.path().join("cache"))).unwrap();
         let project = ProjectId::new();
