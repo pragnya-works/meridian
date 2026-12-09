@@ -6,7 +6,9 @@ It requeues the job twice and, 15 minutes after queueing it, cancels it with no
 step run and the STARVED annotation. That outcome says nothing about the
 commit, so this re-runs the run's failed jobs and their dependents, waits for
 the new attempt and repeats up to MAX_ATTEMPTS. A job that ran and failed, a
-cancel for any other reason, or a newer commit on the branch stops it.
+cancel for any other reason, a deleted branch or a newer ci run on the branch
+stops it. A newer commit alone does not: a docs-only push starts no ci run, and
+skipping the retry then would leave the last real commit unbuilt.
 """
 
 import json
@@ -35,13 +37,21 @@ def starved(repo, job):
     return any(STARVED in annotation["message"] for annotation in annotations)
 
 
-def branch_tip(run):
+def branch_exists(run):
     head = run["head_repository"]["full_name"]
     branch = quote(run["head_branch"], safe="/")
     try:
-        return api(f"repos/{head}/git/ref/heads/{branch}")["object"]["sha"]
+        api(f"repos/{head}/git/ref/heads/{branch}")
+        return True
     except subprocess.CalledProcessError:
-        return None
+        return False
+
+
+def newer_run(repo, run):
+    branch = quote(run["head_branch"], safe="")
+    runs = api(f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs"
+               f"?branch={branch}&event={run['event']}&per_page=1")["workflow_runs"]
+    return runs and runs[0]["id"] != run["id"] and runs[0]["run_number"] > run["run_number"]
 
 
 def blocker(repo, run):
@@ -57,8 +67,10 @@ def blocker(repo, run):
         return "only runner starvation is retried, and these jobs ended otherwise: " + ", ".join(real)
     if run["run_attempt"] >= MAX_ATTEMPTS:
         return f"GitHub had no runner for {MAX_ATTEMPTS} attempts"
-    if branch_tip(run) != run["head_sha"]:
-        return f"{run['head_branch']} no longer points at {run['head_sha'][:7]}"
+    if not branch_exists(run):
+        return f"{run['head_branch']} no longer exists"
+    if newer_run(repo, run):
+        return f"a newer ci run on {run['head_branch']} supersedes {run['head_sha'][:7]}"
     return None
 
 

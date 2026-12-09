@@ -34,7 +34,8 @@ def attempt(number):
 
 
 def run(number, status):
-    return {"id": 7, "run_attempt": number, "status": status,
+    return {"id": 7, "run_number": 40, "workflow_id": 3, "event": "push",
+            "run_attempt": number, "status": status,
             "conclusion": attempt(number)["conclusion"] if status == "completed" else None,
             "head_sha": state["sha"], "head_branch": "main",
             "head_repository": {"full_name": repo}}
@@ -64,6 +65,9 @@ if match := re.fullmatch(rf"repos/{repo}/actions/runs/7/attempts/(\\d+)/jobs\\?p
 if match := re.fullmatch(rf"repos/{repo}/check-runs/(\\d+)/annotations", path):
     job = next(job for a in state["attempts"] for job in a["jobs"] if job["id"] == int(match[1]))
     reply([{"annotation_level": "failure", "message": job["annotation"]}])
+if path == f"repos/{repo}/actions/workflows/3/runs?branch=main&event=push&per_page=1":
+    newest = state["newest"]
+    reply({"workflow_runs": [{"id": newest, "run_number": 40 + (newest != 7)}]})
 if path == f"repos/{repo}/git/ref/heads/main":
     if state["tip"] is None:
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
@@ -91,10 +95,10 @@ def starved_attempt(base):
 PASSED = {"conclusion": "success", "jobs": [job(900, "rust", "success")]}
 
 
-def check(name, attempts, expected_reruns, reason, tip=SHA):
+def check(name, attempts, expected_reruns, reason, tip=SHA, newest=7):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        state = {"attempts": attempts, "current": 1, "lag": 0, "reruns": 0, "sha": SHA, "tip": tip}
+        state = {"attempts": attempts, "current": 1, "lag": 0, "reruns": 0, "sha": SHA, "tip": tip, "newest": newest}
         (root / "state.json").write_text(json.dumps(state))
         stub = root / "gh"
         stub.write_text(f"#!{sys.executable}\n" + GITHUB)
@@ -123,6 +127,8 @@ if __name__ == "__main__":
     superseded = starved_attempt(0)
     superseded["jobs"][3] = job(4, "dmg", "cancelled", False, SUPERSEDED)
     check("other cancel stays red", [superseded, PASSED], 0, "ended otherwise: dmg")
-    check("newer commit supersedes", [starved_attempt(0), PASSED], 0, "no longer points at c914fd5", tip="f" * 40)
-    check("deleted branch", [starved_attempt(0), PASSED], 0, "no longer points at c914fd5", tip=None)
+    check("newer ci run supersedes", [starved_attempt(0), PASSED], 0, "a newer ci run on main supersedes c914fd5",
+          tip="f" * 40, newest=8)
+    check("newer commit without a ci run still retries", [starved_attempt(0), PASSED], 1, "the run passed", tip="f" * 40)
+    check("deleted branch", [starved_attempt(0), PASSED], 0, "main no longer exists", tip=None)
     check("starved then real failure", [starved_attempt(0), real], 1, "ended otherwise: rust")
