@@ -18,30 +18,32 @@ use egui::{
 use egui_commonmark::CommonMarkCache;
 use std::path::Path;
 
-const INSET: f32 = 16.0;
+pub(super) const INSET: f32 = 16.0;
 const HEADER: f32 = 52.0;
-const TABS: f32 = 40.0;
-const META: f32 = 32.0;
-const ROW: f32 = 32.0;
+pub(super) const TABS: f32 = 40.0;
+pub(super) const META: f32 = 32.0;
+pub(super) const ROW: f32 = 32.0;
 const EDITOR_MAIN_WIDTH: f32 = 36.0;
 const EDITOR_WIDTH: f32 = 60.0;
 const EDITOR_HEIGHT: f32 = 32.0;
 /// Icons sit INSET in; text starts on this shared column.
-const TEXT_COLUMN: f32 = 44.0;
+pub(super) const TEXT_COLUMN: f32 = 44.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HeaderAction {
     None,
     Close,
     Back,
+    Refresh,
 }
 
 /// Paints the 52pt header, aligned with the thread header so their hairlines
-/// read as one continuous line.
+/// read as one continuous line. The list header names the checkout's branch.
 pub(super) fn header(
     ui: &mut Ui,
     file: Option<&mut Selected>,
     root: Option<&Path>,
+    subtitle: &str,
 ) -> HeaderAction {
     let mut action = HeaderAction::None;
     band(ui, HEADER, theme::bg(), true, |ui| {
@@ -76,15 +78,15 @@ pub(super) fn header(
                     pos2(rect.left() + INSET + 8.0, rect.center().y),
                     vec2(16.0, 16.0),
                 ),
-                Icon::File,
+                Icon::Branch,
                 theme::text_muted(),
             );
             title_block(
                 ui,
                 pos2(rect.left() + TEXT_COLUMN, rect.center().y),
-                "Changed files",
-                "Read-only",
-                "",
+                "Changes",
+                subtitle,
+                subtitle,
                 rect.right() - 120.0,
             );
         }
@@ -95,6 +97,9 @@ pub(super) fn header(
             }
             if let Some(file) = file {
                 editor_button(ui, file, root);
+            } else if widgets::icon_button(ui, Icon::Refresh, 32.0, "Reread the checkout").clicked()
+            {
+                action = HeaderAction::Refresh;
             }
         });
     });
@@ -279,7 +284,7 @@ fn image_view(ui: &mut Ui, path: &str, texture: &egui::TextureHandle, [width, he
         });
 }
 
-pub(super) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[Revision]) {
+pub(super) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[&Revision]) {
     let Some(mut index) = revisions.len().checked_sub(1) else {
         status(
             ui,
@@ -327,7 +332,7 @@ pub(super) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[Revision]) {
 
 /// A quiet picker for captured revisions: the current revision with a caret,
 /// opening a small menu numbered like "Tool call 2 · Dec 4, 12:00".
-fn revision_picker(ui: &mut Ui, revisions: &[Revision], index: &mut usize) {
+fn revision_picker(ui: &mut Ui, revisions: &[&Revision], index: &mut usize) {
     let label = format!(
         "{} · {}/{}",
         revisions[*index].label,
@@ -495,7 +500,7 @@ fn changed_file(ui: &mut Ui, path: &str, latest: &Revision) -> Response {
         .on_hover_text(path)
 }
 
-fn band<R>(
+pub(super) fn band<R>(
     ui: &mut Ui,
     height: f32,
     fill: Color32,
@@ -588,19 +593,22 @@ fn title_block(
         painter.galley(pos2(center.x, y), sub_galley, theme::text_faint());
     }
     if !hover.is_empty() {
-        ui.interact(
+        let response = ui.interact(
             Rect::from_min_size(
                 pos2(center.x, center.y - total / 2.0),
                 vec2(width.min(240.0), total),
             ),
             ui.scope_id().with(("title", title)),
             Sense::hover(),
-        )
-        .on_hover_text(hover);
+        );
+        response.widget_info(|| {
+            WidgetInfo::labeled(Role::Label, true, format!("{title} · {subtitle}"))
+        });
+        response.on_hover_text(hover);
     }
 }
 
-fn path_parts(path: &str) -> (&str, &str) {
+pub(super) fn path_parts(path: &str) -> (&str, &str) {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
     let location = if !parent.is_empty() {
         parent
@@ -612,22 +620,25 @@ fn path_parts(path: &str) -> (&str, &str) {
     (name, location)
 }
 
-fn quiet(text: impl Into<String>) -> RichText {
+pub(super) fn quiet(text: impl Into<String>) -> RichText {
     RichText::new(text)
         .font(theme::body(12.0))
         .color(theme::text_muted())
 }
 
 fn revision_label(revision: &Revision, index: usize) -> String {
-    format!(
-        "{} {} · {}",
-        revision.label,
-        index + 1,
-        revision.at.format("%b %d, %H:%M")
-    )
+    match &revision.detail {
+        Some(detail) => format!("{} · {detail}", revision.label),
+        None => format!(
+            "{} {} · {}",
+            revision.label,
+            index + 1,
+            revision.at.format("%b %d, %H:%M")
+        ),
+    }
 }
 
-fn changes_label(tally: Tally) -> egui::text::LayoutJob {
+pub(super) fn changes_label(tally: Tally) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let font = theme::mono(11.5);
     if tally.added > 0 {
@@ -647,7 +658,7 @@ fn changes_label(tally: Tally) -> egui::text::LayoutJob {
     job
 }
 
-fn status(ui: &mut Ui, icon: Option<Icon>, title: &str, detail: &str) {
+pub(super) fn status(ui: &mut Ui, icon: Option<Icon>, title: &str, detail: &str) {
     ScrollArea::vertical().show(ui, |ui| {
         Frame::new()
             .inner_margin(Margin::same(INSET as i8))

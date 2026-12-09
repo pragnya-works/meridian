@@ -4,6 +4,8 @@
 
 mod changes;
 mod code;
+mod git;
+mod git_view;
 mod view;
 
 pub use changes::FileSelection;
@@ -31,6 +33,7 @@ pub(crate) struct Inspector {
     markdown: CommonMarkCache,
     pub local_editor: bool,
     editor_cache: HashMap<String, EditorSet>,
+    git: git::Git,
 }
 
 pub(crate) struct Selected {
@@ -254,13 +257,18 @@ impl Inspector {
         self.file = None;
         self.changes.clear();
         self.dirty = false;
+        self.git.reset();
     }
 
     /// Opens the panel on the thread's changed-files list.
     pub(crate) fn open_changes(&mut self, thread: &ThreadId) {
+        if self.thread.as_ref() != Some(thread) {
+            self.git.reset();
+        }
         self.thread = Some(thread.clone());
         self.file = None;
         self.dirty = true;
+        self.git.invalidate();
     }
 
     pub(crate) fn open(
@@ -269,6 +277,9 @@ impl Inspector {
         root: Option<&Path>,
         selection: FileSelection,
     ) {
+        if self.thread.as_ref() != Some(thread) {
+            self.git.reset();
+        }
         self.thread = Some(thread.clone());
         self.dirty = true;
         self.select(
@@ -317,6 +328,9 @@ impl Inspector {
     }
 
     pub(crate) fn observe(&mut self, update: &ClientUpdate) {
+        if let Some(thread) = &self.thread {
+            self.git.observe(thread, update);
+        }
         match update {
             ClientUpdate::ThreadState { thread_id, .. } if self.is_open(thread_id) => {
                 self.dirty = true;
@@ -376,9 +390,22 @@ impl Inspector {
             self.changes = state.map_or_else(Changes::new, |state| changes::collect(state, root));
             self.dirty = false;
         }
+        if let Some(thread_id) = self.thread.clone()
+            && let Some(wait) =
+                self.git
+                    .poll(&thread_id, connected, std::time::Instant::now(), commands)
+        {
+            ui.ctx().request_repaint_after(wait);
+        }
 
         ui.spacing_mut().item_spacing.y = 0.0;
-        match view::header(ui, self.file.as_mut(), root.filter(|_| self.local_editor)) {
+        let subtitle = git_view::header_subtitle(&self.git);
+        match view::header(
+            ui,
+            self.file.as_mut(),
+            root.filter(|_| self.local_editor),
+            &subtitle,
+        ) {
             view::HeaderAction::Close => {
                 self.close();
                 ui.ctx().request_repaint();
@@ -388,6 +415,11 @@ impl Inspector {
                 self.file = None;
                 ui.ctx().request_repaint();
                 return;
+            }
+            view::HeaderAction::Refresh => {
+                self.git.invalidate();
+                self.dirty = true;
+                ui.ctx().request_repaint();
             }
             view::HeaderAction::None => {}
         }
@@ -409,9 +441,22 @@ impl Inspector {
         if let Some(file) = &mut self.file {
             view::editor_error(ui, file);
             view::tabs(ui, file);
-            let revisions = self.changes.get(&file.path).map_or(&[][..], Vec::as_slice);
             match file.mode {
-                Mode::Changes => view::diff(ui, file, revisions),
+                Mode::Changes => {
+                    // Turn revisions first, then what Git reports now: the
+                    // branch's commits, then the uncommitted work on top.
+                    let mut revisions = self
+                        .changes
+                        .get(&file.path)
+                        .map_or(Vec::new(), |revisions| revisions.iter().collect::<Vec<_>>());
+                    for diff in [&self.git.branch.value, &self.git.uncommitted.value]
+                        .into_iter()
+                        .flatten()
+                    {
+                        revisions.extend(diff.revision(&file.path));
+                    }
+                    view::diff(ui, file, &revisions);
+                }
                 Mode::File => {
                     if let Content::Image(image) = &mut file.content {
                         settle_image(ui.ctx(), &file.path, image);
@@ -441,10 +486,69 @@ impl Inspector {
                     }
                 }
             }
-        } else if let Some(path) = view::changed_files(ui, &self.changes) {
-            self.select(path, None, None, Some(Mode::Changes));
-            ui.ctx().request_repaint();
+            return;
         }
+
+        let (Some(thread_id), Some(state)) = (self.thread.clone(), state) else {
+            if let Some(path) = view::changed_files(ui, &self.changes) {
+                self.select_turn_file(path);
+                ui.ctx().request_repaint();
+            }
+            return;
+        };
+        git_view::tabs(ui, &mut self.git, self.changes.len());
+        // The dock is laid out first so the list fills what is left.
+        egui::Panel::bottom("git-dock")
+            .show_separator_line(true)
+            .frame(egui::Frame::new())
+            .show(ui, |ui| {
+                git_view::dock(
+                    ui,
+                    &mut self.git,
+                    git_view::Dock {
+                        thread_id: &thread_id,
+                        state,
+                        connected,
+                    },
+                    commands,
+                );
+            });
+        match self.git.source.scope() {
+            None => {
+                if let Some(path) = view::changed_files(ui, &self.changes) {
+                    self.select_turn_file(path);
+                    ui.ctx().request_repaint();
+                }
+            }
+            Some(scope) => match git_view::file_list(ui, &self.git, scope) {
+                Some(git_view::ListAction::Open(path)) => {
+                    self.select(
+                        path,
+                        None,
+                        Some(git::Source::revision(scope).to_owned()),
+                        Some(Mode::Changes),
+                    );
+                    ui.ctx().request_repaint();
+                }
+                Some(git_view::ListAction::Toggle(path)) => self.git.toggle(&path),
+                Some(git_view::ListAction::ToggleAll) => self.git.toggle_all(),
+                None => {}
+            },
+        }
+        let busy = git::busy(state, &self.git) || !connected;
+        git_view::confirm_dialog(ui.ctx(), &mut self.git, &thread_id, commands);
+        git_view::pull_request_dialog(ui.ctx(), &mut self.git, &thread_id, busy, commands);
+    }
+
+    /// Opens a file from the turn list on its newest turn revision, never on
+    /// the live Git diffs listed after it.
+    fn select_turn_file(&mut self, path: String) {
+        let source = self
+            .changes
+            .get(&path)
+            .and_then(|revisions| revisions.last())
+            .map(|revision| revision.source.clone());
+        self.select(path, None, source, Some(Mode::Changes));
     }
 }
 

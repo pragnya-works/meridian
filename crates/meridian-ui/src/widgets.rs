@@ -138,6 +138,11 @@ pub enum Icon {
     Moon,
     Monitor,
     Robot,
+    Sparkle,
+    Commit,
+    PullRequest,
+    External,
+    Refresh,
 }
 
 pub(crate) const ICON_INDICATOR: f32 = 12.0;
@@ -198,6 +203,11 @@ pub(crate) fn icon_image(icon: Icon) -> egui::Image<'static> {
         Icon::Moon => egui::include_image!("../assets/phosphor/moon.svg"),
         Icon::Monitor => egui::include_image!("../assets/phosphor/monitor.svg"),
         Icon::Robot => egui::include_image!("../assets/phosphor/robot.svg"),
+        Icon::Sparkle => egui::include_image!("../assets/phosphor/sparkle.svg"),
+        Icon::Commit => egui::include_image!("../assets/phosphor/git-commit.svg"),
+        Icon::PullRequest => egui::include_image!("../assets/phosphor/git-pull-request.svg"),
+        Icon::External => egui::include_image!("../assets/phosphor/arrow-square-out.svg"),
+        Icon::Refresh => egui::include_image!("../assets/phosphor/arrow-clockwise.svg"),
     })
 }
 
@@ -1998,12 +2008,17 @@ mod tests {
             Icon::Moon,
             Icon::Monitor,
             Icon::Robot,
+            Icon::Sparkle,
+            Icon::Commit,
+            Icon::PullRequest,
+            Icon::External,
+            Icon::Refresh,
         ];
         for scale in [1.0, 2.0] {
             let ctx = egui::Context::default();
             egui_extras::install_image_loaders(&ctx);
             let mut input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 200.0))),
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 200.0))),
                 ..Default::default()
             };
             input

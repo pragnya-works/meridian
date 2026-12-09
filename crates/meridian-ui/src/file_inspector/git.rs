@@ -1,0 +1,724 @@
+//! Source control for the thread on screen: what Git reports about its
+//! checkout, the uncommitted and branch diffs, the commit message being
+//! written, and the requests the user makes. Operation progress itself is
+//! durable thread state; this keeps only what the panel is editing.
+
+use super::changes::{Changes, Revision, split_git_diff};
+use crate::client::{ClientCommand, ClientUpdate, GitReply, GitRequest};
+use chrono::Utc;
+use meridian_core::domain::{RunStatus, ThreadState};
+use meridian_core::git::{
+    GitAction, GitFailureKind, GitOperation, GitOperationStatus, PullRequestRef,
+};
+use meridian_core::ids::{GitOperationId, ThreadId};
+use meridian_core::orchestration::DomainEventKind;
+use meridian_server::git::{DiffFile, DiffScope, GitDiff, GitStatus};
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+/// How often an open panel rereads the checkout, to notice edits made
+/// outside Meridian. A changed status rereads the diffs too.
+const STATUS_INTERVAL: Duration = Duration::from_secs(8);
+
+/// Which changes the panel lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// What each turn changed, from tool calls and checkpoints.
+    #[default]
+    Turns,
+    Uncommitted,
+    Branch,
+}
+
+impl Source {
+    pub(super) fn scope(self) -> Option<DiffScope> {
+        match self {
+            Self::Turns => None,
+            Self::Uncommitted => Some(DiffScope::Uncommitted),
+            Self::Branch => Some(DiffScope::Branch),
+        }
+    }
+
+    /// The revision id a file diff from this source carries.
+    pub(super) fn revision(scope: DiffScope) -> &'static str {
+        match scope {
+            DiffScope::Uncommitted => "git:uncommitted",
+            DiffScope::Branch => "git:branch",
+        }
+    }
+}
+
+/// A value read from the server. The last good value stays on screen while
+/// a reread is in flight, so nothing flickers.
+pub(super) struct Loaded<T> {
+    pub value: Option<T>,
+    pub error: Option<String>,
+    in_flight: bool,
+    stale: bool,
+}
+
+impl<T> Default for Loaded<T> {
+    fn default() -> Self {
+        Self {
+            value: None,
+            error: None,
+            in_flight: false,
+            stale: true,
+        }
+    }
+}
+
+impl<T> Loaded<T> {
+    pub(super) fn loading(&self) -> bool {
+        self.in_flight || (self.stale && self.value.is_none() && self.error.is_none())
+    }
+
+    fn settle(&mut self, result: Result<T, String>) {
+        self.in_flight = false;
+        match result {
+            Ok(value) => {
+                self.value = Some(value);
+                self.error = None;
+            }
+            Err(error) => {
+                self.value = None;
+                self.error = Some(error);
+            }
+        }
+    }
+
+    /// Whether a read should be sent now; marks it in flight.
+    fn take_due(&mut self) -> bool {
+        if self.stale && !self.in_flight {
+            self.stale = false;
+            self.in_flight = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// A diff read from Git with one revision per file for the patch view.
+pub(super) struct Diff {
+    pub files: Vec<DiffFile>,
+    pub against: Option<String>,
+    pub truncated: bool,
+    pub revisions: Changes,
+}
+
+impl Diff {
+    fn new(diff: GitDiff) -> Self {
+        let source = Source::revision(diff.scope);
+        let (label, detail) = match diff.scope {
+            DiffScope::Uncommitted => ("Uncommitted", "vs HEAD".to_owned()),
+            DiffScope::Branch => (
+                "Branch",
+                format!("vs {}", diff.against.as_deref().unwrap_or("base")),
+            ),
+        };
+        let now = Utc::now();
+        let mut revisions = Changes::new();
+        for (path, lines) in split_git_diff(&diff.patch) {
+            let mut revision = Revision::new(source.to_owned(), label, now);
+            revision.detail = Some(detail.clone());
+            revision.extend(lines);
+            revisions.insert(path, vec![revision]);
+        }
+        Self {
+            files: diff.files,
+            against: diff.against,
+            truncated: diff.truncated,
+            revisions,
+        }
+    }
+
+    pub(super) fn revision(&self, path: &str) -> Option<&Revision> {
+        self.revisions
+            .get(path)
+            .and_then(|revisions| revisions.first())
+    }
+}
+
+#[derive(Default)]
+pub(super) enum Draft {
+    #[default]
+    Idle,
+    Running,
+    Failed(String),
+}
+
+impl Draft {
+    pub(super) fn running(&self) -> bool {
+        matches!(self, Self::Running)
+    }
+}
+
+/// The pull request the user is about to open.
+#[derive(Default)]
+pub(super) struct PullRequestForm {
+    pub title: String,
+    pub body: String,
+    pub draft: bool,
+    pub drafting: Draft,
+    /// The user typed, so a draft arriving later must not overwrite it.
+    pub edited: bool,
+    pub focus: bool,
+}
+
+/// A write that targets the repository's default branch, waiting for the
+/// user to confirm it.
+pub(super) struct Confirm {
+    pub action: GitAction,
+    pub branch: String,
+}
+
+#[derive(Default)]
+pub(super) struct Git {
+    pub source: Source,
+    pub status: Loaded<GitStatus>,
+    pub uncommitted: Loaded<Diff>,
+    pub branch: Loaded<Diff>,
+    status_due: Option<Instant>,
+    pub message: String,
+    /// Uncommitted files the user left out of the next commit.
+    pub excluded: BTreeSet<String>,
+    pub commit_draft: Draft,
+    pub pull_request: Option<PullRequestForm>,
+    pub confirm: Option<Confirm>,
+    /// The operation this panel asked for and the server has not yet
+    /// recorded, or its refusal.
+    pub requested: Option<GitOperationId>,
+    pub refused: Option<String>,
+    /// The commit whose message box is cleared once it succeeds.
+    committing: Option<GitOperationId>,
+    /// The finished operation the user closed.
+    pub dismissed: Option<GitOperationId>,
+}
+
+impl Git {
+    pub(super) fn reset(&mut self) {
+        let source = self.source;
+        *self = Self {
+            source,
+            ..Self::default()
+        };
+    }
+
+    /// Rereads everything on the next frame.
+    pub(super) fn invalidate(&mut self) {
+        self.status.stale = true;
+        self.uncommitted.stale = true;
+        self.branch.stale = true;
+    }
+
+    pub(super) fn observe(&mut self, thread_id: &ThreadId, update: &ClientUpdate) {
+        match update {
+            ClientUpdate::Git {
+                thread_id: replied,
+                reply,
+            } if replied == thread_id => self.reply(reply),
+            ClientUpdate::ThreadState {
+                thread_id: loaded, ..
+            } if loaded == thread_id => self.invalidate(),
+            ClientUpdate::Events(events) => {
+                for event in events
+                    .iter()
+                    .filter(|stored| &stored.event.thread_id == thread_id)
+                {
+                    match &event.event.kind {
+                        DomainEventKind::GitOperationUpdated { operation } => {
+                            self.operation_updated(operation);
+                        }
+                        // A finished turn may have edited files.
+                        DomainEventKind::CheckpointUpdated { .. } => self.invalidate(),
+                        DomainEventKind::RunUpdated { run } if run.status.is_terminal() => {
+                            self.invalidate();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ClientUpdate::Disconnected => {
+                self.status.in_flight = false;
+                self.uncommitted.in_flight = false;
+                self.branch.in_flight = false;
+                self.commit_draft = Draft::Idle;
+                if let Some(form) = &mut self.pull_request {
+                    form.drafting = Draft::Idle;
+                }
+                self.requested = None;
+                self.invalidate();
+            }
+            _ => {}
+        }
+    }
+
+    fn operation_updated(&mut self, operation: &GitOperation) {
+        if self.requested.as_ref() == Some(&operation.id) {
+            self.requested = None;
+        }
+        if !operation.status.is_terminal() {
+            return;
+        }
+        self.invalidate();
+        if operation.status == GitOperationStatus::Succeeded
+            && self.committing.as_ref() == Some(&operation.id)
+        {
+            self.message.clear();
+            self.excluded.clear();
+            self.commit_draft = Draft::Idle;
+        }
+        if operation.status == GitOperationStatus::Succeeded
+            && matches!(operation.action, GitAction::CreatePullRequest { .. })
+        {
+            self.pull_request = None;
+        }
+        if self.committing.as_ref() == Some(&operation.id) {
+            self.committing = None;
+        }
+    }
+
+    fn reply(&mut self, reply: &GitReply) {
+        match reply {
+            GitReply::Status(result) => {
+                let changed = match (&self.status.value, result) {
+                    (Some(before), Ok(after)) => {
+                        before.head != after.head
+                            || before.branch != after.branch
+                            || before.changed_files != after.changed_files
+                            || before.base != after.base
+                    }
+                    _ => true,
+                };
+                self.status.settle(result.clone().map(|status| *status));
+                if changed {
+                    self.uncommitted.stale = true;
+                    self.branch.stale = true;
+                }
+            }
+            GitReply::Diff(scope, result) => {
+                let result = result.clone().map(|diff| Diff::new(*diff));
+                match scope {
+                    DiffScope::Uncommitted => {
+                        self.uncommitted.settle(result);
+                        // Files that are no longer changed cannot stay excluded.
+                        if let Some(diff) = &self.uncommitted.value {
+                            self.excluded
+                                .retain(|path| diff.files.iter().any(|file| &file.path == path));
+                        }
+                    }
+                    DiffScope::Branch => self.branch.settle(result),
+                }
+            }
+            GitReply::CommitDraft(result) => {
+                if !self.commit_draft.running() {
+                    return;
+                }
+                match result {
+                    Ok(message) => {
+                        self.message.clone_from(message);
+                        self.commit_draft = Draft::Idle;
+                    }
+                    Err(error) => self.commit_draft = Draft::Failed(error.clone()),
+                }
+            }
+            GitReply::PullRequestDraft(result) => {
+                let Some(form) = &mut self.pull_request else {
+                    return;
+                };
+                if !form.drafting.running() {
+                    return;
+                }
+                match result {
+                    Ok(draft) => {
+                        if !form.edited {
+                            form.title.clone_from(&draft.title);
+                            form.body.clone_from(&draft.body);
+                        }
+                        form.drafting = Draft::Idle;
+                    }
+                    Err(error) => form.drafting = Draft::Failed(error.clone()),
+                }
+            }
+            GitReply::Requested {
+                operation_id,
+                result,
+            } => {
+                if self.requested.as_ref() != Some(operation_id) {
+                    return;
+                }
+                if let Err(error) = result {
+                    self.requested = None;
+                    if self.committing.as_ref() == Some(operation_id) {
+                        self.committing = None;
+                    }
+                    self.refused = Some(sentence(error));
+                }
+            }
+        }
+    }
+
+    /// Sends the reads the panel needs now and schedules the next status
+    /// check. Returns when the panel wants to be drawn again.
+    pub(super) fn poll(
+        &mut self,
+        thread_id: &ThreadId,
+        connected: bool,
+        now: Instant,
+        commands: &mut Vec<ClientCommand>,
+    ) -> Option<Duration> {
+        if !connected {
+            return None;
+        }
+        match self.status_due {
+            Some(due) if due <= now => {
+                self.status.stale = true;
+                self.status_due = None;
+            }
+            None => self.status_due = Some(now + STATUS_INTERVAL),
+            Some(_) => {}
+        }
+        let mut send = |request| {
+            commands.push(ClientCommand::Git {
+                thread_id: thread_id.clone(),
+                request,
+            });
+        };
+        if self.status.take_due() {
+            send(GitRequest::Status);
+        }
+        // Diffs follow a good status: without a repository there is nothing
+        // to compare, and a changed status marks them stale again.
+        let repository = self.status.value.is_some();
+        if repository && self.uncommitted.take_due() {
+            send(GitRequest::Diff(DiffScope::Uncommitted));
+        }
+        let has_base = self
+            .status
+            .value
+            .as_ref()
+            .is_some_and(|status| status.base.is_some() && status.head.is_some());
+        if has_base && self.branch.take_due() {
+            send(GitRequest::Diff(DiffScope::Branch));
+        } else if repository && !has_base && self.branch.stale {
+            self.branch.stale = false;
+            self.branch.value = None;
+            self.branch.error = None;
+        }
+        self.status_due
+            .map(|due| due.saturating_duration_since(now))
+    }
+
+    /// The uncommitted files the next commit includes.
+    pub(super) fn included(&self) -> Vec<&DiffFile> {
+        self.uncommitted.value.as_ref().map_or(Vec::new(), |diff| {
+            diff.files
+                .iter()
+                .filter(|file| !self.excluded.contains(&file.path))
+                .collect()
+        })
+    }
+
+    /// The paths to commit; empty means every change. A rename includes
+    /// its old path so the deletion is committed with it.
+    fn commit_paths(&self) -> Vec<String> {
+        if self.excluded.is_empty() {
+            return vec![];
+        }
+        let mut paths = Vec::new();
+        for file in self.included() {
+            paths.push(file.path.clone());
+            if let Some(previous) = &file.previous_path {
+                paths.push(previous.clone());
+            }
+        }
+        paths
+    }
+
+    pub(super) fn toggle(&mut self, path: &str) {
+        if !self.excluded.remove(path) {
+            self.excluded.insert(path.to_owned());
+        }
+    }
+
+    pub(super) fn toggle_all(&mut self) {
+        let Some(diff) = &self.uncommitted.value else {
+            return;
+        };
+        if self.excluded.is_empty() {
+            self.excluded = diff.files.iter().map(|file| file.path.clone()).collect();
+        } else {
+            self.excluded.clear();
+        }
+    }
+
+    pub(super) fn draft_commit(&mut self, thread_id: &ThreadId, commands: &mut Vec<ClientCommand>) {
+        self.commit_draft = Draft::Running;
+        commands.push(ClientCommand::Git {
+            thread_id: thread_id.clone(),
+            request: GitRequest::DraftCommit {
+                paths: self.commit_paths(),
+            },
+        });
+    }
+
+    pub(super) fn open_pull_request(
+        &mut self,
+        thread_id: &ThreadId,
+        commands: &mut Vec<ClientCommand>,
+    ) {
+        self.pull_request = Some(PullRequestForm {
+            drafting: Draft::Running,
+            focus: true,
+            ..PullRequestForm::default()
+        });
+        commands.push(ClientCommand::Git {
+            thread_id: thread_id.clone(),
+            request: GitRequest::DraftPullRequest,
+        });
+    }
+
+    pub(super) fn redraft_pull_request(
+        &mut self,
+        thread_id: &ThreadId,
+        commands: &mut Vec<ClientCommand>,
+    ) {
+        if let Some(form) = &mut self.pull_request {
+            form.drafting = Draft::Running;
+            form.edited = false;
+            commands.push(ClientCommand::Git {
+                thread_id: thread_id.clone(),
+                request: GitRequest::DraftPullRequest,
+            });
+        }
+    }
+
+    pub(super) fn commit_action(&self) -> GitAction {
+        GitAction::Commit {
+            message: self.message.trim().to_owned(),
+            paths: self.commit_paths(),
+        }
+    }
+
+    /// Starts a write, first asking to confirm one that lands on the
+    /// default branch.
+    pub(super) fn start(
+        &mut self,
+        thread_id: &ThreadId,
+        action: GitAction,
+        allow_default_branch: bool,
+        commands: &mut Vec<ClientCommand>,
+    ) {
+        let status = self.status.value.as_ref();
+        let protected = status.is_some_and(|status| status.on_default_branch)
+            && !matches!(action, GitAction::CreatePullRequest { .. });
+        if protected && !allow_default_branch {
+            self.confirm = Some(Confirm {
+                action,
+                branch: status
+                    .and_then(|status| status.branch.clone())
+                    .unwrap_or_default(),
+            });
+            return;
+        }
+        let operation_id = GitOperationId::new();
+        let request = match action {
+            GitAction::Commit { message, paths } => {
+                self.committing = Some(operation_id.clone());
+                GitRequest::Commit {
+                    operation_id: operation_id.clone(),
+                    message,
+                    paths,
+                    allow_default_branch,
+                }
+            }
+            GitAction::Push => GitRequest::Push {
+                operation_id: operation_id.clone(),
+                allow_default_branch,
+            },
+            GitAction::CreatePullRequest { title, body, draft } => GitRequest::CreatePullRequest {
+                operation_id: operation_id.clone(),
+                title,
+                body,
+                draft,
+            },
+        };
+        self.requested = Some(operation_id);
+        self.refused = None;
+        self.confirm = None;
+        commands.push(ClientCommand::Git {
+            thread_id: thread_id.clone(),
+            request,
+        });
+    }
+}
+
+/// The newest operation, unless the user closed it.
+pub(super) fn latest<'a>(state: &'a ThreadState, git: &Git) -> Option<&'a GitOperation> {
+    let operation = state.git_operations.last()?;
+    (!operation.status.is_terminal() || git.dismissed.as_ref() != Some(&operation.id))
+        .then_some(operation)
+}
+
+/// Whether a write is running or about to.
+pub(super) fn busy(state: &ThreadState, git: &Git) -> bool {
+    git.requested.is_some()
+        || state
+            .git_operations
+            .iter()
+            .any(|operation| !operation.status.is_terminal())
+}
+
+/// The agent is editing files, so a commit would record a half-made change.
+pub(super) fn agent_working(state: &ThreadState) -> bool {
+    state
+        .runs
+        .iter()
+        .any(|run| run.status.is_active() && run.status != RunStatus::Queued)
+}
+
+/// The pull request this branch already has, from its newest successful
+/// pull request operation.
+pub(super) fn open_pull_request(state: &ThreadState) -> Option<&PullRequestRef> {
+    state.git_operations.iter().rev().find_map(|operation| {
+        (operation.status == GitOperationStatus::Succeeded)
+            .then(|| operation.outcome.as_ref()?.pull_request.as_ref())
+            .flatten()
+    })
+}
+
+/// A failure is worth retrying as is when the cause may have gone away.
+pub(super) fn retryable(kind: GitFailureKind) -> bool {
+    matches!(
+        kind,
+        GitFailureKind::Network
+            | GitFailureKind::TimedOut
+            | GitFailureKind::AuthRequired
+            | GitFailureKind::CommitRejected
+            | GitFailureKind::HostToolMissing
+            | GitFailureKind::Other
+    )
+}
+
+/// Server messages start lowercase; the panel shows them as sentences.
+fn sentence(text: &str) -> String {
+    let mut chars = text.trim().chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut sentence = first.to_uppercase().collect::<String>() + chars.as_str();
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    sentence
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meridian_server::git::FileChange;
+
+    fn file(path: &str, previous: Option<&str>) -> DiffFile {
+        DiffFile {
+            path: path.to_owned(),
+            previous_path: previous.map(str::to_owned),
+            change: if previous.is_some() {
+                FileChange::Renamed
+            } else {
+                FileChange::Modified
+            },
+            added: 1,
+            removed: 0,
+            binary: false,
+        }
+    }
+
+    fn with_files(files: Vec<DiffFile>) -> Git {
+        let mut git = Git::default();
+        git.uncommitted.settle(Ok(Diff::new(GitDiff {
+            scope: DiffScope::Uncommitted,
+            against: Some("HEAD".to_owned()),
+            files,
+            patch: "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-x\n+y\n"
+                .to_owned(),
+            truncated: false,
+        })));
+        git
+    }
+
+    #[test]
+    fn a_partial_commit_names_renames_from_both_sides() {
+        let mut git = with_files(vec![file("a.rs", None), file("new.rs", Some("old.rs"))]);
+        assert!(git.commit_paths().is_empty(), "everything is the default");
+        git.toggle("a.rs");
+        assert_eq!(git.commit_paths(), ["new.rs", "old.rs"]);
+        git.toggle_all();
+        assert!(git.excluded.is_empty());
+        git.toggle_all();
+        assert!(git.included().is_empty());
+    }
+
+    #[test]
+    fn a_reread_diff_drops_exclusions_for_files_that_are_gone() {
+        let mut git = with_files(vec![file("a.rs", None), file("b.rs", None)]);
+        git.toggle("b.rs");
+        git.reply(&GitReply::Diff(
+            DiffScope::Uncommitted,
+            Ok(Box::new(GitDiff {
+                scope: DiffScope::Uncommitted,
+                against: None,
+                files: vec![file("a.rs", None)],
+                patch: String::new(),
+                truncated: false,
+            })),
+        ));
+        assert!(git.excluded.is_empty());
+    }
+
+    #[test]
+    fn default_branch_writes_wait_for_confirmation() {
+        let mut git = Git::default();
+        git.status.settle(Ok(GitStatus {
+            branch: Some("main".to_owned()),
+            head: Some("abc".to_owned()),
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            base: None,
+            on_default_branch: true,
+            remote: None,
+            changed_files: 1,
+            conflicted_files: 0,
+            in_progress: None,
+            hosting: None,
+        }));
+        let thread_id = ThreadId::new();
+        let mut commands = vec![];
+        git.start(&thread_id, GitAction::Push, false, &mut commands);
+        assert!(commands.is_empty());
+        let confirm = git.confirm.take().unwrap();
+        assert_eq!(confirm.branch, "main");
+        git.start(&thread_id, confirm.action, true, &mut commands);
+        assert!(matches!(
+            commands.as_slice(),
+            [ClientCommand::Git {
+                request: GitRequest::Push {
+                    allow_default_branch: true,
+                    ..
+                },
+                ..
+            }]
+        ));
+        let requested = git.requested.clone().unwrap();
+        git.reply(&GitReply::Requested {
+            operation_id: requested,
+            result: Err("another git operation is still running on this thread".to_owned()),
+        });
+        assert_eq!(
+            git.refused.as_deref(),
+            Some("Another git operation is still running on this thread.")
+        );
+        assert!(git.requested.is_none());
+    }
+}

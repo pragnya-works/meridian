@@ -92,6 +92,9 @@ pub(super) fn workspace_label(path: &str, root: Option<&Path>) -> String {
 pub(super) struct Revision {
     pub source: String,
     pub label: &'static str,
+    /// Replaces the ordinal and time in the revision's label, such as
+    /// "vs origin/main" for a branch comparison.
+    pub detail: Option<String>,
     pub at: DateTime<Utc>,
     pub rows: Vec<PatchRow>,
     pub columns: usize,
@@ -112,7 +115,20 @@ pub(super) struct Tally {
 }
 
 impl Revision {
-    fn extend(&mut self, lines: Vec<DiffLine>) {
+    pub(super) fn new(source: String, label: &'static str, at: DateTime<Utc>) -> Self {
+        Self {
+            source,
+            label,
+            detail: None,
+            at,
+            rows: Vec::new(),
+            columns: 0,
+            max_line: 0,
+            tally: Tally::default(),
+        }
+    }
+
+    pub(super) fn extend(&mut self, lines: Vec<DiffLine>) {
         let mut old = None;
         let mut new = lines
             .iter()
@@ -174,11 +190,13 @@ fn line_number(text: &str) -> Option<usize> {
 pub(super) type Changes = BTreeMap<String, Vec<Revision>>;
 
 /// Splits a multi-file git diff into per-file diffs, dropping the diff
-/// headers the timeline's parser does not need.
-fn split_git_diff(diff: &str) -> Vec<(String, Vec<DiffLine>)> {
+/// headers the timeline's parser does not need. Header lines only come
+/// before a file's first hunk: inside a hunk, `--- x` is a removed `-- x`.
+pub(super) fn split_git_diff(diff: &str) -> Vec<(String, Vec<DiffLine>)> {
     let mut files = vec![];
     let mut path = String::new();
     let mut lines: Vec<DiffLine> = vec![];
+    let mut in_header = false;
     let mut flush = |path: &mut String, lines: &mut Vec<DiffLine>| {
         if !path.is_empty() && !lines.is_empty() {
             files.push((std::mem::take(path), std::mem::take(lines)));
@@ -192,26 +210,20 @@ fn split_git_diff(diff: &str) -> Vec<(String, Vec<DiffLine>)> {
                 .rsplit_once(" b/")
                 .map(|(_, path)| path.to_owned())
                 .unwrap_or_default();
+            in_header = true;
             continue;
         }
-        if line.starts_with("index ")
-            || line.starts_with("--- ")
-            || line.starts_with("+++ ")
-            || line.starts_with("new file")
-            || line.starts_with("deleted file")
-            || line.starts_with("old mode")
-            || line.starts_with("new mode")
-            || line.starts_with("similarity")
-            || line.starts_with("rename")
-        {
-            continue;
-        }
-        if line.starts_with("Binary files") {
-            lines.push(DiffLine {
-                kind: DiffLineKind::Note,
-                text: "Binary file changed".to_owned(),
-            });
-            continue;
+        if in_header {
+            if line.starts_with("Binary files") {
+                lines.push(DiffLine {
+                    kind: DiffLineKind::Note,
+                    text: "Binary file changed".to_owned(),
+                });
+            }
+            if !line.starts_with("@@") {
+                continue;
+            }
+            in_header = false;
         }
         if line.starts_with("\\ No newline") {
             continue;
@@ -247,15 +259,7 @@ pub(super) fn collect(state: &ThreadState, root: Option<&Path>) -> Changes {
                 {
                     revision.extend(file.lines);
                 } else {
-                    let mut revision = Revision {
-                        source: source.clone(),
-                        label,
-                        at,
-                        rows: Vec::new(),
-                        columns: 0,
-                        max_line: 0,
-                        tally: Tally::default(),
-                    };
+                    let mut revision = Revision::new(source.clone(), label, at);
                     revision.extend(file.lines);
                     revisions.push(revision);
                 }
@@ -337,16 +341,30 @@ mod tests {
     }
 
     #[test]
+    fn hunk_lines_that_look_like_headers_stay_in_the_diff() {
+        let diff = "diff --git a/q.sql b/q.sql\nindex 1..2 100644\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- old comment\n+++ new heading\n context\ndiff --git a/logo.png b/logo.png\nnew file mode 100644\nBinary files /dev/null and b/logo.png differ\n";
+        let files = split_git_diff(diff);
+        assert_eq!(files.len(), 2);
+        let texts = files[0]
+            .1
+            .iter()
+            .map(|line| (line.kind.clone(), line.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                (DiffLineKind::Hunk, "@@ -1,2 +1,2 @@"),
+                (DiffLineKind::Remove, "-- old comment"),
+                (DiffLineKind::Add, "++ new heading"),
+                (DiffLineKind::Context, "context"),
+            ]
+        );
+        assert_eq!(files[1].1[0].text, "Binary file changed");
+    }
+
+    #[test]
     fn hunk_starts_feed_line_numbers() {
-        let mut revision = Revision {
-            source: "s".into(),
-            label: "Tool call",
-            at: Utc::now(),
-            rows: vec![],
-            columns: 0,
-            max_line: 0,
-            tally: Tally::default(),
-        };
+        let mut revision = Revision::new("s".into(), "Tool call", Utc::now());
         revision.extend(vec![
             DiffLine {
                 kind: DiffLineKind::Hunk,

@@ -8,12 +8,15 @@
 use crate::attachments::SelectedAttachment;
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
-use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
+use meridian_core::git::PullRequestDraft;
+use meridian_core::ids::{GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_provider::agents::{AgentDraft, AgentInventory, AgentProbe, AgentProbeInput};
 use meridian_provider::{ModelOption, ProviderDescriptor};
 use meridian_server::attachments::{AttachmentUpload, LIMITS, MAX_FILES, MAX_MESSAGE_BYTES};
 use meridian_server::custom_models::{CustomModelInput, SavedCustomModel, UpdateCustomReasoning};
+use meridian_server::git::{DiffScope, GitDiff, GitStatus};
 use meridian_server::transport::{
+    GitCommitInput, GitDiffInput, GitDraftCommitInput, GitPullRequestInput, GitPushInput,
     ServerEnvelope, SteerMessageInput, UserInputResolveInput, WithAttachments,
 };
 use meridian_server::workspace_files::WorkspaceFile;
@@ -108,6 +111,11 @@ pub enum ClientUpdate {
         path: String,
         result: Result<LoadedFile, String>,
     },
+    /// A source-control read or request for one thread answered.
+    Git {
+        thread_id: ThreadId,
+        reply: GitReply,
+    },
     Events(Vec<StoredEvent>),
     /// The server dropped events for this connection; cached state is stale.
     ResyncRequired,
@@ -122,6 +130,46 @@ pub enum AgentChange {
     Save,
     Enable,
     Remove,
+}
+
+/// Reads and writes on a thread's checkout.
+#[derive(Clone, Debug)]
+pub enum GitRequest {
+    Status,
+    Diff(DiffScope),
+    DraftCommit {
+        paths: Vec<String>,
+    },
+    DraftPullRequest,
+    Commit {
+        operation_id: GitOperationId,
+        message: String,
+        paths: Vec<String>,
+        allow_default_branch: bool,
+    },
+    Push {
+        operation_id: GitOperationId,
+        allow_default_branch: bool,
+    },
+    CreatePullRequest {
+        operation_id: GitOperationId,
+        title: String,
+        body: String,
+        draft: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum GitReply {
+    Status(Result<Box<GitStatus>, String>),
+    Diff(DiffScope, Result<Box<GitDiff>, String>),
+    CommitDraft(Result<String, String>),
+    PullRequestDraft(Result<PullRequestDraft, String>),
+    /// The server recorded the operation, or refused to.
+    Requested {
+        operation_id: GitOperationId,
+        result: Result<(), String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -166,6 +214,10 @@ pub enum ClientCommand {
     LoadWorkspaceFile {
         thread_id: ThreadId,
         path: String,
+    },
+    Git {
+        thread_id: ThreadId,
+        request: GitRequest,
     },
     LoadModels {
         provider_instance_id: String,
@@ -310,6 +362,7 @@ enum Pending {
     UserInput(RuntimeRequestId),
     QueueEdit(RunId),
     Ack(&'static str),
+    Git(ThreadId, GitPending),
 }
 
 struct Connection<S> {
@@ -555,6 +608,11 @@ where
                     Pending::WorkspaceFile(thread_id, path),
                 )
                 .await?;
+            }
+            ClientCommand::Git { thread_id, request } => {
+                let (method, params, pending) = git_call(thread_id.clone(), request)?;
+                self.call(method, params, Pending::Git(thread_id, pending))
+                    .await?;
             }
             ClientCommand::LoadModels {
                 provider_instance_id,
@@ -812,6 +870,29 @@ where
                     });
                 });
             }
+            (Pending::Git(thread_id, pending), result) => {
+                let notifier = notifier.clone();
+                // A diff can be megabytes of JSON; decode it off this thread.
+                tokio::task::spawn_blocking(move || {
+                    let reply = match pending {
+                        GitPending::Status => {
+                            GitReply::Status(result.and_then(decode).map(Box::new))
+                        }
+                        GitPending::Diff(scope) => {
+                            GitReply::Diff(scope, result.and_then(decode).map(Box::new))
+                        }
+                        GitPending::CommitDraft => GitReply::CommitDraft(result.and_then(decode)),
+                        GitPending::PullRequestDraft => {
+                            GitReply::PullRequestDraft(result.and_then(decode))
+                        }
+                        GitPending::Requested(operation_id) => GitReply::Requested {
+                            operation_id,
+                            result: result.map(drop),
+                        },
+                    };
+                    notifier.send(ClientUpdate::Git { thread_id, reply });
+                });
+            }
             (pending, Err(message)) => {
                 notifier.send(ClientUpdate::Error(format!(
                     "{}: {message}",
@@ -871,6 +952,7 @@ impl Pending {
             Self::Thread(..) => "thread.get",
             Self::WorkspaceBranch(_) => "workspace.branch",
             Self::WorkspaceFile(..) => "workspace.file",
+            Self::Git(..) => "git",
             Self::ProjectCreated(_) => "project.create",
             Self::Submit(_) => "send message",
             Self::UserInput(_) => "answer question",
@@ -878,6 +960,87 @@ impl Pending {
             Self::Ack(method) => method,
         }
     }
+}
+
+/// Which source-control answer a response carries.
+enum GitPending {
+    Status,
+    Diff(DiffScope),
+    CommitDraft,
+    PullRequestDraft,
+    Requested(GitOperationId),
+}
+
+fn git_call(
+    thread_id: ThreadId,
+    request: GitRequest,
+) -> Result<(&'static str, Value, GitPending), String> {
+    Ok(match request {
+        GitRequest::Status => (
+            "git.status",
+            json!({ "thread_id": thread_id }),
+            GitPending::Status,
+        ),
+        GitRequest::Diff(scope) => (
+            "git.diff",
+            encode(GitDiffInput { thread_id, scope })?,
+            GitPending::Diff(scope),
+        ),
+        GitRequest::DraftCommit { paths } => (
+            "git.draftCommit",
+            encode(GitDraftCommitInput { thread_id, paths })?,
+            GitPending::CommitDraft,
+        ),
+        GitRequest::DraftPullRequest => (
+            "git.draftPullRequest",
+            json!({ "thread_id": thread_id }),
+            GitPending::PullRequestDraft,
+        ),
+        GitRequest::Commit {
+            operation_id,
+            message,
+            paths,
+            allow_default_branch,
+        } => (
+            "git.commit",
+            encode(GitCommitInput {
+                thread_id,
+                operation_id: operation_id.clone(),
+                message,
+                paths,
+                allow_default_branch,
+            })?,
+            GitPending::Requested(operation_id),
+        ),
+        GitRequest::Push {
+            operation_id,
+            allow_default_branch,
+        } => (
+            "git.push",
+            encode(GitPushInput {
+                thread_id,
+                operation_id: operation_id.clone(),
+                allow_default_branch,
+            })?,
+            GitPending::Requested(operation_id),
+        ),
+        GitRequest::CreatePullRequest {
+            operation_id,
+            title,
+            body,
+            draft,
+        } => (
+            "git.createPullRequest",
+            encode(GitPullRequestInput {
+                thread_id,
+                operation_id: operation_id.clone(),
+                title,
+                body,
+                draft,
+            })?,
+            GitPending::Requested(operation_id),
+        ),
+    })
 }
 
 async fn client_worker(

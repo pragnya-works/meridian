@@ -170,7 +170,8 @@ impl AppModel {
             ClientUpdate::UserInputResolved { .. }
             | ClientUpdate::QueuedRunEdited { .. }
             | ClientUpdate::WorkspaceBranch { .. }
-            | ClientUpdate::WorkspaceFile { .. } => {}
+            | ClientUpdate::WorkspaceFile { .. }
+            | ClientUpdate::Git { .. } => {}
             ClientUpdate::Projects(projects) => {
                 self.projects = projects;
                 let selection_valid = self
