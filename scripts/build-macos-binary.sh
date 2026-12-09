@@ -12,4 +12,4 @@ case "$target" in
 esac
 
 export MACOSX_DEPLOYMENT_TARGET=13.0
-cargo build --release --locked -p meridian-cli --bin meridian --target-dir target --target "$target"
+cargo auditable build --release --locked -p meridian-cli --bin meridian --target-dir target --target "$target"

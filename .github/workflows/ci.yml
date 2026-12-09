@@ -31,6 +31,9 @@ on:
       - tests/check-architecture.py
       - scripts/check-architecture.py
       - scripts/supply-chain-tools.env
+      - scripts/release-tools.env
+      - about.toml
+      - about.hbs
       - deny.toml
       - tests/prune-ci-caches.py
       - .github/workflows/ci.yml
@@ -136,18 +139,38 @@ jobs:
         with:
           path: target/${{ matrix.target }}/release/meridian
           key: macos-binary-v1-${{ matrix.target }}-${{ steps.inputs.outputs.hash }}
+      - name: Restore pinned release tools
+        if: steps.binary-cache.outputs.cache-hit != 'true'
+        id: release-tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .release-tools
+          key: release-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
       - name: Install the pinned Rust toolchain
         if: steps.binary-cache.outputs.cache-hit != 'true'
         run: |
           rustup toolchain install
           rustup target add "${{ matrix.target }}"
+      - name: Install pinned release tools
+        if: steps.binary-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
+        run: |
+          source scripts/release-tools.env
+          cargo install cargo-auditable --version "$CARGO_AUDITABLE_VERSION" --locked --root .release-tools
+      - name: Save pinned release tools
+        if: steps.binary-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .release-tools
+          key: release-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.binary-cache.outputs.cache-hit != 'true'
         with:
           key: '${{ matrix.target }}'
       - name: Build the architecture binary
         if: steps.binary-cache.outputs.cache-hit != 'true'
-        run: bash scripts/build-macos-binary.sh "${{ matrix.target }}"
+        run: |
+          export PATH="$PWD/.release-tools/bin:$PATH"
+          bash scripts/build-macos-binary.sh "${{ matrix.target }}"
       - name: Verify the cached or built architecture
         run: |
           binary="target/${{ matrix.target }}/release/meridian"
@@ -205,6 +228,27 @@ jobs:
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         id: python
         run: echo "version=$(python3 -c 'import platform; print(platform.python_version())')" >> "$GITHUB_OUTPUT"
+      - name: Restore pinned release tools
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
+        id: release-tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .release-tools
+          key: release-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
+      - name: Install the pinned Rust toolchain and release tools
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install
+          if [[ "${{ steps.release-tools-cache.outputs.cache-hit }}" != true ]]; then
+            source scripts/release-tools.env
+            cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli --root .release-tools
+          fi
+      - name: Save pinned release tools
+        if: steps.dmg-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .release-tools
+          key: release-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
       - name: Restore the DMG build tools
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         id: tools-cache
@@ -255,7 +299,7 @@ jobs:
 
   publish:
     # Never cancel a publish: two at once could move the R2 latest pointer backwards.
-    needs: [rust, dmg]
+    needs: [rust, supply-chain, dmg]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
