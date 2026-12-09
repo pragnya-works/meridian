@@ -755,3 +755,73 @@ async fn an_operation_interrupted_by_a_restart_finishes_once() {
     );
     assert_eq!(git(&repo, &["rev-list", "--count", "main..feature"]), "1");
 }
+
+#[tokio::test]
+async fn a_staged_rename_commits_as_one_rename() {
+    let temp = tempfile::tempdir().unwrap();
+    let (repo, _remote) = repository(temp.path());
+    git(&repo, &["switch", "-q", "-c", "feature"]);
+    std::fs::write(repo.join("old.rs"), "fn one() {}\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "Add old"]);
+    // `git mv` stages both halves of the rename at once.
+    git(&repo, &["mv", "old.rs", "new.rs"]);
+    std::fs::write(repo.join("unrelated.txt"), "u\n").unwrap();
+    let checkout = Checkout {
+        cwd: &repo,
+        branch: Some("feature"),
+    };
+    // The row the user checked carries both paths, like the panel sends.
+    let paths = ["new.rs".to_owned(), "old.rs".to_owned()];
+    let outcome = git::commit(checkout, "Rename old to new", &paths, false, None)
+        .await
+        .unwrap();
+    assert!(outcome.commit.is_some());
+    // One rename in the commit, nothing split and nothing left behind.
+    let diff = git(
+        &repo,
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-status",
+            "-r",
+            "-M",
+            "HEAD",
+        ],
+    );
+    assert_eq!(diff, "R100\told.rs\tnew.rs");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "?? unrelated.txt");
+}
+
+#[tokio::test]
+async fn an_unstaged_rename_commits_as_one_rename() {
+    let temp = tempfile::tempdir().unwrap();
+    let (repo, _remote) = repository(temp.path());
+    git(&repo, &["switch", "-q", "-c", "feature"]);
+    std::fs::write(repo.join("old.rs"), "fn one() {}\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "Add old"]);
+    // A plain `mv`: the deletion is in no index entry yet.
+    std::fs::rename(repo.join("old.rs"), repo.join("new.rs")).unwrap();
+    let checkout = Checkout {
+        cwd: &repo,
+        branch: Some("feature"),
+    };
+    let paths = ["new.rs".to_owned(), "old.rs".to_owned()];
+    git::commit(checkout, "Rename old to new", &paths, false, None)
+        .await
+        .unwrap();
+    let diff = git(
+        &repo,
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-status",
+            "-r",
+            "-M",
+            "HEAD",
+        ],
+    );
+    assert_eq!(diff, "R100\told.rs\tnew.rs");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+}

@@ -274,16 +274,45 @@ pub async fn commit(
         });
     }
 
-    let mut add = vec!["add", "-A", "--"];
-    add.extend(paths.iter().map(String::as_str));
-    if paths.is_empty() {
-        add.push(".");
-    }
     let literal = [("GIT_LITERAL_PATHSPECS", OsStr::new("1"))];
-    git_with(cwd, &add, Options::read().env(&literal))
-        .await?
-        .success()
-        .map_err(|failure| GitFailure::new(GitFailureKind::Other, failure.message))?;
+    // Stage the worktree state of the chosen paths. A path matching neither
+    // the index nor the worktree — the source of a rename that is already
+    // staged — has nothing to stage, and `git add` would refuse the whole
+    // list for it. `git commit --only` still takes it below, where the
+    // staged deletion completes the rename.
+    let mut list = vec!["ls-files", "-z", "--"];
+    list.extend(paths.iter().map(String::as_str));
+    let indexed: std::collections::HashSet<String> = if paths.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        git_with(cwd, &list, Options::read().env(&literal))
+            .await?
+            .success()?
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let stageable: Vec<&str> = paths
+        .iter()
+        .map(String::as_str)
+        .filter(|path| {
+            indexed.contains(*path) || cwd.join(path).symlink_metadata().is_ok()
+        })
+        .collect();
+    if paths.is_empty() {
+        git_with(cwd, &["add", "-A", "--", "."], Options::read().env(&literal))
+            .await?
+            .success()
+            .map_err(|failure| GitFailure::new(GitFailureKind::Other, failure.message))?;
+    } else if !stageable.is_empty() {
+        let mut add = vec!["add", "-A", "--"];
+        add.extend(stageable);
+        git_with(cwd, &add, Options::read().env(&literal))
+            .await?
+            .success()
+            .map_err(|failure| GitFailure::new(GitFailureKind::Other, failure.message))?;
+    }
 
     let mut staged = vec!["diff", "--cached", "--quiet", "--"];
     staged.extend(paths.iter().map(String::as_str));
