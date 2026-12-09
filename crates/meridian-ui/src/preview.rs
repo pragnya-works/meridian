@@ -50,7 +50,7 @@ enum Visual {
 }
 
 struct Payload {
-    bytes: Arc<Vec<u8>>,
+    bytes: Arc<[u8]>,
     visual: Visual,
 }
 
@@ -97,7 +97,7 @@ impl PreviewJobs {
         &self,
         context: &Context,
         slide: &Slide,
-        pdf: Option<Arc<Vec<u8>>>,
+        pdf: Option<Arc<[u8]>>,
         page: usize,
     ) -> Option<Load> {
         if self.busy.swap(true, Ordering::AcqRel) {
@@ -115,7 +115,7 @@ impl PreviewJobs {
                 let _work = work;
                 let result = pdf
                     .map_or_else(
-                        || read_source(source, host, &mut cancelled).map(Arc::new),
+                        || read_source(source, host, &mut cancelled).map(Arc::<[u8]>::from),
                         Ok,
                     )
                     .and_then(|bytes| {
@@ -337,7 +337,7 @@ enum Body {
 enum Status {
     Unloaded,
     Loading(Load),
-    Ready { body: Body, bytes: Arc<Vec<u8>> },
+    Ready { body: Body, bytes: Arc<[u8]> },
     Error(String),
 }
 
@@ -347,7 +347,7 @@ pub struct Preview {
     status: Status,
     page: usize,
     pages: usize,
-    pdf: Option<Arc<Vec<u8>>>,
+    pdf: Option<Arc<[u8]>>,
     fit_width: bool,
     saving: Option<mpsc::Receiver<bool>>,
     save_note: Option<&'static str>,
@@ -687,35 +687,33 @@ impl Preview {
                         });
                 });
             }
-            status => {
-                if matches!(status, Status::Unloaded | Status::Loading(_)) {
-                    ui.add_space((height - 42.0) / 2.0);
-                    ui.spinner();
-                    ui.label("Loading attachment…");
-                } else {
-                    ui.add_space((height - 88.0) / 2.0);
-                    widgets::icon(ui, Icon::File, 32.0, theme::text_muted());
-                    let text = match status {
-                        Status::Error(text) => text.as_str(),
-                        Status::Ready {
-                            body: Body::Details(text),
-                            bytes,
-                        } => {
-                            ui.label(
-                                RichText::new(file_details(name, bytes.len()))
-                                    .font(theme::medium(13.0)),
-                            );
-                            text
-                        }
-                        _ => unreachable!(),
-                    };
-                    ui.label(RichText::new(text).color(theme::text_muted()));
-                }
+            Status::Ready {
+                body: Body::Details(text),
+                bytes,
+            } => {
+                Self::preview_details(ui, name, Some(bytes.len()), text, height);
+            }
+            Status::Error(text) => {
+                Self::preview_details(ui, name, None, text, height);
+            }
+            Status::Unloaded | Status::Loading(_) => {
+                ui.add_space((height - 42.0) / 2.0);
+                ui.spinner();
+                ui.label("Loading attachment…");
             }
         }
     }
 
-    fn save(&mut self, context: &Context, name: &str, bytes: Arc<Vec<u8>>) {
+    fn preview_details(ui: &mut Ui, name: &str, len: Option<usize>, text: &str, height: f32) {
+        ui.add_space((height - 88.0) / 2.0);
+        widgets::icon(ui, Icon::File, 32.0, theme::text_muted());
+        if let Some(len) = len {
+            ui.label(RichText::new(file_details(name, len)).font(theme::medium(13.0)));
+        }
+        ui.label(RichText::new(text).color(theme::text_muted()));
+    }
+
+    fn save(&mut self, context: &Context, name: &str, bytes: Arc<[u8]>) {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Save attachment copy")
             .set_file_name(name)
@@ -726,7 +724,7 @@ impl Preview {
             if std::thread::Builder::new()
                 .name("meridian-save-attachment".into())
                 .spawn(move || {
-                    let _ = send.send(save_copy(&path, bytes.as_slice()).is_ok());
+                    let _ = send.send(save_copy(&path, &bytes[..]).is_ok());
                     context.request_repaint();
                 })
                 .is_ok()

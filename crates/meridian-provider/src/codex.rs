@@ -233,7 +233,6 @@ impl CodexProvider {
             None,
             &self.config.env,
         )
-        .await
         .map_err(|error| {
             ProviderError::Runtime(format!(
                 "{}: failed to start `{}`: {error}",
@@ -1030,7 +1029,7 @@ impl CodexTurn {
             .map_err(|_| ProviderError::EventConsumerStopped)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "wire fields")]
     fn update(
         &self,
         item_id: TurnItemId,

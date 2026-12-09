@@ -813,7 +813,7 @@ pub struct AcpProcess {
     pub stderr: StderrTail,
 }
 
-pub async fn spawn_process(
+pub fn spawn_process(
     program: impl AsRef<std::ffi::OsStr>,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     cwd: Option<PathBuf>,
