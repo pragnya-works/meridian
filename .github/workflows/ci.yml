@@ -26,8 +26,10 @@ on:
       - tests/publish-macos-r2.py
       - scripts/retry-starved-ci.py
       - tests/retry-starved-ci.py
+      - scripts/prune-ci-caches.py
+      - tests/prune-ci-caches.py
       - .github/workflows/ci.yml
-      - .github/workflows/ci-retry.yml
+      - .github/workflows/ci-followup.yml
       # Every input to the DMG build and the publishers must start this
       # workflow: main pushes that match release a preview at the end.
       - '!**/*.md'
@@ -41,7 +43,13 @@ permissions:
 # Every macOS job waits in GitHub's arm64 queue, and an account runs at most
 # five at once. A newer commit cancels the older run's macOS jobs, queued or
 # running, so stale work never holds those slots; publish keeps its own group.
-# ci-retry.yml re-runs jobs that GitHub cancels without ever giving a runner.
+# ci-followup.yml re-runs jobs that GitHub cancels without ever giving a runner.
+#
+# Caches: only main saves them, so pull requests restore main's and never add
+# their own. After every run ci-followup.yml deletes superseded generations and
+# holds the total to 2.5 GB, a quarter of GitHub's 10 GB repository limit.
+# Keep every cache key ending in its content hashes; the pruner groups entries
+# by the key with those hashes stripped and keeps the newest of each group.
 
 jobs:
   rust:
@@ -50,18 +58,29 @@ jobs:
     concurrency:
       group: ci-rust-${{ github.event_name }}-${{ github.ref }}
       cancel-in-progress: true
+    env:
+      # Line tables keep file and line in test backtraces. Full debug info
+      # made the test build 46% larger and 21% slower, and nothing on a
+      # runner reads it.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v7
       # rust-toolchain.toml pins the release. A floating channel such as
       # stable lets a new clippy fail main without any change in the repo.
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
+      # A pull request that changes dependencies restores main's cache and
+      # rebuilds only what changed; saving its own copy would cost a minute
+      # of upload and most of a gigabyte for the few crates that differ.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: python3 tests/publish-macos-preview.py
       - run: python3 tests/publish-macos-r2.py
       - run: python3 tests/macos-binary-hash.py
       - run: python3 tests/retry-starved-ci.py
+      - run: python3 tests/prune-ci-caches.py
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
@@ -88,13 +107,6 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
       - uses: actions/checkout@v7
-      - name: Install the pinned Rust toolchain
-        run: |
-          rustup toolchain install
-          rustup target add "${{ matrix.target }}"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: '${{ matrix.target }}'
       - name: Hash the binary inputs
         id: inputs
         run: echo "hash=$(python3 scripts/macos-binary-hash.py)" >> "$GITHUB_OUTPUT"
@@ -104,6 +116,17 @@ jobs:
         with:
           path: target/${{ matrix.target }}/release/meridian
           key: macos-binary-v1-${{ matrix.target }}-${{ steps.inputs.outputs.hash }}
+      # A cached binary needs no compiler, so the toolchain and the dependency
+      # cache, close to half a gigabyte, are fetched only to build.
+      - name: Install the pinned Rust toolchain
+        if: steps.binary-cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install
+          rustup target add "${{ matrix.target }}"
+      - uses: Swatinem/rust-cache@v2
+        if: steps.binary-cache.outputs.cache-hit != 'true'
+        with:
+          key: '${{ matrix.target }}'
       - name: Build the architecture binary
         if: steps.binary-cache.outputs.cache-hit != 'true'
         run: bash scripts/build-macos-binary.sh "${{ matrix.target }}"

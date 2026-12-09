@@ -1,0 +1,53 @@
+name: ci-followup
+
+# Runs after every ci run, whatever its outcome.
+#
+# Caches: a job restores only the newest cache of its kind, but GitHub keeps
+# the superseded ones for seven days against the repository's 10 GB limit and
+# evicts caches still in use once it is reached. The pruner deletes what no job
+# will restore and holds the total to 2.5 GB.
+#
+# Runners: GitHub sometimes cancels a macOS job after 15 minutes because no
+# runner ever came online. Nothing in the commit failed, so this re-runs just
+# those jobs. The script reads its inputs from the API and stops at any real
+# failure.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-followup-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  followup:
+    runs-on: ubuntu-24.04
+    # Covers MAX_ATTEMPTS attempts of up to 15 minutes in the queue plus the build.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            scripts/prune-ci-caches.py
+            scripts/retry-starved-ci.py
+          sparse-checkout-cone-mode: false
+      - name: Delete caches no later job will restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/prune-ci-caches.py
+      # A failed prune must not cost a starved run its retry.
+      - name: Re-run jobs that never got a runner
+        if: ${{ !cancelled() && (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/retry-starved-ci.py "$RUN_ID"

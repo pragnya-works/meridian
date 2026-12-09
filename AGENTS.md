@@ -18,7 +18,9 @@ When a feature crosses process, network, persistence, or UI boundaries, add an e
 
 ## CI runners
 
-macOS arm64 runners are scarce and sometimes never come online; GitHub then cancels the job after 15 minutes with zero steps. Keep jobs that do not need macOS on Linux, keep the matrix `fail-fast: false`, and leave recovery to `ci-retry.yml`, which re-runs only jobs with the "not acquired by Runner" annotation. Check a slow job's steps and annotations (`gh api repos/shubho0908/meridian/check-runs/<job-id>/annotations`) before treating it as a build problem.
+macOS arm64 runners are scarce and sometimes never come online; GitHub then cancels the job after 15 minutes with zero steps. Keep jobs that do not need macOS on Linux, keep the matrix `fail-fast: false`, and leave recovery to `ci-followup.yml`, which re-runs only jobs with the "not acquired by Runner" annotation. Check a slow job's steps and annotations (`gh api repos/shubho0908/meridian/check-runs/<job-id>/annotations`) before treating it as a build problem.
+
+Actions caches stay under half of GitHub's 10 GB repository limit. Only `main` saves them, and `ci-followup.yml` runs `scripts/prune-ci-caches.py` after every `ci` run to keep the newest cache per key family and at most 2.5 GB in total. End every new cache key in its content hashes, save from `main` only, and fetch a dependency cache only in steps that compile.
 
 ## Architecture rules
 
