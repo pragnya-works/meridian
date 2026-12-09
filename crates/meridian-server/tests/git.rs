@@ -143,6 +143,10 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(args)
         .current_dir(cwd)
+        // Keeps a hostile process environment out of the fixture itself, so
+        // a green run proves the server's own scrubbing.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
         .output()
         .unwrap();
     assert!(

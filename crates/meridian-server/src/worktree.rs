@@ -11,13 +11,12 @@ pub struct PreparedWorktree {
 
 pub(crate) async fn current_branch(cwd: &str) -> Option<String> {
     async fn read_git(cwd: &str, args: &[&str]) -> Option<String> {
-        let output = tokio::process::Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .kill_on_drop(true)
-            .output()
-            .await
-            .ok()?;
+        let mut command = tokio::process::Command::new("git");
+        command.args(args).current_dir(cwd).kill_on_drop(true);
+        for key in crate::git::SCRUBBED_ENV {
+            command.env_remove(key);
+        }
+        let output = command.output().await.ok()?;
         if !output.status.success() {
             return None;
         }
@@ -162,9 +161,12 @@ fn git_in(git_dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
+    let mut command = Command::new("git");
+    command.args(args).current_dir(cwd);
+    for key in crate::git::SCRUBBED_ENV {
+        command.env_remove(key);
+    }
+    let output = command
         .output()
         .map_err(|error| format!("failed to run git {}: {error}", args.join(" ")))?;
     if output.status.success() {
@@ -185,11 +187,12 @@ mod tests {
     use super::*;
 
     fn git_ok(cwd: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .unwrap();
+        let mut command = Command::new("git");
+        command.args(args).current_dir(cwd);
+        for key in crate::git::SCRUBBED_ENV {
+            command.env_remove(key);
+        }
+        let output = command.output().unwrap();
         assert!(
             output.status.success(),
             "git {args:?}: {}",

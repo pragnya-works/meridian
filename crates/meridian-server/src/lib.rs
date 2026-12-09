@@ -2204,11 +2204,12 @@ mod tests {
     use meridian_core::ids::TurnItemId;
 
     fn git(cwd: &std::path::Path, args: &[&str]) -> String {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .unwrap();
+        let mut command = std::process::Command::new("git");
+        command.args(args).current_dir(cwd);
+        for key in crate::git::SCRUBBED_ENV {
+            command.env_remove(key);
+        }
+        let output = command.output().unwrap();
         assert!(
             output.status.success(),
             "git {args:?}: {}",

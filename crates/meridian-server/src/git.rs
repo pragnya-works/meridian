@@ -938,6 +938,29 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<Output, GitFailure> {
     git_with(cwd, args, Options::read()).await
 }
 
+// Inherited variables that would redirect or corrupt an operation when the
+// server's own environment carries them, like a shell that exported GIT_DIR.
+// Identity, ssh and credential variables stay: they are user configuration.
+pub(crate) const SCRUBBED_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+];
+
 async fn git_with(cwd: &Path, args: &[&str], options: Options<'_>) -> Result<Output, GitFailure> {
     let mut command = tokio::process::Command::new("git");
     command
@@ -957,6 +980,10 @@ async fn git_with(cwd: &Path, args: &[&str], options: Options<'_>) -> Result<Out
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    for key in SCRUBBED_ENV {
+        // An operation's own env is applied below and still wins.
+        command.env_remove(key);
+    }
     for (key, value) in options.env {
         command.env(key, value);
     }

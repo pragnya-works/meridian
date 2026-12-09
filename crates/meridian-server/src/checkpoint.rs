@@ -222,7 +222,12 @@ impl CheckpointStore {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         if !repo.join("HEAD").exists() {
-            run(Command::new("git").arg("init").arg("--bare").arg(&repo))?;
+            let mut init = Command::new("git");
+            init.arg("init").arg("--bare").arg(&repo);
+            for key in crate::git::SCRUBBED_ENV {
+                init.env_remove(key);
+            }
+            run(&mut init)?;
         }
         // The index is only a staging scratchpad. Rebuilding it prevents stale
         // gitlinks or deleted nested repositories from contaminating later turns.
@@ -427,10 +432,16 @@ impl Base {
             .arg("--work-tree")
             .arg(&self.workspace)
             .args(args)
+            // Variables inherited from the host shell would break the
+            // exclude rules or redirect the repository. The GIT_INDEX_FILE
+            // for the staging pass is set afterwards and still wins.
             .env("GIT_AUTHOR_NAME", "Meridian")
             .env("GIT_AUTHOR_EMAIL", "meridian@localhost")
             .env("GIT_COMMITTER_NAME", "Meridian")
             .env("GIT_COMMITTER_EMAIL", "meridian@localhost");
+        for key in crate::git::SCRUBBED_ENV {
+            command.env_remove(key);
+        }
         if with_index {
             command.env("GIT_INDEX_FILE", self.repo.join("index"));
         }
@@ -591,7 +602,12 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(workspace.join("root.txt"), "root\n").unwrap();
         std::fs::write(nested.join("lib.rs"), "one\n").unwrap();
-        run(Command::new("git").arg("init").arg("-q").arg(&nested)).unwrap();
+        let mut init = Command::new("git");
+        init.arg("init").arg("-q").arg(&nested);
+        for key in crate::git::SCRUBBED_ENV {
+            init.env_remove(key);
+        }
+        run(&mut init).unwrap();
 
         let store = CheckpointStore::new(temp.path().join("checkpoints"));
         let project = ProjectId::new();

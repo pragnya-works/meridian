@@ -1055,6 +1055,9 @@ async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
     let nested = workspace.join("nested-repo");
     std::fs::create_dir_all(&nested).unwrap();
     let init = std::process::Command::new("git")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_LITERAL_PATHSPECS")
         .arg("init")
         .arg("-q")
         .arg(&nested)
@@ -1165,6 +1168,9 @@ async fn isolated_thread_uses_a_git_worktree_end_to_end() {
         vec!["config", "user.name", "Test"],
     ] {
         let status = std::process::Command::new("git")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_LITERAL_PATHSPECS")
             .args(&args)
             .current_dir(&workspace)
             .status()
@@ -1174,6 +1180,9 @@ async fn isolated_thread_uses_a_git_worktree_end_to_end() {
     std::fs::write(workspace.join("base.txt"), "base").unwrap();
     for args in [vec!["add", "base.txt"], vec!["commit", "-qm", "base"]] {
         let status = std::process::Command::new("git")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_LITERAL_PATHSPECS")
             .args(&args)
             .current_dir(&workspace)
             .status()
@@ -1476,6 +1485,9 @@ async fn context_usage_streams_as_thread_updates_and_survives_a_restart() {
 
 fn git(cwd: &std::path::Path, args: &[&str]) {
     let output = std::process::Command::new("git")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_LITERAL_PATHSPECS")
         .args(args)
         .current_dir(cwd)
         .output()
