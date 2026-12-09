@@ -722,7 +722,9 @@ fn saved_custom_model_reasoning_can_be_edited_and_refreshes_the_composer() {
             },
         ])));
     harness.run();
-    harness.get_by_label("Edit reasoning").click_accesskit();
+    harness
+        .get_by_label("Edit reasoning for Team Coder")
+        .click_accesskit();
     harness.run();
     assert!(harness.query_by_label("API key (optional)").is_none());
     assert!(harness.query_by_label("Test connection").is_none());
