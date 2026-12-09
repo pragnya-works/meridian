@@ -1239,27 +1239,30 @@ pub(super) fn pull_request_dialog(
             close = true;
         }
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            branch_label(ui, status.branch.as_deref().unwrap_or("HEAD"));
+            ui.spacing_mut().item_spacing.x = 8.0;
+            branch_chip(ui, status.branch.as_deref().unwrap_or("HEAD"), 190.0);
             ui.label(
-                RichText::new("into")
-                    .font(theme::body(12.0))
+                RichText::new("\u{2192}")
+                    .font(theme::body(13.0))
                     .color(theme::text_faint()),
             );
-            branch_label(
+            branch_chip(
                 ui,
                 status
                     .base
                     .as_ref()
                     .map_or("the default branch", |base| base.name.as_str()),
+                140.0,
             );
-            if let Some(base) = &status.base {
-                ui.label(
-                    RichText::new(format!("· {} on {host}", plural(base.ahead, "commit")))
-                        .font(theme::body(12.0))
-                        .color(theme::text_faint()),
-                );
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(base) = &status.base {
+                    ui.label(
+                        RichText::new(format!("{} on {host}", plural(base.ahead, "commit")))
+                            .font(theme::body(12.0))
+                            .color(theme::text_faint()),
+                    );
+                }
+            });
         });
         if let Some(hint) = status
             .hosting
@@ -1269,20 +1272,7 @@ pub(super) fn pull_request_dialog(
             notice(ui, Tone::Danger, "Setup needed", hint, &[]);
         }
         let drafting = form.drafting.running();
-        ui.horizontal(|ui| {
-            field_label(ui, "Title");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = if drafting { "Drafting…" } else { "Redraft" };
-                if ui
-                    .add_enabled_ui(!drafting, |ui| small_button(ui, label))
-                    .inner
-                    .on_hover_text("Have the thread’s agent write the title and description")
-                    .clicked()
-                {
-                    redraft = true;
-                }
-            });
-        });
+        field_label(ui, "Title");
         let title_id = ui.make_persistent_id("git-pr-title");
         widgets::input_bar().show(ui, |ui| {
             let response = ui.add_enabled(
@@ -1331,7 +1321,7 @@ pub(super) fn pull_request_dialog(
                                     })
                                     .color(theme::text_faint()),
                                 )
-                                .desired_rows(9)
+                                .desired_rows(4)
                                 .desired_width(f32::INFINITY),
                         );
                         if response.changed() {
@@ -1346,34 +1336,27 @@ pub(super) fn pull_request_dialog(
                     .color(theme::danger()),
             );
         }
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if supports_draft {
-                let state = if form.draft { Check::On } else { Check::Off };
-                let response = checkbox(ui, state, "Open as a draft pull request");
-                let label = ui.add(
-                    Label::new(
-                        RichText::new("Open as draft")
-                            .font(theme::body(13.0))
-                            .color(theme::text()),
-                    )
-                    .sense(Sense::click()),
-                );
-                if response.clicked() || label.clicked() {
-                    form.draft = !form.draft;
-                }
+            let label = if drafting {
+                "Drafting\u{2026}"
+            } else {
+                "Redraft"
+            };
+            if ui
+                .add_enabled_ui(!drafting, |ui| small_button(ui, label))
+                .inner
+                .on_hover_text("Have the thread\u{2019}s agent write the title and description")
+                .clicked()
+            {
+                redraft = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 10.0;
                 let ready = !form.title.trim().is_empty() && !drafting && !busy;
                 let response = ui
                     .add_enabled_ui(ready, |ui| {
-                        widgets::button(
-                            ui,
-                            ButtonKind::Primary,
-                            Some(Icon::PullRequest),
-                            "Create pull request",
-                        )
+                        widgets::button(ui, ButtonKind::Primary, None, "Create pull request")
                     })
                     .inner;
                 if response.clicked() {
@@ -1381,6 +1364,24 @@ pub(super) fn pull_request_dialog(
                 }
                 if widgets::button(ui, ButtonKind::Secondary, None, "Cancel").clicked() {
                     close = true;
+                }
+                if supports_draft {
+                    ui.add_space(4.0);
+                    let state = if form.draft { Check::On } else { Check::Off };
+                    // Right-to-left: the label is added first so the tick
+                    // lands on its left.
+                    let label = ui.add(
+                        Label::new(
+                            RichText::new("Open as draft")
+                                .font(theme::body(13.0))
+                                .color(theme::text()),
+                        )
+                        .sense(Sense::click()),
+                    );
+                    let tick = checkbox(ui, state, "Open as a draft pull request");
+                    if tick.clicked() || label.clicked() {
+                        form.draft = !form.draft;
+                    }
                 }
             });
         });
@@ -1415,17 +1416,19 @@ fn field_label(ui: &mut Ui, text: &str) {
     );
 }
 
-fn branch_label(ui: &mut Ui, name: &str) {
-    let galley = widgets::single_line(ui, name, theme::mono(11.5), theme::text(), 200.0);
+fn branch_chip(ui: &mut Ui, name: &str, width: f32) {
+    let galley = widgets::single_line(ui, name, theme::mono(11.5), theme::text(), width - 16.0);
     let (rect, response) =
-        ui.allocate_exact_size(vec2(galley.size().x + 12.0, 22.0), Sense::hover());
-    ui.painter().rect_filled(
+        ui.allocate_exact_size(vec2(galley.size().x + 16.0, 24.0), Sense::hover());
+    ui.painter().rect(
         rect,
         CornerRadius::same(theme::RADIUS_SM),
-        theme::surface_hover(),
+        theme::code(),
+        Stroke::new(1.0, theme::border()),
+        StrokeKind::Inside,
     );
     ui.painter().galley(
-        pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0),
+        pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
         galley,
         theme::text(),
     );
