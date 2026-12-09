@@ -1002,12 +1002,15 @@ impl Runtime {
     /// Permanently deletes an archived thread. Its managed worktree is removed
     /// with any uncommitted changes; the thread's branch stays.
     pub async fn delete_thread(&self, thread_id: ThreadId) -> RuntimeResult<AcceptedCommand> {
-        self.submit(OrchestrationCommand::ThreadDelete {
-            command_id: CommandId::new(),
-            thread_id,
-            archived_before: None,
-        })
-        .await
+        let accepted = self
+            .submit(OrchestrationCommand::ThreadDelete {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                archived_before: None,
+            })
+            .await?;
+        let _ = self.terminal.close(&thread_id);
+        Ok(accepted)
     }
 
     /// Deletes threads archived longer than [`Thread::ARCHIVE_RETENTION`] before

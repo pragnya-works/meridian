@@ -929,25 +929,24 @@ async fn dispatch_request(
         "terminal.input" => {
             let input: crate::terminal::TerminalInput =
                 serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(runtime.terminal_input(input).map_err(WireError::internal)?)
+            runtime.terminal_input(input).map_err(WireError::internal)?;
+            Ok(Value::Bool(true))
         }
         "terminal.resize" => {
             let input: crate::terminal::TerminalResizeInput =
                 serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .resize_terminal(input)
-                    .map_err(WireError::internal)?,
-            )
+            runtime
+                .resize_terminal(input)
+                .map_err(WireError::internal)?;
+            Ok(Value::Bool(true))
         }
         "terminal.close" => {
             let input: crate::terminal::TerminalCloseInput =
                 serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .close_terminal(input.thread_id)
-                    .map_err(WireError::internal)?,
-            )
+            runtime
+                .close_terminal(input.thread_id)
+                .map_err(WireError::internal)?;
+            Ok(Value::Bool(true))
         }
         "events.after" => {
             let input: EventsAfterInput =

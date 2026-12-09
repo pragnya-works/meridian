@@ -15,11 +15,14 @@ use crate::preview::{Preview, PreviewJobs};
 use crate::queue_edit::QueueEditor;
 use crate::settings::Settings;
 use crate::sidebar::{self, ProjectForm, SidebarAction};
+use crate::terminal::{Terminal, TerminalAction};
 use crate::theme;
 use crate::timeline::{self, TimelineContext};
 use crate::update::{self, Updates};
 use crate::user_input;
 use crate::widgets::{self, ButtonKind, Icon};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{DateTime, Utc};
 use egui::{
     Align, CentralPanel, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Panel,
@@ -30,6 +33,9 @@ use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeM
 use meridian_core::ids::{MessageId, ProjectId, ThreadId, TurnItemId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
 pub use meridian_core::title::derive_title;
+use meridian_server::terminal::{
+    TerminalCloseInput, TerminalInput, TerminalOpenInput, TerminalResizeInput,
+};
 use meridian_server::{CreateThreadInput, UpdateThreadInput};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -82,6 +88,7 @@ pub struct ViewState {
     pub(crate) show_archived: bool,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
     pub(crate) inspector: Inspector,
+    terminals: HashMap<ThreadId, Terminal>,
 }
 
 struct BranchStatus {
@@ -206,6 +213,53 @@ impl Shell {
         }
         self.view.question_drafts.observe(&update);
         self.view.queue_edit.observe(&update);
+        match &update {
+            ClientUpdate::TerminalOpened { thread_id, result } => match result {
+                Ok(snapshot) => {
+                    if let Some(terminal) = self.view.terminals.get_mut(thread_id) {
+                        terminal.attach(
+                            snapshot.rows,
+                            snapshot.cols,
+                            &snapshot.replay,
+                            snapshot.running,
+                            snapshot.sequence,
+                        );
+                    } else {
+                        self.outbox
+                            .push(ClientCommand::CloseTerminal(TerminalCloseInput {
+                                thread_id: thread_id.clone(),
+                            }));
+                    }
+                }
+                Err(message) => {
+                    self.view.terminals.remove(thread_id);
+                    self.model.apply(ClientUpdate::Error(format!(
+                        "Couldn’t open terminal: {message}"
+                    )));
+                }
+            },
+            ClientUpdate::Terminal(event) => {
+                let thread_id = match event {
+                    meridian_server::terminal::TerminalEvent::Output { thread_id, .. }
+                    | meridian_server::terminal::TerminalEvent::Exit { thread_id, .. } => thread_id,
+                };
+                if let Some(terminal) = self.view.terminals.get_mut(thread_id) {
+                    terminal.observe(event);
+                }
+            }
+            ClientUpdate::TerminalSyncRequired => {
+                for (thread_id, terminal) in &self.view.terminals {
+                    let (rows, cols) = terminal.dimensions();
+                    self.outbox
+                        .push(ClientCommand::OpenTerminal(TerminalOpenInput {
+                            thread_id: thread_id.clone(),
+                            rows,
+                            cols,
+                        }));
+                }
+            }
+            _ => {}
+        }
         match &update {
             ClientUpdate::MessageSent { message_id, result } => {
                 self.settle_message(message_id, result.is_ok());
@@ -774,6 +828,35 @@ impl Shell {
         });
     }
 
+    fn open_terminal(&mut self, thread_id: &ThreadId) {
+        self.view
+            .terminals
+            .insert(thread_id.clone(), Terminal::new());
+        self.outbox
+            .push(ClientCommand::OpenTerminal(TerminalOpenInput {
+                thread_id: thread_id.clone(),
+                rows: 24,
+                cols: 80,
+            }));
+    }
+
+    fn close_terminal(&mut self, thread_id: &ThreadId) {
+        if self.view.terminals.remove(thread_id).is_some() {
+            self.outbox
+                .push(ClientCommand::CloseTerminal(TerminalCloseInput {
+                    thread_id: thread_id.clone(),
+                }));
+        }
+    }
+
+    fn toggle_terminal(&mut self, thread_id: &ThreadId) {
+        if self.view.terminals.contains_key(thread_id) {
+            self.close_terminal(thread_id);
+        } else {
+            self.open_terminal(thread_id);
+        }
+    }
+
     fn thread_panels(
         &mut self,
         ui: &mut Ui,
@@ -984,6 +1067,52 @@ impl Shell {
             }
         });
 
+        if self.view.terminals.contains_key(thread_id) {
+            let screen_height = ui.ctx().content_rect().height();
+            let max_height = (screen_height * 0.62).max(180.0);
+            Panel::bottom("thread-terminal")
+                .resizable(true)
+                .default_size(276.0)
+                .size_range(168.0..=max_height)
+                .show_separator_line(false)
+                .frame(Frame::new().fill(theme::bg()).inner_margin(Margin {
+                    left: 20,
+                    right: 20,
+                    top: 2,
+                    bottom: 8,
+                }))
+                .show(ui, |ui| {
+                    let connected = self.model.connection == ConnectionState::Connected;
+                    let Some(terminal) = self.view.terminals.get_mut(thread_id) else {
+                        return;
+                    };
+                    let actions = terminal.show(ui, connected);
+                    for action in actions {
+                        match action {
+                            TerminalAction::Input(bytes) => {
+                                self.outbox
+                                    .push(ClientCommand::TerminalInput(TerminalInput {
+                                        thread_id: thread_id.clone(),
+                                        data: BASE64.encode(bytes),
+                                    }));
+                            }
+                            TerminalAction::Resize { rows, cols } => {
+                                self.outbox.push(ClientCommand::ResizeTerminal(
+                                    TerminalResizeInput {
+                                        thread_id: thread_id.clone(),
+                                        rows,
+                                        cols,
+                                    },
+                                ));
+                            }
+                            TerminalAction::Close => {
+                                self.close_terminal(thread_id);
+                            }
+                        }
+                    }
+                });
+        }
+
         let root = summary.and_then(|thread| {
             thread.worktree_path.clone().or_else(|| {
                 self.model
@@ -1084,6 +1213,19 @@ impl Shell {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let menu = widgets::icon_button(ui, Icon::Dots, 28.0, "Thread actions");
+                    let terminal_open = self.view.terminals.contains_key(&thread.id);
+                    let terminal = widgets::icon_button_with(
+                        ui,
+                        Icon::Terminal,
+                        28.0,
+                        terminal_open,
+                        "Terminal",
+                        Some("Terminal"),
+                    );
+                    if terminal.clicked() {
+                        self.toggle_terminal(&thread.id);
+                        ui.ctx().request_repaint();
+                    }
                     let files_open = self.view.inspector.is_open(&thread.id);
                     let files = widgets::icon_button_with(
                         ui,

@@ -15,6 +15,10 @@ use meridian_provider::{ModelOption, ProviderDescriptor};
 use meridian_server::attachments::{AttachmentUpload, LIMITS, MAX_FILES, MAX_MESSAGE_BYTES};
 use meridian_server::custom_models::{CustomModelInput, SavedCustomModel, UpdateCustomReasoning};
 use meridian_server::git::{DiffScope, GitDiff, GitStatus};
+use meridian_server::terminal::{
+    TerminalCloseInput, TerminalEvent, TerminalInput, TerminalOpenInput, TerminalResizeInput,
+    TerminalSnapshot,
+};
 use meridian_server::transport::{
     GitCommitInput, GitDiffInput, GitDraftCommitInput, GitPullRequestInput, GitPushInput,
     ServerEnvelope, SteerMessageInput, UserInputResolveInput, WithAttachments,
@@ -117,6 +121,13 @@ pub enum ClientUpdate {
         reply: GitReply,
     },
     Events(Vec<StoredEvent>),
+    TerminalOpened {
+        thread_id: ThreadId,
+        result: Result<TerminalSnapshot, String>,
+    },
+    Terminal(TerminalEvent),
+    /// Output was dropped for this connection; reopen the terminal view.
+    TerminalSyncRequired,
     /// The server dropped events for this connection; cached state is stale.
     ResyncRequired,
     /// The provider's model catalog changed. Its descriptor is re-read too.
@@ -267,6 +278,10 @@ pub enum ClientCommand {
     ResumeQueue {
         thread_id: ThreadId,
     },
+    OpenTerminal(TerminalOpenInput),
+    TerminalInput(TerminalInput),
+    ResizeTerminal(TerminalResizeInput),
+    CloseTerminal(TerminalCloseInput),
     Refresh,
     Shutdown,
 }
@@ -361,6 +376,7 @@ enum Pending {
     Submit(MessageId),
     UserInput(RuntimeRequestId),
     QueueEdit(RunId),
+    TerminalOpen(ThreadId),
     Ack(&'static str),
     Git(ThreadId, GitPending),
 }
@@ -742,6 +758,39 @@ where
                 )
                 .await?;
             }
+            ClientCommand::OpenTerminal(input) => {
+                let thread_id = input.thread_id.clone();
+                self.call(
+                    "terminal.open",
+                    encode(input)?,
+                    Pending::TerminalOpen(thread_id),
+                )
+                .await?;
+            }
+            ClientCommand::TerminalInput(input) => {
+                self.call(
+                    "terminal.input",
+                    encode(input)?,
+                    Pending::Ack("terminal.input"),
+                )
+                .await?;
+            }
+            ClientCommand::ResizeTerminal(input) => {
+                self.call(
+                    "terminal.resize",
+                    encode(input)?,
+                    Pending::Ack("terminal.resize"),
+                )
+                .await?;
+            }
+            ClientCommand::CloseTerminal(input) => {
+                self.call(
+                    "terminal.close",
+                    encode(input)?,
+                    Pending::Ack("terminal.close"),
+                )
+                .await?;
+            }
             ClientCommand::Refresh => self.refresh().await?,
             ClientCommand::Shutdown => return Ok(false),
         }
@@ -766,6 +815,12 @@ where
             None => Ok(result.unwrap_or(Value::Null)),
         };
         match (pending, result) {
+            (Pending::TerminalOpen(thread_id), result) => {
+                notifier.send(ClientUpdate::TerminalOpened {
+                    thread_id,
+                    result: result.and_then(decode),
+                });
+            }
             (Pending::CustomModel, result) => {
                 let result = result.and_then(decode);
                 let saved = result.is_ok();
@@ -957,6 +1012,7 @@ impl Pending {
             Self::Submit(_) => "send message",
             Self::UserInput(_) => "answer question",
             Self::QueueEdit(_) => "edit queued message",
+            Self::TerminalOpen(_) => "open terminal",
             Self::Ack(method) => method,
         }
     }
@@ -1129,6 +1185,10 @@ async fn run_connection(
                     }
                     ServerEnvelope::Events { events } => notifier.send(ClientUpdate::Events(events)),
                     ServerEnvelope::ResyncRequired => notifier.send(ClientUpdate::ResyncRequired),
+                    ServerEnvelope::Terminal { event } => notifier.send(ClientUpdate::Terminal(event)),
+                    ServerEnvelope::TerminalSyncRequired => {
+                        notifier.send(ClientUpdate::TerminalSyncRequired)
+                    }
                     ServerEnvelope::ProviderChanged { provider_instance_id } => {
                         connection
                             .call(

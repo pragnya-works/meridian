@@ -167,7 +167,10 @@ impl AppModel {
                 result: Err(error), ..
             } => self.push_error(error),
             ClientUpdate::MessageSent { result: Ok(()), .. } => {}
-            ClientUpdate::UserInputResolved { .. }
+            ClientUpdate::TerminalOpened { .. }
+            | ClientUpdate::Terminal(_)
+            | ClientUpdate::TerminalSyncRequired
+            | ClientUpdate::UserInputResolved { .. }
             | ClientUpdate::QueuedRunEdited { .. }
             | ClientUpdate::WorkspaceBranch { .. }
             | ClientUpdate::WorkspaceFile { .. }

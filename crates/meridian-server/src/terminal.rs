@@ -59,6 +59,8 @@ pub struct TerminalSnapshot {
     /// A bounded trailing byte stream for attaching clients. It can be empty
     /// for a newly spawned shell or after output overflowed earlier history.
     pub replay: String,
+    /// Output sequence at the end of replay. Clients ignore older live chunks.
+    pub sequence: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +68,8 @@ pub struct TerminalSnapshot {
 pub enum TerminalEvent {
     Output {
         thread_id: ThreadId,
+        /// Monotonic chunk sequence within this server process.
+        sequence: u64,
         /// Base64-encoded PTY bytes.
         data: String,
     },
@@ -113,6 +117,7 @@ struct SessionState {
     rows: u16,
     cols: u16,
     replay: Vec<u8>,
+    sequence: u64,
     running: bool,
 }
 
@@ -171,6 +176,7 @@ impl TerminalSession {
             rows: size.rows,
             cols: size.cols,
             replay: Vec::new(),
+            sequence: 0,
             running: true,
         }));
         let output_state = Arc::clone(&state);
@@ -183,19 +189,22 @@ impl TerminalSession {
                         Ok(0) => break,
                         Ok(read) => {
                             let chunk = buf[..read].to_vec();
-                            {
+                            let sequence = {
                                 let mut state =
                                     output_state.lock().expect("terminal state poisoned");
+                                state.sequence += 1;
                                 state.replay.extend_from_slice(&chunk);
                                 if state.replay.len() > REPLAY_BYTES {
                                     let extra = state.replay.len() - REPLAY_BYTES;
                                     state.replay.drain(..extra);
                                 }
-                            }
+                                state.sequence
+                            };
                             let data = BASE64.encode(chunk);
                             // There can legitimately be no attached clients.
                             let _ = events.send(TerminalEvent::Output {
                                 thread_id: thread_id.clone(),
+                                sequence,
                                 data,
                             });
                         }
@@ -267,6 +276,7 @@ impl TerminalSession {
             cols: state.cols,
             running: state.running,
             replay: BASE64.encode(&state.replay),
+            sequence: state.sequence,
         }
     }
 }

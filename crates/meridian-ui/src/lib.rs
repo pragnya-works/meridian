@@ -19,6 +19,7 @@ mod queue_edit;
 mod settings;
 pub mod shell;
 pub mod sidebar;
+mod terminal;
 pub mod theme;
 pub mod timeline;
 mod update;

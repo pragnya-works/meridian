@@ -947,6 +947,8 @@ async fn call_result(
             }
             ServerEnvelope::Response { .. }
             | ServerEnvelope::ResyncRequired
+            | ServerEnvelope::TerminalSyncRequired
+            | ServerEnvelope::Terminal { .. }
             | ServerEnvelope::ProviderChanged { .. } => {}
             ServerEnvelope::Events { events } => backlog.extend(events),
         }

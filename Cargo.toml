@@ -44,6 +44,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process", "io-util", "fs", "signal", "io-std"] }
 tokio-tungstenite = "0.29"
 tracing = "0.1"
+vt100 = "0.18"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 

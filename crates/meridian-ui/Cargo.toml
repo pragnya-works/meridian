@@ -31,6 +31,7 @@ thiserror.workspace = true
 similar.workspace = true
 tokio.workspace = true
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+vt100.workspace = true
 tracing.workspace = true
 tiktoken-rs = "0.12.1"
 tempfile.workspace = true
