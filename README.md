@@ -1,27 +1,75 @@
-# Meridian
+<div align="center">
+  <img src="crates/meridian-ui/assets/app-icon.png" width="80" alt="Meridian app icon">
 
-Meridian is a desktop app for running coding agents in separate threads. It runs agents on the machine that hosts the workspace and saves conversations in SQLite.
+  <h1>Meridian</h1>
 
-## Get started
+  <p><strong>One place for your coding agents.</strong></p>
 
-Download `Meridian-macOS-universal.dmg` from [GitHub Releases](https://github.com/shubho0908/meridian/releases) and drag Meridian into Applications. It runs on Apple Silicon and Intel Macs with macOS 13 or newer. Preview builds are not notarized.
+  <p>
+    <a href="https://meridian.shubhojeet.me/download/macos">Download for macOS</a> ·
+    <a href="https://github.com/shubho0908/meridian/releases">GitHub Releases</a> ·
+    <a href="https://meridian.shubhojeet.me/setup/">Setup guide</a> ·
+    <a href="https://meridian.shubhojeet.me/changelog/">Changelog</a>
+  </p>
+
+  <img src=".github/readme/hero.webp" alt="Meridian desktop app with an agent thread, changed files, and pull request actions">
+</div>
+
+Meridian is a local-first desktop workspace for coding agents. It is extremely lightweight, quick to open, and convenient to work with. Keep it beside your editor for the small, constant back-and-forth of real agent work.
+
+Run Codex, Claude Code, OpenCode, and other supported agents in persistent threads on the machine that holds your code. Watch a run as it thinks and edits, answer questions in place, approve the actions that matter, and queue what should happen next. When the turn is finished, review the changes, commit the result, push the branch, and open a pull request without breaking your flow.
+
+Thread history is saved locally in SQLite. A thread can use its own Git worktree, so parallel agent runs do not have to fight over one checkout.
+
+## Everything in one workspace
+
+- **Persistent threads.** Leave a conversation and pick it up later with its history intact.
+- **Agents side by side.** Keep separate agent threads moving across the same workspace.
+- **The whole run, visible.** Responses, reasoning, tool calls, commands, and file edits as they happen.
+- **Control without friction.** Approve the actions that matter, or choose how much freedom the agent has.
+- **Conversation that keeps moving.** Answer questions in place and queue the next instruction while work continues.
+- **Room for parallel work.** Give a thread its own Git worktree instead of sharing one checkout.
+- **Review and ship.** Inspect turn, uncommitted, and branch diffs, then commit, push, and open a pull request.
+- **Custom model endpoints.** Connect compatible OpenAI or Anthropic endpoints through OpenCode 2.x.
+- **More than one way to run.** Use the desktop app, the standalone server, or MCP.
+
+## Install
+
+### macOS app
+
+[Download Meridian for macOS](https://meridian.shubhojeet.me/download/macos) or choose `Meridian-macOS-universal.dmg` from [GitHub Releases](https://github.com/shubho0908/meridian/releases), then drag Meridian into Applications.
+
+The universal build supports Apple Silicon and Intel Macs running macOS 13 or later. Preview builds are not notarized.
 
 Install and sign in to your agent's CLI separately. In Meridian, add a project folder, select an agent, and start a thread.
 
-To run from source with Rust 1.95 or newer:
+### From source
+
+Meridian requires Rust 1.95 or newer.
 
 ```sh
+git clone https://github.com/shubho0908/meridian.git
+cd meridian
 cargo run -p meridian-cli -- ui
 ```
 
 ## Supported agents
 
-Meridian detects Codex, OpenCode, Kiro, Devin, Factory Droid, Gemini CLI, Qwen Code, Kilo Code, Goose, and Auggie when installed. Claude Code uses the Claude Agent ACP bridge. Open **Settings**, choose **Agents**, and turn one on. Meridian starts it with that agent’s own command. Run `cargo run -p meridian-cli -- doctor` to check what Meridian can find.
+Meridian works with the agent CLIs already on your machine. It detects Codex, Claude Code, OpenCode, Kiro, Devin, Factory Droid, Gemini CLI, Qwen Code, Kilo Code, Goose, and Auggie. Claude Code is connected through the Claude Agent ACP bridge.
 
-See [host configuration](docs/configuration.md) for custom agents and models, standalone server mode, and MCP.
+Open **Settings**, choose **Agents**, and turn on the agents you want to use. To check what Meridian can find on your machine, run:
 
-## Development
+```sh
+cargo run -p meridian-cli -- doctor
+```
 
-Run `cargo test --workspace` to test locally. See [AGENTS.md](AGENTS.md) for all checks and repository rules, and [macOS packaging](docs/macos-packaging.md) for release builds.
+## Documentation
 
-[MIT license](LICENSE)
+- [Setup guide](https://meridian.shubhojeet.me/setup/)
+- [Host configuration](docs/configuration.md)
+- [macOS packaging](docs/macos-packaging.md)
+- [Development rules](AGENTS.md)
+
+## License
+
+Meridian is available under the [MIT license](LICENSE).
