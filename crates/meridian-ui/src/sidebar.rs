@@ -46,6 +46,8 @@ pub(crate) fn managed_branch(thread: &Thread) -> Option<&str> {
 
 pub enum SidebarAction {
     NewThread(Option<ProjectId>),
+    /// Asks to confirm deleting the project and every thread in it.
+    DeleteProject(ProjectId),
     AddProject,
     BrowseForProject,
     CustomModels,
@@ -207,7 +209,7 @@ pub fn show(
                     .collect::<Vec<_>>();
                 let selected_project = model.selected_project.as_ref() == Some(&project.id)
                     && model.selected_thread.is_none();
-                let (response, new_thread) =
+                let (response, actions) =
                     widgets::row(ui, selected_project, ROW, &project.title, |ui, hovered| {
                         let slot = leading_slot(ui);
                         if hovered {
@@ -229,22 +231,34 @@ pub fn show(
                             widgets::paint_icon(ui, slot, Icon::Folder, theme::text_muted());
                         }
                         let row = ui.max_rect();
-                        let new_thread = hovered.then(|| {
-                            trailing_button(
+                        let actions = hovered.then(|| {
+                            let new_thread = trailing_button(
                                 ui,
                                 row.right(),
                                 row.center().y,
-                                0,
+                                1,
                                 true,
                                 Icon::Compose,
                                 false,
                                 &format!("New thread in {}", project.title),
                                 "New thread in this project",
-                            )
+                            );
+                            let delete = trailing_button(
+                                ui,
+                                row.right(),
+                                row.center().y,
+                                0,
+                                true,
+                                Icon::Trash,
+                                false,
+                                &format!("Delete project {}", project.title),
+                                "Delete project",
+                            );
+                            (new_thread, delete)
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if hovered {
-                                ui.add_space(ACTION / 2.0 + GLYPH / 2.0);
+                                ui.add_space(GLYPH / 2.0 + ACTION / 2.0 + ACTION + ACTION_GAP);
                             } else if collapsed && !threads.is_empty() {
                                 trailing_text(ui, &threads.len().to_string());
                             }
@@ -263,10 +277,13 @@ pub fn show(
                                 );
                             });
                         });
-                        new_thread
+                        actions
                     });
+                let (new_thread, delete) = actions.unzip();
                 if new_thread.is_some_and(|button| button.clicked()) {
                     action = Some(SidebarAction::NewThread(Some(project.id.clone())));
+                } else if delete.is_some_and(|button| button.clicked()) {
+                    action = Some(SidebarAction::DeleteProject(project.id.clone()));
                 } else if response.clicked() {
                     if (model.selected_project.as_ref() == Some(&project.id) || collapsed)
                         && !view.collapsed_projects.remove(&project.id)

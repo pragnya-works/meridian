@@ -7,6 +7,8 @@ pub mod custom_models;
 mod database_lock;
 pub mod git;
 pub mod hosting;
+mod project_delete;
+mod retention;
 mod source_control;
 pub mod terminal;
 pub mod transport;
@@ -18,8 +20,10 @@ use attachments::{AttachmentCache, AttachmentUpload};
 use checkpoint::CheckpointStore;
 use chrono::{DateTime, Utc};
 use database_lock::DatabaseLock;
+use retention::RetentionSweep;
+
 use meridian_core::domain::{
-    InteractionMode, ModelSelection, PermissionDecision, Project, RunStatus, RuntimeMode, Thread,
+    InteractionMode, ModelSelection, PermissionDecision, Project, RunStatus, RuntimeMode,
     ThreadState,
 };
 use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
@@ -34,6 +38,7 @@ use meridian_provider::{
     ProviderDescriptor, ProviderEvent, ProviderRegistry, ProviderTurnRequest, SteerDelivery,
 };
 use meridian_store::{OutboxEffect, Store, StoreError, StoredEvent};
+pub use project_delete::DeletedProject;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -191,6 +196,13 @@ pub enum RuntimeError {
     WorkerStopped,
     #[error("project is missing for thread")]
     ProjectMissing,
+    #[error("project does not exist")]
+    ProjectNotFound,
+    #[error("“{title}” keeps the project from being deleted: {reason}")]
+    ProjectThreadBlocked {
+        title: String,
+        reason: CommandRejection,
+    },
     #[error("run is missing from projection")]
     RunMissing,
     #[error("message is missing from projection")]
@@ -299,6 +311,10 @@ enum RuntimeRequest {
     ListProjects {
         reply: oneshot::Sender<RuntimeResult<Vec<Project>>>,
     },
+    DeleteProject {
+        project_id: ProjectId,
+        reply: oneshot::Sender<RuntimeResult<project_delete::DeletedProject>>,
+    },
     ListThreads {
         reply: oneshot::Sender<RuntimeResult<Vec<meridian_core::domain::Thread>>>,
     },
@@ -371,6 +387,9 @@ impl RuntimeActor {
                 RuntimeRequest::ListProjects { reply } => {
                     let _ = reply.send(self.store.list_projects().await.map_err(Into::into));
                 }
+                RuntimeRequest::DeleteProject { project_id, reply } => {
+                    let _ = reply.send(self.delete_project(project_id).await);
+                }
                 RuntimeRequest::ListThreads { reply } => {
                     let _ = reply.send(self.store.list_threads().await.map_err(Into::into));
                 }
@@ -412,6 +431,13 @@ impl RuntimeActor {
                 first_sequence: receipt.first_sequence,
                 last_sequence: receipt.last_sequence,
             });
+        }
+        // Commands are serialized here, so a project deleted before this
+        // command cannot gain a thread after it.
+        if let OrchestrationCommand::ThreadCreate { project_id, .. } = &command
+            && self.store.get_project(project_id.clone()).await?.is_none()
+        {
+            return Err(RuntimeError::ProjectNotFound);
         }
         let state = self.store.load_thread(thread_id).await?;
         let mut decision = Orchestrator::decide(&state, &command, Utc::now())?;
@@ -821,12 +847,22 @@ impl Runtime {
     }
 
     pub async fn load_thread(&self, thread_id: ThreadId) -> RuntimeResult<ThreadState> {
-        let (reply, rx) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        self.ask(RuntimeRequest::LoadThread { thread_id, reply }, answer)
+            .await
+    }
+
+    /// Hands `request` to the runtime actor and waits for its `answer`.
+    async fn ask<T>(
+        &self,
+        request: RuntimeRequest,
+        answer: oneshot::Receiver<RuntimeResult<T>>,
+    ) -> RuntimeResult<T> {
         self.tx
-            .send(RuntimeRequest::LoadThread { thread_id, reply })
+            .send(request)
             .await
             .map_err(|_| RuntimeError::WorkerStopped)?;
-        rx.await.map_err(|_| RuntimeError::WorkerStopped)?
+        answer.await.map_err(|_| RuntimeError::WorkerStopped)?
     }
 
     pub(crate) async fn read_attachment(
@@ -1015,7 +1051,7 @@ impl Runtime {
         Ok(accepted)
     }
 
-    /// Deletes threads archived longer than [`Thread::ARCHIVE_RETENTION`] before
+    /// Deletes threads archived longer than [`meridian_core::domain::Thread::ARCHIVE_RETENTION`] before
     /// `now` and returns how many were deleted. The host runs this hourly.
     pub async fn delete_expired_archives(&self, now: DateTime<Utc>) -> RuntimeResult<usize> {
         self.retention.sweep(now).await
@@ -1201,93 +1237,6 @@ impl Runtime {
 
     pub fn permission_broker(&self) -> &PermissionBroker {
         &self.permissions
-    }
-}
-
-const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
-const RETENTION_PAGE: usize = 64;
-
-/// Deletes archived threads once their retention ends, through the same
-/// command path as a manual delete.
-#[derive(Clone)]
-struct RetentionSweep {
-    store: Store,
-    tx: mpsc::Sender<RuntimeRequest>,
-    workspace_effects: WorkspaceEffects,
-    terminal: TerminalService,
-}
-
-impl RetentionSweep {
-    async fn run(self, mut shutdown: watch::Receiver<()>) {
-        let mut ticks = tokio::time::interval(RETENTION_SWEEP_INTERVAL);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                biased;
-                _ = shutdown.changed() => return,
-                _ = ticks.tick() => {}
-            }
-            match self.sweep(Utc::now()).await {
-                Ok(0) => {}
-                Ok(deleted) => tracing::info!(deleted, "deleted expired archived threads"),
-                Err(error) => tracing::warn!(%error, "failed to delete expired archived threads"),
-            }
-        }
-    }
-
-    async fn sweep(&self, now: DateTime<Utc>) -> RuntimeResult<usize> {
-        let cutoff = now - Thread::ARCHIVE_RETENTION;
-        let mut deleted = 0;
-        let mut after = None;
-        loop {
-            let page = self
-                .store
-                .archived_before(cutoff, after.take(), RETENTION_PAGE)
-                .await?;
-            let Some(last) = page.last() else {
-                return Ok(deleted);
-            };
-            after = last.archived_at.map(|at| (at, last.id.clone()));
-            for thread in page {
-                // Deleting would discard uncommitted work; the user decides.
-                if self.has_unsaved_worktree(&thread).await {
-                    continue;
-                }
-                match submit_accepted(
-                    self.tx.clone(),
-                    OrchestrationCommand::ThreadDelete {
-                        command_id: CommandId::new(),
-                        thread_id: thread.id.clone(),
-                        archived_before: Some(cutoff),
-                    },
-                )
-                .await
-                {
-                    Ok(accepted) if accepted.last_sequence > 0 => {
-                        self.terminal.close(&thread.id);
-                        deleted += 1;
-                    }
-                    Ok(_) => {}
-                    // Deleted or reopened by the user since the page was read.
-                    Err(RuntimeError::CommandRejected(
-                        CommandRejection::ThreadMissing | CommandRejection::ThreadBusy,
-                    )) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-    }
-
-    async fn has_unsaved_worktree(&self, thread: &Thread) -> bool {
-        let Some(path) = self
-            .workspace_effects
-            .managed_worktree(&thread.id, thread.worktree_path.as_deref())
-        else {
-            return false;
-        };
-        tokio::task::spawn_blocking(move || worktree::has_unsaved_work(&path))
-            .await
-            .unwrap_or(true)
     }
 }
 

@@ -37,6 +37,8 @@ pub enum StoreError {
     AttachmentQuota,
     #[error("attachment bytes do not match the message")]
     InvalidAttachments,
+    #[error("project still has threads that were not deleted with it")]
+    ProjectNotEmpty,
 }
 
 type StoreResult<T> = Result<T, StoreError>;
@@ -134,6 +136,11 @@ enum StoreRequest {
     GetProject {
         project_id: ProjectId,
         reply: oneshot::Sender<StoreResult<Option<Project>>>,
+    },
+    DeleteProject {
+        project_id: ProjectId,
+        deletions: Vec<(OrchestrationCommand, CommandDecision)>,
+        reply: oneshot::Sender<StoreResult<Option<AppendOutcome>>>,
     },
 }
 
@@ -284,6 +291,13 @@ impl Store {
                 }
                 StoreRequest::GetProject { project_id, reply } => {
                     let _ = reply.send(get_project(connection, &project_id));
+                }
+                StoreRequest::DeleteProject {
+                    project_id,
+                    deletions,
+                    reply,
+                } => {
+                    let _ = reply.send(delete_project(connection, &project_id, &deletions));
                 }
             }
         }
@@ -491,6 +505,24 @@ impl Store {
     pub async fn get_project(&self, project_id: ProjectId) -> StoreResult<Option<Project>> {
         self.send(|reply| StoreRequest::GetProject { project_id, reply })
             .await
+    }
+
+    /// Commits every thread deletion and removes the project in one
+    /// transaction, so a failure or crash keeps the whole project. Fails with
+    /// [`StoreError::ProjectNotEmpty`] unless `deletions` remove every thread
+    /// of the project. Returns `None` when the project does not exist; the
+    /// outcome spans the sequences of the committed events.
+    pub async fn delete_project(
+        &self,
+        project_id: ProjectId,
+        deletions: Vec<(OrchestrationCommand, CommandDecision)>,
+    ) -> StoreResult<Option<AppendOutcome>> {
+        self.send(|reply| StoreRequest::DeleteProject {
+            project_id,
+            deletions,
+            reply,
+        })
+        .await
     }
 }
 
@@ -771,8 +803,20 @@ fn append_command(
     decision: &CommandDecision,
     files: &[Vec<u8>],
 ) -> StoreResult<AppendOutcome> {
+    let tx = connection.transaction()?;
+    let outcome = append_command_tx(&tx, command, decision, files)?;
+    tx.commit()?;
+    Ok(outcome)
+}
+
+fn append_command_tx(
+    tx: &rusqlite::Transaction<'_>,
+    command: &OrchestrationCommand,
+    decision: &CommandDecision,
+    files: &[Vec<u8>],
+) -> StoreResult<AppendOutcome> {
     let command_id = command.command_id().to_string();
-    if let Some((first, last)) = connection
+    if let Some((first, last)) = tx
         .query_row(
             "SELECT first_sequence,last_sequence FROM command_receipts WHERE command_id=?1",
             params![command_id],
@@ -787,7 +831,6 @@ fn append_command(
         });
     }
 
-    let tx = connection.transaction()?;
     let mut first_sequence = 0_i64;
     let mut last_sequence = 0_i64;
     for event in &decision.events {
@@ -811,7 +854,7 @@ fn append_command(
             first_sequence = sequence;
         }
         last_sequence = sequence;
-        apply_projection(&tx, event)?;
+        apply_projection(tx, event)?;
     }
 
     let submitted = command
@@ -910,12 +953,48 @@ fn append_command(
             completed_at,
         ],
     )?;
-    tx.commit()?;
     Ok(AppendOutcome {
         duplicate: false,
         first_sequence,
         last_sequence,
     })
+}
+
+fn delete_project(
+    connection: &mut Connection,
+    project_id: &ProjectId,
+    deletions: &[(OrchestrationCommand, CommandDecision)],
+) -> StoreResult<Option<AppendOutcome>> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if get_project(&tx, project_id)?.is_none() {
+        return Ok(None);
+    }
+    let mut outcome = AppendOutcome {
+        duplicate: false,
+        first_sequence: 0,
+        last_sequence: 0,
+    };
+    for (command, decision) in deletions {
+        let appended = append_command_tx(&tx, command, decision, &[])?;
+        if outcome.first_sequence == 0 {
+            outcome.first_sequence = appended.first_sequence;
+        }
+        outcome.last_sequence = outcome.last_sequence.max(appended.last_sequence);
+    }
+    let remaining: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM projection_threads WHERE project_id=?1",
+        params![project_id.as_str()],
+        |row| row.get(0),
+    )?;
+    if remaining > 0 {
+        return Err(StoreError::ProjectNotEmpty);
+    }
+    tx.execute(
+        "DELETE FROM projection_projects WHERE project_id=?1",
+        params![project_id.as_str()],
+    )?;
+    tx.commit()?;
+    Ok(Some(outcome))
 }
 
 fn command_thread_id(command: &OrchestrationCommand) -> &ThreadId {

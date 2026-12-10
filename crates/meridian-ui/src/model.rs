@@ -123,6 +123,8 @@ pub struct AppModel {
     /// Deleted threads, so a list or load that predates a deletion cannot
     /// bring the thread back.
     deleted: HashSet<ThreadId>,
+    /// Deleted projects, for the same reason. Project IDs are never reused.
+    deleted_projects: HashSet<ProjectId>,
     /// Threads seen in events since a full thread list was requested. The
     /// list may predate them, so they survive it; any other thread it omits
     /// was deleted while this client was not listening.
@@ -146,6 +148,7 @@ impl Default for AppModel {
             next_load_id: 1,
             activity: HashMap::new(),
             deleted: HashSet::new(),
+            deleted_projects: HashSet::new(),
             listing: None,
         }
     }
@@ -162,7 +165,9 @@ impl AppModel {
             }
             ClientUpdate::Disconnected => self.connection = ConnectionState::Disconnected,
             ClientUpdate::Error(error)
-            | ClientUpdate::ProjectCreationFailed { message: error, .. } => self.push_error(error),
+            | ClientUpdate::ProjectCreationFailed { message: error, .. }
+            | ClientUpdate::ProjectDeletionFailed { message: error, .. } => self.push_error(error),
+            ClientUpdate::ProjectDeleted(project_id) => self.forget_project(project_id),
             ClientUpdate::MessageSent {
                 result: Err(error), ..
             } => self.push_error(error),
@@ -175,7 +180,8 @@ impl AppModel {
             | ClientUpdate::WorkspaceBranch { .. }
             | ClientUpdate::WorkspaceFile { .. }
             | ClientUpdate::Git { .. } => {}
-            ClientUpdate::Projects(projects) => {
+            ClientUpdate::Projects(mut projects) => {
+                projects.retain(|project| !self.deleted_projects.contains(&project.id));
                 self.projects = projects;
                 let selection_valid = self
                     .selected_project
@@ -446,6 +452,25 @@ impl AppModel {
             self.clear_thread_selection();
         }
         self.deleted.insert(thread_id);
+    }
+
+    /// The server removed the project with all of its threads in one commit,
+    /// so they all go now rather than as their deletion events arrive.
+    fn forget_project(&mut self, project_id: ProjectId) {
+        let threads = self
+            .threads
+            .iter()
+            .filter(|thread| thread.project_id == project_id)
+            .map(|thread| thread.id.clone())
+            .collect::<Vec<_>>();
+        for thread_id in threads {
+            self.forget_thread(thread_id);
+        }
+        self.projects.retain(|project| project.id != project_id);
+        if self.selected_project.as_ref() == Some(&project_id) {
+            self.selected_project = self.projects.first().map(|project| project.id.clone());
+        }
+        self.deleted_projects.insert(project_id);
     }
 
     /// List responses merge into what events already delivered, keeping

@@ -8,6 +8,7 @@ use crate::chrome::{self, SidebarSlide, drag_area};
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::{self, ComposerInput, Draft, SettingChange, TurnSettings};
 use crate::custom_models::{self, CustomModelForm, ListAction, SavedModels};
+use crate::deletion::{self, ProjectDelete};
 use crate::file_inspector::{self, Inspector};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::pickers;
@@ -81,6 +82,7 @@ pub struct ViewState {
     rename: Option<Rename>,
     /// The archived thread waiting for delete confirmation.
     delete: Option<ThreadId>,
+    delete_project: Option<ProjectDelete>,
     focus_composer: bool,
     pub(crate) add_project: Option<ProjectForm>,
     custom_model: Option<CustomModelDialog>,
@@ -233,6 +235,14 @@ impl Shell {
         }
         self.view.question_drafts.observe(&update);
         self.view.queue_edit.observe(&update);
+        if let Some(dialog) = &mut self.view.delete_project
+            && dialog.apply(&update)
+        {
+            return;
+        }
+        if let ClientUpdate::ProjectDeleted(project_id) = &update {
+            self.forget_project_view(project_id);
+        }
         match &update {
             ClientUpdate::TerminalOpened { thread_id, result } => match result {
                 Ok(snapshot) => {
@@ -473,6 +483,19 @@ impl Shell {
         self.view.terminals.remove(thread_id);
     }
 
+    /// Drops view state for a deleted project and its threads.
+    fn forget_project_view(&mut self, project_id: &ProjectId) {
+        let threads = self.model.threads.iter();
+        let threads = threads.filter(|thread| &thread.project_id == project_id);
+        for thread_id in threads.map(|thread| thread.id.clone()).collect::<Vec<_>>() {
+            self.forget_thread_view(&thread_id);
+        }
+        self.view
+            .composers
+            .remove(&ComposerKey::Draft(project_id.clone()));
+        self.view.collapsed_projects.remove(project_id);
+    }
+
     fn composer_sending(&self, key: &ComposerKey) -> bool {
         self.view
             .pending_messages
@@ -486,6 +509,7 @@ impl Shell {
             && self.view.add_project.is_none()
             && self.view.preview.is_none()
             && self.view.delete.is_none()
+            && self.view.delete_project.is_none()
     }
 
     pub fn take_commands(&mut self) -> Vec<ClientCommand> {
@@ -599,6 +623,11 @@ impl Shell {
             context.request_repaint();
         }
         self.delete_dialog(&context);
+        if let Some(dialog) = &mut self.view.delete_project
+            && !deletion::confirm_project(&context, dialog, &self.model, &mut self.outbox)
+        {
+            self.view.delete_project = None;
+        }
         self.toasts(&context);
 
         // File links in replies open in the inspector instead of a browser;
@@ -727,6 +756,9 @@ impl Shell {
         match action {
             SidebarAction::Settings => self.open_settings(),
             SidebarAction::NewThread(project) => self.start_draft(project),
+            SidebarAction::DeleteProject(id) => {
+                self.view.delete_project = Some(ProjectDelete::new(id));
+            }
             SidebarAction::AddProject => self.add_project(),
             SidebarAction::CustomModels => {
                 if self.view.custom_model.is_none() {
@@ -1766,55 +1798,15 @@ impl Shell {
             return;
         };
         let connected = self.model.connection == ConnectionState::Connected;
-        let managed_branch = sidebar::managed_branch(&thread);
-        let modal = widgets::dialog("delete-thread").show(context, |ui| {
-            ui.set_width(ui.ctx().content_rect().width().min(420.0) - 40.0);
-            ui.spacing_mut().item_spacing.y = 10.0;
-            ui.label(
-                RichText::new("Delete this thread?")
-                    .font(theme::medium(17.0))
-                    .color(theme::text_strong()),
-            );
-            let body = |ui: &mut Ui, text: String| {
-                ui.label(RichText::new(text).font(theme::body(13.0)).color(theme::text_muted()));
-            };
-            body(
-                ui,
-                format!(
-                    "“{}” and its messages, attachments and file history are deleted permanently.",
-                    thread.title
-                ),
-            );
-            if let Some(branch) = managed_branch {
-                body(
-                    ui,
-                    format!(
-                        "Its worktree is removed, including uncommitted changes. Commits stay on branch {branch}."
-                    ),
-                );
-            }
-            ui.add_space(6.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let delete = ui
-                    .add_enabled_ui(connected, |ui| {
-                        widgets::button(ui, ButtonKind::Danger, Some(Icon::Trash), "Delete")
-                    })
-                    .inner
-                    .clicked();
-                let cancel = widgets::button(ui, ButtonKind::Secondary, None, "Cancel").clicked();
-                (delete, cancel)
-            })
-            .inner
-        });
-        let (delete, cancel) = modal.inner;
+        let Some(delete) = deletion::confirm_thread(context, &thread, connected) else {
+            return;
+        };
         if delete {
             self.outbox.push(ClientCommand::DeleteThread {
                 thread_id: thread.id,
             });
         }
-        if delete || cancel || modal.should_close() {
-            self.view.delete = None;
-        }
+        self.view.delete = None;
     }
 
     fn toasts(&mut self, context: &Context) {

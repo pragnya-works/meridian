@@ -14,6 +14,10 @@ Archiving hides a thread and stops new turns. Thirty days after a thread is arch
 
 Freed database pages are reused for new data, so the database file stops growing but does not shrink. Conversations the agent's own CLI saved outside Meridian are not affected.
 
+## Deleting a project
+
+Hover a project in the sidebar and click the trash icon to delete it. After you confirm, Meridian deletes the project and all of its threads, archived ones included, the same way it deletes a single thread. Each thread's Meridian worktree is removed with any uncommitted changes, and its `meridian/<id>` branch stays. The project folder and its files are not touched. If a thread still has a turn running or queued, or a commit or push in progress, Meridian deletes nothing and names that thread. The database change is all or nothing, so a failure leaves the whole project in place.
+
 ## Agents and models
 
 Meridian talks directly to `codex app-server`. The other presets use ACP over stdio. Run `meridian doctor` for the installed commands and install hints.

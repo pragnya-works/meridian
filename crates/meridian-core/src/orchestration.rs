@@ -18,6 +18,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod delete;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageInput {
     pub message_id: MessageId,
@@ -105,6 +107,13 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         archived_before: Option<DateTime<Utc>>,
+    },
+    /// Permanently removes a thread, archived or not, as part of deleting
+    /// its project. The thread must belong to `project_id` and be idle.
+    ProjectThreadDelete {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        project_id: ProjectId,
     },
     MessageDispatch {
         command_id: CommandId,
@@ -316,6 +325,7 @@ impl OrchestrationCommand {
             | Self::ThreadTitleGenerated { command_id, .. }
             | Self::ThreadArchive { command_id, .. }
             | Self::ThreadDelete { command_id, .. }
+            | Self::ProjectThreadDelete { command_id, .. }
             | Self::MessageDispatch { command_id, .. }
             | Self::MessageSteer { command_id, .. }
             | Self::RunInterrupt { command_id, .. }
@@ -349,6 +359,7 @@ impl OrchestrationCommand {
             | Self::ThreadTitleGenerated { thread_id, .. }
             | Self::ThreadArchive { thread_id, .. }
             | Self::ThreadDelete { thread_id, .. }
+            | Self::ProjectThreadDelete { thread_id, .. }
             | Self::MessageDispatch { thread_id, .. }
             | Self::MessageSteer { thread_id, .. }
             | Self::RunInterrupt { thread_id, .. }
@@ -385,6 +396,7 @@ impl OrchestrationCommand {
                 archived: false, ..
             } => "thread.unarchive",
             Self::ThreadDelete { .. } => "thread.delete",
+            Self::ProjectThreadDelete { .. } => "project.delete-thread",
             Self::MessageDispatch { .. } => "message.dispatch",
             Self::MessageSteer { .. } => "message.steer",
             Self::RunInterrupt { .. } => "run.interrupt",
@@ -903,39 +915,12 @@ impl Orchestrator {
                 thread_id,
                 archived_before,
                 ..
-            } => {
-                let thread = existing_thread(state, thread_id)?;
-                match (thread.archived_at, archived_before) {
-                    (None, None) => return Err(CommandRejection::ThreadNotArchived),
-                    (None, Some(_)) => return Ok(CommandDecision::default()),
-                    (Some(archived_at), Some(cutoff)) if archived_at > *cutoff => {
-                        return Ok(CommandDecision::default());
-                    }
-                    (Some(_), _) => {}
-                }
-                if state.active_run().is_some() {
-                    return Err(CommandRejection::ThreadBusy);
-                }
-                Ok(CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        None,
-                        now,
-                        DomainEventKind::ThreadDeleted,
-                    )],
-                    effects: vec![EffectIntent::DeleteThreadFiles {
-                        thread_id: thread_id.clone(),
-                        project_id: thread.project_id.clone(),
-                        worktree_path: thread.worktree_path.clone(),
-                        attachment_message_ids: state
-                            .messages
-                            .iter()
-                            .filter(|message| !message.attachments.is_empty())
-                            .map(|message| message.id.clone())
-                            .collect(),
-                    }],
-                })
-            }
+            } => delete::archived_thread(state, thread_id, archived_before.as_ref(), now),
+            OrchestrationCommand::ProjectThreadDelete {
+                thread_id,
+                project_id,
+                ..
+            } => delete::project_thread(state, thread_id, project_id, now),
             OrchestrationCommand::MessageDispatch {
                 thread_id,
                 message_id,

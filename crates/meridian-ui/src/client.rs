@@ -85,6 +85,12 @@ pub enum ClientUpdate {
         project_id: ProjectId,
         message: String,
     },
+    /// The server deleted the project and every thread in it.
+    ProjectDeleted(ProjectId),
+    ProjectDeletionFailed {
+        project_id: ProjectId,
+        message: String,
+    },
     Threads(Vec<Thread>),
     Providers(Vec<ProviderDescriptor>),
     CustomModelAdded(Result<String, String>),
@@ -203,6 +209,9 @@ pub enum ClientCommand {
         project_id: ProjectId,
         title: String,
         workspace_root: String,
+    },
+    DeleteProject {
+        project_id: ProjectId,
     },
     CreateThread(Box<CreateThreadInput>, Vec<SelectedAttachment>),
     UpdateThread(Box<UpdateThreadInput>),
@@ -381,6 +390,7 @@ enum Pending {
     WorkspaceBranch(String),
     WorkspaceFile(ThreadId, String),
     ProjectCreated(ProjectId),
+    ProjectDeleted(ProjectId),
     Submit(MessageId),
     UserInput(RuntimeRequestId),
     QueueEdit(RunId),
@@ -553,6 +563,14 @@ where
                     "project.create",
                     encode(input)?,
                     Pending::ProjectCreated(project_id),
+                )
+                .await?;
+            }
+            ClientCommand::DeleteProject { project_id } => {
+                self.call(
+                    "project.delete",
+                    json!({ "project_id": project_id }),
+                    Pending::ProjectDeleted(project_id),
                 )
                 .await?;
             }
@@ -920,6 +938,17 @@ where
                     message,
                 });
             }
+            (Pending::ProjectDeleted(project_id), Err(message)) => {
+                notifier.send(ClientUpdate::ProjectDeletionFailed {
+                    project_id,
+                    message,
+                });
+            }
+            (Pending::ProjectDeleted(project_id), Ok(_)) => {
+                notifier.send(ClientUpdate::ProjectDeleted(project_id));
+                self.call("project.list", json!({}), Pending::Projects(None))
+                    .await?;
+            }
             (Pending::WorkspaceFile(thread_id, path), result) => {
                 let notifier = notifier.clone();
                 tokio::task::spawn_blocking(move || {
@@ -1017,6 +1046,7 @@ impl Pending {
             Self::WorkspaceFile(..) => "workspace.file",
             Self::Git(..) => "git",
             Self::ProjectCreated(_) => "project.create",
+            Self::ProjectDeleted(_) => "project.delete",
             Self::Submit(_) => "send message",
             Self::UserInput(_) => "answer question",
             Self::QueueEdit(_) => "edit queued message",

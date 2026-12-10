@@ -135,6 +135,11 @@ pub struct ThreadGetInput {
     pub thread_id: ThreadId,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDeleteInput {
+    pub project_id: ProjectId,
+}
+
 #[derive(Deserialize)]
 struct WorkspaceBranchInput {
     project_id: ProjectId,
@@ -641,6 +646,16 @@ async fn dispatch_request(
                 code: -32603,
                 message: error.to_string(),
             })
+        }
+        "project.delete" => {
+            let input: ProjectDeleteInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .delete_project(input.project_id)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
         }
         "workspace.branch" => {
             let input: WorkspaceBranchInput =

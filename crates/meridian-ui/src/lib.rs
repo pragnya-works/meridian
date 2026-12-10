@@ -8,6 +8,7 @@ pub mod client;
 pub mod composer;
 mod context_usage;
 mod custom_models;
+mod deletion;
 mod effort;
 pub mod file_inspector;
 mod local_open;
