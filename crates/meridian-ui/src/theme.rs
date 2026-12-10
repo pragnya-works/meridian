@@ -112,6 +112,17 @@ pub const RADIUS_XL: u8 = 16;
 /// Hover, press and toggle transitions.
 pub const QUICK: f32 = 0.12;
 
+/// The system asks apps to replace motion with instant changes.
+#[cfg(target_os = "macos")]
+pub(crate) fn reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn reduce_motion() -> bool {
+    false
+}
+
 /// Width of the reading column in the timeline and composer.
 pub const COLUMN_WIDTH: f32 = 760.0;
 

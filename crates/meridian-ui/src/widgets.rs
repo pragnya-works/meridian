@@ -136,6 +136,7 @@ pub enum Icon {
     Palette,
     Sun,
     Moon,
+    Sidebar,
     Monitor,
     Robot,
     PullRequest,
@@ -198,6 +199,7 @@ pub(crate) fn icon_image(icon: Icon) -> egui::Image<'static> {
         Icon::Palette => egui::include_image!("../assets/phosphor/palette.svg"),
         Icon::Sun => egui::include_image!("../assets/phosphor/sun.svg"),
         Icon::Moon => egui::include_image!("../assets/phosphor/moon.svg"),
+        Icon::Sidebar => egui::include_image!("../assets/phosphor/sidebar-rounded.svg"),
         Icon::Monitor => egui::include_image!("../assets/phosphor/monitor.svg"),
         Icon::Robot => egui::include_image!("../assets/phosphor/robot.svg"),
         Icon::PullRequest => egui::include_image!("../assets/phosphor/git-pull-request.svg"),
@@ -942,18 +944,8 @@ pub fn live_clock(ui: &Ui, id: egui::Id) -> LiveClock {
     let start = ui.data_mut(|data| *data.get_temp_mut_or_insert_with(id, || now));
     LiveClock {
         seconds: now - start,
-        still: reduce_motion(),
+        still: theme::reduce_motion(),
     }
-}
-
-#[cfg(target_os = "macos")]
-fn reduce_motion() -> bool {
-    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn reduce_motion() -> bool {
-    false
 }
 
 /// Pixel-grid loaders adapted from Beautiful UI's Loading State
@@ -2058,6 +2050,7 @@ mod tests {
             Icon::Palette,
             Icon::Sun,
             Icon::Moon,
+            Icon::Sidebar,
             Icon::Monitor,
             Icon::Robot,
             Icon::PullRequest,

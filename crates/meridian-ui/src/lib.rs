@@ -3,6 +3,7 @@
 mod agents;
 pub mod appearance;
 pub mod attachments;
+mod chrome;
 pub mod client;
 pub mod composer;
 mod context_usage;

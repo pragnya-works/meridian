@@ -32,6 +32,9 @@ pub struct Appearance {
     pub light_theme: String,
     pub dark_theme: String,
     pub custom_themes: Vec<CustomTheme>,
+    /// The left sidebar is collapsed. Kept with the appearance so the window
+    /// reopens the way it was left; files without it open expanded.
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for Appearance {
@@ -41,6 +44,7 @@ impl Default for Appearance {
             light_theme: MERIDIAN.id.to_owned(),
             dark_theme: MERIDIAN.id.to_owned(),
             custom_themes: vec![],
+            sidebar_collapsed: false,
         }
     }
 }

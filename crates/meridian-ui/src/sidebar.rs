@@ -94,10 +94,14 @@ pub fn show(
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let bleed = ui.clip_rect().x_range();
 
-    let top = crate::shell::drag_region(ui, top_inset.max(8.0) + 4.0 + BRAND);
+    let top = crate::chrome::drag_region(ui, top_inset.max(8.0) + 4.0 + BRAND);
+    let lead = crate::chrome::brand_lead(top_inset);
     brand(
         ui,
-        Rect::from_x_y_ranges(top.x_range(), top.bottom() - BRAND..=top.bottom()),
+        Rect::from_x_y_ranges(
+            top.left() + lead..=top.right(),
+            top.bottom() - BRAND..=top.bottom(),
+        ),
     );
     ui.add_space(8.0);
     if new_thread_button(ui).clicked() {
