@@ -36,6 +36,11 @@ on:
       - scripts/run-core-mutants-diff.sh
       - scripts/check-coverage.py
       - tests/check-coverage.py
+      - scripts/check-rustdoctor-trend.py
+      - tests/check-rustdoctor-trend.py
+      - rust-doctor.toml
+      - rustdoctor-baseline.json
+      - .github/workflows/rustdoctor.yml
       - scripts/check-binary-size.py
       - tests/check-binary-size.py
       - binary-size-baseline.json
@@ -106,6 +111,9 @@ jobs:
       - run: python3 tests/retry-starved-ci.py
       - run: python3 tests/prune-ci-caches.py
       - run: python3 tests/check-architecture.py
+      - run: python3 tests/check-coverage.py
+      - run: python3 tests/check-rustdoctor-trend.py
+      - run: python3 tests/check-binary-size.py
       - run: python3 scripts/check-architecture.py
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run tests with nextest and measure coverage
