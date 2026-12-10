@@ -139,7 +139,7 @@ if __name__ == "__main__":
     ]
     check("deleted branch", branches, [30], branches=["feat/kept"])
 
-    many = [cache(100 + n, f"macos-dmg-v2-{n:040x}", day=1 + n % 28) for n in range(250)]
+    many = [cache(100 + n, f"macos-dmg-v2-{n:040x}", day=1 + n % 28) for n in range(_prune.PAGE + 1)]
     many.sort(key=lambda entry: entry["created_at"], reverse=True)
     newest = max(many, key=lambda entry: (entry["created_at"], entry["id"]))["id"]
     check("pages past the first hundred", many, [entry["id"] for entry in many if entry["id"] != newest])
