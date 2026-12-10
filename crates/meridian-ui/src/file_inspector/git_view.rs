@@ -734,8 +734,15 @@ fn actions(
     uncommitted: bool,
     commands: &mut Vec<ClientCommand>,
 ) {
-    let recorded = git::recorded_pull_request(dock.state);
-    let pull_request = recorded.map(|(pull_request, _)| pull_request.clone());
+    // The host knows about pull requests opened anywhere: by the agent, in
+    // another thread, or in the browser. Without its answer, only the ones
+    // this thread opened are known.
+    let host_branch = status.host_branch.as_ref();
+    let recorded = git::recorded_pull_request(dock.state).filter(|_| host_branch.is_none());
+    let pull_request = host_branch.map_or_else(
+        || recorded.map(|(pull_request, _)| pull_request.clone()),
+        |host| host.open_pull_request.clone(),
+    );
     let hosting = status.hosting.as_ref();
     let can_open = hosting.is_some_and(|host| host.capabilities.pull_requests);
     let ahead_of_base = status.base.as_ref().is_some_and(|base| base.ahead > 0);
@@ -750,10 +757,11 @@ fn actions(
     // The button stays visible when the host is known even if it cannot
     // open pull requests right now: the disabled state carries the reason,
     // such as the CLI the user still needs to install.
-    // A recorded pull request may have been merged or closed on the host,
-    // and commits made since then need a new one. Only the host knows, so
-    // the action comes back beside the link, never as the primary one:
-    // while the old one is still open the server returns it instead.
+    // An open pull request takes every commit pushed to its branch, so it
+    // needs no second one. When the host couldn't answer, a recorded pull
+    // request may have been merged or closed since, and commits made after
+    // it may need a new one: the action comes back beside the link, never
+    // as the primary one, and the server returns the old one if it's open.
     let commits_since_pull_request =
         recorded.is_some_and(|(_, commit)| commit.is_none() || commit != status.head.as_deref());
     let offers_pull_request = (pull_request.is_none()

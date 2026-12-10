@@ -8,14 +8,21 @@
 use async_trait::async_trait;
 use meridian_core::git::{GitFailure, GitFailureKind, PullRequestRef};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
 const HOST_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// How long a branch's open pull request is trusted before the host is
+/// asked again. The panel rereads status every few seconds; the host only
+/// needs asking when it could have changed somewhere Meridian can't see.
+const PULL_REQUEST_FRESH: Duration = Duration::from_secs(30);
+/// A status read waits this long for the host, then reports it unknown.
+const PULL_REQUEST_LOOKUP: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostCapabilities {
@@ -66,14 +73,83 @@ pub trait HostAdapter: Send + Sync {
     ) -> Result<PullRequestRef, GitFailure>;
 }
 
+/// A branch at one commit on one remote.
+type BranchKey = (String, String, String);
+
+/// What the host said about a branch, and when: `None` when it couldn't be
+/// asked.
+type Lookup = (Instant, Option<Option<PullRequestRef>>);
+
 #[derive(Clone)]
 pub struct Hosting {
     adapters: Vec<Arc<dyn HostAdapter>>,
+    open_pull_requests: Arc<Mutex<HashMap<BranchKey, Lookup>>>,
 }
 
 impl Hosting {
     pub fn new(adapters: Vec<Arc<dyn HostAdapter>>) -> Self {
-        Self { adapters }
+        Self {
+            adapters,
+            open_pull_requests: Arc::default(),
+        }
+    }
+
+    /// The pull request open on the host for `branch` at `head`, or `None`
+    /// when the host couldn't be asked. Answers are reused for a short while
+    /// and for as long as the branch stays at the same commit.
+    pub async fn open_pull_request(
+        &self,
+        cwd: &Path,
+        remote_url: &str,
+        branch: &str,
+        head: &str,
+    ) -> Option<Option<PullRequestRef>> {
+        let adapter = self
+            .for_remote(remote_url)
+            .filter(|adapter| adapter.info().capabilities.pull_requests)?;
+        let key = (remote_url.to_owned(), branch.to_owned(), head.to_owned());
+        let now = Instant::now();
+        if let Some((at, known)) = self.lookups().get(&key)
+            && now.duration_since(*at) < PULL_REQUEST_FRESH
+        {
+            return known.clone();
+        }
+        let known = tokio::time::timeout(
+            PULL_REQUEST_LOOKUP,
+            adapter.find_pull_request(cwd, remote_url, branch),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
+        self.store(key, known.clone());
+        known
+    }
+
+    /// Records a pull request Meridian just found or opened for `branch`.
+    pub fn remember_pull_request(
+        &self,
+        remote_url: &str,
+        branch: &str,
+        head: &str,
+        pull_request: PullRequestRef,
+    ) {
+        self.store(
+            (remote_url.to_owned(), branch.to_owned(), head.to_owned()),
+            Some(Some(pull_request)),
+        );
+    }
+
+    fn store(&self, key: BranchKey, known: Option<Option<PullRequestRef>>) {
+        let now = Instant::now();
+        let mut lookups = self.lookups();
+        lookups.retain(|_, (at, _)| now.duration_since(*at) < PULL_REQUEST_FRESH);
+        lookups.insert(key, (now, known));
+    }
+
+    fn lookups(&self) -> std::sync::MutexGuard<'_, HashMap<BranchKey, Lookup>> {
+        self.open_pull_requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The adapters this machine can use: GitHub through `gh`.
@@ -455,5 +531,79 @@ mod tests {
             classify_gh_failure("To get started with GitHub CLI, please run:  gh auth login").kind,
             GitFailureKind::AuthRequired
         );
+    }
+
+    struct CountingHost {
+        lookups: std::sync::atomic::AtomicUsize,
+        answer: Mutex<Result<Option<PullRequestRef>, GitFailure>>,
+    }
+
+    #[async_trait]
+    impl HostAdapter for CountingHost {
+        fn info(&self) -> HostingInfo {
+            HostingInfo {
+                name: "Test".to_owned(),
+                capabilities: HostCapabilities {
+                    pull_requests: true,
+                    draft_pull_requests: false,
+                },
+                setup_hint: None,
+            }
+        }
+
+        fn serves(&self, _url: &str) -> bool {
+            true
+        }
+
+        async fn find_pull_request(
+            &self,
+            _cwd: &Path,
+            _remote_url: &str,
+            _head: &str,
+        ) -> Result<Option<PullRequestRef>, GitFailure> {
+            self.lookups
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.answer.lock().unwrap().clone()
+        }
+
+        async fn create_pull_request(
+            &self,
+            _cwd: &Path,
+            _remote_url: &str,
+            _request: &PullRequestRequest<'_>,
+        ) -> Result<PullRequestRef, GitFailure> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn open_pull_requests_are_asked_once_per_commit_and_remembered_when_opened() {
+        let open = PullRequestRef {
+            number: 10,
+            url: "https://github.com/o/r/pull/10".to_owned(),
+        };
+        let host = Arc::new(CountingHost {
+            lookups: Default::default(),
+            answer: Mutex::new(Ok(Some(open.clone()))),
+        });
+        let hosting = Hosting::new(vec![host.clone()]);
+        let cwd = Path::new(".");
+        let lookups = || host.lookups.load(std::sync::atomic::Ordering::SeqCst);
+        let ask = |head| hosting.open_pull_request(cwd, "origin", "feature", head);
+
+        assert_eq!(ask("a").await, Some(Some(open.clone())));
+        assert_eq!(ask("a").await, Some(Some(open.clone())));
+        assert_eq!(lookups(), 1, "status polling reuses the answer");
+
+        // A failed lookup is unknown, not "no pull request", and is reused too.
+        *host.answer.lock().unwrap() = Err(GitFailure::new(GitFailureKind::Network, "offline"));
+        assert_eq!(ask("b").await, None);
+        assert_eq!(ask("b").await, None);
+        assert_eq!(lookups(), 2, "a new commit asks again");
+
+        // One Meridian opened is known without asking.
+        hosting.remember_pull_request("origin", "feature", "c", open.clone());
+        assert_eq!(ask("c").await, Some(Some(open)));
+        assert_eq!(lookups(), 2);
     }
 }
