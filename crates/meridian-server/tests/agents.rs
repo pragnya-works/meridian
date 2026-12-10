@@ -550,27 +550,29 @@ async fn a_missing_provider_fails_the_turn_without_starting_one() {
         .dispatch_message(DispatchMessageInput {
             thread_id: thread_id.clone(),
             message_id: MessageId::new(),
-            text: "still queued".into(),
+            text: "follow up".into(),
         })
         .await
         .unwrap();
     let queued = runtime.load_thread(thread_id.clone()).await.unwrap();
-    let follow = queued
+    let follow_id = queued
         .runs
         .iter()
         .find(|run| run.id != run_id)
-        .expect("follow-up run");
-    if follow.status == RunStatus::Queued {
-        runtime
-            .cancel_queued_run(thread_id, follow.id.clone())
-            .await
-            .unwrap();
-        wait_for_run_status(&mut events, &follow.id, RunStatus::Cancelled).await;
-    } else if follow.status.is_terminal() {
-        assert_eq!(follow.status, RunStatus::Failed);
-    } else {
-        wait_for_run_status(&mut events, &follow.id, RunStatus::Failed).await;
-    }
+        .expect("follow-up run")
+        .id
+        .clone();
+    wait_for_run_status(&mut events, &follow_id, RunStatus::Failed).await;
+    let settled = runtime.load_thread(thread_id).await.unwrap();
+    let follow = settled
+        .runs
+        .iter()
+        .find(|run| run.id == follow_id)
+        .expect("settled follow-up run");
+    assert_eq!(follow.status, RunStatus::Failed);
+    let error = follow.error.as_deref().unwrap();
+    assert!(error.contains("not registered"));
+    assert!(!error.contains("secret"));
 }
 
 #[tokio::test]
