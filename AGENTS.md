@@ -116,7 +116,7 @@ Use the strongest applicable proof for every changed surface. If a surface is no
 | Rust production or test code | `cargo fmt --all --check`, `python3 scripts/check-architecture.py`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` | CI nextest/llvm-cov coverage and doctests before merge |
 | Test timing, coverage, websocket, or persistence behavior | The exact nextest/llvm-cov CI path for the affected crate or test | Full remote CI before merge |
 | `meridian-core` orchestration behavior | Focused unit/integration proof plus workspace checks | Diff-scoped `cargo-mutants` on the pull request |
-| Dependency or manifest changes | Pinned `cargo-deny`, `cargo-audit`, and `cargo-machete` from `scripts/supply-chain-tools.env` | Supply-chain CI |
+| Dependency or manifest changes | Pinned `cargo-deny`, `cargo-audit`, and `cargo-machete` from `scripts/supply-chain-tools.env`, including the strict skip diagnostics used by CI | Supply-chain CI |
 | Update manifest parsing, signature, or verification | Focused tests for valid, malformed, tampered, and boundary inputs | Weekly update-manifest fuzzing after merge; explain if the fuzz target itself must change |
 | Release, packaging, license, or binary changes | Relevant packaging script tests and artifact inspection when the platform is available | Binary-size, license, attribution, and DMG/publish CI on `main` |
 | Website or Cloudflare code | `(cd web && pnpm test)` | Cloudflare build/preview |

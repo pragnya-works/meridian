@@ -34,7 +34,7 @@ confidence-threshold = 0.8
 ignore = true
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
 wildcards = "allow" # workspace members intentionally use path-only internal dependencies
 highlight = "all"
 workspace-default-features = "allow"
