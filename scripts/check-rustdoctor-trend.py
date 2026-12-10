@@ -32,7 +32,11 @@ def diagnostic_counts(report: dict) -> dict[str, int]:
 
 
 def values(report: dict) -> dict:
+    if report.get("status") != "complete" or report.get("complete") is not True:
+        raise ValueError("report is not a completed scan")
     score = report["audit"]["score"]
+    if score.get("authoritative") is not True:
+        raise ValueError("report score is not authoritative")
     return {
         "score": int(score["value"]),
         "dimensions": {name: int(score["dimensions"][name]) for name in DIMENSIONS},

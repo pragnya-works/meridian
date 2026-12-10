@@ -22,9 +22,12 @@ def diagnostic(code, occurrences=1):
 
 def report(score=75, dimensions=None, diagnostics=None):
     return {
+        "status": "complete",
+        "complete": True,
         "audit": {
             "score": {
                 "value": score,
+                "authoritative": True,
                 "dimensions": dimensions or dict(DIMENSIONS),
             }
         },
@@ -93,6 +96,21 @@ class RustDoctorTrendTests(unittest.TestCase):
         result = self.run_check(current, baseline())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("rule::a eliminated", result.stdout)
+
+    def test_incomplete_scan_fails_closed(self):
+        current = report(diagnostics=[])
+        current["status"] = "partial"
+        current["complete"] = False
+        result = self.run_check(current, baseline())
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not a completed scan", result.stderr)
+
+    def test_nonauthoritative_score_fails_closed(self):
+        current = report(diagnostics=[])
+        current["audit"]["score"]["authoritative"] = False
+        result = self.run_check(current, baseline())
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not authoritative", result.stderr)
 
     def test_missing_baseline_diagnostics_fail_closed(self):
         floor = baseline()
