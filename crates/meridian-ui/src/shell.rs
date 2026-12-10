@@ -4,6 +4,7 @@
 
 use crate::appearance::{Appearance, Mode};
 use crate::attachments::{ImageJobs, SelectedAttachment};
+use crate::chrome::{self, SidebarSlide, drag_area};
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::{self, ComposerInput, Draft, SettingChange, TurnSettings};
 use crate::custom_models::{self, CustomModelForm, ListAction, SavedModels};
@@ -41,7 +42,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const SIDEBAR_WIDTH: f32 = 268.0;
 const HEADER_HEIGHT: f32 = 52.0;
 const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -132,6 +132,7 @@ pub struct Shell {
     appearance_changed: bool,
     /// The mode the native window was last told to use.
     window_mode: Option<Mode>,
+    sidebar_slide: SidebarSlide,
 }
 
 impl Default for Shell {
@@ -151,6 +152,7 @@ impl Default for Shell {
             updates: Updates::new(None),
             appearance_changed: false,
             window_mode: None,
+            sidebar_slide: SidebarSlide::default(),
         }
     }
 }
@@ -531,26 +533,19 @@ impl Shell {
             self.open_settings();
         }
 
-        let mut action = None;
-        Panel::left("sidebar")
-            .exact_size(SIDEBAR_WIDTH)
-            .resizable(false)
-            .frame(Frame::new().fill(theme::sidebar()).inner_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 0,
-                bottom: 8,
-            }))
-            .show(ui, |ui| {
-                action = sidebar::show(
-                    ui,
-                    &mut self.model,
-                    &mut self.view,
-                    &mut self.outbox,
-                    now,
-                    self.top_inset,
-                );
-            });
+        let open = !self.appearance.sidebar_collapsed;
+        let openness = self.sidebar_slide.openness(&context, self.top_inset, open);
+        let action = chrome::sidebar_panel(ui, openness, |ui| {
+            sidebar::show(
+                ui,
+                &mut self.model,
+                &mut self.view,
+                &mut self.outbox,
+                now,
+                self.top_inset,
+            )
+        })
+        .flatten();
         if let Some(action) = action {
             self.handle_sidebar(action);
         }
@@ -558,6 +553,10 @@ impl Shell {
         CentralPanel::default()
             .frame(Frame::new().fill(theme::bg()))
             .show(ui, |ui| self.main(ui, now));
+        if self.sidebar_slide.toggle(&context, self.top_inset, open) {
+            self.appearance.sidebar_collapsed = open;
+            self.appearance_changed = true;
+        }
         let connected = self.model.connection == ConnectionState::Connected;
         match self.view.custom_model.as_mut() {
             Some(CustomModelDialog::Form(form)) => {
@@ -807,10 +806,12 @@ impl Shell {
     }
 
     fn main(&mut self, ui: &mut Ui, now: DateTime<Utc>) {
+        let toggle = self.sidebar_slide.rect(self.top_inset);
+        let lead = chrome::toggle_lead(toggle, ui.max_rect(), chrome::BANNER_PAD);
         if self.model.connection == ConnectionState::Disconnected {
-            banner(ui);
+            chrome::banner(ui, lead);
         }
-        self.update_banner(ui);
+        self.update_banner(ui, lead);
         if let Some(thread_id) = self.model.selected_thread.clone() {
             self.thread_view(ui, thread_id, now);
         } else if self.model.projects.is_empty() {
@@ -1270,9 +1271,11 @@ impl Shell {
             Stroke::new(1.0_f32, theme::border()),
         );
         let Some(thread) = thread else { return };
+        let lead = chrome::toggle_lead(self.sidebar_slide.rect(self.top_inset), rect, 20.0);
+        let row = rect.shrink2(vec2(20.0, 0.0));
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(rect.shrink2(vec2(20.0, 0.0)))
+                .max_rect(row.with_min_x(row.left() + lead))
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1932,7 +1935,7 @@ fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 impl Shell {
     /// The update banner: quiet unless there is something worth one click.
-    fn update_banner(&mut self, ui: &mut Ui) {
+    fn update_banner(&mut self, ui: &mut Ui, lead: f32) {
         let Some(kind) = self.updates.banner() else {
             return;
         };
@@ -1940,7 +1943,7 @@ impl Shell {
         Frame::new()
             .fill(theme::accent_wash())
             .stroke(Stroke::new(1.0, theme::accent().gamma_multiply(0.25)))
-            .inner_margin(Margin::symmetric(20, 10))
+            .inner_margin(chrome::banner_margin(lead))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -2003,45 +2006,6 @@ impl Shell {
             Some("dismiss") => self.updates.dismiss_banner(),
             _ => {}
         }
-    }
-}
-
-fn banner(ui: &mut Ui) {
-    Frame::new()
-        .fill(theme::danger_wash())
-        .stroke(Stroke::new(1.0, theme::danger().gamma_multiply(0.25)))
-        .inner_margin(Margin::symmetric(20, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::danger());
-                ui.label(
-                    RichText::new(
-                        "Lost connection to the Meridian server. Restart the app to reconnect.",
-                    )
-                    .font(theme::body(13.0))
-                    .color(theme::text()),
-                );
-            });
-        });
-}
-
-/// Empty space that moves the window, for layouts drawn under the title bar.
-pub(crate) fn drag_region(ui: &mut Ui, height: f32) -> egui::Rect {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    drag_area(ui, rect, "sidebar-drag");
-    rect
-}
-
-fn drag_area(ui: &mut Ui, rect: egui::Rect, id: &str) {
-    let response = ui.interact(rect, ui.make_persistent_id(id), Sense::click_and_drag());
-    if response.drag_started() {
-        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-    }
-    if response.double_clicked() {
-        let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
-        ui.ctx()
-            .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
 }
 
