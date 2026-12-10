@@ -1305,3 +1305,53 @@ async fn the_worker_records_an_unborn_branch_as_its_starting_head() {
     assert_eq!(operation.head_before.as_deref(), Some(git::UNBORN_HEAD));
     assert_eq!(operation.outcome.unwrap().commit, git::head(&repo).await);
 }
+
+#[tokio::test]
+async fn status_names_the_pull_request_the_host_has_open_for_the_branch() {
+    let mut fixture = fixture().await;
+    // The default branch is never a pull request's head.
+    let on_main = fixture.thread("main.txt", false).await;
+    let status = fixture.runtime.git_status(on_main).await.unwrap();
+    assert!(status.on_default_branch);
+    assert_eq!(status.host_branch, None);
+
+    let thread_id = fixture.thread("feature.txt", true).await;
+    let worktree = fixture.worktree(&thread_id).await;
+    let status = fixture.runtime.git_status(thread_id.clone()).await.unwrap();
+    assert_eq!(status.host_branch, Some(git::HostBranch::default()));
+
+    let commit = fixture
+        .run(
+            &thread_id,
+            GitAction::Commit {
+                message: "Add the feature".to_owned(),
+                paths: vec![],
+            },
+            false,
+        )
+        .await;
+    assert_eq!(commit.status, GitOperationStatus::Succeeded, "{commit:?}");
+    let opened = fixture
+        .run(
+            &thread_id,
+            GitAction::CreatePullRequest {
+                title: "Add the feature".to_owned(),
+                body: String::new(),
+                draft: false,
+            },
+            false,
+        )
+        .await;
+    assert_eq!(opened.status, GitOperationStatus::Succeeded, "{opened:?}");
+    let status = fixture.runtime.git_status(thread_id.clone()).await.unwrap();
+    assert_eq!(
+        status.host_branch.and_then(|host| host.open_pull_request),
+        Some(pull_request(1))
+    );
+
+    // A detached HEAD has no branch to have a pull request.
+    git(&worktree, &["checkout", "-q", "--detach"]);
+    let status = fixture.runtime.git_status(thread_id).await.unwrap();
+    assert_eq!(status.branch, None);
+    assert_eq!(status.host_branch, None);
+}

@@ -824,6 +824,7 @@ mod tests {
             conflicted_files: 0,
             in_progress: None,
             hosting: None,
+            host_branch: None,
         }
     }
 
@@ -1141,6 +1142,7 @@ mod tests {
             conflicted_files: 0,
             in_progress: None,
             hosting: None,
+            host_branch: None,
         }));
         let thread_id = ThreadId::new();
         let mut commands = vec![];

@@ -64,6 +64,19 @@ pub struct GitStatus {
     /// What the remote's host lets Meridian do, when an adapter knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosting: Option<crate::hosting::HostingInfo>,
+    /// What the host says about this branch's pull request. `None` when it
+    /// wasn't asked or couldn't answer, so a client falls back to the pull
+    /// requests it recorded itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_branch: Option<HostBranch>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostBranch {
+    /// The pull request open for the branch, opened in Meridian or anywhere
+    /// else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_pull_request: Option<meridian_core::git::PullRequestRef>,
 }
 
 /// The branch a pull request would merge into.
@@ -747,6 +760,7 @@ fn parse_status(output: &str) -> GitStatus {
         conflicted_files: 0,
         in_progress: None,
         hosting: None,
+        host_branch: None,
     };
     let mut records = output.split('\0');
     while let Some(record) = records.next() {

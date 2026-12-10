@@ -88,6 +88,11 @@ struct RecordingHost {
     opened: Mutex<Vec<Opened>>,
     /// Refuses the next pull request with this failure.
     refuse_next: Mutex<Option<GitFailure>>,
+    /// The pull requests open on the host by head branch, wherever they
+    /// were opened.
+    open: Mutex<Vec<(String, PullRequestRef)>>,
+    /// Lookups fail, as with no network or a signed-out CLI.
+    unreachable: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -111,9 +116,21 @@ impl HostAdapter for RecordingHost {
         &self,
         _cwd: &Path,
         _remote_url: &str,
-        _head: &str,
+        head: &str,
     ) -> Result<Option<PullRequestRef>, GitFailure> {
-        Ok(None)
+        if self.unreachable.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(GitFailure::new(
+                meridian_core::git::GitFailureKind::Network,
+                "offline",
+            ));
+        }
+        Ok(self
+            .open
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(open_head, _)| open_head == head)
+            .map(|(_, pull_request)| pull_request.clone()))
     }
 
     async fn create_pull_request(
@@ -133,10 +150,15 @@ impl HostAdapter for RecordingHost {
             request.body.to_owned(),
             request.draft,
         ));
-        Ok(PullRequestRef {
+        let pull_request = PullRequestRef {
             number: 41 + opened.len() as u64,
             url: format!("https://github.com/o/r/pull/{}", 41 + opened.len()),
-        })
+        };
+        self.open
+            .lock()
+            .unwrap()
+            .push((request.head.to_owned(), pull_request.clone()));
+        Ok(pull_request)
     }
 }
 
@@ -852,6 +874,7 @@ fn new_commits_after_a_pull_request_can_open_another() {
     assert!(!desktop.has(Role::Button, "Pull request"));
 
     // The host merged it; the thread keeps working on the branch.
+    host.open.lock().unwrap().clear();
     let worktree = PathBuf::from(
         desktop
             .window
@@ -868,8 +891,10 @@ fn new_commits_after_a_pull_request_can_open_another() {
     git(&worktree, &["add", "follow_up.txt"]);
     git(&worktree, &["commit", "-qm", "Follow up"]);
     desktop.click(Role::Button, "Reread the checkout");
-    desktop.wait_until("the action beside the link", |desktop| {
-        desktop.enabled("Pull request") && desktop.has(Role::Button, "#42")
+    // The host says nothing is open now: the merged link goes, and a new
+    // pull request is the next step.
+    desktop.wait_until("the action without the merged link", |desktop| {
+        desktop.enabled("Pull request") && !desktop.has(Role::Button, "#42")
     });
     // Past the commits it was opened with, the card no longer claims the
     // host still has it open.
@@ -891,6 +916,87 @@ fn new_commits_after_a_pull_request_can_open_another() {
         desktop.has(Role::Button, "#43")
             && !desktop.has(Role::Button, "#42")
             && !desktop.has(Role::Button, "Pull request")
+    });
+
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+/// Commits the agent's file from the Uncommitted tab.
+fn commit_agent_file(desktop: &mut Desktop) {
+    desktop.click(Role::Button, "Changed files");
+    desktop.wait_until("the uncommitted count", |desktop| {
+        desktop.has(Role::Tab, "Uncommitted, 1 file")
+    });
+    desktop.click(Role::Tab, "Uncommitted, 1 file");
+    desktop.wait_until("the commit message box", |desktop| {
+        desktop.has(Role::MultilineTextInput, "Commit message")
+    });
+    let editor = desktop
+        .window
+        .get_by_role_and_label(Role::MultilineTextInput, "Commit message");
+    editor.click();
+    editor.type_text("Add the feature");
+    desktop.draw();
+    desktop.click(Role::Button, "Commit 1 file");
+    assert_eq!(
+        desktop.settled("the commit", 1).status,
+        GitOperationStatus::Succeeded
+    );
+}
+
+#[test]
+fn a_pull_request_opened_outside_meridian_is_shown_instead_of_offering_another() {
+    let Fixture {
+        temp: _temp,
+        repo: _repo,
+        remote: _remote,
+        runtime,
+        server,
+        host,
+        mut desktop,
+        thread_id,
+    } = fixture();
+    // The agent, another thread or the browser opened one for this branch.
+    host.open.lock().unwrap().push((
+        format!("meridian/{thread_id}"),
+        PullRequestRef {
+            number: 10,
+            url: "https://github.com/o/r/pull/10".to_owned(),
+        },
+    ));
+    commit_agent_file(&mut desktop);
+    desktop.wait_until("the host's pull request link", |desktop| {
+        desktop.has(Role::Button, "#10")
+    });
+    assert!(
+        !desktop.has(Role::Button, "Pull request"),
+        "the open pull request takes the branch's new commits"
+    );
+    assert!(desktop.enabled("Push"), "pushing updates the pull request");
+    assert!(host.opened.lock().unwrap().is_empty());
+
+    drop(desktop);
+    runtime.block_on(server.shutdown()).unwrap();
+}
+
+#[test]
+fn an_unreachable_host_still_offers_a_pull_request() {
+    let Fixture {
+        temp: _temp,
+        repo: _repo,
+        remote: _remote,
+        runtime,
+        server,
+        host,
+        mut desktop,
+        thread_id: _,
+    } = fixture();
+    host.unreachable
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    commit_agent_file(&mut desktop);
+    desktop.wait_until("the pull request action", |desktop| {
+        desktop.enabled("Pull request")
     });
 
     drop(desktop);

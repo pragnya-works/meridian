@@ -93,6 +93,16 @@ impl Runtime {
             .as_ref()
             .and_then(|remote| self.hosting.for_remote(&remote.url))
             .map(|adapter| adapter.info());
+        if let (Some(remote), Some(branch), Some(head)) =
+            (&status.remote, &status.branch, &status.head)
+            && !status.on_default_branch
+        {
+            status.host_branch = self
+                .hosting
+                .open_pull_request(&checkout.cwd, &remote.url, branch, head)
+                .await
+                .map(|open_pull_request| git::HostBranch { open_pull_request });
+        }
         Ok(status)
     }
 
@@ -411,7 +421,9 @@ async fn open_pull_request(
     // would otherwise open a pull request for commits that aren't there.
     // Pushing an up-to-date branch is a no-op that needs no write access.
     let mut outcome = git::push(checkout, true).await?;
+    let head = outcome.commit.clone().or(status.head).unwrap_or_default();
     if let Some(existing) = adapter.find_pull_request(cwd, &remote.url, &branch).await? {
+        hosting.remember_pull_request(&remote.url, &branch, &head, existing.clone());
         outcome.pull_request = Some(existing);
         return Ok(outcome);
     }
@@ -428,6 +440,7 @@ async fn open_pull_request(
             },
         )
         .await?;
+    hosting.remember_pull_request(&remote.url, &branch, &head, created.clone());
     outcome.pull_request = Some(created);
     Ok(outcome)
 }
