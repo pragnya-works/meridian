@@ -1224,3 +1224,249 @@ fn the_response_footer_waits_for_the_run_to_settle() {
     );
     settled.get_by_role_and_label(Role::Button, "Copy response");
 }
+
+#[test]
+fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
+    use meridian_core::domain::{Run, RunStatus, TurnItem, TurnItemKind, TurnItemStatus};
+    use meridian_core::ids::TurnItemId;
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+    let thread_id = ThreadId::new();
+    let run_id = RunId::new();
+    let item = |ordinal, kind, status, title: Option<&str>, text: Option<&str>, payload| TurnItem {
+        id: TurnItemId::new(),
+        thread_id: thread_id.clone(),
+        run_id: Some(run_id.clone()),
+        ordinal,
+        kind,
+        status,
+        title: title.map(str::to_owned),
+        text: text.map(str::to_owned),
+        payload,
+        created_at: now,
+        updated_at: now,
+    };
+    use TurnItemKind::{Reasoning, ToolCall};
+    use TurnItemStatus::{Completed, Streaming};
+    // Rows whose labels, carets and meta all differ: none may change the
+    // row's height or the gap to the next one.
+    let items = vec![
+        item(
+            1,
+            ToolCall,
+            Completed,
+            Some("Invoked skill a"),
+            None,
+            Some(json!({"kind": "other"})),
+        ),
+        item(
+            2,
+            ToolCall,
+            Completed,
+            Some("Invoked skill b"),
+            None,
+            Some(json!({"kind": "other"})),
+        ),
+        item(3, Reasoning, Completed, None, Some("a thought"), None),
+        item(4, Reasoning, Completed, None, None, None),
+        item(5, Reasoning, Completed, None, Some("another"), None),
+        item(
+            6,
+            ToolCall,
+            Completed,
+            Some("Ran gh"),
+            Some("Exited with code 0"),
+            Some(json!({"kind": "execute"})),
+        ),
+        item(
+            7,
+            ToolCall,
+            Streaming,
+            Some("Ran sleep, gh"),
+            None,
+            Some(json!({"kind": "execute"})),
+        ),
+        item(
+            8,
+            ToolCall,
+            Streaming,
+            Some("shell"),
+            None,
+            Some(json!({"kind": "read"})),
+        ),
+    ];
+    let open = HashSet::from([items[5].id.to_string(), items[6].id.to_string()]);
+    let state = ThreadState {
+        runs: vec![Run {
+            id: run_id.clone(),
+            thread_id: thread_id.clone(),
+            ordinal: 1,
+            status: RunStatus::Running,
+            trigger_message_id: None,
+            root_node_id: None,
+            created_at: now - chrono::TimeDelta::seconds(20),
+            started_at: Some(now - chrono::TimeDelta::seconds(19)),
+            completed_at: None,
+            error: None,
+            metadata: Default::default(),
+        }],
+        turn_items: items,
+        ..Default::default()
+    };
+    let mut toggled = open;
+    let mut markdown = Default::default();
+    let mut commands = Vec::new();
+    let mut file_selection = None;
+    let mut styled = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(650.0, 800.0))
+        .build_ui_state(
+            move |ui, state| {
+                if !styled {
+                    meridian_ui::theme::install(ui.ctx());
+                    egui_extras::install_image_loaders(ui.ctx());
+                    styled = true;
+                    ui.ctx().request_discard("installing fonts");
+                    return;
+                }
+                timeline::show(
+                    ui,
+                    state,
+                    &mut TimelineContext {
+                        toggled: &mut toggled,
+                        markdown: &mut markdown,
+                        commands: &mut commands,
+                        preview: &mut None,
+                        preview_jobs: &Default::default(),
+                        file_selection: &mut file_selection,
+                        now,
+                    },
+                );
+            },
+            state,
+        );
+    harness.step();
+    let texts = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|entry| match &entry.shape {
+            egui::Shape::Text(text) if !text.galley.job.text.is_empty() => {
+                let row = &text.galley.rows[0];
+                let baseline = text.pos.y
+                    + row.pos.y
+                    + row.row.glyphs.first().map_or(0.0, |glyph| glyph.pos.y);
+                Some((
+                    text.galley.job.text.clone(),
+                    text.pos.x,
+                    baseline,
+                    text.visual_bounding_rect(),
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let find = |label: &str| {
+        texts
+            .iter()
+            .find(|(text, ..)| text == label)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{label:?} is painted in {:?}",
+                    texts.iter().map(|t| &t.0).collect::<Vec<_>>()
+                )
+            })
+    };
+    let text_x = find("Invoked skill a").1;
+    let rows = texts
+        .iter()
+        .filter(|(text, x, ..)| {
+            *x == text_x
+                && [
+                    "Invoked skill",
+                    "Thought briefly",
+                    "Ran",
+                    "Running",
+                    "Reading",
+                    "Working",
+                ]
+                .iter()
+                .any(|lead| text.starts_with(lead))
+        })
+        .map(|(_, _, baseline, _)| *baseline)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 9, "every rail row paints its lead label");
+
+    // Collapsed rows abut at exactly the 32pt row height.
+    for (index, pair) in rows.windows(2).enumerate() {
+        if [2, 5, 6].contains(&index) {
+            continue;
+        }
+        assert_eq!(
+            pair[1] - pair[0],
+            32.0,
+            "rows {index} and {} in {rows:?}",
+            index + 1
+        );
+    }
+
+    // Every hairline between abutting rows is the same length.
+    let hairlines = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|entry| match &entry.shape {
+            egui::Shape::LineSegment { points, .. } if points[0].x == points[1].x => {
+                Some(points[1].y - points[0].y)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hairlines.iter().filter(|length| **length == 8.0).count(),
+        6,
+        "{hairlines:?}"
+    );
+
+    // The row supplies the verb, so an agent's "Ran" title is not repeated,
+    // and a mono target shares the verb's baseline.
+    assert!(texts.iter().all(|(text, ..)| !text.starts_with("Ran ")));
+    assert_eq!(find("Ran").2, find("gh").2);
+    assert_eq!(find("Running").2, find("sleep, gh").2);
+    assert_eq!(find("Working").2, find("20.0s").2);
+
+    // An expanded command with no output, exit code or cwd still shows the
+    // command, with the same space above the details as below them.
+    let code_panels = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|entry| match &entry.shape {
+            egui::Shape::Rect(rect)
+                if rect.fill == meridian_ui::theme::code() && rect.rect.width() > 300.0 =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [output, command] = code_panels.as_slice() else {
+        panic!("expected the output and command panels, got {code_panels:?}");
+    };
+    let row = harness
+        .get_by_role_and_label(Role::Button, "Command: sleep, gh")
+        .rect();
+    assert_eq!(row.height(), 32.0);
+    assert_eq!(command.top() - row.bottom(), 4.0);
+    let label_offset = find("Running").2 - row.top();
+    assert_eq!(find("Reading").2 - label_offset - command.bottom(), 4.0);
+    let ran = find("Ran").3;
+    let output_label = find("Output").3;
+    assert!(
+        output_label.top() - ran.bottom() <= 20.0,
+        "no empty line above the output"
+    );
+    assert!(output.top() - output_label.bottom() <= 8.0);
+}
