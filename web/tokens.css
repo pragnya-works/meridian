@@ -1,0 +1,121 @@
+/* Fonts and design tokens shared by the site stylesheet and the standalone 404 page.
+   Font URLs are relative to this file, so keep it next to styles.css. */
+
+@font-face {
+  font-family: Geist;
+  src: url("assets/fonts/Geist-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Geist;
+  src: url("assets/fonts/Geist-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Geist;
+  src: url("assets/fonts/Geist-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("assets/fonts/GeistMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Newsreader;
+  src: url("assets/fonts/Newsreader-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+/* ---------- Tokens ---------- */
+
+:root {
+  /* Each color is light-dark(light, dark). The scheme follows the system unless a saved choice sets data-color-scheme. */
+  color-scheme: light dark;
+  --page: light-dark(#ffffff, #0e0f11);
+  --ink: light-dark(#18191c, #ededef);
+  --ink-2: light-dark(#3c3d43, #d4d5d9);
+  --muted: light-dark(#6b6c74, #9e9fa6);
+  --faint: light-dark(#9a9ba3, #787980);
+  --edge: light-dark(#111214, #ffffff);
+  --line: color-mix(in srgb, var(--edge) 8%, transparent);
+  --line-strong: color-mix(in srgb, var(--edge) 14%, transparent);
+  --dash: color-mix(in srgb, var(--edge) 16%, transparent);
+  --chip: light-dark(#f1f1f2, #1d1e21);
+  --chip-hover: light-dark(#e8e8ea, #26272b);
+  --soft: light-dark(#f6f6f7, #131416);
+  --raised: light-dark(#f6f6f7, #222326);
+  --card: light-dark(#ffffff, #18191c);
+  --accent: light-dark(#5b60e6, #8d93f5);
+  --periwinkle: #8d93f5;
+  --card-ring: 0 0 0 1px color-mix(in srgb, var(--edge) 7%, transparent), 0 1px 2px rgba(17, 18, 20, 0.03);
+  --gap: 14px;
+  --radius: 8px;
+  --header: 64px;
+  --gutter: clamp(16px, 4vw, 32px);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: Geist, ui-sans-serif, system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--page);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+/* Surfaces shared by the site stylesheet and the 404 page: the inverted ink fill of primary actions, then the product stage. */
+:root {
+  --primary-ink: light-dark(#fff, #131416);
+  --primary-fill: linear-gradient(180deg, light-dark(#2e2f35, #ffffff) 0%, light-dark(#18191c, #e6e6e9) 100%);
+  --primary-fill-hover: linear-gradient(180deg, light-dark(#3b3c43, #ffffff) 0%, light-dark(#232428, #f1f1f3) 100%);
+  --primary-shadow: inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.16), #fff), 0 0 0 1px light-dark(#111214, rgba(0, 0, 0, 0.5)), 0 1px 2px light-dark(rgba(17, 18, 20, 0.24), rgba(0, 0, 0, 0.35)), 0 3px 8px light-dark(rgba(17, 18, 20, 0.1), transparent);
+  /* The product stage and the dark app window that sits on it. */
+  --stage-border: light-dark(#e4e1da, #26272b);
+  --stage-fill:
+    radial-gradient(circle, light-dark(#4b483122, #ffffff12) 0.7px, transparent 0.8px) center / 11px 11px,
+    radial-gradient(60% 70% at 50% 40%, light-dark(#e9e8f3, #1d1f33) 0%, transparent 70%),
+    radial-gradient(ellipse at 50% 42%, light-dark(#dedbd5, #1a1b1f), light-dark(#efeee9, #111214) 85%);
+  --window-shadow:
+    0 0 0 1px #08090a,
+    0 0 0 5px light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.07)),
+    0 48px 90px -30px light-dark(rgba(38, 34, 26, 0.55), rgba(0, 0, 0, 0.7)),
+    0 16px 32px -12px light-dark(rgba(38, 34, 26, 0.28), rgba(0, 0, 0, 0.4));
+}
+:root[data-color-scheme="light"] { color-scheme: light; }
+:root[data-color-scheme="dark"] { color-scheme: dark; }
+
+/* The product window palette. It stays dark in both page schemes. */
+:where(.film-window, .nf-window) {
+  --f-sidebar: #0e0f11;
+  --f-bg: #131416;
+  --f-code: #0f1012;
+  --f-surface: #18191c;
+  --f-raised: #1d1e21;
+  --f-hover: #222326;
+  --f-border: #242529;
+  --f-border-strong: #303136;
+  --f-strong: #ededef;
+  --f-text: #d4d5d9;
+  --f-muted: #9e9fa6;
+  --f-faint: #787980;
+  --f-accent: #8d93f5;
+  --f-accent-strong: #b0b4fa;
+  --f-accent-wash: #1e1f2e;
+  --f-ok: #4cc38a;
+  --f-warn: #e2aa53;
+  --f-bad: #ec6a6e;
+  --f-warn-wash: #1e1a13;
+  --f-add: #6fd39a;
+  --f-add-bg: #122119;
+  --f-del: #f08f92;
+  --f-del-bg: #251517;
+}

@@ -1,0 +1,168 @@
+/* The standalone 404 page. It loads only the shared tokens and this file, not Tailwind or the site stylesheet. */
+@import "./tokens.css";
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+/* Scroll containers keep scrolling but never show a bar. */
+* { scrollbar-width: none !important; }
+::-webkit-scrollbar { display: none !important; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+a { color: inherit; text-decoration: none; }
+ol { list-style: none; }
+code, kbd { font: inherit; font-family: var(--mono); }
+svg { display: block; flex: none; }
+
+:root {
+  /* Nothing is live on this page, so the eyebrow takes the failed lookup's red instead of the accent. */
+  --nf-bad: light-dark(#d9474d, #ec6a6e);
+}
+body {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 100svh;
+  background: linear-gradient(light-dark(#faf9f6, #141519), var(--page) 74%);
+}
+.nf-shell { width: 100%; max-width: 1216px; margin-inline: auto; padding-inline: var(--gutter); }
+
+.nf-bar { border-bottom: 1px solid var(--line); }
+.nf-bar .nf-shell { display: flex; align-items: center; height: calc(var(--header) - 1px); }
+.nf-brand { display: inline-flex; align-items: center; gap: 8px; border-radius: 8px; font-size: 16px; font-weight: 600; letter-spacing: -0.025em; }
+
+.nf-main { display: grid; grid-template-columns: minmax(0, 1fr) 600px; align-items: center; align-content: center; gap: 64px; padding-block: 48px 64px; }
+.nf-copy { display: grid; justify-items: start; }
+.nf-eyebrow { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; font-weight: 500; line-height: 1.4; letter-spacing: 0.01em; font-variant-numeric: tabular-nums; }
+.nf-eyebrow i { width: 6px; height: 6px; border-radius: 50%; background: var(--nf-bad); }
+.nf-copy h1 {
+  max-width: 11ch;
+  margin-top: 20px;
+  color: var(--ink);
+  font-family: Newsreader, Georgia, serif;
+  font-size: clamp(44px, 6vw, 72px);
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+.nf-lede { max-width: 30ch; margin-top: 18px; color: var(--muted); font-size: 17px; line-height: 1.55; text-wrap: balance; }
+.nf-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 43px;
+  margin-top: 32px;
+  padding: 0 18px 0 15px;
+  border-radius: 999px;
+  color: var(--primary-ink);
+  background: var(--primary-fill);
+  box-shadow: var(--primary-shadow);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+  transition: transform 150ms var(--ease);
+}
+.nf-home:hover { background: var(--primary-fill-hover); }
+.nf-home:active { transform: scale(0.98); }
+.nf-home svg { transform: rotate(-90deg); }
+
+/* ---------- Stage and window ---------- */
+
+.nf-stage { padding: 40px; border: 1px solid var(--stage-border); border-radius: 20px; background: var(--stage-fill); }
+.nf-window {
+  display: grid;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--f-bg);
+  color: var(--f-text);
+  font-size: 13px;
+  line-height: 1.45;
+  box-shadow: var(--window-shadow);
+}
+.nf-titlebar { display: flex; align-items: center; gap: 14px; height: 40px; padding: 0 12px 0 14px; border-bottom: 1px solid var(--f-border); }
+/* An inactive macOS window shows grey lights. */
+.nf-lights { display: flex; gap: 7px; }
+.nf-lights i { width: 10px; height: 10px; border-radius: 50%; background: var(--f-border-strong); }
+.nf-titlebar strong { overflow: hidden; color: var(--f-strong); font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+.nf-chip { padding: 0 6px; border: 1px solid var(--f-border); border-radius: 5px; background: var(--f-raised); color: var(--f-text); font-size: 11.5px; line-height: 19px; white-space: nowrap; }
+.nf-titlebar .nf-chip { margin-left: auto; font-family: inherit; }
+
+.nf-thread { display: grid; padding: 4px 22px 12px; }
+.nf-bubble { display: flex; gap: 0.3em; justify-self: end; max-width: 82%; margin: 12px 0 8px; padding: 7px 12px; border: 1px solid var(--f-border); border-radius: 14px 14px 4px 14px; background: var(--f-raised); color: var(--f-strong); font-size: 13.5px; white-space: nowrap; }
+.nf-bubble code { min-width: 0; overflow: hidden; font-size: 12.5px; text-overflow: ellipsis; }
+
+/* 32px rows; the 15px glyph sits 8px down, so its centre is 7.5px across and a 1px rail at left 7px lands on whole pixels. */
+.nf-step { position: relative; display: grid; grid-template-columns: 15px auto minmax(0, 1fr) auto; align-items: center; column-gap: 8px; height: 32px; color: var(--f-muted); white-space: nowrap; }
+.nf-step:not(:last-child)::after { content: ""; position: absolute; top: 26px; left: 7px; width: 1px; height: 11px; background: var(--f-border-strong); transform-origin: top; }
+.nf-step .nf-chip { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.nf-glyph { position: relative; display: grid; align-self: start; width: 15px; height: 15px; margin-top: 8px; }
+.nf-glyph > * { grid-area: 1 / 1; }
+.nf-step[data-state="done"] .nf-mark { color: var(--f-muted); }
+.nf-step[data-state="failed"] .nf-mark { color: var(--f-bad); }
+.nf-spin { width: 15px; height: 15px; border: 1.5px solid var(--f-border-strong); border-top-color: var(--f-accent); border-radius: 50%; opacity: 0; }
+.nf-end { display: grid; justify-items: end; padding-left: 12px; }
+.nf-end > * { grid-area: 1 / 1; }
+.nf-live { color: var(--f-muted); opacity: 0; }
+.nf-pill { padding: 0 7px; border: 1px solid rgba(236, 106, 110, 0.32); border-radius: 999px; background: rgba(236, 106, 110, 0.1); color: var(--f-bad); font-size: 11px; line-height: 18px; font-variant-numeric: tabular-nums; }
+
+.nf-reply { margin: 6px 0 10px; color: var(--f-text); font-size: 14px; line-height: 20px; text-wrap: pretty; }
+.nf-choices { display: grid; gap: 2px; padding: 4px; border: 1px solid var(--f-border-strong); border-radius: 12px; background: var(--f-surface); }
+.nf-choices a { display: grid; grid-template-columns: 18px auto minmax(0, 1fr); align-items: center; gap: 10px; height: 32px; padding: 0 10px 0 8px; border-radius: 8px; color: var(--f-text); font-size: 13.5px; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
+.nf-choices a:hover { background: var(--f-hover); color: var(--f-strong); }
+.nf-choices a:focus-visible { outline: 2px solid var(--f-accent); outline-offset: -2px; background: var(--f-hover); color: var(--f-strong); }
+.nf-choices kbd { display: grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--f-border-strong); border-radius: 5px; background: var(--f-raised); color: var(--f-muted); font-size: 11px; line-height: 1; transition: border-color 150ms var(--ease), color 150ms var(--ease); }
+.nf-choices a:is(:hover, :focus-visible) kbd { border-color: #45464c; color: var(--f-strong); }
+.nf-choices code { overflow: hidden; color: var(--f-muted); font-size: 12px; text-align: right; white-space: nowrap; text-overflow: ellipsis; }
+
+.nf-composer { margin: 0 12px 12px; padding: 10px 8px 6px; border: 1px solid var(--f-border-strong); border-radius: 14px; background: var(--f-surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.19); }
+.nf-composer p { display: flex; align-items: center; min-height: 20px; padding: 0 6px; overflow: hidden; color: var(--f-faint); font-size: 13.5px; white-space: nowrap; }
+.nf-caret { flex: none; width: 1.5px; height: 16px; margin-right: 2px; background: var(--f-accent-strong); }
+.nf-tools { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; color: var(--f-muted); }
+.nf-tools > span { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; }
+.nf-tools .nf-send { border-radius: 50%; background: var(--f-raised); color: var(--f-faint); }
+
+/* ---------- The run, played once ---------- */
+
+/* The default state is the final frame, so reduced motion and print show the settled thread. */
+@media (prefers-reduced-motion: no-preference) {
+  .nf-bubble { animation: nf-rise 360ms var(--ease) both; }
+  .nf-step { animation: nf-rise 280ms var(--ease) var(--at) both; }
+  .nf-step:nth-child(1) { --at: 300ms; --done: 640ms; }
+  .nf-step:nth-child(2) { --at: 700ms; --done: 1020ms; }
+  .nf-spin { animation: nf-live calc(var(--done) - var(--at)) linear var(--at) both, nf-turn calc(var(--done) - var(--at)) linear var(--at) 1; }
+  .nf-live { animation: nf-pulse calc(var(--done) - var(--at)) ease-in-out var(--at) both; }
+  .nf-mark, .nf-result { animation: nf-pop 240ms var(--ease) var(--done) both; }
+  .nf-step:not(:last-child)::after { animation: nf-draw 260ms var(--ease) var(--done) both; }
+  .nf-reply { animation: nf-rise 320ms var(--ease) 1100ms both; }
+  .nf-choices { animation: nf-fade 280ms var(--ease) 1260ms both; }
+  .nf-choices li { animation: nf-rise 300ms var(--ease) calc(1300ms + var(--i) * 40ms) both; }
+  .nf-choices li:nth-child(2) { --i: 1; }
+  .nf-choices li:nth-child(3) { --i: 2; }
+  .nf-caret { animation: nf-blink 1.1s steps(1) infinite; }
+}
+@keyframes nf-rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes nf-fade { from { opacity: 0; } }
+@keyframes nf-pop { from { opacity: 0; transform: scale(0.6); } }
+@keyframes nf-draw { from { transform: scaleY(0); } }
+@keyframes nf-live { 0%, 82% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes nf-turn { to { transform: rotate(360deg); } }
+@keyframes nf-pulse { 0% { opacity: 1; } 45% { opacity: 0.45; } 82% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes nf-blink { 50% { opacity: 0; } }
+
+/* ---------- Narrow screens ---------- */
+
+@media (max-width: 1149px) {
+  .nf-main { grid-template-columns: minmax(0, 1fr) 520px; gap: 48px; }
+  .nf-stage { padding: 28px; }
+}
+@media (max-width: 959px) {
+  .nf-main { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 40px; padding-block: 40px 48px; }
+  .nf-copy h1 { max-width: 13ch; }
+  .nf-stage { padding: clamp(12px, 4vw, 32px); border-radius: 14px; }
+  .nf-window { max-width: 560px; margin-inline: auto; }
+}
+@media (max-width: 559px) {
+  .nf-main { padding-block: 32px 40px; }
+  .nf-titlebar .nf-chip, .nf-composer { display: none; }
+  .nf-thread { padding: 2px 14px 14px; }
+  .nf-bubble { max-width: 100%; }
+}

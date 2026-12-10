@@ -3,22 +3,79 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <style>
-    :root { color-scheme: light dark; background: light-dark(#ffffff, #0e0f11); color: light-dark(#18191c, #ededef); }
-    :root[data-color-scheme="light"] { color-scheme: light; }
-    :root[data-color-scheme="dark"] { color-scheme: dark; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 ui-sans-serif, system-ui, sans-serif; background: inherit; color: inherit; }
-    main { width: min(28rem, 100%); padding: 24px; }
-    a { color: inherit; }
-    * { scrollbar-width: none !important; }
-    ::-webkit-scrollbar { display: none !important; }
-  </style>
+  <link rel="icon" href="/assets/meridian-mark.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="preload" href="/assets/fonts/Newsreader-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/Geist-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/Geist-Medium.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/GeistMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/not-found.css">
 </head>
 <body>
-  <main>
-    <h1>Page not found</h1>
-    <p>That address isn't part of this site.</p>
-    <p><a href="/">Go to Meridian</a></p>
+  <header class="nf-bar">
+    <div class="nf-shell">
+      <a class="nf-brand" href="/" aria-label="Meridian, home">
+        <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path fill="currentColor" d="M15 31C7.68 31 1.75 25.07 1.75 17.75C1.75 10.43 7.68 4.5 15 4.5Z"/><path fill="var(--accent)" d="M17 1C24.32 1 30.25 6.93 30.25 14.25C30.25 21.57 24.32 27.5 17 27.5Z"/></svg>
+        <span>Meridian</span>
+      </a>
+    </div>
+  </header>
+  <main class="nf-shell nf-main">
+    <div class="nf-copy">
+      <p class="nf-eyebrow"><i aria-hidden="true"></i>404 · Page not found</p>
+      <h1>Nothing lives at this address.</h1>
+      <p class="nf-lede">The link may be out of date, or the address has a typo.</p>
+      <a class="nf-home" href="/">
+        <svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true" focusable="false"><path d="M208.49,120.49a12,12,0,0,1-17,0L140,69V216a12,12,0,0,1-24,0V69L64.49,120.49a12,12,0,0,1-17-17l72-72a12,12,0,0,1,17,0l72,72A12,12,0,0,1,208.49,120.49Z"/></svg>
+        Back to Meridian
+      </a>
+    </div>
+    <div class="nf-stage">
+      <section class="nf-window" aria-label="Pages that exist">
+        <div class="nf-titlebar" aria-hidden="true">
+          <span class="nf-lights"><i></i><i></i><i></i></span>
+          <strong>Find a page</strong>
+          <span class="nf-chip">Claude Code</span>
+        </div>
+        <div class="nf-thread">
+          <p class="nf-bubble" aria-hidden="true">Open <code data-path>this address</code></p>
+          <ol class="nf-steps" aria-hidden="true">
+            <li class="nf-step" data-state="done">
+              <span class="nf-glyph">
+                <i class="nf-spin"></i>
+                <svg class="nf-mark" width="15" height="15" viewBox="0 0 15 15"><circle cx="7.5" cy="7.5" r="7.5" fill="var(--f-border-strong)"/><path d="M4.6 7.7 6.6 9.7 10.4 5.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span>Read</span>
+              <code class="nf-chip">sitemap.xml</code>
+              <span class="nf-end"><span class="nf-live">Reading</span><span class="nf-result">3 pages</span></span>
+            </li>
+            <li class="nf-step" data-state="failed">
+              <span class="nf-glyph">
+                <i class="nf-spin"></i>
+                <svg class="nf-mark" width="15" height="15" viewBox="0 0 15 15"><circle cx="7.5" cy="7.5" r="7.5" fill="rgba(236, 106, 110, 0.16)"/><path d="M5.3 5.3 9.7 9.7M9.7 5.3 5.3 9.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </span>
+              <span>Fetch</span>
+              <code class="nf-chip" data-path>this address</code>
+              <span class="nf-end"><span class="nf-live">Fetching</span><span class="nf-result nf-pill">404</span></span>
+            </li>
+          </ol>
+          <p class="nf-reply" id="nf-reply">There’s no page at that address. These ones exist:</p>
+          <ol class="nf-choices" aria-labelledby="nf-reply">
+            <li><a href="/"><kbd aria-hidden="true">1</kbd><span>Product</span><code aria-hidden="true">/</code></a></li>
+            <li><a href="/changelog/"><kbd aria-hidden="true">2</kbd><span>Changelog</span><code aria-hidden="true">/changelog/</code></a></li>
+            <li><a href="/setup/"><kbd aria-hidden="true">3</kbd><span>Setup guide</span><code aria-hidden="true">/setup/</code></a></li>
+          </ol>
+        </div>
+        <div class="nf-composer" aria-hidden="true">
+          <p><i class="nf-caret"></i>Ask Claude Code to build, fix, or explain</p>
+          <div class="nf-tools">
+            <span><svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor"><path d="M212.48,136.49l-82.06,82a60,60,0,0,1-84.85-84.88l98.16-97.89a40,40,0,0,1,56.56,56.59l-.17.16-95.8,92.22a12,12,0,1,1-16.64-17.3l95.71-92.12a16,16,0,0,0-22.7-22.56L62.53,150.57a36,36,0,0,0,50.93,50.91l82.06-82a12,12,0,0,1,17,17Z"/></svg></span>
+            <span class="nf-send"><svg width="13" height="13" viewBox="0 0 256 256" fill="currentColor"><path d="M208.49,120.49a12,12,0,0,1-17,0L140,69V216a12,12,0,0,1-24,0V69L64.49,120.49a12,12,0,0,1-17-17l72-72a12,12,0,0,1,17,0l72,72A12,12,0,0,1,208.49,120.49Z"/></svg></span>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
+  <script>(function(){var p=location.pathname+location.search;try{p=decodeURI(p)}catch(e){}if(p.length>80)p=p.slice(0,52)+"\u2026"+p.slice(-27);document.querySelectorAll("[data-path]").forEach(function(e){e.textContent=p})})()</script>
 </body>
 </html>

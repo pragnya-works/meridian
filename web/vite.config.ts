@@ -7,7 +7,7 @@ import { colorSchemeHead } from './src/color-scheme.ts';
 import { crawlAsset, headMarkup, type PublicPage } from './src/seo.ts';
 
 function pageForHtml(filename: string | undefined): PublicPage | 'missing' {
-  const file = filename?.replaceAll('\\', '/') ?? '';
+  const file = `/${filename?.replaceAll('\\', '/') ?? ''}`;
   if (file.endsWith('/404.html')) return 'missing';
   if (file.endsWith('/setup/index.html')) return 'setup';
   if (file.endsWith('/changelog/index.html')) return 'changelog';
@@ -54,9 +54,31 @@ const colorScheme: Plugin = {
   },
 };
 
+/**
+ * Cloudflare serves 404.html for unknown paths at any depth, where the relative
+ * URLs that `base: './'` produces would point below the missing path. The 404
+ * page alone gets root-absolute URLs, and the build fails if one stays relative.
+ */
+const missingPageUrls: Plugin = {
+  name: 'meridian-404-urls',
+  apply: 'build',
+  enforce: 'post',
+  generateBundle(_, bundle) {
+    const page = Object.values(bundle).find((file) => file.type === 'asset' && pageForHtml(file.fileName) === 'missing');
+    if (!page || page.type !== 'asset') return;
+    if (/\s(?:href|src)="(?!\/|https:|#)/.test(String(page.source))) throw new Error('404.html has a relative URL, which breaks below the site root');
+  },
+};
+
 export default defineConfig(({ isSsrBuild }) => ({
   base: './',
-  plugins: [react(), tailwindcss(), colorScheme, siteSeo(!isSsrBuild)],
+  plugins: [react(), tailwindcss(), colorScheme, siteSeo(!isSsrBuild), missingPageUrls],
+  experimental: {
+    renderBuiltUrl(filename, { hostId, hostType }) {
+      if (hostType === 'html' && pageForHtml(hostId) === 'missing') return `/${filename}`;
+      return undefined;
+    },
+  },
   build: isSsrBuild ? undefined : {
     rolldownOptions: {
       input: [
