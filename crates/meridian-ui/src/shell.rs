@@ -558,28 +558,7 @@ impl Shell {
             self.appearance_changed = true;
         }
         let connected = self.model.connection == ConnectionState::Connected;
-        match self.view.custom_model.as_mut() {
-            Some(CustomModelDialog::Form(form)) => {
-                let result = form.show(&context, connected);
-                if result.close {
-                    self.view.custom_model = None;
-                }
-                self.outbox.extend(result.submit);
-            }
-            Some(CustomModelDialog::List(list)) => {
-                if let Some(action) = custom_models::show_list(&context, list.as_ref(), connected) {
-                    self.view.custom_model = match action {
-                        ListAction::Close => None,
-                        ListAction::Add => Some(CustomModelDialog::Form(Box::default())),
-                        ListAction::Edit(model) => Some(CustomModelDialog::Form(Box::new(
-                            CustomModelForm::edit(model),
-                        ))),
-                    };
-                    context.request_repaint();
-                }
-            }
-            None => {}
-        }
+        self.custom_model_dialog(&context, connected);
         if let Some(settings) = self.view.settings.as_mut() {
             let mode = self.appearance.effective_mode(context.system_theme());
             let outcome = settings.show(
@@ -659,6 +638,32 @@ impl Shell {
         });
         if animating {
             context.request_repaint_after(Duration::from_millis(66));
+        }
+    }
+
+    /// The custom models list, or the form adding or editing one.
+    fn custom_model_dialog(&mut self, context: &Context, connected: bool) {
+        match self.view.custom_model.as_mut() {
+            Some(CustomModelDialog::Form(form)) => {
+                let result = form.show(context, connected);
+                if result.close {
+                    self.view.custom_model = None;
+                }
+                self.outbox.extend(result.submit);
+            }
+            Some(CustomModelDialog::List(list)) => {
+                if let Some(action) = custom_models::show_list(context, list.as_ref(), connected) {
+                    self.view.custom_model = match action {
+                        ListAction::Close => None,
+                        ListAction::Add => Some(CustomModelDialog::Form(Box::default())),
+                        ListAction::Edit(model) => Some(CustomModelDialog::Form(Box::new(
+                            CustomModelForm::edit(model),
+                        ))),
+                    };
+                    context.request_repaint();
+                }
+            }
+            None => {}
         }
     }
 
