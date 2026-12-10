@@ -204,10 +204,10 @@ impl Shell {
         self
     }
 
-    /// Offers "Open in IDE" in the file inspector. Off in tests so no editor
-    /// launch escapes the harness.
-    pub fn with_local_editor(mut self, on: bool) -> Self {
-        self.view.inspector.local_editor = on;
+    /// Offers opening files in local apps from the file inspector. Off in
+    /// tests so no app launch escapes the harness.
+    pub fn with_local_apps(mut self, on: bool) -> Self {
+        self.view.inspector.local_apps = on;
         self
     }
 

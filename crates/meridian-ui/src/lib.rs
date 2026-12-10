@@ -9,7 +9,7 @@ mod context_usage;
 mod custom_models;
 mod effort;
 pub mod file_inspector;
-mod local_editor;
+mod local_open;
 mod markdown;
 pub mod model;
 mod pickers;
@@ -88,7 +88,7 @@ pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result
             let mut shell = Shell::default()
                 .with_updates(update::Updates::new(update_identity))
                 .with_appearance(appearance)
-                .with_local_editor(true)
+                .with_local_apps(true)
                 .with_attachment_server(&server.url, server.auth_token)
                 .with_top_inset(if cfg!(target_os = "macos") { 28.0 } else { 0.0 })
                 .with_folder_picker(Box::new(|| {
