@@ -74,7 +74,13 @@ impl SidebarSlide {
 
     /// Draws the toggle and reads ⌘B. Returns true when the user asked to
     /// open or collapse the sidebar this frame.
-    pub(crate) fn toggle(&mut self, ctx: &Context, top_inset: f32, open: bool) -> bool {
+    pub(crate) fn toggle(
+        &mut self,
+        ctx: &Context,
+        top_inset: f32,
+        open: bool,
+        motion: theme::Motion,
+    ) -> bool {
         let label = if open {
             "Collapse sidebar"
         } else {
@@ -98,7 +104,7 @@ impl SidebarSlide {
             .inner;
         let toggled = clicked || ctx.input_mut(|input| input.consume_shortcut(&SHORTCUT));
         if toggled {
-            self.animate = !theme::reduce_motion();
+            self.animate = !motion.is_reduced();
             // A menu anchored in the sidebar would otherwise reopen, detached,
             // when the sidebar comes back.
             egui::Popup::close_all(ctx);

@@ -3,6 +3,10 @@
 //! which release the banner offers, what the settings page says, and the
 //! commands the user sends back.
 
+use crate::chrome;
+use crate::theme;
+use crate::widgets::{self, ButtonKind, Icon};
+use egui::{Align, Frame, Layout, RichText, Stroke, Ui};
 use meridian_update::identity::Identity;
 use meridian_update::state::{UpdateState, UpdaterCommand};
 
@@ -177,6 +181,80 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
         format!("{:.0} KB", bytes as f64 / 1_000.0)
     } else {
         format!("{bytes} B")
+    }
+}
+
+impl Updates {
+    /// The update banner: quiet unless there is something worth one click.
+    pub(crate) fn show_banner(&mut self, ui: &mut Ui, lead: f32) {
+        let Some(kind) = self.banner() else {
+            return;
+        };
+        let mut action = None;
+        Frame::new()
+            .fill(theme::accent_wash())
+            .stroke(Stroke::new(1.0, theme::accent().gamma_multiply(0.25)))
+            .inner_margin(chrome::banner_margin(lead))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    widgets::icon(ui, Icon::Download, widgets::ICON_INLINE, theme::accent());
+                    ui.add_space(4.0);
+                    let text = match &kind {
+                        Banner::Ready { version } => {
+                            format!(
+                                "Meridian {version} is downloaded and verified — restart to update."
+                            )
+                        }
+                        Banner::Manual { version } => {
+                            format!("Meridian {version} is available.")
+                        }
+                        Banner::Installing => "Finishing the update…".to_owned(),
+                    };
+                    ui.label(
+                        RichText::new(text)
+                            .font(theme::body(13.0))
+                            .color(theme::text()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if matches!(kind, Banner::Ready { .. } | Banner::Manual { .. })
+                            && widgets::button(ui, ButtonKind::Ghost, None, "Dismiss").clicked()
+                        {
+                            action = Some("dismiss");
+                        }
+                        match &kind {
+                            Banner::Ready { .. } => {
+                                if widgets::button(
+                                    ui,
+                                    ButtonKind::Primary,
+                                    None,
+                                    "Restart to update",
+                                )
+                                .clicked()
+                                {
+                                    action = Some("restart");
+                                }
+                            }
+                            Banner::Manual { .. } => {
+                                if widgets::button(ui, ButtonKind::Primary, None, "Download")
+                                    .clicked()
+                                {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                        "https://getmeridian-app.com",
+                                    ));
+                                    action = Some("dismiss");
+                                }
+                            }
+                            Banner::Installing => {}
+                        }
+                    });
+                });
+            });
+        match action {
+            Some("restart") => self.restart_to_update(),
+            Some("dismiss") => self.dismiss_banner(),
+            _ => {}
+        }
     }
 }
 

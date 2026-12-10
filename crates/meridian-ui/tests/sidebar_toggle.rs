@@ -11,6 +11,7 @@ use meridian_core::ids::{ProjectId, ThreadId};
 use meridian_ui::appearance::Appearance;
 use meridian_ui::client::ClientUpdate;
 use meridian_ui::shell::Shell;
+use meridian_ui::theme::Motion;
 
 const TITLE: &str = "Collapse the sidebar like Devin";
 const SIDEBAR_WIDTH: f32 = 268.0;
@@ -148,7 +149,8 @@ fn command_b_toggles_the_sidebar_both_ways() {
 #[test]
 fn the_slide_moves_through_intermediate_frames_and_keeps_the_title_clear_of_the_toggle() {
     for top_inset in [0.0, 28.0] {
-        let mut harness = harness(shell(Appearance::default(), top_inset));
+        let mut harness =
+            harness(shell(Appearance::default(), top_inset).with_motion(Motion::Full));
         let fixed = toggle(&harness);
         harness
             .get_by_role_and_label(Role::Button, "Collapse sidebar")
@@ -178,6 +180,37 @@ fn the_slide_moves_through_intermediate_frames_and_keeps_the_title_clear_of_the_
         );
         assert!(!sidebar_open(&harness));
     }
+}
+
+#[test]
+fn reduced_motion_collapses_and_restores_the_sidebar_without_sliding() {
+    let mut harness = harness(shell(Appearance::default(), 28.0).with_motion(Motion::Reduced));
+    let open_title = title_left(&harness);
+    harness
+        .get_by_role_and_label(Role::Button, "Collapse sidebar")
+        .click();
+    // The click lands during the first frame, which was already laid out
+    // open; the next frame shows the final layout with no frames between.
+    harness.step();
+    assert_eq!(title_left(&harness), open_title);
+    harness.step();
+    assert!(!sidebar_open(&harness));
+    let collapsed_title = title_left(&harness);
+    assert!(collapsed_title < open_title);
+    harness.run();
+    assert_eq!(
+        title_left(&harness),
+        collapsed_title,
+        "the sidebar kept moving"
+    );
+
+    harness
+        .get_by_role_and_label(Role::Button, "Expand sidebar")
+        .click();
+    harness.step();
+    harness.step();
+    assert!(sidebar_open(&harness));
+    assert_eq!(title_left(&harness), open_title);
 }
 
 #[test]

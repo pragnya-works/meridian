@@ -19,7 +19,7 @@ use crate::sidebar::{self, ProjectForm, SidebarAction};
 use crate::terminal::{Terminal, TerminalAction};
 use crate::theme;
 use crate::timeline::{self, TimelineContext};
-use crate::update::{self, Updates};
+use crate::update::Updates;
 use crate::user_input;
 use crate::widgets::{self, ButtonKind, Icon};
 use base64::Engine as _;
@@ -122,6 +122,7 @@ pub struct Shell {
     styled: bool,
     top_inset: f32,
     clock: Option<DateTime<Utc>>,
+    motion: theme::Motion,
     pick_folder: FolderPicker,
     pick_files: FilePicker,
     image_jobs: ImageJobs,
@@ -144,6 +145,7 @@ impl Default for Shell {
             styled: false,
             top_inset: 0.0,
             clock: None,
+            motion: theme::Motion::default(),
             pick_folder: Box::new(|| None),
             pick_files: Box::new(Vec::new),
             image_jobs: ImageJobs::default(),
@@ -206,10 +208,17 @@ impl Shell {
         self
     }
 
-    /// Offers "Open in IDE" in the file inspector. Off in tests so no editor
-    /// launch escapes the harness.
-    pub fn with_local_editor(mut self, on: bool) -> Self {
-        self.view.inspector.local_editor = on;
+    /// How transitions and looping animations move. Full motion unless set,
+    /// so tests render the same on every machine; the app follows the system.
+    pub fn with_motion(mut self, motion: theme::Motion) -> Self {
+        self.motion = motion;
+        self
+    }
+
+    /// Offers opening files in local apps from the file inspector. Off in
+    /// tests so no app launch escapes the harness.
+    pub fn with_local_apps(mut self, on: bool) -> Self {
+        self.view.inspector.local_apps = on;
         self
     }
 
@@ -553,33 +562,15 @@ impl Shell {
         CentralPanel::default()
             .frame(Frame::new().fill(theme::bg()))
             .show(ui, |ui| self.main(ui, now));
-        if self.sidebar_slide.toggle(&context, self.top_inset, open) {
+        if self
+            .sidebar_slide
+            .toggle(&context, self.top_inset, open, self.motion)
+        {
             self.appearance.sidebar_collapsed = open;
             self.appearance_changed = true;
         }
         let connected = self.model.connection == ConnectionState::Connected;
-        match self.view.custom_model.as_mut() {
-            Some(CustomModelDialog::Form(form)) => {
-                let result = form.show(&context, connected);
-                if result.close {
-                    self.view.custom_model = None;
-                }
-                self.outbox.extend(result.submit);
-            }
-            Some(CustomModelDialog::List(list)) => {
-                if let Some(action) = custom_models::show_list(&context, list.as_ref(), connected) {
-                    self.view.custom_model = match action {
-                        ListAction::Close => None,
-                        ListAction::Add => Some(CustomModelDialog::Form(Box::default())),
-                        ListAction::Edit(model) => Some(CustomModelDialog::Form(Box::new(
-                            CustomModelForm::edit(model),
-                        ))),
-                    };
-                    context.request_repaint();
-                }
-            }
-            None => {}
-        }
+        self.custom_model_dialog(&context, connected);
         if let Some(settings) = self.view.settings.as_mut() {
             let mode = self.appearance.effective_mode(context.system_theme());
             let outcome = settings.show(
@@ -659,6 +650,32 @@ impl Shell {
         });
         if animating {
             context.request_repaint_after(Duration::from_millis(66));
+        }
+    }
+
+    /// The custom models list, or the form adding or editing one.
+    fn custom_model_dialog(&mut self, context: &Context, connected: bool) {
+        match self.view.custom_model.as_mut() {
+            Some(CustomModelDialog::Form(form)) => {
+                let result = form.show(context, connected);
+                if result.close {
+                    self.view.custom_model = None;
+                }
+                self.outbox.extend(result.submit);
+            }
+            Some(CustomModelDialog::List(list)) => {
+                if let Some(action) = custom_models::show_list(context, list.as_ref(), connected) {
+                    self.view.custom_model = match action {
+                        ListAction::Close => None,
+                        ListAction::Add => Some(CustomModelDialog::Form(Box::default())),
+                        ListAction::Edit(model) => Some(CustomModelDialog::Form(Box::new(
+                            CustomModelForm::edit(model),
+                        ))),
+                    };
+                    context.request_repaint();
+                }
+            }
+            None => {}
         }
     }
 
@@ -811,7 +828,7 @@ impl Shell {
         if self.model.connection == ConnectionState::Disconnected {
             chrome::banner(ui, lead);
         }
-        self.update_banner(ui, lead);
+        self.updates.show_banner(ui, lead);
         if let Some(thread_id) = self.model.selected_thread.clone() {
             self.thread_view(ui, thread_id, now);
         } else if self.model.projects.is_empty() {
@@ -1234,6 +1251,7 @@ impl Shell {
                                 preview_jobs: &self.preview_jobs,
                                 file_selection: &mut file_selection,
                                 now,
+                                motion: self.motion,
                             };
                             timeline::show(ui, state, &mut cx);
                         });
@@ -1931,82 +1949,6 @@ fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
     })
     .inner
-}
-
-impl Shell {
-    /// The update banner: quiet unless there is something worth one click.
-    fn update_banner(&mut self, ui: &mut Ui, lead: f32) {
-        let Some(kind) = self.updates.banner() else {
-            return;
-        };
-        let mut action = None;
-        Frame::new()
-            .fill(theme::accent_wash())
-            .stroke(Stroke::new(1.0, theme::accent().gamma_multiply(0.25)))
-            .inner_margin(chrome::banner_margin(lead))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    widgets::icon(ui, Icon::Download, widgets::ICON_INLINE, theme::accent());
-                    ui.add_space(4.0);
-                    let text = match &kind {
-                        update::Banner::Ready { version } => {
-                            format!(
-                                "Meridian {version} is downloaded and verified — restart to update."
-                            )
-                        }
-                        update::Banner::Manual { version } => {
-                            format!("Meridian {version} is available.")
-                        }
-                        update::Banner::Installing => "Finishing the update…".to_owned(),
-                    };
-                    ui.label(
-                        RichText::new(text)
-                            .font(theme::body(13.0))
-                            .color(theme::text()),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if matches!(
-                            kind,
-                            update::Banner::Ready { .. } | update::Banner::Manual { .. }
-                        ) && widgets::button(ui, ButtonKind::Ghost, None, "Dismiss").clicked()
-                        {
-                            action = Some("dismiss");
-                        }
-                        match &kind {
-                            update::Banner::Ready { .. } => {
-                                if widgets::button(
-                                    ui,
-                                    ButtonKind::Primary,
-                                    None,
-                                    "Restart to update",
-                                )
-                                .clicked()
-                                {
-                                    action = Some("restart");
-                                }
-                            }
-                            update::Banner::Manual { .. } => {
-                                if widgets::button(ui, ButtonKind::Primary, None, "Download")
-                                    .clicked()
-                                {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                        "https://getmeridian-app.com",
-                                    ));
-                                    action = Some("dismiss");
-                                }
-                            }
-                            update::Banner::Installing => {}
-                        }
-                    });
-                });
-            });
-        match action {
-            Some("restart") => self.updates.restart_to_update(),
-            Some("dismiss") => self.updates.dismiss_banner(),
-            _ => {}
-        }
-    }
 }
 
 fn expand_home(path: &str) -> String {

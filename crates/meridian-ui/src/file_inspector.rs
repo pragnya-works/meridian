@@ -6,13 +6,14 @@ mod changes;
 mod code;
 mod git;
 mod git_view;
+mod open_with;
 mod view;
 
 pub use changes::FileSelection;
 pub(crate) use changes::{file_link, tool_paths};
 
 use crate::client::{ClientCommand, ClientUpdate, DecodedImage, LoadedFile};
-use crate::local_editor::{EditorApp, EditorSet};
+use crate::local_open::{LocalApp, LocalApps};
 use changes::{Changes, workspace_label};
 use egui::{ColorImage, Context, TextureHandle, Ui};
 use egui_commonmark::CommonMarkCache;
@@ -31,8 +32,8 @@ pub(crate) struct Inspector {
     changes: Changes,
     dirty: bool,
     markdown: CommonMarkCache,
-    pub local_editor: bool,
-    editor_cache: HashMap<String, EditorSet>,
+    pub local_apps: bool,
+    app_cache: HashMap<String, LocalApps>,
     git: git::Git,
 }
 
@@ -47,21 +48,21 @@ pub(crate) struct Selected {
     pub content: Content,
     /// A reload is in flight. The contents on screen stay until it answers.
     pub reloading: bool,
-    pub editor: Option<Receiver<Result<(), String>>>,
-    pub editor_error: Option<String>,
-    pub editors: EditorScan,
-    pub editor_refresh: Option<Receiver<Result<EditorSet, String>>>,
-    pub editor_revalidate: bool,
-    pub editors_dirty: bool,
-    pub editor_textures: HashMap<String, TextureHandle>,
+    pub opening: Option<Receiver<Result<(), String>>>,
+    pub open_error: Option<String>,
+    pub apps: AppScan,
+    pub apps_refresh: Option<Receiver<Result<LocalApps, String>>>,
+    pub apps_revalidate: bool,
+    pub apps_dirty: bool,
+    pub app_icons: HashMap<String, TextureHandle>,
 }
 
 #[derive(Default)]
-pub(crate) enum EditorScan {
+pub(crate) enum AppScan {
     #[default]
     Idle,
-    Loading(Receiver<Result<EditorSet, String>>),
-    Ready(EditorSet),
+    Loading(Receiver<Result<LocalApps, String>>),
+    Ready(LocalApps),
     Failed,
 }
 
@@ -220,16 +221,20 @@ impl From<Result<LoadedFile, String>> for Content {
     }
 }
 
-/// Editor registration is type-wide on macOS. Cache it for the session so
+/// App registration is type-wide on macOS. Cache it for the session so
 /// reopening a file can paint the finished control immediately; a cached copy
-/// is then revalidated off the UI thread.
-fn editor_cache_key(path: &str) -> String {
+/// is then revalidated off the UI thread. A file without an extension keys on
+/// its name, kept apart so `png` the file never borrows `.png`'s apps.
+fn app_cache_key(path: &str) -> String {
     let path = Path::new(path);
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .or_else(|| path.file_name().and_then(|name| name.to_str()))
-        .unwrap_or_default()
-        .to_ascii_lowercase()
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some(extension) => format!(".{}", extension.to_ascii_lowercase()),
+        None => path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
+    }
 }
 
 impl Inspector {
@@ -237,13 +242,12 @@ impl Inspector {
         self.thread.as_ref() == Some(thread)
     }
 
-    fn cached_editors(&self, path: &str) -> Option<EditorSet> {
-        self.editor_cache.get(&editor_cache_key(path)).cloned()
+    fn cached_apps(&self, path: &str) -> Option<LocalApps> {
+        self.app_cache.get(&app_cache_key(path)).cloned()
     }
 
-    fn remember_editors(&mut self, path: &str, editors: &EditorSet) {
-        self.editor_cache
-            .insert(editor_cache_key(path), editors.clone());
+    fn remember_apps(&mut self, path: &str, apps: &LocalApps) {
+        self.app_cache.insert(app_cache_key(path), apps.clone());
     }
 
     pub(crate) fn follow_thread(&mut self, thread: Option<&ThreadId>) {
@@ -297,7 +301,7 @@ impl Inspector {
         source: Option<String>,
         mode: Option<Mode>,
     ) {
-        let cached = self.cached_editors(&path);
+        let cached = self.cached_apps(&path);
         let mut selected = Selected {
             path,
             line,
@@ -312,17 +316,17 @@ impl Inspector {
             }),
             content: Content::Idle,
             reloading: false,
-            editor: None,
-            editor_error: None,
-            editors: EditorScan::Idle,
-            editor_refresh: None,
-            editor_revalidate: false,
-            editors_dirty: false,
-            editor_textures: HashMap::new(),
+            opening: None,
+            open_error: None,
+            apps: AppScan::Idle,
+            apps_refresh: None,
+            apps_revalidate: false,
+            apps_dirty: false,
+            app_icons: HashMap::new(),
         };
-        if let Some(editors) = cached {
-            selected.editors = EditorScan::Ready(editors);
-            selected.editor_revalidate = true;
+        if let Some(apps) = cached {
+            selected.apps = AppScan::Ready(apps);
+            selected.apps_revalidate = true;
         }
         self.file = Some(selected);
     }
@@ -403,7 +407,7 @@ impl Inspector {
         match view::header(
             ui,
             self.file.as_mut(),
-            root.filter(|_| self.local_editor),
+            root.filter(|_| self.local_apps),
             &subtitle,
         ) {
             view::HeaderAction::Close => {
@@ -424,22 +428,22 @@ impl Inspector {
             view::HeaderAction::None => {}
         }
 
-        let ready_editors = self.file.as_mut().and_then(|file| {
-            if file.editors_dirty
-                && let EditorScan::Ready(editors) = &file.editors
+        let ready_apps = self.file.as_mut().and_then(|file| {
+            if file.apps_dirty
+                && let AppScan::Ready(apps) = &file.apps
             {
-                file.editors_dirty = false;
-                Some((file.path.clone(), editors.clone()))
+                file.apps_dirty = false;
+                Some((file.path.clone(), apps.clone()))
             } else {
                 None
             }
         });
-        if let Some((path, editors)) = ready_editors {
-            self.remember_editors(&path, &editors);
+        if let Some((path, apps)) = ready_apps.filter(|(_, apps)| apps.present) {
+            self.remember_apps(&path, &apps);
         }
 
         if let Some(file) = &mut self.file {
-            view::editor_error(ui, file);
+            open_with::open_error(ui, file);
             view::tabs(ui, file);
             match file.mode {
                 Mode::Changes => {
@@ -552,34 +556,34 @@ impl Inspector {
     }
 }
 
-fn settle_editor(file: &mut Selected) {
-    if let Some(receiver) = &file.editor {
+fn settle_open(file: &mut Selected) {
+    if let Some(receiver) = &file.opening {
         match receiver.try_recv() {
             Ok(result) => {
-                file.editor = None;
-                file.editor_error = result.err();
+                file.opening = None;
+                file.open_error = result.err();
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                file.editor = None;
-                file.editor_error = Some("Could not open the local editor.".into());
+                file.opening = None;
+                file.open_error = Some("Meridian couldn't open the file.".into());
             }
             Err(mpsc::TryRecvError::Empty) => {}
         }
     }
 }
 
-fn scan_editors(
+fn scan_apps(
     context: &Context,
     root: PathBuf,
     path: String,
-) -> Receiver<Result<EditorSet, String>> {
+) -> Receiver<Result<LocalApps, String>> {
     let (tx, rx) = mpsc::sync_channel(1);
     let context = context.clone();
     let _ = std::thread::Builder::new()
-        .name("meridian-scan-editors".into())
+        .name("meridian-scan-apps".into())
         .spawn(move || {
             let result =
-                resolve_inside(&root, &path).and_then(|path| crate::local_editor::discover(&path));
+                resolve_inside(&root, &path).and_then(|path| crate::local_open::discover(&path));
             let _ = tx.send(result);
             context.request_repaint();
         });
@@ -591,22 +595,22 @@ fn launch(
     root: PathBuf,
     path: String,
     line: Option<usize>,
-    editor: EditorApp,
+    app: LocalApp,
 ) -> Receiver<Result<(), String>> {
     let (tx, rx) = mpsc::sync_channel(1);
     let context = context.clone();
     let _ = std::thread::Builder::new()
-        .name("meridian-open-editor".into())
+        .name("meridian-open-file".into())
         .spawn(move || {
             let result = resolve_inside(&root, &path)
-                .and_then(|path| crate::local_editor::open(&path, line, &editor));
+                .and_then(|path| crate::local_open::open(&path, line, &app));
             let _ = tx.send(result);
             context.request_repaint();
         });
     rx
 }
 
-/// Joins the workspace root and the file for the local editor. Paths that
+/// Joins the workspace root and the file for a local app. Paths that
 /// escape the workspace never reach a launch command.
 fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let path = Path::new(relative);

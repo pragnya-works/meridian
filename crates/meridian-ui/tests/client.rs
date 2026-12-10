@@ -2347,7 +2347,7 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
         beta,
         mut replies,
         ..
-    } = live_desktop_with_shell(Shell::default().with_local_editor(true), |_| {});
+    } = live_desktop_with_shell(Shell::default().with_local_apps(true), |_| {});
     let path = _data.path().join("notes.txt");
     let contents = format!(
         "current file body\nsecond line\n{}final file line\n",
@@ -2415,29 +2415,27 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
         20.0,
         "virtual and painted row pitch must match"
     );
+    let states = ["Open in ", "Reveal in ", "Loading apps", "No app"];
     let editor = desktop.window.get_all_by_role(Role::Button).find(|node| {
-        node.accesskit_node()
-            .label()
-            .is_some_and(|label| label.contains("local editor") || label.starts_with("Open in "))
+        let label = node.accesskit_node().label().unwrap_or_default();
+        states.iter().any(|state| label.starts_with(state))
     });
-    let editor = editor.expect("the editor control is present");
-    let ready = editor
-        .accesskit_node()
-        .label()
-        .is_some_and(|label| label.starts_with("Open in "));
+    let editor = editor.expect("the open control is present");
+    let label = editor.accesskit_node().label().unwrap_or_default();
+    let ready = states[..2].iter().any(|state| label.starts_with(state));
     assert_eq!(editor.rect().width(), if ready { 36.0 } else { 60.0 });
     if ready {
         assert_eq!(
-            desktop.window.get_by_label("Choose editor").rect().width(),
+            desktop.window.get_by_label("Choose an app").rect().width(),
             24.0
         );
     }
     assert!(
         desktop
             .window
-            .query_by_role_and_label(Role::Button, "Open in IDE")
+            .query_by_role_and_label(Role::Button, "Open in a local app")
             .is_none(),
-        "the temporary wide editor button must not appear"
+        "the remote-workspace button must not appear for a local workspace"
     );
     assert_eq!(
         desktop
@@ -2468,17 +2466,14 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
         .window
         .get_all_by_role(Role::Button)
         .find(|node| {
-            node.accesskit_node().label().is_some_and(|label| {
-                label == "Loading local editors"
-                    || label.starts_with("Open in ")
-                    || label.starts_with("No local editor")
-            })
+            let label = node.accesskit_node().label().unwrap_or_default();
+            states.iter().any(|state| label.starts_with(state))
         })
-        .expect("the editor control is present");
+        .expect("the open control is present");
     let rect = editor.rect();
     assert!(
         rect.left() >= 0.0 && rect.right() <= 860.0,
-        "editor control: {rect:?}"
+        "open control: {rect:?}"
     );
     // The footer may collapse the middle of a long path to fit; its label
     // stays the whole path.
