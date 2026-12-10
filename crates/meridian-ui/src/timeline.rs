@@ -35,6 +35,7 @@ pub struct TimelineContext<'a> {
     /// Set when a row or link asks the file inspector to open a file.
     pub file_selection: &'a mut Option<FileSelection>,
     pub now: DateTime<Utc>,
+    pub motion: theme::Motion,
 }
 
 impl TimelineContext<'_> {
@@ -237,7 +238,7 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
         let has_activity = state.turn_items.iter().any(|item| {
             item.run_id.as_ref() == Some(&run.id) && item.kind != TurnItemKind::UserMessage
         });
-        let node = show_working(ui, run, waiting, has_activity, cx.now);
+        let node = show_working(ui, run, waiting, has_activity, cx.now, cx.motion);
         connect(ui, rail, Some(node));
     }
 }
@@ -367,7 +368,8 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if streaming {
-                let clock = widgets::live_clock(ui, egui::Id::unique(("thinking", &item.id)));
+                let clock =
+                    widgets::live_clock(ui, egui::Id::unique(("thinking", &item.id)), cx.motion);
                 widgets::shimmer_text(ui, &label, theme::medium(13.0), theme::text_faint(), clock);
             } else {
                 ui.label(
@@ -1546,6 +1548,7 @@ fn show_working(
     waiting: Option<&ProviderRequestKind>,
     has_activity: bool,
     now: DateTime<Utc>,
+    motion: theme::Motion,
 ) -> Rect {
     let elapsed = (now - run.created_at).num_milliseconds();
     let (rect, node, _) = rail_row(ui, Sense::hover());
@@ -1567,7 +1570,7 @@ fn show_working(
                 let lead = ui.label(RichText::new(text).font(font.clone()).color(color));
                 (text, lead.rect)
             } else {
-                let clock = widgets::live_clock(ui, egui::Id::unique(("working", &run.id)));
+                let clock = widgets::live_clock(ui, egui::Id::unique(("working", &run.id)), motion);
                 widgets::paint_pixel_loader(
                     ui,
                     node.center(),

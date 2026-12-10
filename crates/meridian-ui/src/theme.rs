@@ -112,14 +112,37 @@ pub const RADIUS_XL: u8 = 16;
 /// Hover, press and toggle transitions.
 pub const QUICK: f32 = 0.12;
 
+/// Whether transitions and looping animations move or change instantly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motion {
+    /// Everything moves. The default, so a UI that is not wired to the system
+    /// behaves the same on every machine.
+    #[default]
+    Full,
+    /// Motion is replaced with instant changes.
+    Reduced,
+    /// Follows the system's reduced-motion setting, read each time it is asked.
+    System,
+}
+
+impl Motion {
+    pub(crate) fn is_reduced(self) -> bool {
+        match self {
+            Self::Full => false,
+            Self::Reduced => true,
+            Self::System => system_reduces_motion(),
+        }
+    }
+}
+
 /// The system asks apps to replace motion with instant changes.
 #[cfg(target_os = "macos")]
-pub(crate) fn reduce_motion() -> bool {
+fn system_reduces_motion() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn reduce_motion() -> bool {
+fn system_reduces_motion() -> bool {
     false
 }
 

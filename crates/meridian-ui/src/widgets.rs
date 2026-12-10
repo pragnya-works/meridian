@@ -939,12 +939,12 @@ pub struct LiveClock {
 }
 
 /// The clock of the live animation `id`, started the first frame it is read.
-pub fn live_clock(ui: &Ui, id: egui::Id) -> LiveClock {
+pub fn live_clock(ui: &Ui, id: egui::Id, motion: theme::Motion) -> LiveClock {
     let now = ui.input(|input| input.time);
     let start = ui.data_mut(|data| *data.get_temp_mut_or_insert_with(id, || now));
     LiveClock {
         seconds: now - start,
-        still: theme::reduce_motion(),
+        still: motion.is_reduced(),
     }
 }
 

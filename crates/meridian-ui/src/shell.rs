@@ -122,6 +122,7 @@ pub struct Shell {
     styled: bool,
     top_inset: f32,
     clock: Option<DateTime<Utc>>,
+    motion: theme::Motion,
     pick_folder: FolderPicker,
     pick_files: FilePicker,
     image_jobs: ImageJobs,
@@ -144,6 +145,7 @@ impl Default for Shell {
             styled: false,
             top_inset: 0.0,
             clock: None,
+            motion: theme::Motion::default(),
             pick_folder: Box::new(|| None),
             pick_files: Box::new(Vec::new),
             image_jobs: ImageJobs::default(),
@@ -203,6 +205,13 @@ impl Shell {
     /// Pins "now" so relative times and timers render deterministically.
     pub fn with_clock(mut self, now: DateTime<Utc>) -> Self {
         self.clock = Some(now);
+        self
+    }
+
+    /// How transitions and looping animations move. Full motion unless set,
+    /// so tests render the same on every machine; the app follows the system.
+    pub fn with_motion(mut self, motion: theme::Motion) -> Self {
+        self.motion = motion;
         self
     }
 
@@ -553,7 +562,10 @@ impl Shell {
         CentralPanel::default()
             .frame(Frame::new().fill(theme::bg()))
             .show(ui, |ui| self.main(ui, now));
-        if self.sidebar_slide.toggle(&context, self.top_inset, open) {
+        if self
+            .sidebar_slide
+            .toggle(&context, self.top_inset, open, self.motion)
+        {
             self.appearance.sidebar_collapsed = open;
             self.appearance_changed = true;
         }
@@ -1239,6 +1251,7 @@ impl Shell {
                                 preview_jobs: &self.preview_jobs,
                                 file_selection: &mut file_selection,
                                 now,
+                                motion: self.motion,
                             };
                             timeline::show(ui, state, &mut cx);
                         });
