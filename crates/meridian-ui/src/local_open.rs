@@ -165,6 +165,10 @@ const RUNS_DOCUMENTS: &[&str] = &[
 ];
 
 const FINDER: &str = "com.apple.finder";
+#[cfg(target_os = "macos")]
+const REVEAL_EXECUTABLES: &[&str] = &["/usr/bin/open"];
+#[cfg(not(target_os = "macos"))]
+const REVEAL_EXECUTABLES: &[&str] = &["xdg-open"];
 
 fn known(bundle: Option<&str>) -> Option<&'static Known> {
     bundle.and_then(|bundle| KNOWN.iter().find(|known| known.bundle == bundle))
@@ -199,7 +203,7 @@ pub(crate) fn discover(path: &Path) -> Result<LocalApps, String> {
 
 pub(crate) fn open(path: &Path, line: Option<usize>, app: &LocalApp) -> Result<(), String> {
     if app.kind == AppKind::Reveal {
-        return reveal(path);
+        return reveal(path, app);
     }
     if !path.try_exists().unwrap_or(true) {
         return Err(MISSING.into());
@@ -257,15 +261,22 @@ pub(crate) fn open(path: &Path, line: Option<usize>, app: &LocalApp) -> Result<(
 /// Shows the file selected in the file manager. A file that is gone reveals
 /// the nearest folder that still exists, so a deleted file's row still leads
 /// somewhere useful.
-fn reveal(path: &Path) -> Result<(), String> {
+fn reveal(path: &Path, app: &LocalApp) -> Result<(), String> {
     let target = path
         .ancestors()
         .find(|candidate| candidate.symlink_metadata().is_ok())
         .ok_or_else(|| MISSING.to_owned())?;
+    let executables = if app.executables.is_empty() {
+        REVEAL_EXECUTABLES
+    } else {
+        app.executables
+    };
     #[cfg(target_os = "macos")]
     // `-R` selects the item in its folder and never launches it, even when
     // the item is itself an app bundle.
-    let shown = run(Command::new("/usr/bin/open").arg("-R").arg(target));
+    let shown = executables
+        .iter()
+        .any(|executable| run(Command::new(executable).arg("-R").arg(target)));
     #[cfg(not(target_os = "macos"))]
     let shown = {
         let folder = if target.is_dir() {
@@ -273,7 +284,9 @@ fn reveal(path: &Path) -> Result<(), String> {
         } else {
             target.parent().unwrap_or(target)
         };
-        run(Command::new("xdg-open").arg(folder))
+        executables
+            .iter()
+            .any(|executable| run(Command::new(executable).arg(folder)))
     };
     if shown {
         Ok(())
