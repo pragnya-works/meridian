@@ -34,6 +34,8 @@ on:
       - scripts/release-tools.env
       - scripts/test-tools.env
       - scripts/run-core-mutants-diff.sh
+      - fuzz/**
+      - tests/check-fuzz-manifest.py
       - scripts/check-coverage.py
       - tests/check-coverage.py
       - scripts/check-rustdoctor-trend.py
@@ -113,6 +115,7 @@ jobs:
       - run: python3 tests/macos-binary-hash.py
       - run: python3 tests/retry-starved-ci.py
       - run: python3 tests/prune-ci-caches.py
+      - run: python3 tests/check-fuzz-manifest.py
       - run: python3 tests/check-architecture.py
       - run: python3 tests/check-coverage.py
       - run: python3 tests/check-rustdoctor-trend.py
