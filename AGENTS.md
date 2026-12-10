@@ -26,6 +26,7 @@ Treat the committed quality baselines and executable guards as hard floors:
 - `rustdoctor-baseline.json`
 - `coverage-baseline.json`
 - `binary-size-baseline.json`
+- `dependency-duplicates-baseline.json`
 - `scripts/check-architecture.py`
 - `deny.toml`
 - `clippy.toml`
@@ -73,8 +74,9 @@ Do not game metrics. Do not move code to hide it from a checker, delete assertio
 - Do not add a dependency for something the standard library or an existing workspace dependency already does well.
 - Every new dependency needs a concrete justification, an acceptable license, active maintenance, and a pinned version policy consistent with the workspace.
 - Avoid new duplicate major versions. Do not introduce vulnerable, unmaintained, banned, or unnecessary transitive dependencies.
+- The lockfile duplicate ratchet forbids new duplicate crates and additional versions of already duplicated crates. Existing duplicates may only decrease unless a deliberate baseline review approves otherwise.
 - Exceptions must be narrow, dated, and justified. Broad or timeless exceptions are not acceptable.
-- Run the supply-chain checks when changing dependencies. `cargo-deny`, `cargo-audit`, and `cargo-machete` findings are not noise. Fix them or stop and ask before changing the policy.
+- Run the supply-chain checks when changing dependencies. `cargo-deny`, `cargo-audit`, `cargo-machete`, and the duplicate-lockfile ratchet are not noise. Fix them or stop and ask before changing the policy.
 
 ### Security and privacy
 
@@ -116,7 +118,7 @@ Use the strongest applicable proof for every changed surface. If a surface is no
 | Rust production or test code | `cargo fmt --all --check`, `python3 scripts/check-architecture.py`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` | CI nextest/llvm-cov coverage and doctests before merge |
 | Test timing, coverage, websocket, or persistence behavior | The exact nextest/llvm-cov CI path for the affected crate or test | Full remote CI before merge |
 | `meridian-core` orchestration behavior | Focused unit/integration proof plus workspace checks | Diff-scoped `cargo-mutants` on the pull request |
-| Dependency or manifest changes | Pinned `cargo-deny`, `cargo-audit`, and `cargo-machete` from `scripts/supply-chain-tools.env`, including the strict skip diagnostics used by CI | Supply-chain CI |
+| Dependency or manifest changes | Pinned `cargo-deny`, `cargo-audit`, and `cargo-machete` from `scripts/supply-chain-tools.env`, plus `python3 scripts/check-duplicate-dependencies.py` | Supply-chain CI |
 | Update manifest parsing, signature, or verification | Focused tests for valid, malformed, tampered, and boundary inputs | Weekly update-manifest fuzzing after merge; explain if the fuzz target itself must change |
 | Release, packaging, license, or binary changes | Relevant packaging script tests and artifact inspection when the platform is available | Binary-size, license, attribution, and DMG/publish CI on `main` |
 | Website or Cloudflare code | `(cd web && pnpm test)` | Cloudflare build/preview |

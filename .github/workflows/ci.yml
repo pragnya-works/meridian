@@ -38,6 +38,9 @@ on:
       - tests/check-coverage.py
       - scripts/check-rustdoctor-trend.py
       - tests/check-rustdoctor-trend.py
+      - scripts/check-duplicate-dependencies.py
+      - tests/check-duplicate-dependencies.py
+      - dependency-duplicates-baseline.json
       - rust-doctor.toml
       - rustdoctor-baseline.json
       - .github/workflows/rustdoctor.yml
@@ -113,6 +116,7 @@ jobs:
       - run: python3 tests/check-architecture.py
       - run: python3 tests/check-coverage.py
       - run: python3 tests/check-rustdoctor-trend.py
+      - run: python3 tests/check-duplicate-dependencies.py
       - run: python3 tests/check-binary-size.py
       - run: python3 scripts/check-architecture.py
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -191,6 +195,7 @@ jobs:
           key: supply-chain-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
       - run: .cargo-tools/bin/cargo-deny --locked check -D unmatched-skip -D unnecessary-skip
       - run: .cargo-tools/bin/cargo-machete
+      - run: python3 scripts/check-duplicate-dependencies.py
 
   macos-binary:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
