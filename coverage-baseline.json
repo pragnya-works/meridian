@@ -1,0 +1,6 @@
+{
+  "metric": "lines.percent",
+  "minimum_percent": 84.65,
+  "recorded_at": "2026-12-09",
+  "reason": "Initial cargo-llvm-cov/nextest workspace measurement; raise only after deliberate review."
+}

@@ -14,6 +14,7 @@ INPUTS = [
     "crates/*/src/**",
     "crates/meridian-ui/assets/**",
     "scripts/build-macos-binary.sh",
+    "scripts/release-tools.env",
     "scripts/macos-binary-hash.py",
 ]
 

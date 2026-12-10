@@ -1,0 +1,52 @@
+name: dependency-refresh
+
+on:
+  schedule:
+    - cron: "31 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-refresh
+  cancel-in-progress: false
+
+jobs:
+  outdated-report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Restore the pinned dependency-report tool
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .outdated-tools
+          key: dependency-refresh-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
+      - name: Install cargo-outdated
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: |
+          source scripts/supply-chain-tools.env
+          cargo install cargo-outdated --version "$CARGO_OUTDATED_VERSION" --locked --root .outdated-tools
+      - name: Save the pinned dependency-report tool
+        if: github.ref == 'refs/heads/main' && steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .outdated-tools
+          key: dependency-refresh-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
+      - name: Write the monthly outdated-dependency report
+        run: |
+          mkdir -p artifacts/dependency-refresh
+          export PATH="$PWD/.outdated-tools/bin:$PATH"
+          cargo outdated --workspace --color never > artifacts/dependency-refresh/outdated.txt
+          cat artifacts/dependency-refresh/outdated.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dependency-refresh-report
+          path: artifacts/dependency-refresh/outdated.txt
+          if-no-files-found: ignore
+          retention-days: 90

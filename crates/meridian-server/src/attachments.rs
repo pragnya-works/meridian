@@ -364,3 +364,33 @@ fn materialize(root: &Path, name: &str, data: &[u8]) -> std::io::Result<PathBuf>
     file.persist(&path).map_err(|error| error.error)?;
     Ok(path)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn upload(name: &str, len: usize) -> AttachmentUpload {
+        AttachmentUpload {
+            name: name.to_owned(),
+            data_base64: STANDARD.encode(vec![0; len]),
+        }
+    }
+
+    #[test]
+    fn decode_rejects_one_byte_past_the_file_limit() {
+        let error = decode(vec![upload("oversize.bin", MAX_FILE_BYTES + 1)]).unwrap_err();
+        assert_eq!(error, LIMITS);
+    }
+
+    #[test]
+    fn decode_rejects_one_byte_past_the_message_limit() {
+        let first_len = MAX_MESSAGE_BYTES - MAX_FILE_BYTES + 1;
+        let remaining = MAX_MESSAGE_BYTES - first_len;
+        let error = decode(vec![
+            upload("first.bin", first_len),
+            upload("second.bin", remaining + 1),
+        ])
+        .unwrap_err();
+        assert_eq!(error, LIMITS);
+    }
+}

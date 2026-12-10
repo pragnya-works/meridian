@@ -14,7 +14,7 @@ licenses=(
 
 check_inputs() {
     local license input inputs
-    inputs=("$app_icon" "$background_svg" scripts/macos-dmg/{layout.py,requirements.txt})
+    inputs=("$app_icon" "$background_svg" about.toml about.hbs scripts/macos-dmg/{layout.py,requirements.txt})
     for license in "${licenses[@]}"; do
         inputs+=("${license%%:*}")
     done
@@ -94,6 +94,9 @@ for size in 16 32 128 256 512; do
     done
 done
 iconutil -c icns "$iconset" -o "$contents/Resources/Meridian.icns"
+export PATH="$PWD/.release-tools/bin:$PATH"
+cargo about generate --locked --workspace --fail \
+    -o "$contents/Resources/THIRD_PARTY_LICENSES.html" about.hbs
 for license in "${licenses[@]}"; do
     cp "${license%%:*}" "$contents/Resources/${license#*:}"
 done

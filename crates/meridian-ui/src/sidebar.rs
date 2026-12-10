@@ -468,7 +468,10 @@ fn note(ui: &mut Ui, x: f32, text: &str) {
 /// An icon button whose glyph ends on `edge`, the trailing text edge of a
 /// row. `slot` counts buttons leftward from that edge. The button floats
 /// over the row so it never moves the surrounding layout.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the trailing row action needs its geometry, state, icon, and accessible labels as independent inputs"
+)]
 fn trailing_button(
     ui: &mut Ui,
     edge: f32,

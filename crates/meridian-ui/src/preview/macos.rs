@@ -107,7 +107,8 @@ pub(super) fn thumbnail(
                 if send.is_closed() {
                     return;
                 }
-                // Quick Look owns the representation for the lifetime of this callback.
+                // SAFETY: Quick Look owns a valid representation for this callback, and a null
+                // pointer simply yields no image. The object is not retained past the callback.
                 let pixels = unsafe { preview.as_ref().map(|preview| preview.CGImage()) }.and_then(
                     |image| {
                         let w = CGImage::width(Some(&image));
@@ -123,7 +124,8 @@ pub(super) fn thumbnail(
                 let _ = send.send(pixels);
             },
         );
-        // All objects and the heap block stay alive until completion or cancellation.
+        // SAFETY: the generator, request, URL, and heap completion block stay alive until
+        // completion or cancellation, and the request is cancelled before they drop on timeout.
         unsafe {
             let generator = QLThumbnailGenerator::sharedGenerator();
             let request =
@@ -162,7 +164,8 @@ pub(crate) fn raster(
     }
     let mut rgba = vec![0u8; 4 * w * h];
     let space = CGColorSpace::new_device_rgb()?;
-    // The buffer is tightly packed RGBA, and the context is dropped before it is read.
+    // SAFETY: `rgba` is exactly the tightly packed buffer described by the width, height,
+    // bits-per-pixel, and stride arguments; it outlives the context, which drops before reads.
     let context = unsafe {
         CGBitmapContextCreate(
             rgba.as_mut_ptr().cast(),

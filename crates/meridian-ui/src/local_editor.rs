@@ -366,6 +366,8 @@ mod macos {
         use objc2_core_graphics::{CGContext, CGImage};
 
         let image = workspace.iconForFile(&NSString::from_str(path));
+        // SAFETY: the icon object is valid, a null proposed-rect pointer requests the native
+        // representation, and passing no context or hints mutates no caller-owned memory.
         let cg = unsafe {
             image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)
         }?;

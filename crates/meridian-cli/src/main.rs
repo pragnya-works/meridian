@@ -73,6 +73,7 @@ fn main() {
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
+    install_crash_hook(cli.command_data_dir());
     let command = cli.command.unwrap_or(Command::Ui {
         data_dir: None,
         acp_providers: vec![],
@@ -100,6 +101,67 @@ fn main() {
         eprintln!("meridian: {error}");
         std::process::exit(1);
     }
+}
+
+impl Cli {
+    fn command_data_dir(&self) -> PathBuf {
+        match self.command.as_ref() {
+            Some(Command::Serve { data_dir, .. })
+            | Some(Command::Mcp { data_dir, .. })
+            | Some(Command::Ui { data_dir, .. })
+            | Some(Command::Doctor { data_dir }) => {
+                data_dir.clone().unwrap_or_else(default_data_dir)
+            }
+            None => default_data_dir(),
+        }
+    }
+}
+
+/// Records panics locally, never transmits them, and leaves the sharing choice
+/// with the user. The desktop surfaces the newest unreported file once on the
+/// next launch.
+fn install_crash_hook(data_dir: PathBuf) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        write_crash_report(&data_dir, info);
+        previous(info);
+    }));
+}
+
+fn write_crash_report(data_dir: &std::path::Path, info: &std::panic::PanicHookInfo<'_>) {
+    let folder = data_dir.join("crashes");
+    if std::fs::create_dir_all(&folder).is_err() {
+        return;
+    }
+    let thread = std::thread::current();
+    let payload = info
+        .payload()
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string panic payload");
+    let location = info
+        .location()
+        .map(|location| {
+            format!(
+                "{}:{}:{}",
+                location.file(),
+                location.line(),
+                location.column()
+            )
+        })
+        .unwrap_or_else(|| "unknown location".to_owned());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|time| time.as_secs())
+        .unwrap_or(0);
+    let path = folder.join(format!("crash-{stamp}-{}.txt", std::process::id()));
+    let report = format!(
+        "Meridian crash report\n\nthread: {}\nlocation: {location}\npanic: {payload}\n\nThis file is local-only diagnostic data. Review it before sharing.\nbacktrace:\n{}\n",
+        thread.name().unwrap_or("unnamed"),
+        std::backtrace::Backtrace::force_capture()
+    );
+    let _ = std::fs::write(path, report);
 }
 
 fn block_on(future: impl std::future::Future<Output = CliResult>) -> CliResult {

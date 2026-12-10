@@ -270,14 +270,16 @@ fn read_pasteboard_png() -> Result<Option<Vec<u8>>, String> {
 
     objc2::rc::autoreleasepool(|_| {
         let pasteboard = NSPasteboard::generalPasteboard();
-        // AppKit returns a retained data object for the OS-defined PNG type.
+        // SAFETY: the pasteboard is a live AppKit object inside this autorelease pool, and the
+        // OS-defined PNG type is a valid pasteboard type for this message.
         let Some(data) = (unsafe { pasteboard.dataForType(NSPasteboardTypePNG) }) else {
             return Ok(None);
         };
         if data.len() > MAX_FILE_BYTES {
             return Err(IMAGE_SIZE_ERROR.into());
         }
-        // This data object is not mutated, and the slice does not escape it.
+        // SAFETY: the returned immutable data object is not mutated while borrowed, and the
+        // slice is used only inside the autorelease pool that keeps the object alive.
         let bytes = unsafe { data.as_bytes_unchecked() };
         let mut decoder = png::Decoder::new(io::Cursor::new(bytes));
         let header = decoder

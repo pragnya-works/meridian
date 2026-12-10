@@ -1,0 +1,55 @@
+name: fuzz
+
+on:
+  schedule:
+    - cron: '43 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  update-manifest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust nightly for libFuzzer
+        run: rustup toolchain install nightly --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - name: Install cargo-fuzz
+        run: cargo +stable install cargo-fuzz --version 0.13.2 --locked
+      - name: Restore the previous minimized corpus
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p fuzz/corpus/update_manifest
+          run_id=$(gh api "repos/${{ github.repository }}/actions/workflows/fuzz.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          if [[ -n "$run_id" ]]; then
+            gh run download "$run_id" --name update-manifest-fuzz-corpus --dir fuzz/corpus/update_manifest ||
+              echo "No previous corpus artifact; starting from an empty corpus."
+          fi
+          if [[ -d fuzz/corpus/update_manifest/update_manifest ]]; then
+            mv fuzz/corpus/update_manifest/update_manifest/* fuzz/corpus/update_manifest/ 2>/dev/null || true
+            rmdir fuzz/corpus/update_manifest/update_manifest
+          fi
+      - name: Run the bounded corpus fuzz pass
+        run: cargo +nightly fuzz run update_manifest fuzz/corpus/update_manifest -- -max_total_time=600 -timeout=10 -rss_limit_mb=1024
+      - name: Minimize the retained corpus
+        run: cargo +nightly fuzz cmin update_manifest fuzz/corpus/update_manifest -- -timeout=10 -rss_limit_mb=1024
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: update-manifest-fuzz-corpus
+          path: fuzz/corpus/update_manifest
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: update-manifest-fuzz-crash
+          path: fuzz/artifacts/update_manifest
+          if-no-files-found: ignore
+          retention-days: 30

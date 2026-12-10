@@ -1,0 +1,26 @@
+{
+  "recorded_at": "2026-12-10",
+  "reason": "Monthly diagnostic trend after reasoned suppressions; per-rule counts ratchet existing debt. Update deliberately after review.",
+  "score": 75,
+  "dimensions": {
+    "security": 100,
+    "reliability": 75,
+    "maintainability": 74,
+    "performance": 100,
+    "dependencies": 1
+  },
+  "diagnostics": {
+    "clippy::expect_used": 92,
+    "clippy::print_stderr": 1,
+    "clippy::unwrap_used": 27,
+    "rust_doctor::cargo::duplicate_major_versions": 44,
+    "rust_doctor::cargo::test_only_dependency": 1,
+    "rust_doctor::cargo::unmaintained_dependency": 4,
+    "rust_doctor::source::blocking_call_in_async": 67,
+    "rust_doctor::source::sql_built_from_format": 1,
+    "rust_doctor::structure::complex_function": 65,
+    "rust_doctor::structure::duplicate_function_body": 10,
+    "rust_doctor::structure::near_duplicate_function_body": 4,
+    "rust_doctor::structure::oversized_unit": 73
+  }
+}

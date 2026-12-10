@@ -35,7 +35,6 @@ impl Harness {
             self.client.send(command);
         }
     }
-
     fn wait_until(&mut self, what: &str, done: impl Fn(&AppModel) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done(&self.model) {
@@ -2416,22 +2415,23 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
         20.0,
         "virtual and painted row pitch must match"
     );
-    let editor = desktop
-        .window
-        .get_all_by_role(Role::Button)
-        .find(|node| {
-            node.accesskit_node().label().is_some_and(|label| {
-                label == "Loading local editors"
-                    || label.starts_with("Open in ")
-                    || label.starts_with("No local editor")
-            })
-        })
-        .expect("the editor control is present");
-    assert_eq!(
-        editor.rect().width(),
-        60.0,
-        "loading and ready editor controls must keep the split width"
-    );
+    let editor = desktop.window.get_all_by_role(Role::Button).find(|node| {
+        node.accesskit_node()
+            .label()
+            .is_some_and(|label| label.contains("local editor") || label.starts_with("Open in "))
+    });
+    let editor = editor.expect("the editor control is present");
+    let ready = editor
+        .accesskit_node()
+        .label()
+        .is_some_and(|label| label.starts_with("Open in "));
+    assert_eq!(editor.rect().width(), if ready { 36.0 } else { 60.0 });
+    if ready {
+        assert_eq!(
+            desktop.window.get_by_label("Choose editor").rect().width(),
+            24.0
+        );
+    }
     assert!(
         desktop
             .window

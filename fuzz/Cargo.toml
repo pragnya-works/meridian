@@ -1,0 +1,22 @@
+[package]
+name = "meridian-update-fuzz"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+meridian-update = { path = "../crates/meridian-update" }
+
+[[bin]]
+name = "update_manifest"
+path = "fuzz_targets/update_manifest.rs"
+test = false
+doc = false
+
+[package.metadata]
+cargo-fuzz = true

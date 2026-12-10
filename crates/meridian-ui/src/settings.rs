@@ -358,7 +358,10 @@ impl Settings {
     /// Lays the rail and the current page out at the `target` size and shows
     /// them through a window of the dialog's animated `size`, so a page never
     /// reflows while the dialog glides to it.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the settings pager threads independent UI state, command sinks, and animation geometry through one layout pass"
+    )]
     fn pages(
         &mut self,
         ui: &mut Ui,

@@ -1,0 +1,14 @@
+{
+  "targets": {
+    "aarch64-apple-darwin": {
+      "bytes": 25536016,
+      "recorded_at": "2026-12-09"
+    },
+    "x86_64-apple-darwin": {
+      "bytes": 29296608,
+      "recorded_at": "2026-12-09"
+    }
+  },
+  "reason": "Release size ratchet. Update deliberately after reviewing the cause; CI fails increases over five percent.",
+  "source": "v0.1.0-preview.232 published universal binary slices"
+}

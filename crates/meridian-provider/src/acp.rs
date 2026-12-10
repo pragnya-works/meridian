@@ -307,7 +307,6 @@ impl LaunchProfile {
             Some(PathBuf::from(cwd)),
             &self.config.env,
         )
-        .await
         .map_err(|error| self.spawn_error(error))?;
         let profile = Arc::downgrade(self);
         let live = Arc::new(LiveConfig::new(move |discovery| {
@@ -1574,7 +1573,7 @@ impl TurnState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "wire fields")]
     fn item(
         &self,
         item_id: TurnItemId,

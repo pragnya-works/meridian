@@ -1,0 +1,28 @@
+# cargo-audit policy. Vulnerabilities always fail; every ignored informational
+# advisory below is a dated, reviewed exception rather than silent suppression.
+
+[advisories]
+ignore = [
+  # 2026-12-09: chrono is unmaintained but load-bearing and has no fixed
+  # release. A jiff migration is a deliberate future project, not a reactive
+  # replacement. Review by 2027-03-09.
+  "RUSTSEC-2026-0543",
+  # 2026-12-09: zvariant/zbus_names enter only through the Linux clipboard
+  # portal chain used by arboard/rfd. They are not shipped in Meridian's macOS
+  # release binaries and no fixed release exists. Review by 2027-03-09.
+  "RUSTSEC-2026-0370",
+  "RUSTSEC-2026-0371",
+  "RUSTSEC-2026-0372",
+]
+informational_warnings = ["unmaintained"]
+severity_threshold = "low"
+
+[output]
+deny = ["unmaintained", "unsound", "yanked"]
+format = "terminal"
+quiet = false
+show_tree = true
+
+[yanked]
+enabled = true
+update_index = true

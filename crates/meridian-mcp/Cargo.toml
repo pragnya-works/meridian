@@ -6,11 +6,12 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
-chrono.workspace = true
 meridian-core = { path = "../meridian-core" }
 meridian-server = { path = "../meridian-server" }
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

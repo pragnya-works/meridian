@@ -1,0 +1,86 @@
+# Supply-chain policy for Meridian. Exceptions are dated and scoped so they
+# cannot silently excuse new vulnerabilities.
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "workspace"
+unsound = "workspace"
+unused-ignored-advisory = "deny"
+ignore = [
+  # 2026-12-09: chrono is a direct workspace dependency, but the public API
+  # surface Meridian uses has no known vulnerability and no fixed release.
+  # Revisit when a maintained replacement can be adopted without product churn.
+  { id = "RUSTSEC-2026-0543", reason = "No fixed release; migration is a deliberate product-wide change, not a reactive replacement. Review by 2027-03-09." },
+]
+
+[licenses]
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "BSL-1.0",
+  "OFL-1.1",
+  "Ubuntu-font-1.0",
+  "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "deny"
+wildcards = "allow" # workspace members intentionally use path-only internal dependencies
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+skip = [
+  { crate = "base64", reason = "0.22 is forced by axum, reqwest, tiktoken-rs, and usvg; Meridian-controlled uses are on 0.23." },
+  { crate = "bitflags", reason = "1.x is forced by macOS graphics and png transitive crates; controlled uses are on 2.x." },
+  { crate = "block-buffer", reason = "Digest 0.10 and 0.11 ecosystems are both required by transitive dependencies." },
+  { crate = "block2", reason = "objc2 0.2 and 0.3 stacks are both forced by the UI ecosystem." },
+  { crate = "calloop", reason = "Wayland clipboard/winit transitive versions cannot currently be unified." },
+  { crate = "calloop-wayland-source", reason = "Wayland clipboard/winit transitive versions cannot currently be unified." },
+  { crate = "cfg_aliases", reason = "objc2 0.2 and 0.3 stacks are both forced by the UI ecosystem." },
+  { crate = "cpufeatures", reason = "Cryptographic transitive dependencies use incompatible major versions." },
+  { crate = "crypto-common", reason = "Digest 0.10 and 0.11 ecosystems are both required by transitive dependencies." },
+  { crate = "digest", reason = "sha1/sha2 0.10 consumers coexist with ed25519's digest 0.11 stack." },
+  { crate = "fancy-regex", reason = "Forced by independent syntax-highlighting transitive versions." },
+  { crate = "foldhash", reason = "hashbrown/hashlink transitive versions cannot currently be unified." },
+  { crate = "getrandom", reason = "uuid and transitive ecosystem crates force 0.2; controlled OS randomness uses 0.4." },
+  { crate = "hashbrown", reason = "hashlink and transitive ecosystem versions cannot currently be unified." },
+  { crate = "jni-sys", reason = "Android transitive versions cannot currently be unified." },
+  { crate = "kurbo", reason = "Forced by independent graphics/text transitive versions." },
+  { crate = "linux-raw-sys", reason = "rustix 0.x and 1.x transitive versions cannot currently be unified." },
+  { crate = "miniz_oxide", reason = "png/image transitive versions cannot currently be unified." },
+  { crate = "objc2", reason = "objc2 0.2 and 0.3 stacks are both forced by the UI ecosystem." },
+  { crate = "objc2-app-kit", reason = "objc2 0.2 and 0.3 stacks are both forced by the UI ecosystem." },
+  { crate = "objc2-foundation", reason = "objc2 0.2 and 0.3 stacks are both forced by the UI ecosystem." },
+  { crate = "objc2-ui-kit", reason = "objc2 0.2 and 0.3 stacks are both forced by the UI ecosystem." },
+  { crate = "phf", reason = "Forced by independent macOS/system transitive versions." },
+  { crate = "phf_shared", reason = "Forced by independent macOS/system transitive versions." },
+  { crate = "png", reason = "tiny-skia forces 0.17 while controlled and image-stack uses are on 0.18." },
+  { crate = "quick-xml", reason = "Forced by independent serialization transitive versions." },
+  { crate = "r-efi", reason = "Windows transitive versions cannot currently be unified." },
+  { crate = "redox_syscall", reason = "Redox transitive versions cannot currently be unified." },
+  { crate = "roxmltree", reason = "Forced by independent graphics transitive versions." },
+  { crate = "rustix", reason = "0.x and 1.x transitive terminal/window dependencies cannot currently be unified." },
+  { crate = "sha2", reason = "sha2 0.10 consumers coexist with ed25519's 0.11 stack." },
+  { crate = "smithay-client-toolkit", reason = "Wayland clipboard/winit transitive versions cannot currently be unified." },
+  { crate = "syn", reason = "syn 2 and 3 are both forced by macro dependencies." },
+  { crate = "thiserror", reason = "thiserror 1 and 2 are both forced by transitive dependencies." },
+  { crate = "thiserror-impl", reason = "thiserror 1 and 2 are both forced by transitive dependencies." },
+  { crate = "webpki-roots", reason = "tokio-tungstenite and reqwest force incompatible webpki-roots versions." },
+  { crate = "windows-sys", reason = "Windows transitive versions cannot currently be unified." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

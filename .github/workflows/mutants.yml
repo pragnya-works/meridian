@@ -1,0 +1,47 @@
+name: mutants
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: core-mutants-weekly
+  cancel-in-progress: false
+
+jobs:
+  core-shard:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Restore pinned test tools
+        id: mutation-tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .test-tools
+          key: test-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/test-tools.env', 'rust-toolchain.toml') }}
+      - name: Install pinned mutation tools
+        if: steps.mutation-tools-cache.outputs.cache-hit != 'true'
+        run: |
+          source scripts/test-tools.env
+          cargo install cargo-nextest --version "$CARGO_NEXTEST_VERSION" --locked --root .test-tools
+          cargo install cargo-mutants --version "$CARGO_MUTANTS_VERSION" --locked --root .test-tools
+      - name: Save pinned mutation tools
+        if: github.ref == 'refs/heads/main' && matrix.shard == '1/4' && steps.mutation-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .test-tools
+          key: test-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/test-tools.env', 'rust-toolchain.toml') }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - name: Run meridian-core mutation shard ${{ matrix.shard }}
+        run: |
+          export PATH="$PWD/.test-tools/bin:$PATH"
+          cargo mutants -p meridian-core --shard "${{ matrix.shard }}" -j 2

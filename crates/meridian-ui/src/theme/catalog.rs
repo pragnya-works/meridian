@@ -26,7 +26,10 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the theme seed constructor is a compact const table of independent palette channels"
+)]
 const fn seed(
     background: u32,
     foreground: u32,
