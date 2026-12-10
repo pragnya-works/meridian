@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const projectId = '55a9cb11-362e-4f0c-b3b5-91641cbda6e6';
+const otherProjectId = '0d5c3e1a-7b2f-4c6e-9a18-3f4b5c6d7e8f';
 const adminToken = 'test-admin-token';
 const workerPort = 4192;
 
@@ -15,8 +16,8 @@ const states = [
   { id: 'state-done', type: 'completed' },
 ];
 
-function issue({ id, identifier, title, priority = 3, state = 'state-todo', phase = 'Phase 1: Complete coding workspace', children = [], createdAt = '2026-12-01T10:00:00.000Z', updatedAt = '2026-12-06T10:00:00.000Z', completedAt = null }) {
-  return { id, identifier, title, priority, state, phase, children, createdAt, updatedAt, completedAt };
+function issue({ id, identifier, title, priority = 3, state = 'state-todo', project = projectId, phase = 'Phase 1: Complete coding workspace', children = [], createdAt = '2026-12-01T10:00:00.000Z', updatedAt = '2026-12-06T10:00:00.000Z', completedAt = null }) {
+  return { id, identifier, title, priority, state, project, phase, children, createdAt, updatedAt, completedAt };
 }
 
 function initialIssues() {
@@ -66,6 +67,16 @@ function initialIssues() {
       createdAt: '2026-11-28T10:00:00.000Z',
     }),
     issue({
+      id: 'issue-other-project',
+      identifier: 'PRA-60',
+      title: 'Another project billing page',
+      state: 'state-done',
+      project: otherProjectId,
+      phase: null,
+      createdAt: '2026-12-05T10:00:00.000Z',
+      completedAt: '2026-12-06T10:00:00.000Z',
+    }),
+    issue({
       id: 'issue-canceled',
       identifier: 'PRA-42',
       title: 'Canceled experiment',
@@ -76,6 +87,10 @@ function initialIssues() {
 
 let issues = initialIssues();
 const requests = [];
+const projectNames = { [projectId]: 'Meridian', [otherProjectId]: 'Another project' };
+// Fault injection: a filter Linear ignores, or a renamed project.
+let ignoreProjectFilter = false;
+let projectNameOverride = null;
 
 function stateType(id) {
   return states.find((state) => state.id === id)?.type ?? 'unstarted';
@@ -91,6 +106,7 @@ function issueNode(record) {
     updatedAt: record.updatedAt,
     completedAt: record.completedAt,
     state: { type: stateType(record.state) },
+    project: { id: record.project },
     projectMilestone: record.phase ? { id: `milestone-${record.phase}`, name: record.phase } : null,
     children: { nodes: record.children.map((id) => ({ id })) },
   };
@@ -104,13 +120,19 @@ function sendJson(response, status, body) {
 async function graphql(request, response, body) {
   const operation = body.operationName ?? '';
   const variables = body.variables ?? {};
-  requests.push({ operation, at: new Date().toISOString() });
+  requests.push({ operation, projectId: variables.projectId, project: variables.project, at: new Date().toISOString() });
 
   if (operation === 'ChangelogIssues') {
-    const matches = variables.projectId === projectId ? issues : [];
+    const name = projectNames[variables.project];
+    if (!name) {
+      sendJson(response, 200, { data: null, errors: [{ message: 'Entity not found: Project' }] });
+      return;
+    }
+    const matches = ignoreProjectFilter ? issues : issues.filter((record) => record.project === variables.projectId);
     const first = Math.min(variables.first ?? 250, matches.length);
     sendJson(response, 200, {
       data: {
+        project: { id: variables.project, name: variables.project === projectId && projectNameOverride ? projectNameOverride : name },
         issues: {
           nodes: matches.slice(0, first).map(issueNode),
           pageInfo: { hasNextPage: matches.length > first, endCursor: null },
@@ -127,6 +149,18 @@ async function control(request, response, pathname) {
   if (pathname === '/reset' && request.method === 'POST') {
     issues = initialIssues();
     requests.length = 0;
+    ignoreProjectFilter = false;
+    projectNameOverride = null;
+    sendJson(response, 200, { ok: true });
+    return true;
+  }
+  if (pathname === '/ignore-project-filter' && request.method === 'POST') {
+    ignoreProjectFilter = true;
+    sendJson(response, 200, { ok: true });
+    return true;
+  }
+  if (pathname === '/rename-project' && request.method === 'POST') {
+    projectNameOverride = 'Edward';
     sendJson(response, 200, { ok: true });
     return true;
   }

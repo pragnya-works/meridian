@@ -8,6 +8,7 @@
   },
   "vars": {
     "LINEAR_PROJECT_ID": "55a9cb11-362e-4f0c-b3b5-91641cbda6e6",
+    "LINEAR_PROJECT_NAME": "Meridian",
     "CHANGELOG_CACHE_SECONDS": "20",
     "CHANGELOG_SNAPSHOT_KEY": "changelog/public.json"
   },
@@ -19,7 +20,8 @@
   ],
   "previews": {
     "vars": {
-        "LINEAR_PROJECT_ID": "55a9cb11-362e-4f0c-b3b5-91641cbda6e6",
+      "LINEAR_PROJECT_ID": "55a9cb11-362e-4f0c-b3b5-91641cbda6e6",
+      "LINEAR_PROJECT_NAME": "Meridian",
       "CHANGELOG_CACHE_SECONDS": "20",
       "CHANGELOG_SNAPSHOT_KEY": "changelog/preview.json"
     },

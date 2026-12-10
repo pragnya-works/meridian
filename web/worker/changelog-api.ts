@@ -84,6 +84,9 @@ function serviceError(error: unknown) {
   if (error instanceof LinearServiceError && error.kind === 'not_configured') {
     return apiError(503, 'linear_not_configured', 'Linear sync is not configured.');
   }
+  if (error instanceof LinearServiceError && error.kind === 'wrong_project') {
+    return apiError(502, 'linear_wrong_project', 'Linear returned data outside the configured project, so the snapshot was not updated.');
+  }
   return apiError(502, 'linear_unavailable', 'Linear is unavailable. Try again in a moment.');
 }
 

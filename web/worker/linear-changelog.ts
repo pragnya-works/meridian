@@ -13,10 +13,11 @@ export type LinearChangelogEnv = {
   LINEAR_API_KEY?: string;
   LINEAR_API_URL?: string;
   LINEAR_PROJECT_ID?: string;
+  LINEAR_PROJECT_NAME?: string;
 };
 
 export class LinearServiceError extends Error {
-  constructor(readonly kind: 'not_configured' | 'upstream', message: string) {
+  constructor(readonly kind: 'not_configured' | 'upstream' | 'wrong_project', message: string) {
     super(message);
     this.name = 'LinearServiceError';
   }
@@ -31,6 +32,7 @@ type LinearIssue = {
   updatedAt: string;
   completedAt: string | null;
   state: { type: string };
+  project: { id: string } | null;
   projectMilestone: { id: string; name: string } | null;
   children: { nodes: { id: string }[] };
 };
@@ -41,7 +43,8 @@ type GraphqlResponse<T> = {
 };
 
 const issuesQuery = `
-  query ChangelogIssues($projectId: ID!, $first: Int!, $after: String) {
+  query ChangelogIssues($projectId: ID!, $project: String!, $first: Int!, $after: String) {
+    project(id: $project) { id name }
     issues(first: $first, after: $after, filter: { project: { id: { eq: $projectId } } }) {
       nodes {
         id
@@ -52,6 +55,7 @@ const issuesQuery = `
         updatedAt
         completedAt
         state { type }
+        project { id }
         projectMilestone { id name }
         children(first: 100) {
           nodes { id }
@@ -63,12 +67,13 @@ const issuesQuery = `
 `;
 
 function requiredConfig(env: LinearChangelogEnv) {
-  if (!env.LINEAR_API_KEY || !env.LINEAR_PROJECT_ID) {
+  if (!env.LINEAR_API_KEY || !env.LINEAR_PROJECT_ID || !env.LINEAR_PROJECT_NAME) {
     throw new LinearServiceError('not_configured', 'Linear sync is not configured');
   }
   return {
     apiKey: env.LINEAR_API_KEY,
     projectId: env.LINEAR_PROJECT_ID,
+    projectName: env.LINEAR_PROJECT_NAME,
   };
 }
 
@@ -136,19 +141,38 @@ function createdFirst(first: ChangelogItem, second: ChangelogItem) {
   return Date.parse(second.createdAt) - Date.parse(first.createdAt);
 }
 
+type ChangelogIssuesPage = {
+  project: { id: string; name: string } | null;
+  issues: {
+    nodes: LinearIssue[];
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
+  };
+};
+
+/**
+ * The public changelog may only ever show the configured project. Linear's
+ * filter does the selection; this check fails the sync, keeping the last
+ * published snapshot, if the ID names another project or any issue from
+ * outside it comes back.
+ */
+function ownProjectIssues(data: ChangelogIssuesPage, projectId: string, projectName: string) {
+  if (data.project?.id !== projectId || data.project.name !== projectName) {
+    throw new LinearServiceError('wrong_project', 'The configured Linear project is not the expected one');
+  }
+  if (data.issues.nodes.some((issue) => issue.project?.id !== projectId)) {
+    throw new LinearServiceError('wrong_project', 'Linear returned an issue from another project');
+  }
+  return data.issues.nodes;
+}
+
 export async function readChangelog(env: LinearChangelogEnv): Promise<ChangelogResponse> {
-  const { projectId } = requiredConfig(env);
+  const { projectId, projectName } = requiredConfig(env);
   const issues: LinearIssue[] = [];
   let after: string | null = null;
 
   for (let page = 0; page < maxPages; page += 1) {
-    const data: {
-      issues: {
-        nodes: LinearIssue[];
-        pageInfo: { hasNextPage: boolean; endCursor: string | null };
-      };
-    } = await linearRequest(env, issuesQuery, { projectId, first: pageSize, after });
-    issues.push(...data.issues.nodes);
+    const data: ChangelogIssuesPage = await linearRequest(env, issuesQuery, { projectId, project: projectId, first: pageSize, after });
+    issues.push(...ownProjectIssues(data, projectId, projectName));
     if (!data.issues.pageInfo.hasNextPage) break;
     after = data.issues.pageInfo.endCursor;
     if (!after || page === maxPages - 1) throw new LinearServiceError('upstream', 'Linear returned too many issues');
