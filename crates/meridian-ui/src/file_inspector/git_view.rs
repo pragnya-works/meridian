@@ -720,6 +720,24 @@ fn small_button(ui: &mut Ui, label: &str) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Whether a pull request Meridian opened at `opened_at` is still open.
+fn still_open(
+    status: Option<&GitStatus>,
+    opened_at: Option<&str>,
+    pull_request: &meridian_core::git::PullRequestRef,
+) -> bool {
+    match status.and_then(|status| status.host_branch.as_ref()) {
+        Some(host) => host
+            .open_pull_request
+            .as_ref()
+            .is_some_and(|open| open.number == pull_request.number),
+        None => match (opened_at, status.and_then(|status| status.head.as_deref())) {
+            (Some(opened_at), Some(head)) => opened_at == head,
+            _ => true,
+        },
+    }
+}
+
 /// The narrowest the sync line may get beside the buttons.
 const SYNC_LINE_MIN: f32 = 160.0;
 
@@ -1137,17 +1155,18 @@ fn operation_notice(
                     &[],
                 ),
                 GitAction::CreatePullRequest { title, .. } => match &outcome.pull_request {
-                    // "Is open" holds only for the commits it was opened
-                    // with; past them the host may have merged or closed it.
+                    // "Is open" is the host's to say. Without its answer it
+                    // holds only for the commits it was opened with; past
+                    // them the host may have merged or closed it.
                     Some(pull_request) => (
-                        match (
+                        if still_open(
+                            git.status.value.as_ref(),
                             outcome.commit.as_deref(),
-                            git.status.value.as_ref().and_then(|s| s.head.as_deref()),
+                            pull_request,
                         ) {
-                            (Some(opened_at), Some(head)) if opened_at != head => {
-                                format!("Opened pull request #{}", pull_request.number)
-                            }
-                            _ => format!("Pull request #{} is open", pull_request.number),
+                            format!("Pull request #{} is open", pull_request.number)
+                        } else {
+                            format!("Opened pull request #{}", pull_request.number)
                         },
                         title.clone(),
                         &["View pull request"],
@@ -1566,5 +1585,58 @@ pub(super) fn header_subtitle(git: &Git) -> String {
         (ahead, 0) => format!("{branch} · ↑{ahead}"),
         (0, behind) => format!("{branch} · ↓{behind}"),
         (ahead, behind) => format!("{branch} · ↑{ahead} ↓{behind}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::still_open;
+    use meridian_core::git::PullRequestRef;
+    use meridian_server::git::{GitStatus, HostBranch};
+
+    fn pull_request(number: u64) -> PullRequestRef {
+        PullRequestRef {
+            number,
+            url: format!("https://github.com/o/r/pull/{number}"),
+        }
+    }
+
+    fn status(head: &str, host_branch: Option<HostBranch>) -> GitStatus {
+        GitStatus {
+            branch: Some("feature".to_owned()),
+            head: Some(head.to_owned()),
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            base: None,
+            on_default_branch: false,
+            remote: None,
+            changed_files: 0,
+            conflicted_files: 0,
+            in_progress: None,
+            hosting: None,
+            host_branch,
+        }
+    }
+
+    #[test]
+    fn a_pull_request_reads_as_open_only_while_the_host_says_so() {
+        let opened = pull_request(42);
+        let open_on_host = |number| {
+            Some(HostBranch {
+                open_pull_request: Some(pull_request(number)),
+            })
+        };
+        // The host's answer wins over the commit it was opened at.
+        let merged = status("a", Some(HostBranch::default()));
+        assert!(!still_open(Some(&merged), Some("a"), &opened));
+        let still = status("b", open_on_host(42));
+        assert!(still_open(Some(&still), Some("a"), &opened));
+        let replaced = status("a", open_on_host(43));
+        assert!(!still_open(Some(&replaced), Some("a"), &opened));
+        // Without it, only the commits it was opened with are known to be in it.
+        assert!(still_open(Some(&status("a", None)), Some("a"), &opened));
+        assert!(!still_open(Some(&status("b", None)), Some("a"), &opened));
+        assert!(still_open(None, Some("a"), &opened));
     }
 }

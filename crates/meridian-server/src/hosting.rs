@@ -121,7 +121,7 @@ impl Hosting {
         .await
         .ok()
         .and_then(Result::ok);
-        self.store(key, known.clone());
+        self.store(key, now, known.clone());
         known
     }
 
@@ -135,15 +135,22 @@ impl Hosting {
     ) {
         self.store(
             (remote_url.to_owned(), branch.to_owned(), head.to_owned()),
+            Instant::now(),
             Some(Some(pull_request)),
         );
     }
 
-    fn store(&self, key: BranchKey, known: Option<Option<PullRequestRef>>) {
+    /// Keeps what the host said as of `asked`, unless something newer
+    /// arrived meanwhile: a lookup that started before Meridian opened a
+    /// pull request must not overwrite it with "none".
+    fn store(&self, key: BranchKey, asked: Instant, known: Option<Option<PullRequestRef>>) {
         let now = Instant::now();
         let mut lookups = self.lookups();
         lookups.retain(|_, (at, _)| now.duration_since(*at) < PULL_REQUEST_FRESH);
-        lookups.insert(key, (now, known));
+        if lookups.get(&key).is_some_and(|(at, _)| *at > asked) {
+            return;
+        }
+        lookups.insert(key, (asked, known));
     }
 
     fn lookups(&self) -> std::sync::MutexGuard<'_, HashMap<BranchKey, Lookup>> {
@@ -294,17 +301,21 @@ impl HostAdapter for GitHubCli {
                     "--state",
                     "open",
                     "--json",
-                    "number,url",
+                    "number,url,isCrossRepository",
+                    // `--head` matches the branch name in every fork, so
+                    // ask for enough to find the one from this repository.
                     "--limit",
-                    "1",
+                    "100",
                 ],
                 None,
             )
             .await?;
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Listed {
             number: u64,
             url: String,
+            is_cross_repository: bool,
         }
         let listed: Vec<Listed> = serde_json::from_str(output.trim()).map_err(|error| {
             GitFailure::new(
@@ -312,10 +323,15 @@ impl HostAdapter for GitHubCli {
                 format!("gh returned an unexpected pull request list: {error}"),
             )
         })?;
-        Ok(listed.into_iter().next().map(|pr| PullRequestRef {
-            number: pr.number,
-            url: pr.url,
-        }))
+        // Meridian pushes the branch to this repository, so a pull request
+        // from a fork with the same branch name is someone else's.
+        Ok(listed
+            .into_iter()
+            .find(|pr| !pr.is_cross_repository)
+            .map(|pr| PullRequestRef {
+                number: pr.number,
+                url: pr.url,
+            }))
     }
 
     async fn create_pull_request(
@@ -605,5 +621,179 @@ mod tests {
         hosting.remember_pull_request("origin", "feature", "c", open.clone());
         assert_eq!(ask("c").await, Some(Some(open)));
         assert_eq!(lookups(), 2);
+    }
+
+    /// A host whose lookup waits until the test releases it with an answer.
+    struct GatedHost {
+        started: tokio::sync::Notify,
+        answer: Mutex<Option<tokio::sync::oneshot::Receiver<Option<PullRequestRef>>>>,
+    }
+
+    #[async_trait]
+    impl HostAdapter for GatedHost {
+        fn info(&self) -> HostingInfo {
+            HostingInfo {
+                name: "Test".to_owned(),
+                capabilities: HostCapabilities {
+                    pull_requests: true,
+                    draft_pull_requests: false,
+                },
+                setup_hint: None,
+            }
+        }
+
+        fn serves(&self, _url: &str) -> bool {
+            true
+        }
+
+        async fn find_pull_request(
+            &self,
+            _cwd: &Path,
+            _remote_url: &str,
+            _head: &str,
+        ) -> Result<Option<PullRequestRef>, GitFailure> {
+            let answer = self.answer.lock().unwrap().take();
+            self.started.notify_one();
+            match answer {
+                Some(answer) => Ok(answer.await.unwrap_or(None)),
+                // Never answers.
+                None => std::future::pending().await,
+            }
+        }
+
+        async fn create_pull_request(
+            &self,
+            _cwd: &Path,
+            _remote_url: &str,
+            _request: &PullRequestRequest<'_>,
+        ) -> Result<PullRequestRef, GitFailure> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_started_before_a_pull_request_opened_cannot_hide_it() {
+        let (release, answer) = tokio::sync::oneshot::channel();
+        let host = Arc::new(GatedHost {
+            started: tokio::sync::Notify::new(),
+            answer: Mutex::new(Some(answer)),
+        });
+        let hosting = Hosting::new(vec![host.clone()]);
+        let status = tokio::spawn({
+            let hosting = hosting.clone();
+            async move {
+                hosting
+                    .open_pull_request(Path::new("."), "origin", "feature", "a")
+                    .await
+            }
+        });
+        host.started.notified().await;
+        let opened = PullRequestRef {
+            number: 5,
+            url: "https://github.com/o/r/pull/5".to_owned(),
+        };
+        hosting.remember_pull_request("origin", "feature", "a", opened.clone());
+        // The host answers the older question: nothing was open then.
+        release.send(None).unwrap();
+        assert_eq!(status.await.unwrap(), Some(None));
+        assert_eq!(
+            hosting
+                .open_pull_request(Path::new("."), "origin", "feature", "a")
+                .await,
+            Some(Some(opened)),
+            "the stale answer didn't replace the pull request Meridian opened"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_never_answers_reads_as_unknown_after_the_lookup_limit() {
+        let host = Arc::new(GatedHost {
+            started: tokio::sync::Notify::new(),
+            answer: Mutex::new(None),
+        });
+        let hosting = Hosting::new(vec![host]);
+        let asked = tokio::time::Instant::now();
+        assert_eq!(
+            hosting
+                .open_pull_request(Path::new("."), "origin", "feature", "a")
+                .await,
+            None
+        );
+        assert_eq!(asked.elapsed(), PULL_REQUEST_LOOKUP);
+    }
+
+    #[tokio::test]
+    async fn hosts_without_pull_requests_and_unserved_remotes_are_not_asked() {
+        let hosting = Hosting::default();
+        assert_eq!(
+            hosting
+                .open_pull_request(Path::new("."), "origin", "feature", "a")
+                .await,
+            None
+        );
+        let missing_cli = Hosting::new(vec![Arc::new(GitHubCli {
+            program: None,
+            search_path: OsString::new(),
+        })]);
+        assert_eq!(
+            missing_cli
+                .open_pull_request(Path::new("."), "https://github.com/o/r.git", "feature", "a")
+                .await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn the_github_adapter_ignores_fork_pull_requests_with_the_same_branch_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let log = temp.path().join("args");
+        let script = temp.path().join("gh");
+        let listed = |json: &str| {
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho '{json}'\n",
+                    log.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            GitHubCli::with_program(script.clone(), std::env::var_os("PATH").unwrap_or_default())
+        };
+        let adapter = listed(
+            r#"[{"number":3,"url":"https://github.com/o/r/pull/3","isCrossRepository":true},{"number":4,"url":"https://github.com/o/r/pull/4","isCrossRepository":false}]"#,
+        );
+        assert_eq!(
+            adapter
+                .find_pull_request(temp.path(), "git@github.com:o/r.git", "patch-1")
+                .await
+                .unwrap(),
+            Some(PullRequestRef {
+                number: 4,
+                url: "https://github.com/o/r/pull/4".to_owned(),
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "pr\nlist\n--repo\no/r\n--head\npatch-1\n--state\nopen\n--json\nnumber,url,isCrossRepository\n--limit\n100\n"
+        );
+        let forks_only = listed(
+            r#"[{"number":3,"url":"https://github.com/o/r/pull/3","isCrossRepository":true}]"#,
+        );
+        assert_eq!(
+            forks_only
+                .find_pull_request(temp.path(), "git@github.com:o/r.git", "patch-1")
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            listed("[]")
+                .find_pull_request(temp.path(), "git@github.com:o/r.git", "patch-1")
+                .await
+                .unwrap(),
+            None
+        );
     }
 }

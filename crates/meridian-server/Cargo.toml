@@ -31,3 +31,7 @@ uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+# Paused time, to test lookups that never answer without waiting for them.
+tokio = { workspace = true, features = ["test-util"] }
