@@ -139,10 +139,13 @@ if __name__ == "__main__":
     ]
     check("deleted branch", branches, [30], branches=["feat/kept"])
 
-    many = [cache(100 + n, f"macos-dmg-v2-{n:040x}", day=1 + n % 28) for n in range(250)]
-    many.sort(key=lambda entry: entry["created_at"], reverse=True)
-    newest = max(many, key=lambda entry: (entry["created_at"], entry["id"]))["id"]
-    check("pages past the first hundred", many, [entry["id"] for entry in many if entry["id"] != newest])
+    # Every fake gh call starts a Python process, so this keeps the deletions
+    # to two: 250 caches in their own families, newest first, except that the
+    # entries at positions 150 and 249 are older saves of the first two
+    # families. Only reading pages two and three finds them.
+    many = [cache(1000 - n, f"macos-dmg-v2-{n:040x}", version=f"v{n}", size=10**6) for n in range(250)]
+    many[150]["version"], many[249]["version"] = "v0", "v1"
+    check("pages past the first hundred", many, [1000 - 150, 1000 - 249])
 
     third = BUDGET // 3
     budget = [
