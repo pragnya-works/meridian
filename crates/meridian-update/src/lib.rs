@@ -19,7 +19,7 @@ pub use service::{UpdateConfig, Updater, Waker};
 pub use state::{Stage, UpdateState, UpdaterCommand};
 
 /// The production feed the landing page's worker serves.
-pub const DOWNLOAD_BASE: &str = "https://meridian.shubhojeet.me/download/macos";
+pub const DOWNLOAD_BASE: &str = "https://getmeridian-app.com/download/macos";
 
 /// The Ed25519 public key every release signature is verified against. Its
 /// secret half is the `MERIDIAN_UPDATE_SIGNING_KEY` GitHub Actions secret;

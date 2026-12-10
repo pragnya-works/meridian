@@ -28,7 +28,7 @@ const PROGRESS_STEP: u64 = 1024 * 1024;
 
 #[derive(Clone)]
 pub struct UpdateConfig {
-    /// The downloads root, e.g. `https://meridian.shubhojeet.me/download/macos`.
+    /// The downloads root, e.g. `https://getmeridian-app.com/download/macos`.
     /// The manifest lives at `<root>/latest.json` and releases at
     /// `<root>/<tag>/<dmg>`.
     pub download_base: String,

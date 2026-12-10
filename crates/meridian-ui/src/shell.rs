@@ -1988,7 +1988,7 @@ impl Shell {
                                     .clicked()
                                 {
                                     ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                        "https://meridian.shubhojeet.me",
+                                        "https://getmeridian-app.com",
                                     ));
                                     action = Some("dismiss");
                                 }

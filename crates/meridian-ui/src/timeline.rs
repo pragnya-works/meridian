@@ -145,11 +145,20 @@ fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
 const RAIL_X: f32 = 12.0;
 const RAIL_TEXT: f32 = 32.0;
 const RAIL_ROW: f32 = 32.0;
-const RAIL_GAP: f32 = 2.0;
-/// Additional separation between assistant text and the activity it narrates.
-/// With the standard item spacing, the transition is 12pt overall.
-const CONTINUATION_GAP: f32 = 6.0;
-const BLOCK_GAP: f32 = 20.0;
+/// Visible gaps between entries. Rail rows abut: each 32pt row already
+/// carries its own padding around its 14pt icon and one line of text.
+const RAIL_GAP: f32 = 0.0;
+/// Between assistant text and the activity it narrates.
+const CONTINUATION_GAP: f32 = 12.0;
+const BLOCK_GAP: f32 = 26.0;
+/// Space above and below an expanded row's details.
+const DETAILS_PAD: f32 = 4.0;
+
+/// Leaves exactly `gap` between the last allocation and the next one. egui
+/// already put the item spacing after the last allocation, so take it back.
+fn gap(ui: &mut Ui, gap: f32) {
+    ui.add_space(gap - ui.spacing().item_spacing.y);
+}
 
 pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
     let pinned = plan_dock::visible_plan_id(state, cx.now);
@@ -170,13 +179,14 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
             );
             let continues_response =
                 (text_before && entry.on_rail()) || (rail.is_some() && text_after);
-            ui.add_space(if rail.is_some() && entry.on_rail() {
+            let space = if rail.is_some() && entry.on_rail() {
                 RAIL_GAP
             } else if continues_response {
                 CONTINUATION_GAP
             } else {
                 BLOCK_GAP
-            });
+            };
+            gap(ui, space);
         }
         let node = match entry {
             Entry::Item(item) => show_item(ui, item, state, cx),
@@ -207,13 +217,14 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
                 entries.last(),
                 Some(Entry::Item(item)) if item.kind == TurnItemKind::AssistantMessage
             );
-            ui.add_space(if rail.is_some() {
+            let space = if rail.is_some() {
                 RAIL_GAP
             } else if text_before {
                 CONTINUATION_GAP
             } else {
                 BLOCK_GAP
-            });
+            };
+            gap(ui, space);
         }
         let waiting = state
             .runtime_requests
@@ -253,6 +264,22 @@ fn rail_row(ui: &mut Ui, sense: Sense) -> (Rect, Rect, egui::Response) {
     (rect, node, response)
 }
 
+/// Lays out a row's label or trailing meta inside the rect `rail_row` already
+/// allocated. A scope would move the parent's cursor to where its contents
+/// end, so each row's height would follow its label, caret or meta instead
+/// of `RAIL_ROW`.
+/// Returns the rect the contents used.
+fn row_content(ui: &mut Ui, rect: Rect, layout: Layout, add: impl FnOnce(&mut Ui)) -> Rect {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("row_content")
+            .max_rect(rect)
+            .layout(layout),
+    );
+    add(&mut child);
+    child.min_rect()
+}
+
 /// Hover fill and focus ring for an interactive rail row.
 fn rail_hover(ui: &Ui, rect: Rect, response: &egui::Response, active: bool) {
     let hover = widgets::ease(
@@ -286,18 +313,22 @@ fn caret(open: bool) -> Icon {
     }
 }
 
-/// Content indented to the rail's text column, below an expanded row.
+/// Content indented to the rail's text column, below an expanded row, with
+/// `DETAILS_PAD` above and below it.
 fn rail_details<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.add_space(4.0);
-    ui.horizontal_top(|ui| {
-        ui.add_space(RAIL_TEXT);
-        ui.vertical(|ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
+    gap(ui, DETAILS_PAD);
+    let inner = ui
+        .horizontal_top(|ui| {
+            ui.add_space(RAIL_TEXT);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
+            .inner
         })
-        .inner
-    })
-    .inner
+        .inner;
+    ui.add_space(DETAILS_PAD);
+    inner
 }
 
 fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect {
@@ -329,13 +360,10 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     rail_hover(ui, rect, &response, has_text);
     widgets::paint_icon(ui, node, Icon::Brain, theme::text_faint());
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                pos2(rect.left() + RAIL_TEXT, rect.top()),
-                rect.max,
-            ))
-            .layout(Layout::left_to_right(Align::Center)),
+    row_content(
+        ui,
+        Rect::from_min_max(pos2(rect.left() + RAIL_TEXT, rect.top()), rect.max),
+        Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if streaming {
@@ -501,39 +529,38 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
         TurnItemStatus::Failed => widgets::paint_icon(ui, node, tool_icon(kind), theme::danger()),
         _ => widgets::paint_icon(ui, node, tool_icon(kind), theme::text_faint()),
     }
-    let meta = ui
-        .scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(rect.shrink2(vec2(10.0, 0.0)))
-                .layout(Layout::right_to_left(Align::Center)),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if can_expand {
-                    widgets::icon(
-                        ui,
-                        caret(open),
-                        widgets::ICON_INDICATOR,
-                        theme::text_faint(),
-                    );
-                }
-                if let Some((label, color)) = status {
-                    ui.label(RichText::new(label).font(theme::medium(12.0)).color(color));
-                }
-                if let Some(millis) = payload["durationMs"].as_i64() {
-                    ui.label(
-                        RichText::new(widgets::duration_label(millis))
-                            .font(theme::mono(11.5))
-                            .color(theme::text_faint()),
-                    );
-                }
-            },
-        )
-        .response
-        .rect;
+    let meta = row_content(
+        ui,
+        rect.shrink2(vec2(10.0, 0.0)),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if can_expand {
+                widgets::icon(
+                    ui,
+                    caret(open),
+                    widgets::ICON_INDICATOR,
+                    theme::text_faint(),
+                );
+            }
+            if let Some((label, color)) = status {
+                ui.label(RichText::new(label).font(theme::medium(12.0)).color(color));
+            }
+            if let Some(millis) = payload["durationMs"].as_i64() {
+                ui.label(
+                    RichText::new(widgets::duration_label(millis))
+                        .font(theme::mono(11.5))
+                        .color(theme::text_faint()),
+                );
+            }
+        },
+    );
     let summary = tool_summary(item, kind, &title);
     let mut x = rect.left() + RAIL_TEXT;
     let right = meta.left() - 12.0;
     let painter = ui.painter().with_clip_rect(rect);
+    // A mono target sits on the verb's baseline, not centered in its own box.
+    let mut baseline = None;
     if let Some(verb) = summary.verb {
         let galley = widgets::single_line(
             ui,
@@ -543,11 +570,9 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
             (right - x).max(0.0),
         );
         let width = galley.size().x;
-        painter.galley(
-            pos2(x, rect.center().y - galley.size().y / 2.0),
-            galley,
-            theme::text_muted(),
-        );
+        let top = rect.center().y - galley.size().y / 2.0;
+        baseline = Some(top + first_baseline(&galley));
+        painter.galley(pos2(x, top), galley, theme::text_muted());
         x += width + 6.0;
     }
     let font = if summary.mono {
@@ -562,13 +587,11 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
         theme::text(),
         (right - x).max(0.0),
     );
-    // The details repeat the command only when the row had to cut it short.
-    let command = command.filter(|_| galley.elided);
-    painter.galley(
-        pos2(x, rect.center().y - galley.size().y / 2.0),
-        galley,
-        theme::text(),
-    );
+    let top = baseline.map_or(rect.center().y - galley.size().y / 2.0, |baseline| {
+        baseline - first_baseline(&galley)
+    });
+    let elided = galley.elided;
+    painter.galley(pos2(x, top), galley, theme::text());
     let response = response.on_hover_text(&title);
     if response.clicked() {
         if let Some((path, line)) = read_target {
@@ -578,12 +601,20 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
         }
     }
     if open {
+        let exit_code = payload["exitCode"].as_i64();
+        let cwd = payload["cwd"].as_str();
+        let has_meta = kind == "execute" && (exit_code.is_some() || cwd.is_some());
+        // The details repeat the command when the row had to cut it short,
+        // or when it is all there is to show.
+        let command = command.filter(|_| elided || !(has_meta || has_diffs || output.is_some()));
         rail_details(ui, |ui| {
+            // Lines here take their text height, not a button's.
+            ui.spacing_mut().interact_size.y = 0.0;
             ui.spacing_mut().item_spacing.y = 8.0;
-            if kind == "execute" {
+            if has_meta {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    if let Some(code) = payload["exitCode"].as_i64() {
+                    if let Some(code) = exit_code {
                         ui.label(
                             RichText::new(format!("Exit code {code}"))
                                 .font(theme::mono(11.5))
@@ -594,7 +625,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
                                 }),
                         );
                     }
-                    if let Some(cwd) = payload["cwd"].as_str() {
+                    if let Some(cwd) = cwd {
                         widgets::truncated(
                             ui,
                             RichText::new(cwd)
@@ -619,6 +650,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
                         .font(theme::medium(12.0))
                         .color(theme::text_faint()),
                 );
+                gap(ui, 4.0);
                 code_block(
                     ui,
                     &id,
@@ -854,10 +886,24 @@ fn user_message(
 fn tool_title(item: &TurnItem, kind: &str) -> String {
     let title = item.title.as_deref().unwrap_or("Tool call");
     if kind == "execute" {
-        display_command(title)
+        // Some agents title commands "Ran gh"; the row supplies its own verb.
+        let command = display_command(title);
+        ["Ran ", "Running "]
+            .iter()
+            .find_map(|verb| command.strip_prefix(verb))
+            .map_or(command.clone(), |rest| rest.trim_start().to_owned())
     } else {
         title.to_owned()
     }
+}
+
+/// Distance from a galley's top to its first line's baseline.
+fn first_baseline(galley: &egui::Galley) -> f32 {
+    galley
+        .rows
+        .first()
+        .and_then(|row| Some(row.pos.y + row.row.glyphs.first()?.pos.y))
+        .unwrap_or(galley.size().y / 2.0)
 }
 
 fn tool_icon(kind: &str) -> Icon {
@@ -1503,16 +1549,14 @@ fn show_working(
 ) -> Rect {
     let elapsed = (now - run.created_at).num_milliseconds();
     let (rect, node, _) = rail_row(ui, Sense::hover());
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                pos2(rect.left() + RAIL_TEXT, rect.top()),
-                rect.max,
-            ))
-            .layout(Layout::left_to_right(Align::Center)),
+    row_content(
+        ui,
+        Rect::from_min_max(pos2(rect.left() + RAIL_TEXT, rect.top()), rect.max),
+        Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            if let Some(kind) = waiting {
+            let font = theme::medium(13.0);
+            let (text, lead) = if let Some(kind) = waiting {
                 let (text, color) = if *kind == ProviderRequestKind::UserInput {
                     ("Waiting for your answer", theme::text_muted())
                 } else {
@@ -1520,7 +1564,8 @@ fn show_working(
                 };
                 let dot = ui.painter();
                 dot.circle_filled(node.center(), 3.5, color);
-                ui.label(RichText::new(text).font(theme::medium(13.0)).color(color));
+                let lead = ui.label(RichText::new(text).font(font.clone()).color(color));
+                (text, lead.rect)
             } else {
                 let clock = widgets::live_clock(ui, egui::Id::unique(("working", &run.id)));
                 widgets::paint_pixel_loader(
@@ -1538,13 +1583,31 @@ fn show_working(
                     _ if !has_activity => "Waiting for agent response",
                     _ => "Working",
                 };
-                widgets::shimmer_text(ui, label, theme::medium(13.0), theme::text_muted(), clock);
-            }
+                let lead =
+                    widgets::shimmer_text(ui, label, font.clone(), theme::text_muted(), clock);
+                (label, lead.rect)
+            };
             if waiting != Some(&ProviderRequestKind::UserInput) {
-                ui.label(
-                    RichText::new(format_elapsed(elapsed))
-                        .font(theme::mono(12.0))
-                        .color(theme::text_muted()),
+                // The mono timer sits on the label's baseline.
+                let timer = ui.painter().layout_no_wrap(
+                    format_elapsed(elapsed),
+                    theme::mono(12.0),
+                    theme::text_muted(),
+                );
+                let (slot, response) = ui.allocate_exact_size(timer.size(), Sense::hover());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, timer.text())
+                });
+                let baseline = lead.top()
+                    + first_baseline(&ui.painter().layout_no_wrap(
+                        text.to_owned(),
+                        font,
+                        theme::text_muted(),
+                    ));
+                ui.painter().galley(
+                    pos2(slot.left(), baseline - first_baseline(&timer)),
+                    timer,
+                    theme::text_muted(),
                 );
                 if ui.is_rect_visible(rect) {
                     // Wake for the next tenth even when nothing else is moving.

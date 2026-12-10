@@ -1,7 +1,7 @@
 import { faq } from './faq.ts';
 import { changelogUrl, macosDownload, setupGuideUrl, sourceRepo } from './links.ts';
 
-export const siteOrigin = 'https://meridian.shubhojeet.me';
+export const siteOrigin = 'https://getmeridian-app.com';
 
 const ogImage = `${siteOrigin}/og.jpg`;
 const cardAlt = 'Meridian, one place for your coding agents. The macOS app shows a coding agent thread waiting for approval to run cargo test.';
