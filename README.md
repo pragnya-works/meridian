@@ -6,10 +6,10 @@
   <p><strong>One place for your coding agents.</strong></p>
 
   <p>
-    <a href="https://meridian.shubhojeet.me/download/macos">Download for macOS</a> ·
+    <a href="https://getmeridian-app.com/download/macos">Download for macOS</a> ·
     <a href="https://github.com/shubho0908/meridian/releases">GitHub Releases</a> ·
-    <a href="https://meridian.shubhojeet.me/setup/">Setup guide</a> ·
-    <a href="https://meridian.shubhojeet.me/changelog/">Changelog</a>
+    <a href="https://getmeridian-app.com/setup/">Setup guide</a> ·
+    <a href="https://getmeridian-app.com/changelog/">Changelog</a>
   </p>
 
   <img src=".github/readme/hero.webp" alt="Meridian desktop app with an agent thread, changed files, and pull request actions">
@@ -37,7 +37,7 @@ Thread history is saved locally in SQLite. A thread can use its own Git worktree
 
 ### macOS app
 
-[Download Meridian for macOS](https://meridian.shubhojeet.me/download/macos) or choose `Meridian-macOS-universal.dmg` from [GitHub Releases](https://github.com/shubho0908/meridian/releases), then drag Meridian into Applications.
+[Download Meridian for macOS](https://getmeridian-app.com/download/macos) or choose `Meridian-macOS-universal.dmg` from [GitHub Releases](https://github.com/shubho0908/meridian/releases), then drag Meridian into Applications.
 
 The universal build supports Apple Silicon and Intel Macs running macOS 13 or later. Preview builds are not notarized.
 
@@ -65,7 +65,7 @@ cargo run -p meridian-cli -- doctor
 
 ## Documentation
 
-- [Setup guide](https://meridian.shubhojeet.me/setup/)
+- [Setup guide](https://getmeridian-app.com/setup/)
 - [Host configuration](docs/configuration.md)
 - [macOS packaging](docs/macos-packaging.md)
 - [Development rules](AGENTS.md)

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-const site = 'https://meridian.shubhojeet.me';
+const site = 'https://getmeridian-app.com';
 
 /** Width and height from a baseline or progressive JPEG's start-of-frame marker. */
 function jpegSize(bytes: Buffer) {

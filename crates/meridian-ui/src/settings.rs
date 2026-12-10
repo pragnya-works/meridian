@@ -591,7 +591,7 @@ fn update_action(ui: &mut Ui, updates: &mut Updates, status: &update::Status) {
                 ui.add_space((ui.available_width() - total).max(0.0) / 2.0);
                 if widgets::button(ui, ButtonKind::Primary, None, "Download").clicked() {
                     ui.ctx()
-                        .open_url(egui::OpenUrl::new_tab("https://meridian.shubhojeet.me"));
+                        .open_url(egui::OpenUrl::new_tab("https://getmeridian-app.com"));
                 }
                 if widgets::button(ui, ButtonKind::Secondary, None, "Check for updates").clicked() {
                     updates.check_now();

@@ -155,7 +155,7 @@ fn spawn_updater(
         })
         .unwrap_or_else(|_| PathBuf::from("/tmp").join(&identity.bundle_id));
     let config = UpdateConfig {
-        download_base: "https://meridian.shubhojeet.me/download/macos".to_owned(),
+        download_base: "https://getmeridian-app.com/download/macos".to_owned(),
         public_key: meridian_update::RELEASE_PUBLIC_KEY,
         check_interval: std::time::Duration::from_secs(4 * 60 * 60),
         initial_delay: std::time::Duration::from_secs(10),
