@@ -371,8 +371,8 @@ impl Shell {
                     form.tested(result.clone());
                     return;
                 }
-                ClientUpdate::CustomReasoningSaved(Ok(id)) => form.saved(id.clone()),
-                ClientUpdate::CustomReasoningSaved(Err(message)) => {
+                ClientUpdate::CustomModelUpdated(Ok(id)) => form.saved(id.clone()),
+                ClientUpdate::CustomModelUpdated(Err(message)) => {
                     form.failed(message.clone());
                     return;
                 }

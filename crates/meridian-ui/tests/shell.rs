@@ -12,7 +12,7 @@ use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemI
 use meridian_provider::{
     ModelOption, ProviderCapabilities, ProviderDescriptor, ReasoningEffortOption,
 };
-use meridian_server::custom_models::{CustomReasoning, ModelProtocol, SavedCustomModel};
+use meridian_server::custom_models::{CustomModelSettings, SavedCustomModel};
 use meridian_ui::appearance::CustomTheme;
 use meridian_ui::client::{ClientCommand, ClientUpdate};
 use meridian_ui::shell::Shell;
@@ -543,235 +543,6 @@ fn rejected_project_keeps_the_existing_thread_and_the_entered_path() {
         harness.state().model.selected_thread.as_ref(),
         Some(&thread.id)
     );
-}
-
-#[test]
-fn custom_model_inputs_use_the_model_search_bar_style_and_submit() {
-    let mut shell = Shell::default().with_clock(now());
-    shell.apply(ClientUpdate::Connected);
-    let mut harness = harness(shell);
-    harness
-        .get_by_role_and_label(Role::Button, "Custom models")
-        .click();
-    harness.run();
-    assert!(matches!(
-        harness.state_mut().take_commands().as_slice(),
-        [ClientCommand::ListCustomModels]
-    ));
-    harness
-        .state_mut()
-        .apply(ClientUpdate::CustomModelsListed(Ok(vec![])));
-    harness.run();
-    harness.get_by_label("Add custom model").click_accesskit();
-    harness.run();
-
-    let name = harness.get_by_role_and_label(Role::TextInput, "Display name");
-    assert!(name.accesskit_node().is_focused());
-    harness.state_mut().take_commands();
-
-    for (index, (label, value)) in [
-        ("Display name", "Team Coder"),
-        ("Custom ID", "team-coder"),
-        ("Endpoint URL", "https://models.example/v1"),
-        ("Upstream model ID", "vendor/model"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if index > 0 {
-            harness.key_press(egui::Key::Tab);
-            harness.run();
-        }
-        let input = harness.get_by_role_and_label(Role::TextInput, label);
-        assert!(input.accesskit_node().is_focused(), "{label}");
-        let bounds = input.accesskit_node().bounding_box().unwrap();
-        let input_rect = egui::Rect::from_min_max(
-            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
-            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
-        );
-        assert!(harness.output().shapes.iter().any(|shape| matches!(
-            &shape.shape,
-            egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::code()
-                && rect.corner_radius == egui::CornerRadius::same(meridian_ui::theme::RADIUS)
-                && rect.rect.contains_rect(input_rect)
-                && input_rect.left() - rect.rect.left() >= 9.0
-        )));
-        input.type_text(value);
-        harness.run();
-        assert_eq!(
-            harness
-                .get_by_role_and_label(Role::TextInput, label)
-                .accesskit_node()
-                .value()
-                .as_deref(),
-            Some(value)
-        );
-    }
-
-    harness.get_by_label("Test connection").click_accesskit();
-    harness.run();
-    assert!(matches!(
-        harness.state_mut().take_commands().as_slice(),
-        [ClientCommand::TestCustomModel(input)] if input.model == "vendor/model"
-    ));
-    harness.get_by_label("Testing…");
-    harness.get_by_label("Save model").click_accesskit();
-    harness.run();
-    assert!(harness.state_mut().take_commands().is_empty());
-    harness
-        .state_mut()
-        .apply(ClientUpdate::CustomModelTested(Err(
-            "The endpoint rejected the API key.".into(),
-        )));
-    harness.run();
-    harness.get_by_label("The endpoint rejected the API key.");
-    harness.get_by_label("Test connection").click_accesskit();
-    harness.run();
-    harness.state_mut().take_commands();
-    harness
-        .state_mut()
-        .apply(ClientUpdate::CustomModelTested(Ok(())));
-    harness.run();
-    let success = "Connection works. The model answered the test request.";
-    harness.get_by_label(success);
-    harness
-        .get_by_label("Anthropic compatible")
-        .click_accesskit();
-    harness.run();
-    assert!(harness.query_by_label(success).is_none());
-
-    harness
-        .get_by_label("Reasoning (optional)")
-        .click_accesskit();
-    harness.run();
-    for (label, text) in [
-        ("Adaptive effort IDs", "high, max"),
-        ("Thinking budgets (tokens)", "2048, 3072"),
-    ] {
-        harness
-            .get_by_role_and_label(Role::TextInput, label)
-            .focus();
-        harness.run();
-        harness
-            .get_by_role_and_label(Role::TextInput, label)
-            .type_text(text);
-        harness.run();
-    }
-
-    harness.get_by_label("Save model").click_accesskit();
-    harness.run();
-    let commands: Vec<_> = harness
-        .state_mut()
-        .take_commands()
-        .into_iter()
-        .filter(|command| matches!(command, ClientCommand::AddCustomModel(_)))
-        .collect();
-    assert!(matches!(
-        commands.as_slice(),
-        [ClientCommand::AddCustomModel(input)]
-            if input.name == "Team Coder" && input.id == "team-coder"
-                && input.endpoint == "https://models.example/v1" && input.model == "vendor/model"
-                && input.context_tokens == 32768 && input.output_tokens == 4096
-                && input.api_key.is_empty()
-                && input.reasoning.effort == ["high", "max"]
-                && input.reasoning.budgets == [2048, 3072]
-    ));
-    harness
-        .state_mut()
-        .apply(ClientUpdate::CustomModelAdded(Ok("team-coder".into())));
-    harness.run();
-    harness.get_by_label("Team Coder was saved. Select it in the agent picker.");
-    harness.get_by_label("Done").click_accesskit();
-    harness.run();
-    assert!(harness.query_by_label("Add custom model").is_none());
-}
-
-#[test]
-fn saved_custom_model_reasoning_can_be_edited_and_refreshes_the_composer() {
-    let mut shell = Shell::default().with_clock(now());
-    shell.apply(ClientUpdate::Connected);
-    shell.apply(ClientUpdate::Projects(vec![project()]));
-    shell.apply(ClientUpdate::Providers(vec![provider(
-        "team-coder",
-        "Team Coder",
-    )]));
-    shell.apply(ClientUpdate::Models {
-        provider_instance_id: "team-coder".into(),
-        model: None,
-        result: Ok(vec![ModelOption {
-            id: "meridian-gateway/model".into(),
-            is_default: true,
-            ..Default::default()
-        }]),
-    });
-    let mut harness = harness(shell);
-    harness.get_by_label("New thread").click();
-    harness.run();
-    harness
-        .get_by_role_and_label(Role::Button, "Custom models")
-        .click();
-    harness.run();
-    harness
-        .state_mut()
-        .apply(ClientUpdate::CustomModelsListed(Ok(vec![
-            SavedCustomModel {
-                id: "team-coder".into(),
-                name: "Team Coder".into(),
-                protocol: ModelProtocol::OpenAi,
-                reasoning: CustomReasoning::default(),
-            },
-        ])));
-    harness.run();
-    harness
-        .get_by_label("Edit reasoning for Team Coder")
-        .click_accesskit();
-    harness.run();
-    assert!(harness.query_by_label("API key (optional)").is_none());
-    assert!(harness.query_by_label("Test connection").is_none());
-    harness.state_mut().take_commands();
-    let field = "Reasoning effort IDs";
-    harness
-        .get_by_role_and_label(Role::TextInput, field)
-        .type_text("vendor_deep");
-    harness.run();
-    harness.get_by_label("Save reasoning").click_accesskit();
-    harness.run();
-    assert!(matches!(harness.state_mut().take_commands().as_slice(),
-        [ClientCommand::UpdateCustomReasoning(input)]
-            if input.id == "team-coder" && input.reasoning.effort == ["vendor_deep"]));
-    harness
-        .state_mut()
-        .apply(ClientUpdate::CustomReasoningSaved(Ok("team-coder".into())));
-    harness.run();
-    harness.get_by_label("Done").click_accesskit();
-    harness.run();
-    assert!(
-        harness
-            .state_mut()
-            .take_commands()
-            .iter()
-            .any(|command| matches!(command,
-        ClientCommand::LoadModels { provider_instance_id, model: None, .. }
-            if provider_instance_id == "team-coder"))
-    );
-    harness.state_mut().apply(ClientUpdate::Models {
-        provider_instance_id: "team-coder".into(),
-        model: None,
-        result: Ok(vec![ModelOption {
-            id: "meridian-gateway/model".into(),
-            is_default: true,
-            reasoning_efforts: vec![ReasoningEffortOption {
-                id: "vendor_deep".into(),
-                name: Some("Vendor Deep".into()),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }]),
-    });
-    harness.run();
-    harness.get_by_label("Reasoning").click();
-    steps(&mut harness, 5);
-    harness.get_by_label("Vendor Deep");
 }
 
 #[test]
@@ -2664,9 +2435,11 @@ fn reconnecting_keeps_the_saved_custom_models_on_screen() {
         .apply(ClientUpdate::CustomModelsListed(Ok(vec![
             SavedCustomModel {
                 id: "team-coder".into(),
-                name: "Team Coder".into(),
-                protocol: ModelProtocol::OpenAi,
-                reasoning: CustomReasoning::default(),
+                settings: CustomModelSettings {
+                    name: "Team Coder".into(),
+                    ..CustomModelSettings::default()
+                },
+                has_api_key: false,
             },
         ])));
     harness.step();

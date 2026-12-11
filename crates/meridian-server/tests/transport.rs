@@ -23,7 +23,9 @@ async fn custom_model_probe_validates_both_apis_without_saving() {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
     use axum::{Json, Router};
-    use meridian_server::custom_models::{CustomModelInput, ModelProtocol};
+    use meridian_server::custom_models::{
+        ApiKey, CustomModelEdit, CustomModelSettings, ModelProtocol,
+    };
     use tokio::net::TcpListener;
 
     timeout(Duration::from_secs(5), async {
@@ -113,12 +115,19 @@ async fn custom_model_probe_validates_both_apis_without_saving() {
                 ("missing", true, Some("was not found")),
                 ("malformed", true, Some("selected API format")),
             ] {
-                let input = CustomModelInput {
-                    model: model.into(),
-                    protocol,
-                    endpoint: endpoint.clone(),
-                    api_key: if use_key { key.clone() } else { String::new() },
-                    ..CustomModelInput::default()
+                let input = CustomModelEdit {
+                    settings: CustomModelSettings {
+                        model: model.into(),
+                        protocol,
+                        endpoint: endpoint.clone(),
+                        ..CustomModelSettings::default()
+                    },
+                    api_key: if use_key {
+                        ApiKey::Entered(key.clone())
+                    } else {
+                        ApiKey::Keyless
+                    },
+                    ..CustomModelEdit::default()
                 };
                 socket.send(Message::Text(json!({
                     "id": "probe", "method": "provider.testCustomModel", "params": input,
@@ -136,6 +145,40 @@ async fn custom_model_probe_validates_both_apis_without_saving() {
                     assert_eq!(result, Some(json!(true)));
                 }
             }
+        }
+        // Edits name a saved model, and malformed settings are not echoed.
+        for (params, expected) in [
+            (
+                serde_json::to_value(CustomModelEdit {
+                    id: "missing-model".into(),
+                    settings: CustomModelSettings {
+                        name: "Missing".into(),
+                        model: "vendor/model".into(),
+                        endpoint: endpoint.clone(),
+                        context_tokens: 32768,
+                        output_tokens: 4096,
+                        ..CustomModelSettings::default()
+                    },
+                    api_key: ApiKey::Entered(key.clone()),
+                })
+                .unwrap(),
+                "not saved",
+            ),
+            (
+                json!({"id": "missing-model", "api_key": {"entered": key}}),
+                "Invalid custom-model settings.",
+            ),
+        ] {
+            socket.send(Message::Text(json!({
+                "id": "edit", "method": "provider.updateCustomModel", "params": params,
+            }).to_string().into())).await.unwrap();
+            let ServerEnvelope::Response { result, error, .. } = read_envelope(&mut socket).await else {
+                panic!("expected edit response");
+            };
+            assert!(result.is_none());
+            let message = error.unwrap().message;
+            assert!(!message.contains(&key));
+            assert!(message.contains(expected), "{message}");
         }
         assert!(runtime.providers().is_empty());
         assert!(!data.path().join("custom-models.json").exists());

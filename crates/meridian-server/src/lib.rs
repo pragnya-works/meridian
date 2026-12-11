@@ -674,7 +674,7 @@ impl Runtime {
 
     pub async fn test_custom_model(
         &self,
-        input: custom_models::CustomModelInput,
+        input: custom_models::CustomModelEdit,
     ) -> RuntimeResult<()> {
         self.custom_models()?
             .test_connection(input)
@@ -686,12 +686,12 @@ impl Runtime {
         Ok(self.custom_models()?.list().await)
     }
 
-    pub async fn update_custom_reasoning(
+    pub async fn update_custom_model(
         &self,
-        input: custom_models::UpdateCustomReasoning,
+        input: custom_models::CustomModelEdit,
     ) -> RuntimeResult<String> {
         self.custom_models()?
-            .update_reasoning(input)
+            .update(input)
             .await
             .map_err(RuntimeError::CustomModel)
     }

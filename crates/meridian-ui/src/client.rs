@@ -13,7 +13,7 @@ use meridian_core::ids::{GitOperationId, MessageId, ProjectId, RunId, RuntimeReq
 use meridian_provider::agents::{AgentDraft, AgentInventory, AgentProbe, AgentProbeInput};
 use meridian_provider::{ModelOption, ProviderDescriptor};
 use meridian_server::attachments::{AttachmentUpload, LIMITS, MAX_FILES, MAX_MESSAGE_BYTES};
-use meridian_server::custom_models::{CustomModelInput, SavedCustomModel, UpdateCustomReasoning};
+use meridian_server::custom_models::{CustomModelEdit, CustomModelInput, SavedCustomModel};
 use meridian_server::git::{DiffScope, GitDiff, GitStatus};
 use meridian_server::terminal::{
     TerminalCloseInput, TerminalEvent, TerminalInput, TerminalOpenInput, TerminalResizeInput,
@@ -96,7 +96,7 @@ pub enum ClientUpdate {
     CustomModelAdded(Result<String, String>),
     CustomModelTested(Result<(), String>),
     CustomModelsListed(Result<Vec<SavedCustomModel>, String>),
-    CustomReasoningSaved(Result<String, String>),
+    CustomModelUpdated(Result<String, String>),
     AgentsChanged {
         kind: AgentChange,
         result: Result<AgentInventory, String>,
@@ -202,9 +202,9 @@ pub enum ClientCommand {
     },
     ProbeAgent(AgentProbeInput),
     AddCustomModel(CustomModelInput),
-    TestCustomModel(CustomModelInput),
+    TestCustomModel(CustomModelEdit),
     ListCustomModels,
-    UpdateCustomReasoning(UpdateCustomReasoning),
+    UpdateCustomModel(CustomModelEdit),
     CreateProject {
         project_id: ProjectId,
         title: String,
@@ -295,6 +295,20 @@ pub enum ClientCommand {
     Shutdown,
 }
 
+impl ClientCommand {
+    /// Whether the command carries an API key, which only a private
+    /// connection may send.
+    fn sends_api_key(&self) -> bool {
+        match self {
+            Self::AddCustomModel(input) => !input.api_key.is_empty(),
+            Self::TestCustomModel(edit) | Self::UpdateCustomModel(edit) => {
+                edit.api_key.is_entered()
+            }
+            _ => false,
+        }
+    }
+}
+
 pub struct UiClient {
     commands: tokio_mpsc::UnboundedSender<ClientCommand>,
     pub updates: std_mpsc::Receiver<ClientUpdate>,
@@ -381,7 +395,7 @@ enum Pending {
     CustomModel,
     CustomModelTest,
     ListCustomModels,
-    UpdateCustomReasoning,
+    UpdateCustomModel,
     Agents(AgentChange),
     AgentProbe,
     Obsolete,
@@ -541,11 +555,11 @@ where
                 )
                 .await?;
             }
-            ClientCommand::UpdateCustomReasoning(input) => {
+            ClientCommand::UpdateCustomModel(input) => {
                 self.call(
-                    "provider.updateCustomReasoning",
+                    "provider.updateCustomModel",
                     encode(input)?,
-                    Pending::UpdateCustomReasoning,
+                    Pending::UpdateCustomModel,
                 )
                 .await?;
             }
@@ -881,7 +895,7 @@ where
             (Pending::AgentProbe, result) => {
                 notifier.send(ClientUpdate::AgentProbed(result.and_then(decode)));
             }
-            (Pending::UpdateCustomReasoning, result) => {
+            (Pending::UpdateCustomModel, result) => {
                 let result: Result<String, _> = result.and_then(decode);
                 if let Ok(id) = &result {
                     // An earlier discovery can finish after the save response.
@@ -891,7 +905,13 @@ where
                         }
                     }
                 }
-                notifier.send(ClientUpdate::CustomReasoningSaved(result));
+                let saved = result.is_ok();
+                notifier.send(ClientUpdate::CustomModelUpdated(result));
+                if saved {
+                    // The display name may have changed.
+                    self.call("provider.list", json!({}), Pending::Providers)
+                        .await?;
+                }
             }
             (Pending::Obsolete, _) => {}
             (Pending::Submit(message_id), result) => {
@@ -1033,7 +1053,7 @@ impl Pending {
             Self::CustomModel => "provider.addCustomModel",
             Self::CustomModelTest => "provider.testCustomModel",
             Self::ListCustomModels => "provider.listCustomModels",
-            Self::UpdateCustomReasoning => "provider.updateCustomReasoning",
+            Self::UpdateCustomModel => "provider.updateCustomModel",
             Self::Agents(AgentChange::Reload) => "provider.reloadAgents",
             Self::Agents(AgentChange::Save) => "provider.saveAgent",
             Self::Agents(AgentChange::Enable) => "provider.setAgentEnabled",
@@ -1206,12 +1226,11 @@ async fn run_connection(
                     });
                     continue;
                 }
-                if matches!(&command, ClientCommand::AddCustomModel(input) | ClientCommand::TestCustomModel(input) if !input.api_key.is_empty())
-                    && !private_connection
-                {
+                if command.sends_api_key() && !private_connection {
                     let message = "Connect over TLS or run Meridian locally to send an API key.".into();
                     notifier.send(match command {
                         ClientCommand::TestCustomModel(_) => ClientUpdate::CustomModelTested(Err(message)),
+                        ClientCommand::UpdateCustomModel(_) => ClientUpdate::CustomModelUpdated(Err(message)),
                         _ => ClientUpdate::CustomModelAdded(Err(message)),
                     });
                     continue;
@@ -1331,5 +1350,49 @@ fn normalize_ws_url(url: &str) -> String {
         format!("wss://{rest}")
     } else {
         url.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod api_key_gate_tests {
+    use super::*;
+    use meridian_server::custom_models::ApiKey;
+
+    #[test]
+    fn only_commands_carrying_a_typed_key_need_a_private_connection() {
+        let edit = |api_key| CustomModelEdit {
+            api_key,
+            ..CustomModelEdit::default()
+        };
+        for (command, sends) in [
+            (
+                ClientCommand::UpdateCustomModel(edit(ApiKey::Entered("k".into()))),
+                true,
+            ),
+            (
+                ClientCommand::TestCustomModel(edit(ApiKey::Entered("k".into()))),
+                true,
+            ),
+            (
+                ClientCommand::UpdateCustomModel(edit(ApiKey::Entered(String::new()))),
+                false,
+            ),
+            (ClientCommand::UpdateCustomModel(edit(ApiKey::Saved)), false),
+            (ClientCommand::TestCustomModel(edit(ApiKey::Keyless)), false),
+            (
+                ClientCommand::AddCustomModel(CustomModelInput {
+                    api_key: "k".into(),
+                    ..CustomModelInput::default()
+                }),
+                true,
+            ),
+            (
+                ClientCommand::AddCustomModel(CustomModelInput::default()),
+                false,
+            ),
+            (ClientCommand::ListCustomModels, false),
+        ] {
+            assert_eq!(command.sends_api_key(), sends, "{command:?}");
+        }
     }
 }

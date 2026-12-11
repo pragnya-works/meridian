@@ -1036,33 +1036,24 @@ async fn dispatch_request(
                 .await
                 .map_err(WireError::internal)?,
         ),
-        "provider.updateCustomReasoning" => {
-            let input = serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .update_custom_reasoning(input)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
-        }
-        "provider.addCustomModel" | "provider.testCustomModel" => {
-            let input = serde_json::from_value(params).map_err(|_| WireError {
-                code: -32602,
-                message: "Invalid custom-model settings.".into(),
-            })?;
-            if method == "provider.testCustomModel" {
-                runtime
-                    .test_custom_model(input)
-                    .await
-                    .map_err(WireError::internal)?;
-                return Ok(Value::Bool(true));
-            }
-            to_value(
-                runtime
-                    .add_custom_model(input)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+        "provider.addCustomModel" => to_value(
+            runtime
+                .add_custom_model(custom_model_params(params)?)
+                .await
+                .map_err(WireError::internal)?,
+        ),
+        "provider.updateCustomModel" => to_value(
+            runtime
+                .update_custom_model(custom_model_params(params)?)
+                .await
+                .map_err(WireError::internal)?,
+        ),
+        "provider.testCustomModel" => {
+            runtime
+                .test_custom_model(custom_model_params(params)?)
+                .await
+                .map_err(WireError::internal)?;
+            Ok(Value::Bool(true))
         }
         "provider.models" => {
             let input: ProviderModelsInput =
@@ -1078,6 +1069,15 @@ async fn dispatch_request(
         }
         _ => Err(WireError::method_not_found(method)),
     }
+}
+
+/// Decodes custom-model settings without echoing them, since they can
+/// carry an API key.
+fn custom_model_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, WireError> {
+    serde_json::from_value(params).map_err(|_| WireError {
+        code: -32602,
+        message: "Invalid custom-model settings.".into(),
+    })
 }
 
 fn to_value(value: impl Serialize) -> Result<Value, WireError> {

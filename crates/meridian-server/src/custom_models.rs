@@ -31,23 +31,53 @@ pub enum ModelProtocol {
     Anthropic,
 }
 
-/// Write-only at the RPC boundary. Don't derive Debug or return this in
-/// responses, logs, or events.
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct CustomModelInput {
-    pub id: String,
+/// Everything about a saved model except its ID and API key. The ID names
+/// the provider instance that threads point at, so it never changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomModelSettings {
     pub name: String,
     pub model: String,
     pub endpoint: String,
     pub protocol: ModelProtocol,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub api_key: String,
     #[serde(default)]
     pub anthropic_bearer: bool,
     pub context_tokens: u32,
     pub output_tokens: u32,
     #[serde(default, skip_serializing_if = "CustomReasoning::is_empty")]
     pub reasoning: CustomReasoning,
+}
+
+/// A new model, and the record saved on the host. Write-only at the RPC
+/// boundary: don't derive Debug or return this in responses, logs, or events.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomModelInput {
+    pub id: String,
+    #[serde(flatten)]
+    pub settings: CustomModelSettings,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub api_key: String,
+}
+
+/// The key a connection test or an edit uses. Clients never read a saved
+/// key back, so an edit names the one already on the host instead.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKey {
+    /// The key saved for this model ID, if it has one.
+    #[default]
+    Saved,
+    Keyless,
+    Entered(String),
+}
+
+/// A saved model's new settings, or a draft to test. Write-only, like
+/// [`CustomModelInput`].
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct CustomModelEdit {
+    pub id: String,
+    #[serde(flatten)]
+    pub settings: CustomModelSettings,
+    pub api_key: ApiKey,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,18 +88,13 @@ pub struct CustomReasoning {
     pub budgets: Vec<u32>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// A saved model as clients see it: everything except the key itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedCustomModel {
     pub id: String,
-    pub name: String,
-    pub protocol: ModelProtocol,
-    pub reasoning: CustomReasoning,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct UpdateCustomReasoning {
-    pub id: String,
-    pub reasoning: CustomReasoning,
+    #[serde(flatten)]
+    pub settings: CustomModelSettings,
+    pub has_api_key: bool,
 }
 
 impl CustomReasoning {
@@ -145,10 +170,75 @@ impl std::fmt::Debug for CustomModelInput {
     }
 }
 
+impl std::fmt::Debug for CustomModelEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CustomModelEdit(..)")
+    }
+}
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Saved => "ApiKey::Saved",
+            Self::Keyless => "ApiKey::Keyless",
+            Self::Entered(_) => "ApiKey::Entered(..)",
+        })
+    }
+}
+
+impl ApiKey {
+    /// Whether sending this carries a credential over the connection.
+    pub fn is_entered(&self) -> bool {
+        matches!(self, Self::Entered(key) if !key.is_empty())
+    }
+}
+
+const NOT_SAVED: &str = "This custom model is not saved on the host.";
+
+impl CustomModelEdit {
+    /// The record this edit describes, taking the key from `saved` when the
+    /// edit keeps it.
+    fn resolve(self, saved: Option<&CustomModelInput>) -> Result<CustomModelInput, String> {
+        let api_key = match self.api_key {
+            ApiKey::Saved => saved
+                .filter(|saved| saved.id == self.id)
+                .ok_or(NOT_SAVED)?
+                .api_key
+                .clone(),
+            ApiKey::Keyless => String::new(),
+            ApiKey::Entered(key) => key,
+        };
+        Ok(CustomModelInput {
+            id: self.id,
+            settings: self.settings,
+            api_key,
+        })
+    }
+}
+
+impl CustomModelSettings {
+    /// Checks the name, token limits, and reasoning choices.
+    fn validate_limits(&mut self) -> Result<(), String> {
+        self.name = self.name.trim().to_owned();
+        if self.name.is_empty() || self.name.len() > 128 || self.name.chars().any(char::is_control)
+        {
+            return Err("Enter a display name of up to 128 bytes.".into());
+        }
+        if self.output_tokens == 0
+            || self.context_tokens <= self.output_tokens
+            || self.context_tokens > 10_000_000
+        {
+            return Err(
+                "Context must exceed maximum output tokens and be at most 10,000,000.".into(),
+            );
+        }
+        self.reasoning.validate(self.protocol, self.output_tokens)
+    }
+}
+
 impl CustomModelInput {
     fn validate(&mut self) -> Result<Url, String> {
         self.id = self.id.trim().to_owned();
-        self.name = self.name.trim().to_owned();
         if self.id.is_empty()
             || self.id.len() > 64
             || !self.id.as_bytes()[0].is_ascii_lowercase()
@@ -162,28 +252,17 @@ impl CustomModelInput {
         if self.id == "replay" || PRESETS.iter().any(|preset| preset.id == self.id) {
             return Err("This custom ID is reserved for a built-in agent.".into());
         }
-        if self.name.is_empty() || self.name.len() > 128 || self.name.chars().any(char::is_control)
-        {
-            return Err("Enter a display name of up to 128 bytes.".into());
-        }
-        if self.output_tokens == 0
-            || self.context_tokens <= self.output_tokens
-            || self.context_tokens > 10_000_000
-        {
-            return Err(
-                "Context must exceed maximum output tokens and be at most 10,000,000.".into(),
-            );
-        }
-        self.reasoning.validate(self.protocol, self.output_tokens)?;
+        self.settings.validate_limits()?;
         self.validate_endpoint()
     }
 
     fn validate_endpoint(&mut self) -> Result<Url, String> {
-        self.model = self.model.trim().to_owned();
-        if self.model.is_empty()
-            || self.model.len() > 256
-            || self.model.chars().any(char::is_whitespace)
-            || self.model.chars().any(char::is_control)
+        let settings = &mut self.settings;
+        settings.model = settings.model.trim().to_owned();
+        if settings.model.is_empty()
+            || settings.model.len() > 256
+            || settings.model.chars().any(char::is_whitespace)
+            || settings.model.chars().any(char::is_control)
         {
             return Err("Enter the model ID from your endpoint, without spaces.".into());
         }
@@ -201,7 +280,7 @@ impl CustomModelInput {
                 "Saving API keys is not supported on this host. Use a keyless endpoint.".into(),
             );
         }
-        let base = self.endpoint.trim().trim_end_matches('/');
+        let base = settings.endpoint.trim().trim_end_matches('/');
         let mut url = Url::parse(base).map_err(|_| "Enter a valid endpoint URL.")?;
         if url.scheme() == "http" && url.host_str() == Some("localhost") {
             url.set_host(Some("127.0.0.1"))
@@ -222,7 +301,7 @@ impl CustomModelInput {
         {
             return Err("Use HTTPS or a loopback HTTP address. Do not include credentials, query parameters, or fragments in the URL.".into());
         }
-        let suffix = match self.protocol {
+        let suffix = match settings.protocol {
             ModelProtocol::OpenAi => "/chat/completions",
             ModelProtocol::Anthropic => "/messages",
         };
@@ -230,7 +309,7 @@ impl CustomModelInput {
         let path = path.strip_suffix(suffix).unwrap_or(path);
         let root = if path.is_empty() { "/v1" } else { path };
         url.set_path(&format!("{root}/"));
-        self.endpoint = url.as_str().to_owned();
+        settings.endpoint = url.as_str().to_owned();
         Ok(url)
     }
 }
@@ -251,7 +330,6 @@ struct SavedModels {
 
 struct ActiveModel {
     driver: Arc<AcpProvider>,
-    route_id: String,
     storage: Arc<tempfile::TempDir>,
 }
 
@@ -289,12 +367,7 @@ impl CustomModels {
                 return Err(format!("Custom model ID '{}' is already used.", model.id));
             }
             if let Some(agent) = &agent {
-                let (running, route) = agent.prepare(&model, base, address)?;
-                relay
-                    .routes
-                    .lock()
-                    .await
-                    .insert(running.route_id.clone(), route);
+                let running = agent.prepare(&model, base, &relay, address).await?;
                 registry.register(running.driver.clone());
                 active.insert(model.id.clone(), running);
             }
@@ -320,7 +393,14 @@ impl CustomModels {
         })
     }
 
-    pub async fn test_connection(&self, mut input: CustomModelInput) -> Result<(), String> {
+    pub async fn test_connection(&self, draft: CustomModelEdit) -> Result<(), String> {
+        let mut input = if draft.api_key == ApiKey::Saved {
+            let models = self.models.lock().await;
+            let saved = models.configs.iter().find(|model| model.id == draft.id);
+            draft.resolve(saved)?
+        } else {
+            draft.resolve(None)?
+        };
         let base = input.validate_endpoint()?;
         let route = Route::new(&input, base)?;
         tokio::time::timeout(Duration::from_secs(20), route.probe(&self.relay.client))
@@ -336,18 +416,19 @@ impl CustomModels {
         {
             return Err("This custom ID is already in use.".into());
         }
-        let (active, route) = OpenCode::find()
-            .await?
-            .prepare(&input, base, self.address)?;
+        let (driver, storage, route) =
+            OpenCode::find()
+                .await?
+                .prepare_unregistered(&input, base, self.address, None)?;
         let id = input.id.clone();
         let mut saved = models.configs.clone();
         saved.push(input);
         models.configs = self.persist(saved).await?;
-        self.relay
-            .routes
-            .lock()
-            .await
-            .insert(active.route_id.clone(), route);
+        let active = ActiveModel {
+            driver: Arc::new(driver),
+            storage,
+        };
+        self.relay.insert(route).await;
         self.registry.clone().register(active.driver.clone());
         models.active.insert(id.clone(), active);
         Ok(id)
@@ -361,41 +442,44 @@ impl CustomModels {
             .iter()
             .map(|input| SavedCustomModel {
                 id: input.id.clone(),
-                name: input.name.clone(),
-                protocol: input.protocol,
-                reasoning: input.reasoning.clone(),
+                settings: input.settings.clone(),
+                has_api_key: !input.api_key.is_empty(),
             })
             .collect()
     }
 
-    pub async fn update_reasoning(&self, update: UpdateCustomReasoning) -> Result<String, String> {
+    /// Replaces a saved model's settings. A turn already running finishes
+    /// on the old settings; the next turn resumes the same agent session on
+    /// the new ones.
+    pub async fn update(&self, edit: CustomModelEdit) -> Result<String, String> {
         let mut models = self.models.lock().await;
         let mut saved = models.configs.clone();
-        let input = saved
-            .iter_mut()
-            .find(|input| input.id == update.id)
-            .ok_or("This custom model is not saved on the host.")?;
-        let mut reasoning = update.reasoning;
-        reasoning.validate(input.protocol, input.output_tokens)?;
-        if input.reasoning == reasoning {
-            return Ok(update.id);
+        let index = saved
+            .iter()
+            .position(|input| input.id == edit.id)
+            .ok_or(NOT_SAVED)?;
+        let mut input = edit.resolve(Some(&saved[index]))?;
+        let base = input.validate()?;
+        if input == saved[index] {
+            return Ok(input.id);
         }
-        input.reasoning = reasoning;
-        let replacement = if let Some(active) = models.active.get(&update.id) {
-            Some(OpenCode::find().await?.prepare_driver(
-                input,
+        let replacement = match models.active.get(&input.id) {
+            Some(active) => Some(OpenCode::find().await?.prepare_unregistered(
+                &input,
+                base,
                 self.address,
-                &active.route_id,
-                active.storage.clone(),
-            )?)
-        } else {
-            None
+                Some(active.storage.clone()),
+            )?),
+            None => None,
         };
+        let id = input.id.clone();
+        saved[index] = input;
         models.configs = self.persist(saved).await?;
-        if let (Some(active), Some(driver)) = (models.active.get(&update.id), replacement) {
+        if let (Some(active), Some((driver, _, route))) = (models.active.get(&id), replacement) {
+            self.relay.insert(route).await;
             active.driver.replace_fixed_model(driver);
         }
-        Ok(update.id)
+        Ok(id)
     }
 
     async fn persist(&self, saved: Vec<CustomModelInput>) -> Result<Vec<CustomModelInput>, String> {
@@ -498,41 +582,57 @@ impl OpenCode {
         })
     }
 
-    fn prepare(
+    async fn prepare(
+        &self,
+        input: &CustomModelInput,
+        base: Url,
+        relay: &Relay,
+        address: std::net::SocketAddr,
+    ) -> Result<ActiveModel, String> {
+        let (driver, storage, route) = self.prepare_unregistered(input, base, address, None)?;
+        relay.insert(route).await;
+        Ok(ActiveModel {
+            driver: Arc::new(driver),
+            storage,
+        })
+    }
+
+    /// A driver for `input` and the relay route it calls. The driver owns
+    /// the route, so a session still running on an older profile keeps its
+    /// own route until that session is replaced. `storage` carries the agent
+    /// sessions over from the driver being replaced.
+    fn prepare_unregistered(
         &self,
         input: &CustomModelInput,
         base: Url,
         address: std::net::SocketAddr,
-    ) -> Result<(ActiveModel, Arc<Route>), String> {
-        let route_id = Uuid::new_v4().simple().to_string();
-        let storage = Arc::new(
-            tempfile::tempdir().map_err(|_| "Could not isolate the custom agent storage.")?,
-        );
-        let driver = self.prepare_driver(input, address, &route_id, storage.clone())?;
+        storage: Option<Arc<tempfile::TempDir>>,
+    ) -> Result<(AcpProvider, Arc<tempfile::TempDir>, Arc<Route>), String> {
+        let storage = match storage {
+            Some(storage) => storage,
+            None => Arc::new(
+                tempfile::tempdir().map_err(|_| "Could not isolate the custom agent storage.")?,
+            ),
+        };
         let route = Arc::new(Route::new(input, base)?);
-        Ok((
-            ActiveModel {
-                driver: Arc::new(driver),
-                route_id,
-                storage,
-            },
-            route,
-        ))
+        let driver = self.prepare_driver(input, address, route.clone(), storage.clone())?;
+        Ok((driver, storage, route))
     }
 
     fn prepare_driver(
         &self,
         input: &CustomModelInput,
         address: std::net::SocketAddr,
-        route_id: &str,
+        route: Arc<Route>,
         storage: Arc<tempfile::TempDir>,
     ) -> Result<AcpProvider, String> {
+        let settings = &input.settings;
         let config =
             tempfile::tempdir().map_err(|_| "Could not isolate the custom agent configuration.")?;
         let config_path = config.path().join("config").join("opencode");
         std::fs::create_dir_all(&config_path)
             .map_err(|_| "Could not initialize the custom agent configuration.")?;
-        let package = match input.protocol {
+        let package = match settings.protocol {
             ModelProtocol::OpenAi => "@opencode/ai/providers/openai-compatible",
             ModelProtocol::Anthropic => "@opencode/ai/providers/anthropic",
         };
@@ -547,21 +647,21 @@ impl OpenCode {
             "providers": {
                 "meridian-gateway": {
                     "package": package,
-                    "name": input.name,
+                    "name": settings.name,
                     "env": ["MERIDIAN_RELAY_KEY"],
-                    "settings": { "baseURL": format!("http://{address}/{route_id}"), "encoding": "none" },
+                    "settings": { "baseURL": format!("http://{address}/{}", route.id), "encoding": "none" },
                     "models": { "model": {
-                        "name": input.name,
-                        "modelID": input.model,
-                        "limit": { "context": input.context_tokens, "output": input.output_tokens },
+                        "name": settings.name,
+                        "modelID": settings.model,
+                        "limit": { "context": settings.context_tokens, "output": settings.output_tokens },
                         "tool_call": true
                     } }
                 }
             }
         });
-        if !input.reasoning.is_empty() {
+        if !settings.reasoning.is_empty() {
             profile["providers"]["meridian-gateway"]["models"]["model"]["variants"] =
-                json!(input.reasoning.variants(input.protocol));
+                json!(settings.reasoning.variants(settings.protocol));
         }
         std::fs::write(config_path.join("opencode.json"), profile.to_string())
             .map_err(|_| "Could not write the custom agent configuration.")?;
@@ -598,7 +698,7 @@ impl OpenCode {
         }
         Ok(AcpProvider::new(AcpProviderConfig {
             instance_id: input.id.clone(),
-            display_name: input.name.clone(),
+            display_name: settings.name.clone(),
             program: self.program.clone(),
             args: vec!["acp".into()],
             env,
@@ -606,19 +706,30 @@ impl OpenCode {
         })
         .with_fixed_model(
             "meridian-gateway/model",
-            &input.name,
-            !input.reasoning.is_empty(),
-            (config, storage),
+            &settings.name,
+            !settings.reasoning.is_empty(),
+            (config, storage, route),
         ))
     }
 }
 
 struct Relay {
     client: Client,
-    routes: Mutex<BTreeMap<String, Arc<Route>>>,
+    /// Each route lives as long as a driver profile that calls it.
+    routes: Mutex<BTreeMap<String, std::sync::Weak<Route>>>,
+}
+
+impl Relay {
+    async fn insert(&self, route: Arc<Route>) {
+        let mut routes = self.routes.lock().await;
+        routes.retain(|_, route| route.strong_count() > 0);
+        routes.insert(route.id.clone(), Arc::downgrade(&route));
+    }
 }
 
 struct Route {
+    /// The unguessable path segment the agent's base URL starts with.
+    id: String,
     base: Url,
     protocol: ModelProtocol,
     model: String,
@@ -628,10 +739,11 @@ struct Route {
 
 impl Route {
     fn new(input: &CustomModelInput, base: Url) -> Result<Self, String> {
+        let settings = &input.settings;
         let key = if input.api_key.is_empty() {
             None
         } else {
-            let value = if input.protocol == ModelProtocol::OpenAi || input.anthropic_bearer {
+            let value = if settings.protocol == ModelProtocol::OpenAi || settings.anthropic_bearer {
                 format!("Bearer {}", input.api_key)
             } else {
                 input.api_key.clone()
@@ -641,11 +753,12 @@ impl Route {
             Some(value)
         };
         Ok(Self {
+            id: Uuid::new_v4().simple().to_string(),
             base,
-            protocol: input.protocol,
-            model: input.model.clone(),
+            protocol: settings.protocol,
+            model: settings.model.clone(),
             key,
-            anthropic_bearer: input.anthropic_bearer,
+            anthropic_bearer: settings.anthropic_bearer,
         })
     }
 
@@ -808,7 +921,13 @@ async fn forward(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(route) = relay.routes.lock().await.get(&id).cloned() else {
+    let Some(route) = relay
+        .routes
+        .lock()
+        .await
+        .get(&id)
+        .and_then(|route| route.upgrade())
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
     match (route.protocol, operation.as_str()) {
@@ -864,11 +983,14 @@ mod tests {
     fn model(endpoint: &str) -> CustomModelInput {
         CustomModelInput {
             id: "team-coder".into(),
-            name: "Team Coder".into(),
-            model: "vendor/model".into(),
-            endpoint: endpoint.into(),
-            context_tokens: 32768,
-            output_tokens: 4096,
+            settings: CustomModelSettings {
+                name: "Team Coder".into(),
+                model: "vendor/model".into(),
+                endpoint: endpoint.into(),
+                context_tokens: 32768,
+                output_tokens: 4096,
+                ..CustomModelSettings::default()
+            },
             ..CustomModelInput::default()
         }
     }
@@ -898,7 +1020,7 @@ mod tests {
             ),
         ] {
             let mut input = model(input);
-            input.protocol = protocol;
+            input.settings.protocol = protocol;
             assert_eq!(input.validate().unwrap().as_str(), base);
             assert_eq!(input.validate().unwrap().as_str(), base);
         }
@@ -929,8 +1051,8 @@ mod tests {
         }
         input.id = "team-coder".into();
         for (context, output) in [(4096, 4096), (32768, 0), (10_000_001, 4096)] {
-            input.context_tokens = context;
-            input.output_tokens = output;
+            input.settings.context_tokens = context;
+            input.settings.output_tokens = output;
             assert!(input.validate().is_err(), "{context}, {output}");
         }
     }
@@ -963,29 +1085,35 @@ mod tests {
         }))
         .unwrap();
         assert!(input.validate().is_ok());
-        assert!(input.reasoning.variants(input.protocol).is_empty());
+        assert!(
+            input
+                .settings
+                .reasoning
+                .variants(input.settings.protocol)
+                .is_empty()
+        );
         for effort in [
             vec!["default"],
             vec!["low", " low "],
             vec!["#bad"],
             vec![""],
         ] {
-            input.reasoning.effort = effort.into_iter().map(str::to_owned).collect();
+            input.settings.reasoning.effort = effort.into_iter().map(str::to_owned).collect();
             assert!(input.validate().is_err());
         }
-        input.reasoning.effort = vec!["vendor_deep".into()];
-        input.reasoning.budgets = vec![2048];
+        input.settings.reasoning.effort = vec!["vendor_deep".into()];
+        input.settings.reasoning.budgets = vec![2048];
         assert!(input.validate().is_err());
-        input.protocol = ModelProtocol::Anthropic;
+        input.settings.protocol = ModelProtocol::Anthropic;
         for budgets in [vec![1023], vec![4096], vec![2048, 2048]] {
-            input.reasoning.budgets = budgets;
+            input.settings.reasoning.budgets = budgets;
             assert!(input.validate().is_err());
         }
-        input.reasoning.effort = vec!["budget-2048".into()];
-        input.reasoning.budgets = vec![2048];
+        input.settings.reasoning.effort = vec!["budget-2048".into()];
+        input.settings.reasoning.budgets = vec![2048];
         assert!(input.validate().is_err());
-        input.reasoning.effort = vec!["high".into()];
-        input.reasoning.budgets = vec![1024, 4095];
+        input.settings.reasoning.effort = vec!["high".into()];
+        input.settings.reasoning.budgets = vec![1024, 4095];
         assert!(input.validate().is_ok());
     }
 
@@ -1035,19 +1163,34 @@ mod tests {
                 .unwrap();
             let address = listener.local_addr().unwrap();
             let upstream = tokio::spawn(axum::serve(listener, app).into_future());
+            let route = |id: &str| {
+                Arc::new(Route {
+                    id: id.into(),
+                    base: Url::parse(&format!("http://{address}/v1/")).unwrap(),
+                    protocol: ModelProtocol::Anthropic,
+                    model: "vendor/model".into(),
+                    key: Some(HeaderValue::from_str(&credential).unwrap()),
+                    anthropic_bearer: true,
+                })
+            };
             let relay = Arc::new(Relay {
                 client: relay_client().unwrap(),
-                routes: Mutex::new(BTreeMap::from([(
-                    "configured".into(),
-                    Arc::new(Route {
-                        base: Url::parse(&format!("http://{address}/v1/")).unwrap(),
-                        protocol: ModelProtocol::Anthropic,
-                        model: "vendor/model".into(),
-                        key: Some(HeaderValue::from_str(&credential).unwrap()),
-                        anthropic_bearer: true,
-                    }),
-                )])),
+                routes: Mutex::default(),
             });
+            let configured = route("configured");
+            relay.insert(configured.clone()).await;
+            let call = |id: &'static str, operation: &'static str, model: &'static str| {
+                let headers = HeaderMap::from_iter([(
+                    header::AUTHORIZATION,
+                    HeaderValue::from_static("local-placeholder"),
+                )]);
+                forward(
+                    State(relay.clone()),
+                    Path((id.into(), operation.into())),
+                    headers,
+                    Bytes::from(json!({"model": model}).to_string()),
+                )
+            };
             for (id, operation, model, status) in [
                 ("wrong", "messages", "vendor/model", StatusCode::NOT_FOUND),
                 (
@@ -1070,17 +1213,7 @@ mod tests {
                     StatusCode::BAD_GATEWAY,
                 ),
             ] {
-                let headers = HeaderMap::from_iter([(
-                    header::AUTHORIZATION,
-                    HeaderValue::from_static("local-placeholder"),
-                )]);
-                let response = forward(
-                    State(relay.clone()),
-                    Path((id.into(), operation.into())),
-                    headers,
-                    Bytes::from(json!({"model": model}).to_string()),
-                )
-                .await;
+                let response = call(id, operation, model).await;
                 assert_eq!(response.status(), status);
                 let body = axum::body::to_bytes(response.into_body(), 2048)
                     .await
@@ -1088,6 +1221,31 @@ mod tests {
                 assert!(!String::from_utf8_lossy(&body).contains(&credential));
             }
             assert_eq!(calls.load(Ordering::Relaxed), 2);
+
+            // An edited model's driver owns a new route. The old route keeps
+            // answering while something still holds it, then stops.
+            let replacement = route("replacement");
+            relay.insert(replacement.clone()).await;
+            assert_eq!(
+                call("configured", "messages", "vendor/model")
+                    .await
+                    .status(),
+                StatusCode::BAD_GATEWAY
+            );
+            drop(configured);
+            assert_eq!(
+                call("configured", "messages", "vendor/model")
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+            // The next insert forgets routes nothing holds any more.
+            relay.insert(route("next")).await;
+            assert_eq!(
+                relay.routes.lock().await.keys().collect::<Vec<_>>(),
+                ["next", "replacement"]
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), 3);
             upstream.abort();
         })
         .await

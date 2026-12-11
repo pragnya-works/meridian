@@ -215,13 +215,13 @@ impl AppModel {
             ClientUpdate::CustomModelAdded(Ok(_)) | ClientUpdate::CustomModelTested(_) => {}
             ClientUpdate::CustomModelAdded(Err(error)) => self.push_error(error),
             ClientUpdate::CustomModelsListed(_) => {}
-            ClientUpdate::CustomReasoningSaved(Ok(id)) => {
+            ClientUpdate::CustomModelUpdated(Ok(id)) => {
                 if let Some(catalogs) = self.models.get(&id) {
                     self.stale_models
                         .extend(catalogs.keys().map(|model| (id.clone(), model.clone())));
                 }
             }
-            ClientUpdate::CustomReasoningSaved(Err(error)) => self.push_error(error),
+            ClientUpdate::CustomModelUpdated(Err(error)) => self.push_error(error),
             // The provider's list is read again the next time it is shown;
             // the current one stays visible meanwhile. Lists for a chosen
             // model hold that model's own reasoning levels and stay as they are.
@@ -859,7 +859,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_reasoning_reloads_the_catalog_without_hiding_it() {
+    fn an_edited_custom_model_reloads_the_catalog_without_hiding_it() {
         let mut model = AppModel::default();
         model.ensure_models("team-coder", None);
         let ready = ModelCatalog::Ready(vec![ModelOption {
@@ -874,7 +874,7 @@ mod tests {
                 ..Default::default()
             }]),
         });
-        model.apply(ClientUpdate::CustomReasoningSaved(Ok("team-coder".into())));
+        model.apply(ClientUpdate::CustomModelUpdated(Ok("team-coder".into())));
         assert_eq!(model.models("team-coder"), Some(&ready));
         assert!(model.ensure_models("team-coder", None).is_some());
         assert_eq!(model.models("team-coder"), Some(&ready));

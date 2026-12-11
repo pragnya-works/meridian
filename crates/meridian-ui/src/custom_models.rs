@@ -6,7 +6,8 @@ use egui::{
     StrokeKind, Ui, pos2, vec2,
 };
 use meridian_server::custom_models::{
-    CustomModelInput, CustomReasoning, ModelProtocol, SavedCustomModel, UpdateCustomReasoning,
+    ApiKey, CustomModelEdit, CustomModelInput, CustomModelSettings, CustomReasoning, ModelProtocol,
+    SavedCustomModel,
 };
 
 pub(crate) type SavedModels = Result<Vec<SavedCustomModel>, String>;
@@ -170,11 +171,11 @@ fn reasoning_summary(reasoning: &CustomReasoning) -> String {
 }
 
 /// One saved model: monogram, name, ID and reasoning, with the protocol and
-/// an edit affordance on the right. The whole row opens the reasoning editor.
+/// an edit affordance on the right. The whole row opens the model editor.
 fn model_row(ui: &mut Ui, model: &SavedCustomModel) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), MODEL_ROW), Sense::click());
-    let label = format!("Edit reasoning for {}", model.name);
+    let label = format!("Edit {}", model.settings.name);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), &label)
     });
@@ -212,6 +213,7 @@ fn model_row(ui: &mut Ui, model: &SavedCustomModel) -> egui::Response {
         StrokeKind::Inside,
     );
     let initial = model
+        .settings
         .name
         .chars()
         .find(|c| c.is_alphanumeric())
@@ -228,7 +230,7 @@ fn model_row(ui: &mut Ui, model: &SavedCustomModel) -> egui::Response {
         Icon::ChevronRight,
         theme::text_faint().lerp_to_gamma(theme::text_strong(), hover),
     );
-    let protocol = match model.protocol {
+    let protocol = match model.settings.protocol {
         ModelProtocol::OpenAi => "OpenAI",
         ModelProtocol::Anthropic => "Anthropic",
     };
@@ -263,7 +265,7 @@ fn model_row(ui: &mut Ui, model: &SavedCustomModel) -> egui::Response {
             ui.spacing_mut().interact_size.y = 0.0;
             widgets::truncated(
                 ui,
-                RichText::new(&model.name)
+                RichText::new(&model.settings.name)
                     .font(theme::medium(14.0))
                     .color(theme::text_strong()),
             );
@@ -282,7 +284,7 @@ fn model_row(ui: &mut Ui, model: &SavedCustomModel) -> egui::Response {
                 );
                 widgets::truncated(
                     ui,
-                    RichText::new(reasoning_summary(&model.reasoning))
+                    RichText::new(reasoning_summary(&model.settings.reasoning))
                         .font(theme::body(12.0))
                         .color(theme::text_faint()),
                 );
@@ -328,8 +330,12 @@ fn empty_state(ui: &mut Ui) {
 }
 
 pub(crate) struct CustomModelForm {
-    editing: bool,
-    input: CustomModelInput,
+    /// Set while changing a saved model instead of adding one.
+    editing: Option<Editing>,
+    id: String,
+    settings: CustomModelSettings,
+    /// A key typed into the form. Saved keys are never sent back to clients.
+    api_key: String,
     context_tokens: String,
     output_tokens: String,
     openai_effort: String,
@@ -340,6 +346,13 @@ pub(crate) struct CustomModelForm {
     error: Option<String>,
     test_result: Option<Result<(), String>>,
     saved: Option<String>,
+}
+
+struct Editing {
+    /// The settings the form opened with, to tell whether anything changed.
+    original: CustomModelSettings,
+    has_api_key: bool,
+    remove_key: bool,
 }
 
 pub(crate) struct FormResult {
@@ -356,8 +369,10 @@ enum FormAction {
 impl Default for CustomModelForm {
     fn default() -> Self {
         Self {
-            editing: false,
-            input: CustomModelInput::default(),
+            editing: None,
+            id: String::new(),
+            settings: CustomModelSettings::default(),
+            api_key: String::new(),
             context_tokens: "32768".into(),
             output_tokens: "4096".into(),
             openai_effort: String::new(),
@@ -374,16 +389,13 @@ impl Default for CustomModelForm {
 
 impl CustomModelForm {
     pub fn edit(model: SavedCustomModel) -> Self {
-        let efforts = model.reasoning.effort.join(", ");
+        let settings = model.settings;
+        let efforts = settings.reasoning.effort.join(", ");
         let mut form = Self {
-            editing: true,
-            input: CustomModelInput {
-                id: model.id,
-                name: model.name,
-                protocol: model.protocol,
-                ..CustomModelInput::default()
-            },
-            thinking_budgets: model
+            id: model.id,
+            context_tokens: settings.context_tokens.to_string(),
+            output_tokens: settings.output_tokens.to_string(),
+            thinking_budgets: settings
                 .reasoning
                 .budgets
                 .iter()
@@ -392,10 +404,19 @@ impl CustomModelForm {
                 .join(", "),
             ..Self::default()
         };
-        match model.protocol {
+        match settings.protocol {
             ModelProtocol::OpenAi => form.openai_effort = efforts,
             ModelProtocol::Anthropic => form.anthropic_effort = efforts,
         }
+        form.settings = settings;
+        // Compare against the form's own reading of the saved values, so
+        // reopening a model and saving at once changes nothing.
+        let original = form.draft().unwrap_or_else(|_| form.settings.clone());
+        form.editing = Some(Editing {
+            original,
+            has_api_key: model.has_api_key,
+            remove_key: false,
+        });
         form
     }
 
@@ -406,7 +427,7 @@ impl CustomModelForm {
                 .map(str::trim)
                 .filter(|entry| !entry.is_empty())
         }
-        let (efforts, budgets) = match self.input.protocol {
+        let (efforts, budgets) = match self.settings.protocol {
             ModelProtocol::OpenAi => (self.openai_effort.as_str(), ""),
             ModelProtocol::Anthropic => (
                 self.anthropic_effort.as_str(),
@@ -422,43 +443,90 @@ impl CustomModelForm {
         })
     }
 
-    fn save_command(&self) -> Result<ClientCommand, &'static str> {
-        let reasoning = self.reasoning_input()?;
-        if self.editing {
-            return Ok(ClientCommand::UpdateCustomReasoning(
-                UpdateCustomReasoning {
-                    id: self.input.id.clone(),
-                    reasoning,
-                },
-            ));
+    /// The settings as entered, with the text fields parsed.
+    fn draft(&self) -> Result<CustomModelSettings, &'static str> {
+        let tokens = |value: &str| {
+            value
+                .trim()
+                .parse()
+                .map_err(|_| "Enter whole numbers for both token limits.")
+        };
+        Ok(CustomModelSettings {
+            name: self.settings.name.trim().to_owned(),
+            model: self.settings.model.trim().to_owned(),
+            endpoint: self.settings.endpoint.trim().to_owned(),
+            protocol: self.settings.protocol,
+            anthropic_bearer: self.settings.protocol == ModelProtocol::Anthropic
+                && self.settings.anthropic_bearer,
+            context_tokens: tokens(&self.context_tokens)?,
+            output_tokens: tokens(&self.output_tokens)?,
+            reasoning: self.reasoning_input()?,
+        })
+    }
+
+    /// The key an edit or a test uses: one typed into the form, none, or
+    /// the one saved on the host.
+    fn api_key(&self) -> ApiKey {
+        match &self.editing {
+            Some(editing) if editing.remove_key => ApiKey::Keyless,
+            _ if !self.api_key.is_empty() => ApiKey::Entered(self.api_key.clone()),
+            Some(_) => ApiKey::Saved,
+            None => ApiKey::Keyless,
         }
-        let mut input = self.input.clone();
-        input.context_tokens = self
-            .context_tokens
-            .trim()
-            .parse()
-            .map_err(|_| "Enter whole numbers for both token limits.")?;
-        input.output_tokens = self
-            .output_tokens
-            .trim()
-            .parse()
-            .map_err(|_| "Enter whole numbers for both token limits.")?;
-        input.reasoning = reasoning;
-        Ok(ClientCommand::AddCustomModel(input))
+    }
+
+    /// Whether saving would change anything. A form that cannot be read
+    /// counts as changed, so saving reports what is wrong with it.
+    fn changed(&self) -> bool {
+        self.editing.as_ref().is_none_or(|editing| {
+            self.api_key() != ApiKey::Saved || self.draft().as_ref() != Ok(&editing.original)
+        })
+    }
+
+    fn save_command(&self) -> Result<ClientCommand, &'static str> {
+        let settings = self.draft()?;
+        if self.editing.is_some() {
+            return Ok(ClientCommand::UpdateCustomModel(CustomModelEdit {
+                id: self.id.clone(),
+                settings,
+                api_key: self.api_key(),
+            }));
+        }
+        Ok(ClientCommand::AddCustomModel(CustomModelInput {
+            id: self.id.trim().to_owned(),
+            settings,
+            api_key: self.api_key.clone(),
+        }))
+    }
+
+    /// A connection test of the endpoint, model ID, and key as entered. The
+    /// rest of the form need not be complete yet.
+    fn test_command(&self) -> ClientCommand {
+        ClientCommand::TestCustomModel(CustomModelEdit {
+            id: self.id.clone(),
+            settings: CustomModelSettings {
+                endpoint: self.settings.endpoint.trim().to_owned(),
+                model: self.settings.model.trim().to_owned(),
+                ..self.settings.clone()
+            },
+            api_key: self.api_key(),
+        })
     }
 
     fn reasoning_fields(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Enter the values your endpoint supports, separated by commas. Leave blank to use its default.").color(theme::text_muted()));
-        let effort = match self.input.protocol {
-            ModelProtocol::OpenAi => field(
-                ui,
-                "Reasoning effort IDs",
-                &mut self.openai_effort,
-                "",
-                false,
-            ),
+        match self.settings.protocol {
+            ModelProtocol::OpenAi => {
+                field(
+                    ui,
+                    "Reasoning effort IDs",
+                    &mut self.openai_effort,
+                    "",
+                    false,
+                );
+            }
             ModelProtocol::Anthropic => {
-                let effort = field(
+                field(
                     ui,
                     "Adaptive effort IDs",
                     &mut self.anthropic_effort,
@@ -472,17 +540,73 @@ impl CustomModelForm {
                     "",
                     false,
                 );
-                effort
             }
-        };
-        if self.editing && std::mem::take(&mut self.focus) {
-            effort.request_focus();
         }
+    }
+
+    /// The custom ID: typed when adding, shown read-only when editing.
+    fn id_field(&mut self, ui: &mut Ui) {
+        if self.editing.is_none() {
+            field(ui, "Custom ID", &mut self.id, "team-coder", false);
+            return;
+        }
+        ui.add_enabled_ui(false, |ui| {
+            let mut id = self.id.clone();
+            field(ui, "Custom ID", &mut id, "", false);
+        });
+        hint(ui, "Threads use this ID, so it can't change.");
+    }
+
+    /// The API key. An edit keeps the saved key unless one is typed in or
+    /// it is removed. Returns whether the key the form uses changed.
+    fn key_field(&mut self, ui: &mut Ui) -> bool {
+        let Some(editing) = &mut self.editing else {
+            return field(
+                ui,
+                "API key (optional)",
+                &mut self.api_key,
+                "Leave blank for a keyless endpoint",
+                true,
+            )
+            .changed();
+        };
+        if !editing.has_api_key {
+            return field(
+                ui,
+                "API key (optional)",
+                &mut self.api_key,
+                "Leave blank to keep the endpoint keyless",
+                true,
+            )
+            .changed();
+        }
+        let mut changed = false;
+        if !editing.remove_key {
+            changed |= field(
+                ui,
+                "API key",
+                &mut self.api_key,
+                "Saved key is kept. Enter a new key to replace it.",
+                true,
+            )
+            .changed();
+        }
+        if ui
+            .checkbox(&mut editing.remove_key, "Remove the saved key")
+            .changed()
+        {
+            self.api_key.clear();
+            changed = true;
+        }
+        if editing.remove_key {
+            hint(ui, "The endpoint will be called without a key.");
+        }
+        changed
     }
 
     pub fn saved(&mut self, id: String) {
         self.pending = None;
-        self.input.api_key.clear();
+        self.api_key.clear();
         self.saved = Some(id);
     }
 
@@ -510,9 +634,102 @@ impl CustomModelForm {
         }
     }
 
+    fn fields(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        label(ui, "API compatibility");
+        let previous_protocol = self.settings.protocol;
+        const PROTOCOLS: [(ModelProtocol, &str); 2] = [
+            (ModelProtocol::OpenAi, "OpenAI compatible"),
+            (ModelProtocol::Anthropic, "Anthropic compatible"),
+        ];
+        let current = PROTOCOLS
+            .iter()
+            .position(|(protocol, _)| *protocol == self.settings.protocol)
+            .unwrap_or(0);
+        if let Some(index) = widgets::segmented(
+            ui,
+            ui.make_persistent_id("api-compatibility"),
+            &PROTOCOLS.map(|(_, label)| label),
+            current,
+        ) {
+            self.settings.protocol = PROTOCOLS[index].0;
+        }
+        ui.add_space(3.0);
+        let name = field(
+            ui,
+            "Display name",
+            &mut self.settings.name,
+            "Team coding model",
+            false,
+        );
+        if std::mem::take(&mut self.focus) {
+            name.request_focus();
+        }
+        self.id_field(ui);
+        let hint = match self.settings.protocol {
+            ModelProtocol::OpenAi => "https://gateway.example.com/v1",
+            ModelProtocol::Anthropic => "https://gateway.example.com",
+        };
+        let endpoint_changed =
+            field(ui, "Endpoint URL", &mut self.settings.endpoint, hint, false).changed();
+        let model_changed = field(
+            ui,
+            "Upstream model ID",
+            &mut self.settings.model,
+            "vendor/model-name",
+            false,
+        )
+        .changed();
+        let key_changed = self.key_field(ui);
+        let auth_changed = self.settings.protocol == ModelProtocol::Anthropic
+            && ui
+                .checkbox(
+                    &mut self.settings.anthropic_bearer,
+                    "Send key as a bearer token",
+                )
+                .changed();
+        if endpoint_changed
+            || model_changed
+            || key_changed
+            || auth_changed
+            || previous_protocol != self.settings.protocol
+        {
+            self.test_result = None;
+        }
+        ui.columns(2, |columns| {
+            field(
+                &mut columns[0],
+                "Context tokens",
+                &mut self.context_tokens,
+                "32768",
+                false,
+            );
+            field(
+                &mut columns[1],
+                "Max output tokens",
+                &mut self.output_tokens,
+                "4096",
+                false,
+            );
+        });
+        let has_reasoning = !self.openai_effort.is_empty()
+            || !self.anthropic_effort.is_empty()
+            || !self.thinking_budgets.is_empty();
+        egui::CollapsingHeader::new("Reasoning (optional)")
+            // Per saved model when editing; the ID being typed while adding
+            // must not reset the section.
+            .id_salt((
+                "custom-model-reasoning",
+                self.editing.as_ref().map(|_| self.id.as_str()),
+            ))
+            .default_open(self.editing.is_some() && has_reasoning)
+            .show(ui, |ui| self.reasoning_fields(ui));
+    }
+
     pub fn show(&mut self, context: &Context, connected: bool) -> FormResult {
-        let modal = widgets::dialog(if self.editing {
-            "edit-custom-reasoning"
+        let editing = self.editing.is_some();
+        let modal = widgets::dialog(if editing {
+            "edit-custom-model"
         } else {
             "add-custom-model"
         })
@@ -521,8 +738,8 @@ impl CustomModelForm {
             let dismiss = widgets::dialog_header(
                 ui,
                 Icon::Sliders,
-                if self.editing {
-                    "Edit reasoning"
+                if editing {
+                    "Edit custom model"
                 } else {
                     "Add custom model"
                 },
@@ -533,15 +750,17 @@ impl CustomModelForm {
             if let Some(id) = &self.saved {
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(format!(
-                        "{} {}",
-                        self.input.name,
-                        if self.editing {
-                            "reasoning was saved. Changes apply on the next turn."
-                        } else {
-                            "was saved. Select it in the agent picker."
-                        }
-                    ))
+                    RichText::new(if editing {
+                        format!(
+                            "{} was updated. Changes apply from the next turn.",
+                            self.settings.name.trim()
+                        )
+                    } else {
+                        format!(
+                            "{} was saved. Select it in the agent picker.",
+                            self.settings.name.trim()
+                        )
+                    })
                     .color(theme::text()),
                 );
                 ui.label(RichText::new(format!("Custom ID: {id}")).color(theme::text_muted()));
@@ -553,113 +772,24 @@ impl CustomModelForm {
                 };
             }
 
-            if self.editing {
-                ui.label(
-                    RichText::new(format!("{} ({})", self.input.name, self.input.id))
-                        .color(theme::text()),
-                );
-                ui.add_enabled_ui(self.pending.is_none(), |ui| self.reasoning_fields(ui));
-            } else {
-                ui.label(
-                    RichText::new("Runs through OpenCode on the Meridian host.")
-                        .color(theme::text_muted()),
-                );
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, true])
-                    .max_height((context.content_rect().height() - 170.0).max(120.0))
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            label(ui, "API compatibility");
-                            let previous_protocol = self.input.protocol;
-                            const PROTOCOLS: [(ModelProtocol, &str); 2] = [
-                                (ModelProtocol::OpenAi, "OpenAI compatible"),
-                                (ModelProtocol::Anthropic, "Anthropic compatible"),
-                            ];
-                            let current = PROTOCOLS
-                                .iter()
-                                .position(|(protocol, _)| *protocol == self.input.protocol)
-                                .unwrap_or(0);
-                            if let Some(index) = widgets::segmented(
-                                ui,
-                                ui.make_persistent_id("api-compatibility"),
-                                &PROTOCOLS.map(|(_, label)| label),
-                                current,
-                            ) {
-                                self.input.protocol = PROTOCOLS[index].0;
-                            }
-                            ui.add_space(3.0);
-                            let name = field(
-                                ui,
-                                "Display name",
-                                &mut self.input.name,
-                                "Team coding model",
-                                false,
-                            );
-                            if std::mem::take(&mut self.focus) {
-                                name.request_focus();
-                            }
-                            field(ui, "Custom ID", &mut self.input.id, "team-coder", false);
-                            let hint = match self.input.protocol {
-                                ModelProtocol::OpenAi => "https://gateway.example.com/v1",
-                                ModelProtocol::Anthropic => "https://gateway.example.com",
-                            };
-                            let endpoint_changed =
-                                field(ui, "Endpoint URL", &mut self.input.endpoint, hint, false)
-                                    .changed();
-                            let model_changed = field(
-                                ui,
-                                "Upstream model ID",
-                                &mut self.input.model,
-                                "vendor/model-name",
-                                false,
-                            )
-                            .changed();
-                            let key_changed = field(
-                                ui,
-                                "API key (optional)",
-                                &mut self.input.api_key,
-                                "Leave blank for a keyless endpoint",
-                                true,
-                            )
-                            .changed();
-                            let auth_changed = self.input.protocol == ModelProtocol::Anthropic
-                                && ui
-                                    .checkbox(
-                                        &mut self.input.anthropic_bearer,
-                                        "Send key as a bearer token",
-                                    )
-                                    .changed();
-                            if endpoint_changed
-                                || model_changed
-                                || key_changed
-                                || auth_changed
-                                || previous_protocol != self.input.protocol
-                            {
-                                self.test_result = None;
-                            }
-                            ui.columns(2, |columns| {
-                                field(
-                                    &mut columns[0],
-                                    "Context tokens",
-                                    &mut self.context_tokens,
-                                    "32768",
-                                    false,
-                                );
-                                field(
-                                    &mut columns[1],
-                                    "Max output tokens",
-                                    &mut self.output_tokens,
-                                    "4096",
-                                    false,
-                                );
-                            });
-                            egui::CollapsingHeader::new("Reasoning (optional)")
-                                .show(ui, |ui| self.reasoning_fields(ui));
-                        });
-                    });
-            }
+            ui.add(
+                egui::Label::new(
+                    RichText::new(if editing {
+                        "Runs through OpenCode on the Meridian host. A turn already running finishes on the current settings."
+                    } else {
+                        "Runs through OpenCode on the Meridian host."
+                    })
+                    .color(theme::text_muted()),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .max_height((context.content_rect().height() - 170.0).max(120.0))
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(self.pending.is_none(), |ui| self.fields(ui));
+                });
             if let Some(error) = &self.error {
                 ui.add(egui::Label::new(RichText::new(error).color(theme::danger())).wrap());
             } else if !connected {
@@ -681,14 +811,12 @@ impl CustomModelForm {
             ui.add_space(4.0);
             let can_test = connected
                 && self.pending.is_none()
-                && !self.input.endpoint.trim().is_empty()
-                && !self.input.model.trim().is_empty();
-            let can_save = connected
-                && self.pending.is_none()
-                && (self.editing
-                    || (can_test
-                        && !self.input.name.trim().is_empty()
-                        && !self.input.id.trim().is_empty()));
+                && !self.settings.endpoint.trim().is_empty()
+                && !self.settings.model.trim().is_empty();
+            let can_save = can_test
+                && !self.settings.name.trim().is_empty()
+                && !self.id.trim().is_empty()
+                && self.changed();
             let (save, test) = ui
                 .with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let save = ui
@@ -699,8 +827,8 @@ impl CustomModelForm {
                                 None,
                                 if self.pending == Some(FormAction::Save) {
                                     "Saving…"
-                                } else if self.editing {
-                                    "Save reasoning"
+                                } else if editing {
+                                    "Save changes"
                                 } else {
                                     "Save model"
                                 },
@@ -708,22 +836,21 @@ impl CustomModelForm {
                         })
                         .inner
                         .clicked();
-                    let test = !self.editing
-                        && ui
-                            .add_enabled_ui(can_test, |ui| {
-                                widgets::button(
-                                    ui,
-                                    ButtonKind::Ghost,
-                                    None,
-                                    if self.pending == Some(FormAction::Test) {
-                                        "Testing…"
-                                    } else {
-                                        "Test connection"
-                                    },
-                                )
-                            })
-                            .inner
-                            .clicked();
+                    let test = ui
+                        .add_enabled_ui(can_test, |ui| {
+                            widgets::button(
+                                ui,
+                                ButtonKind::Ghost,
+                                None,
+                                if self.pending == Some(FormAction::Test) {
+                                    "Testing…"
+                                } else {
+                                    "Test connection"
+                                },
+                            )
+                        })
+                        .inner
+                        .clicked();
                     (save, test)
                 })
                 .inner;
@@ -743,7 +870,7 @@ impl CustomModelForm {
                 self.error = None;
                 self.test_result = None;
                 self.pending = Some(FormAction::Test);
-                Some(ClientCommand::TestCustomModel(self.input.clone()))
+                Some(self.test_command())
             } else {
                 None
             };
@@ -757,6 +884,18 @@ impl CustomModelForm {
             submit: modal.inner.submit,
         }
     }
+}
+
+fn hint(ui: &mut Ui, text: &str) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .font(theme::body(12.0))
+                .color(theme::text_faint()),
+        )
+        .wrap(),
+    );
+    ui.add_space(3.0);
 }
 
 fn label(ui: &mut Ui, text: &str) -> egui::Response {
