@@ -19,4 +19,9 @@ export const faq = [
     title: 'Do I need Rust or a separate server?',
     answer: 'No. The macOS DMG contains the desktop app and an embedded server. Rust is required only if you build from source.',
   },
+  {
+    id: 'source',
+    title: 'Is Meridian open source?',
+    answer: 'Yes. The source code is on GitHub under the MIT license. You can build Meridian from source, read how it works, or report an issue there.',
+  },
 ] as const;

@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 const site = 'https://getmeridian-app.com';
+const repo = 'https://github.com/pragnya-works/meridian';
 
 /** Width and height from a baseline or progressive JPEG's start-of-frame marker. */
 function jpegSize(bytes: Buffer) {
@@ -71,6 +72,7 @@ test('llms.txt names the site and every public page', async ({ request }) => {
   expect(text).toContain(`${site}/setup/`);
   expect(text).toContain(`${site}/changelog/`);
   expect(text).toContain('Local-first doesn\'t mean offline.');
+  expect(text).toContain(`open source under the MIT license. The source is at ${repo}, and issues go to ${repo}/issues.`);
 });
 
 test('an unknown path is a 404 and stays out of the sitemap', async ({ request }) => {
@@ -100,10 +102,21 @@ test('the landing page describes Meridian as a macOS app in structured data', as
     image: `${site}/og.jpg`,
     applicationCategory: 'DeveloperApplication',
     isAccessibleForFree: true,
-    sameAs: ['https://github.com/shubho0908/meridian'],
+    license: `${repo}/blob/main/LICENSE`,
+    sameAs: [repo],
     offers: { '@type': 'Offer', price: 0, priceCurrency: 'USD' },
   });
   expect(String(app?.operatingSystem)).toContain('macOS');
+  expect(nodes.find((item) => item['@type'] === 'SoftwareSourceCode')).toEqual({
+    '@type': 'SoftwareSourceCode',
+    '@id': `${site}/#source`,
+    name: 'Meridian',
+    url: repo,
+    codeRepository: repo,
+    programmingLanguage: 'Rust',
+    license: `${repo}/blob/main/LICENSE`,
+    targetProduct: { '@id': `${site}/#app` },
+  });
   expect(JSON.stringify(data)).not.toContain('aggregateRating');
   const documentText = (source: string) => source.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replaceAll('&#x27;', "'").replaceAll('&#39;', "'");
   const serverText = documentText(html);

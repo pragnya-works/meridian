@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { AgentsSection } from './components/agents';
-import { BrandMark } from './components/brand';
+import { BrandMark, GitHubMark, HeaderSource } from './components/brand';
 import { ColorSchemeToggle } from './components/color-scheme-toggle';
 import { FaqList } from './components/faq-list';
 import { FeatureGallery, DemoDialog, type DemoSelection } from './components/feed';
@@ -11,7 +11,7 @@ import { HowItWorks } from './components/how-it-works';
 import { Icon } from './components/icons';
 import { ProductHero } from './components/product-hero';
 import { ToastProvider } from './components/toast';
-import { changelogUrl, macosDownload, setupGuideUrl } from './links';
+import { changelogUrl, macosDownload, setupGuideUrl, sourceIssues, sourceLicense, sourceRepo } from './links';
 
 const DevAgentation = import.meta.env.DEV
   ? lazy(async () => {
@@ -67,6 +67,7 @@ function SiteHeader() {
           ))}
         </nav>
         <div className="header-actions">
+          <HeaderSource />
           <ColorSchemeToggle />
           <HeaderDownload />
           <button
@@ -97,7 +98,8 @@ function Download() {
             <h2 id="download-title">Get Meridian for macOS.</h2>
             <p>The preview runs on Apple silicon and Intel Macs with macOS 13 or later. Open the DMG, then drag Meridian into Applications.</p>
             <div className="download-actions">
-              <a className="btn btn-light" href={macosDownload}><Icon name="download-simple" size={14} />Download .dmg</a>
+              <a className="btn btn-primary" href={macosDownload}><Icon name="download-simple" size={14} />Download .dmg</a>
+              <a className="btn btn-outline" href={sourceRepo}><GitHubMark size={14} />View source</a>
             </div>
             <p className="download-note">Preview builds aren't notarized by Apple, so macOS may ask you to confirm the first open.</p>
           </div>
@@ -120,6 +122,9 @@ function SiteFooter() {
         <nav aria-label="Footer navigation">
           <a href={changelogUrl}>Changelog</a>
           <a href={setupGuideUrl}>Setup guide</a>
+          <a href={sourceRepo}>GitHub</a>
+          <a href={sourceLicense}>MIT license</a>
+          <a href={sourceIssues}>Report an issue</a>
         </nav>
       </div>
     </footer>

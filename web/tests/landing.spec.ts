@@ -1,5 +1,7 @@
 import { expect, test, type Locator } from '@playwright/test';
 
+const repo = 'https://github.com/pragnya-works/meridian';
+
 async function unexpectedTextFonts(scope: Locator) {
   return scope.evaluate((root) => {
     const text = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -321,7 +323,9 @@ test.describe('public setup guide without JavaScript', () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       expect(await unexpectedTextFonts(page.locator('body'))).toEqual([]);
       expect(failedAssets).toEqual([]);
-      await expect(page.locator('a[href*="github.com"]')).toHaveCount(0);
+      const source = page.getByRole('banner').getByRole('link', { name: 'Meridian on GitHub' });
+      if (width < 420) await expect(source).toBeHidden();
+      else await expect(source).toHaveAttribute('href', repo);
 
       const download = page.getByRole('banner').getByRole('link', { name: 'Download', exact: true });
       await expect(download).toBeInViewport();
@@ -354,7 +358,6 @@ test('landing page and dialog documentation links stay on-site', async ({ page }
   await expect(page.getByRole('link', { name: 'Read how to add a custom model' })).toHaveAttribute('href', '/setup/#models');
   await expect(page.getByRole('link', { name: 'Standalone runtime setup' })).toHaveAttribute('href', '/setup/#host');
   await expect(page.locator('a[href*="/blob/main/docs/"], a[href*="#supported-agents"]')).toHaveCount(0);
-  await expect(page.locator('a[href*="github.com"]')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'All demos' }).click();
   await page.getByRole('button', { name: 'Follow a run as it happens' }).click();
@@ -781,4 +784,28 @@ test('active previews play in view and show a complete example with motion off',
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(page.locator('.shot-stage')).toHaveAttribute('data-live', 'false');
   await expect(doctor.locator('.doc-line.is-hidden')).toHaveCount(0);
+});
+
+test('every page links the public source repository and nothing else on GitHub', async ({ page }) => {
+  for (const path of ['/', '/setup/', '/changelog/']) {
+    await page.goto(path);
+    await expect(page.getByRole('banner').getByRole('link', { name: 'Meridian on GitHub' })).toHaveAttribute('href', repo);
+    const hrefs = await page.locator('a[href*="github.com"]').evaluateAll((links) => links.map((link) => link.getAttribute('href')!));
+    expect(hrefs.length, path).toBeGreaterThan(0);
+    for (const href of hrefs) expect([repo, `${repo}/issues`, `${repo}/blob/main/LICENSE`], path).toContain(href);
+  }
+
+  await page.goto('/');
+  await expect(page.locator('#download').getByRole('link', { name: 'View source' })).toHaveAttribute('href', repo);
+  const footer = page.getByRole('navigation', { name: 'Footer navigation' });
+  await expect(footer.getByRole('link', { name: 'GitHub', exact: true })).toHaveAttribute('href', repo);
+  await expect(footer.getByRole('link', { name: 'MIT license' })).toHaveAttribute('href', `${repo}/blob/main/LICENSE`);
+  await expect(footer.getByRole('link', { name: 'Report an issue' })).toHaveAttribute('href', `${repo}/issues`);
+  await page.getByRole('button', { name: 'Is Meridian open source?' }).click();
+  await expect(page.getByText('The source code is on GitHub under the MIT license.')).toBeVisible();
+
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect(page.getByRole('banner').getByRole('link', { name: 'Meridian on GitHub' })).toBeHidden();
+  await expect(footer.getByRole('link', { name: 'GitHub', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });

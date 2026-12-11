@@ -1,5 +1,5 @@
 import { changelogUrl } from '../links';
-import { BrandMark } from './brand';
+import { BrandMark, HeaderSource } from './brand';
 import { ColorSchemeToggle } from './color-scheme-toggle';
 import { HeaderDownload } from './header-download';
 
@@ -14,6 +14,7 @@ export function SetupGuide() {
             <span className="brand-name">Meridian</span>
           </a>
           <div className="header-actions">
+            <HeaderSource />
             <ColorSchemeToggle />
             <HeaderDownload />
           </div>
