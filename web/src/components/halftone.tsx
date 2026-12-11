@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useColorScheme, type ColorScheme } from '../color-scheme';
 import { prefersReducedMotion, useLive } from './motion';
 
 const spacing = 7;
@@ -13,8 +14,16 @@ const pulseTravel = 2600;
 const shades = 12;
 
 type Rgb = readonly [number, number, number];
-const paperRamp: readonly Rgb[] = [[58, 60, 68], [138, 140, 149], [228, 229, 233], [255, 255, 255]];
-const accentRamp: readonly Rgb[] = [[46, 49, 128], [92, 98, 208], [141, 147, 245], [218, 220, 255]];
+const ramps: Record<ColorScheme, { paper: readonly Rgb[]; accent: readonly Rgb[] }> = {
+  dark: {
+    paper: [[58, 60, 68], [138, 140, 149], [228, 229, 233], [255, 255, 255]],
+    accent: [[46, 49, 128], [92, 98, 208], [141, 147, 245], [218, 220, 255]],
+  },
+  light: {
+    paper: [[198, 200, 212], [114, 116, 128], [40, 41, 50], [13, 14, 18]],
+    accent: [[160, 166, 255], [118, 124, 255], [86, 90, 246], [76, 50, 236]],
+  },
+};
 
 function sampleRamp(ramp: readonly Rgb[], t: number) {
   const scaled = Math.min(1, Math.max(0, t)) * (ramp.length - 1);
@@ -24,7 +33,12 @@ function sampleRamp(ramp: readonly Rgb[], t: number) {
   return `rgb(${a.map((channel, i) => Math.round(channel + (b[i] - channel) * mix)).join(', ')})`;
 }
 
-const palettes = [paperRamp, accentRamp].map((ramp) => Array.from({ length: shades }, (_, i) => sampleRamp(ramp, i / (shades - 1))));
+const shadesOf = (ramp: readonly Rgb[]) => Array.from({ length: shades }, (_, i) => sampleRamp(ramp, i / (shades - 1)));
+
+const themes = {
+  dark: { palettes: [shadesOf(ramps.dark.paper), shadesOf(ramps.dark.accent)], seam: 'rgba(176, 180, 250, 0.6)', seamBright: '#e4e6ff', glow: '228, 230, 255', field: 'rgba(141, 147, 245, 0.5)', halo: null },
+  light: { palettes: [shadesOf(ramps.light.paper), shadesOf(ramps.light.accent)], seam: 'rgba(91, 96, 230, 0.6)', seamBright: '#5b60e6', glow: '120, 126, 252', field: 'rgba(91, 96, 230, 0.5)', halo: '124, 130, 255' },
+};
 
 function clamp01(value: number) {
   return Math.min(1, Math.max(0, value));
@@ -47,11 +61,13 @@ export function HalftoneMark({ className }: { className?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const revealed = useRef(false);
   const live = useLive(canvasRef);
+  const scheme = useColorScheme();
 
   useEffect(() => {
     const canvas = canvasRef.current;
     const context = canvas?.getContext('2d');
     if (!canvas || !context) return;
+    const theme = themes[scheme];
     let width = 0;
     let height = 0;
     let frame = 0;
@@ -77,6 +93,14 @@ export function HalftoneMark({ className }: { className?: string }) {
       const halfGap = box * halfGapRatio * split;
       const cx = width * 0.5;
       const cy = height * 0.5;
+      if (theme.halo) {
+        const halo = context.createRadialGradient(cx + radius * 0.25, cy - radius * 0.1, 0, cx + radius * 0.25, cy - radius * 0.1, radius * 1.5);
+        halo.addColorStop(0, `rgba(${theme.halo}, 0.3)`);
+        halo.addColorStop(0.55, `rgba(${theme.halo}, 0.1)`);
+        halo.addColorStop(1, `rgba(${theme.halo}, 0)`);
+        context.fillStyle = halo;
+        context.fillRect(0, 0, width, height);
+      }
 
       const drift = live ? time : 0;
       const lx = -0.48 + 0.16 * Math.sin(drift / 5200) + lean.x;
@@ -139,7 +163,7 @@ export function HalftoneMark({ className }: { className?: string }) {
         }
       }
       fills.forEach((buckets, palette) => buckets.forEach((path, shade) => {
-        context.fillStyle = palettes[palette][shade];
+        context.fillStyle = theme.palettes[palette][shade];
         context.fill(path);
       }));
 
@@ -158,14 +182,14 @@ export function HalftoneMark({ className }: { className?: string }) {
           target.arc(cx, y, size, 0, Math.PI * 2);
         }
       }
-      context.fillStyle = 'rgba(176, 180, 250, 0.6)';
+      context.fillStyle = theme.seam;
       context.fill(seam);
-      context.fillStyle = '#e4e6ff';
+      context.fillStyle = theme.seamBright;
       context.fill(seamBright);
       if (pulse > 0.05) {
         const glow = context.createRadialGradient(cx, headY, 0, cx, headY, 16);
-        glow.addColorStop(0, `rgba(228, 230, 255, ${0.45 * pulse})`);
-        glow.addColorStop(1, 'rgba(228, 230, 255, 0)');
+        glow.addColorStop(0, `rgba(${theme.glow}, ${0.45 * pulse})`);
+        glow.addColorStop(1, `rgba(${theme.glow}, 0)`);
         context.fillStyle = glow;
         context.fillRect(cx - 16, headY - 16, 32, 32);
       }
@@ -189,7 +213,7 @@ export function HalftoneMark({ className }: { className?: string }) {
           field.arc(x, y, size, 0, Math.PI * 2);
         }
       }
-      context.fillStyle = 'rgba(141, 147, 245, 0.5)';
+      context.fillStyle = theme.field;
       context.fill(field);
     };
 
@@ -241,7 +265,7 @@ export function HalftoneMark({ className }: { className?: string }) {
       canvas.removeEventListener('pointermove', onMove);
       canvas.removeEventListener('pointerleave', onLeave);
     };
-  }, [live]);
+  }, [live, scheme]);
 
   return <canvas ref={canvasRef} className={className} aria-hidden="true" />;
 }

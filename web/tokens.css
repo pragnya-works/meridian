@@ -63,14 +63,17 @@
   --header: 64px;
   --gutter: clamp(16px, 4vw, 32px);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-family: Geist, ui-sans-serif, system-ui, sans-serif;
+  --mono: "Geist Mono", Menlo, monospace;
+  font-family: Geist, system-ui, sans-serif;
   font-size: 14px;
   line-height: 1.5;
   color: var(--ink);
   background: var(--page);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+@supports (font: -apple-system-body) {
+  :root { --mono: "Geist Mono", ui-monospace, Menlo, monospace; }
 }
 /* Surfaces shared by the site stylesheet and the 404 page: the inverted ink fill of primary actions, then the product stage. */
 :root {
@@ -93,29 +96,29 @@
 :root[data-color-scheme="light"] { color-scheme: light; }
 :root[data-color-scheme="dark"] { color-scheme: dark; }
 
-/* The product window palette. It stays dark in both page schemes. */
+/* The product window palette. The 404 window follows the page scheme; the hero film pins `color-scheme: dark`. */
 :where(.film-window, .nf-window) {
-  --f-sidebar: #0e0f11;
-  --f-bg: #131416;
-  --f-code: #0f1012;
-  --f-surface: #18191c;
-  --f-raised: #1d1e21;
-  --f-hover: #222326;
-  --f-border: #242529;
-  --f-border-strong: #303136;
-  --f-strong: #ededef;
-  --f-text: #d4d5d9;
-  --f-muted: #9e9fa6;
-  --f-faint: #787980;
-  --f-accent: #8d93f5;
-  --f-accent-strong: #b0b4fa;
-  --f-accent-wash: #1e1f2e;
-  --f-ok: #4cc38a;
-  --f-warn: #e2aa53;
-  --f-bad: #ec6a6e;
-  --f-warn-wash: #1e1a13;
-  --f-add: #6fd39a;
-  --f-add-bg: #122119;
-  --f-del: #f08f92;
-  --f-del-bg: #251517;
+  --f-sidebar: light-dark(#f6f6f7, #0e0f11);
+  --f-bg: light-dark(#ffffff, #131416);
+  --f-code: light-dark(#f6f6f7, #0f1012);
+  --f-surface: light-dark(#ffffff, #18191c);
+  --f-raised: light-dark(#f4f4f6, #1d1e21);
+  --f-hover: light-dark(#ececef, #222326);
+  --f-border: light-dark(#e7e7ea, #242529);
+  --f-border-strong: light-dark(#d5d5da, #303136);
+  --f-strong: light-dark(#111214, #ededef);
+  --f-text: light-dark(#2a2b30, #d4d5d9);
+  --f-muted: light-dark(#686971, #9e9fa6);
+  --f-faint: light-dark(#6d6e73, #8a8b91);
+  --f-accent: light-dark(#575cdd, #8d93f5);
+  --f-accent-strong: light-dark(#4d52d6, #b0b4fa);
+  --f-accent-wash: light-dark(#eeeffd, #1e1f2e);
+  --f-ok: light-dark(#187c4e, #4cc38a);
+  --f-warn: light-dark(#946219, #e2aa53);
+  --f-bad: light-dark(#c13e3e, #ec6a6e);
+  --f-warn-wash: light-dark(#fbf4e6, #1e1a13);
+  --f-add: light-dark(#197e4e, #6fd39a);
+  --f-add-bg: light-dark(#e9f7ef, #122119);
+  --f-del: light-dark(#c2383d, #f08f92);
+  --f-del-bg: light-dark(#fbeaea, #251517);
 }

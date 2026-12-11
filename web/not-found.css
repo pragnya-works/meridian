@@ -76,7 +76,7 @@ body {
   color: var(--f-text);
   font-size: 13px;
   line-height: 1.45;
-  box-shadow: var(--window-shadow);
+  box-shadow: 0 0 0 1px light-dark(rgba(17, 18, 20, 0.12), #08090a), 0 0 0 5px light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.07)), 0 48px 90px -30px light-dark(rgba(38, 34, 26, 0.32), rgba(0, 0, 0, 0.7)), 0 16px 32px -12px light-dark(rgba(38, 34, 26, 0.16), rgba(0, 0, 0, 0.4));
 }
 .nf-titlebar { display: flex; align-items: center; gap: 14px; height: 40px; padding: 0 12px 0 14px; border-bottom: 1px solid var(--f-border); }
 /* An inactive macOS window shows grey lights. */
@@ -110,10 +110,10 @@ body {
 .nf-choices a:hover { background: var(--f-hover); color: var(--f-strong); }
 .nf-choices a:focus-visible { outline: 2px solid var(--f-accent); outline-offset: -2px; background: var(--f-hover); color: var(--f-strong); }
 .nf-choices kbd { display: grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--f-border-strong); border-radius: 5px; background: var(--f-raised); color: var(--f-muted); font-size: 11px; line-height: 1; transition: border-color 150ms var(--ease), color 150ms var(--ease); }
-.nf-choices a:is(:hover, :focus-visible) kbd { border-color: #45464c; color: var(--f-strong); }
+.nf-choices a:is(:hover, :focus-visible) kbd { border-color: light-dark(#b9bac1, #45464c); color: var(--f-strong); }
 .nf-choices code { overflow: hidden; color: var(--f-muted); font-size: 12px; text-align: right; white-space: nowrap; text-overflow: ellipsis; }
 
-.nf-composer { margin: 0 12px 12px; padding: 10px 8px 6px; border: 1px solid var(--f-border-strong); border-radius: 14px; background: var(--f-surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.19); }
+.nf-composer { margin: 0 12px 12px; padding: 10px 8px 6px; border: 1px solid var(--f-border-strong); border-radius: 14px; background: var(--f-surface); box-shadow: 0 8px 24px light-dark(rgba(17, 18, 20, 0.08), rgba(0, 0, 0, 0.19)); }
 .nf-composer p { display: flex; align-items: center; min-height: 20px; padding: 0 6px; overflow: hidden; color: var(--f-faint); font-size: 13.5px; white-space: nowrap; }
 .nf-caret { flex: none; width: 1.5px; height: 16px; margin-right: 2px; background: var(--f-accent-strong); }
 .nf-tools { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; color: var(--f-muted); }

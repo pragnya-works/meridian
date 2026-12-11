@@ -1,5 +1,5 @@
 import { faq } from './faq.ts';
-import { changelogUrl, macosDownload, setupGuideUrl, sourceRepo } from './links.ts';
+import { changelogUrl, macosDownload, setupGuideUrl, sourceIssues, sourceLicense, sourceRepo } from './links.ts';
 
 export const siteOrigin = 'https://getmeridian-app.com';
 
@@ -17,21 +17,21 @@ export const pages = {
     title: 'Meridian | A local workspace for coding agents on macOS',
     description: 'Meridian is a local-first workspace for coding agents. Run Codex, Claude Code, OpenCode, and more in persistent threads on the machine that holds your code.',
     social: 'Run coding agents side by side and pick up threads later. macOS preview for Apple Silicon and Intel.',
-    updated: '2026-12-06',
+    updated: '2026-12-11',
   },
   setup: {
     path: setupGuideUrl,
     title: 'Install the Meridian preview on macOS',
     description: setupDescription,
     social: setupDescription,
-    updated: '2026-12-06',
+    updated: '2026-12-11',
   },
   changelog: {
     path: changelogUrl,
     title: 'Meridian changelog and roadmap',
     description: changelogDescription,
     social: changelogDescription,
-    updated: '2026-12-07',
+    updated: '2026-12-11',
   },
 } as const;
 
@@ -86,6 +86,7 @@ export function structuredData(page: PublicPage) {
       installUrl: `${siteOrigin}${setupGuideUrl}`,
       isAccessibleForFree: true,
       featureList,
+      license: sourceLicense,
       sameAs: [sourceRepo],
       offers: {
         '@type': 'Offer',
@@ -93,6 +94,16 @@ export function structuredData(page: PublicPage) {
         priceCurrency: 'USD',
         url: `${siteOrigin}${macosDownload}`,
       },
+    },
+    {
+      '@type': 'SoftwareSourceCode',
+      '@id': `${siteOrigin}/#source`,
+      name: 'Meridian',
+      url: sourceRepo,
+      codeRepository: sourceRepo,
+      programmingLanguage: 'Rust',
+      license: sourceLicense,
+      targetProduct: { '@id': `${siteOrigin}/#app` },
     },
   ];
   if (page === 'landing') {
@@ -177,7 +188,7 @@ The macOS preview runs on Apple Silicon and Intel Macs with macOS 13 or later. P
 - Meridian connects to Codex directly and to the other presets over ACP. Claude Code uses the Claude Agent ACP bridge.
 - A custom model needs OpenCode 2.x on the machine running Meridian. The endpoint must support streaming and tool calls over OpenAI Chat Completions or Anthropic Messages.
 - meridian serve listens on 127.0.0.1:7373 by default. meridian mcp starts a runtime for stdio clients. Use one runtime per database.
-- The source is at ${sourceRepo}.
+- Meridian is open source under the MIT license. The source is at ${sourceRepo}, and issues go to ${sourceIssues}.
 
 ## Pages
 

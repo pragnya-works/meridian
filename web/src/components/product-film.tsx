@@ -854,7 +854,7 @@ export function ProductFilm({ paused }: { paused: boolean }) {
         <div ref={stageRef} className="product-stage film-stage" data-live={running}>
           <div ref={viewRef} className="film-view">
             <div ref={worldRef} className="film-world" aria-hidden="true">
-              <div className="film-window" data-tone="dark">
+              <div className="film-window">
                 <Sidebar />
                 <div className="film-main">
                   <Header />

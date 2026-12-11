@@ -14,8 +14,8 @@ import {
   changelogQueryKey,
   fetchChangelog,
 } from '@/changelog-api';
-import { macosDownload, setupGuideUrl } from '../links';
-import { BrandMark } from './brand';
+import { macosDownload, setupGuideUrl, sourceLicense, sourceRepo } from '../links';
+import { BrandMark, HeaderSource } from './brand';
 import { ColorSchemeToggle } from './color-scheme-toggle';
 import { HeaderDownload } from './header-download';
 import { Icon } from './icons';
@@ -152,6 +152,7 @@ function ChangelogHeader() {
           <a href={setupGuideUrl}>Setup guide</a>
         </nav>
         <div className="header-actions">
+          <HeaderSource />
           <ColorSchemeToggle />
           <HeaderDownload />
         </div>
@@ -172,6 +173,8 @@ function ChangelogFooter() {
         <nav aria-label="Footer navigation">
           <a href={setupGuideUrl}>Setup guide</a>
           <a href={macosDownload}>Download</a>
+          <a href={sourceRepo}>GitHub</a>
+          <a href={sourceLicense}>MIT license</a>
         </nav>
       </div>
     </footer>

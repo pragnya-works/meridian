@@ -136,3 +136,78 @@ test('dark surfaces stay dark and keep readable text', async ({ page }) => {
   expect(report.muted).toBeGreaterThan(4.5);
   expect(report.mutedOnCard).toBeGreaterThan(4.5);
 });
+
+/** Relative luminance of a computed `rgb()` or `rgba()` color, from 0 (black) to 1 (white). */
+const luminance = (color: string) => {
+  const [r, g, b] = color.match(/[\d.]+/g)!.slice(0, 3).map(Number).map((channel) => {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+/** Each demo's surface color, resolved where the demo sets its palette. */
+const demoSurfaces = (page: Page, selector: string) => page.locator(selector).evaluateAll((media) => media.map((element) => {
+  const probe = document.createElement('i');
+  probe.style.backgroundColor = 'var(--s-bg)';
+  element.append(probe);
+  const color = getComputedStyle(probe).backgroundColor;
+  probe.remove();
+  return color;
+}));
+
+/** The average color of the halftone's drawn dots on the paper (left) half. */
+const halftoneInk = (page: Page) => page.locator('.download-art').evaluate((canvas: HTMLCanvasElement) => {
+  const { data } = canvas.getContext('2d')!.getImageData(0, 0, Math.floor(canvas.width / 2), canvas.height);
+  const sum = [0, 0, 0];
+  let count = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 200) continue;
+    for (let c = 0; c < 3; c += 1) sum[c] += data[i + c];
+    count += 1;
+  }
+  return count ? `rgb(${sum.map((value) => Math.round(value / count)).join(', ')})` : 'none';
+});
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`demos, the terminal, the runtime card, the download card and the 404 window follow a ${scheme} page, and the hero film stays dark`, async ({ page }) => {
+    const matches = (color: string) => (scheme === 'light' ? luminance(color) > 0.6 : luminance(color) < 0.05);
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto('/');
+
+    await page.getByRole('button', { name: 'All demos' }).click();
+    const surfaces = await demoSurfaces(page, '.shot-media');
+    expect(surfaces.length).toBeGreaterThan(6);
+    for (const color of surfaces) expect(matches(color), color).toBe(true);
+
+    expect(matches(await page.locator('.doctor').evaluate((element) => getComputedStyle(element).backgroundColor))).toBe(true);
+    const runtimeTitle = await page.locator('.how-runtime-head strong').evaluate((element) => getComputedStyle(element).color);
+    expect(luminance(runtimeTitle) < 0.1, runtimeTitle).toBe(scheme === 'light');
+    const downloadTitle = await page.locator('#download-title').evaluate((element) => getComputedStyle(element).color);
+    expect(luminance(downloadTitle) < 0.1, downloadTitle).toBe(scheme === 'light');
+    await page.locator('#download').scrollIntoViewIfNeeded();
+    await expect(page.locator('.download-art')).toHaveAttribute('data-state', 'settled');
+    const ink = await halftoneInk(page);
+    expect(luminance(ink) < 0.3, ink).toBe(scheme === 'light');
+
+    expect(await page.locator('#product-preview .film-window').evaluate((element) => getComputedStyle(element).backgroundColor)).toBe('rgb(19, 20, 22)');
+    expect(await page.locator('#product-preview .film-sidebar').evaluate((element) => getComputedStyle(element).backgroundColor)).toBe('rgb(14, 15, 17)');
+
+    await page.locator('#features').getByRole('button', { name: 'Review changes after a turn' }).first().click();
+    for (const color of await demoSurfaces(page, '.shot-dialog-media')) expect(matches(color), color).toBe(true);
+
+    await page.goto('/no-such-page');
+    expect(matches(await page.locator('.nf-window').evaluate((element) => getComputedStyle(element).backgroundColor))).toBe(true);
+  });
+}
+
+test('switching the scheme in place recolors the demos and redraws the halftone', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto('/');
+  await page.locator('#download').scrollIntoViewIfNeeded();
+  await expect(page.locator('.download-art')).toHaveAttribute('data-state', 'settled');
+  const before = luminance(await halftoneInk(page));
+  await page.getByRole('banner').getByRole('button', { name: 'Dark theme' }).click();
+  await expect.poll(async () => luminance(await halftoneInk(page))).toBeGreaterThan(before + 0.2);
+  for (const color of await demoSurfaces(page, '.shot-media')) expect(luminance(color), color).toBeLessThan(0.05);
+});
