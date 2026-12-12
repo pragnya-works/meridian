@@ -50,6 +50,7 @@ fn shell(appearance: Appearance, top_inset: f32) -> Shell {
         queue_paused: false,
         settled_at: None,
         context_usage: None,
+        last_provider_instance_id: None,
     };
     let mut shell = Shell::default()
         .with_clock(now())

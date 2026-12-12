@@ -125,10 +125,11 @@ pub struct AppModel {
     deleted: HashSet<ThreadId>,
     /// Deleted projects, for the same reason. Project IDs are never reused.
     deleted_projects: HashSet<ProjectId>,
-    /// Threads seen in events since a full thread list was requested. The
-    /// list may predate them, so they survive it; any other thread it omits
-    /// was deleted while this client was not listening.
-    listing: Option<HashSet<ThreadId>>,
+    /// Threads seen in events since a full thread list was requested, and
+    /// whether an event carried the thread itself. The list may predate them,
+    /// so they survive it; any other thread it omits was deleted while this
+    /// client was not listening.
+    listing: Option<HashMap<ThreadId, bool>>,
 }
 
 impl Default for AppModel {
@@ -161,7 +162,7 @@ impl AppModel {
             ClientUpdate::Connected => {
                 self.connection = ConnectionState::Connected;
                 // Every connection starts with a full refresh.
-                self.listing = Some(HashSet::new());
+                self.listing = Some(HashMap::new());
             }
             ClientUpdate::Disconnected => self.connection = ConnectionState::Disconnected,
             ClientUpdate::Error(error)
@@ -191,7 +192,7 @@ impl AppModel {
                     self.selected_project = self.projects.first().map(|project| project.id.clone());
                 }
             }
-            ClientUpdate::Threads(threads) => {
+            ClientUpdate::Threads(mut threads) => {
                 if let Some(seen) = self.listing.take() {
                     let listed = threads
                         .iter()
@@ -200,12 +201,22 @@ impl AppModel {
                     let gone = self
                         .threads
                         .iter()
-                        .filter(|thread| !listed.contains(&thread.id) && !seen.contains(&thread.id))
+                        .filter(|thread| {
+                            !listed.contains(&thread.id) && !seen.contains_key(&thread.id)
+                        })
                         .map(|thread| thread.id.clone())
                         .collect::<Vec<_>>();
                     for thread_id in gone {
                         self.forget_thread(thread_id);
                     }
+                    // Some changes, like the agent that ran a turn, leave
+                    // `updated_at` alone, so a tie goes to the event.
+                    threads.retain(|listed| {
+                        seen.get(&listed.id) != Some(&true)
+                            || self.threads.iter().any(|thread| {
+                                thread.id == listed.id && thread.updated_at < listed.updated_at
+                            })
+                    });
                 }
                 for thread in threads {
                     self.upsert_thread(thread);
@@ -260,7 +271,7 @@ impl AppModel {
                 }
             }
             ClientUpdate::ResyncRequired => {
-                self.listing = Some(HashSet::new());
+                self.listing = Some(HashMap::new());
                 let mut commands = vec![ClientCommand::Refresh];
                 if let Some(thread_id) = self.selected_thread.clone() {
                     commands.extend(self.begin_load(thread_id));
@@ -420,7 +431,10 @@ impl AppModel {
             return;
         }
         if let Some(seen) = &mut self.listing {
-            seen.insert(event.thread_id.clone());
+            *seen.entry(event.thread_id.clone()).or_default() |= matches!(
+                event.kind,
+                DomainEventKind::ThreadCreated { .. } | DomainEventKind::ThreadUpdated { .. }
+            );
         }
         self.activity
             .entry(event.thread_id.clone())
@@ -837,6 +851,45 @@ mod tests {
 
         model.apply(ClientUpdate::Events(fixture.finish()));
         assert_eq!(model.thread_status(&thread_id), ThreadStatus::Idle);
+    }
+
+    #[test]
+    fn a_list_read_before_an_event_does_not_restore_the_previous_agent() {
+        let mut fixture = Fixture::new();
+        let mut model = AppModel::default();
+        model.apply(ClientUpdate::Events(fixture.create("hi")));
+        let before = fixture.state.thread.clone().unwrap();
+        model.apply(ClientUpdate::Connected);
+        let (thread_id, run_id) = (fixture.thread_id(), fixture.run_id());
+        model.apply(ClientUpdate::Events(fixture.run(
+            OrchestrationCommand::ProviderTurnStarted {
+                command_id: CommandId::new(),
+                thread_id,
+                run_id,
+            },
+        )));
+
+        model.apply(ClientUpdate::Threads(vec![before]));
+
+        assert_eq!(
+            model.threads[0].last_provider_instance_id.as_deref(),
+            Some("replay")
+        );
+    }
+
+    #[test]
+    fn a_list_still_refreshes_a_thread_that_only_streamed_since() {
+        let mut fixture = Fixture::new();
+        let mut model = AppModel::default();
+        model.apply(ClientUpdate::Events(fixture.create("hi")));
+        let mut listed = fixture.state.thread.clone().unwrap();
+        listed.last_provider_instance_id = Some("codex".to_owned());
+        model.apply(ClientUpdate::Connected);
+        model.apply(ClientUpdate::Events(fixture.assistant("delta")));
+
+        model.apply(ClientUpdate::Threads(vec![listed]));
+
+        assert_eq!(model.threads[0].agent_instance_id(), "codex");
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 use crate::client::ClientCommand;
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
+use crate::pickers;
 use crate::shell::ViewState;
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon, ROW_INSET};
@@ -342,7 +343,9 @@ pub fn show(
                                         ui,
                                         &widgets::relative_time(thread.updated_at, now),
                                     );
-                                    ui.add_space(8.0);
+                                    ui.add_space(6.0);
+                                    pickers::agent_badge(ui, model, thread);
+                                    ui.add_space(6.0);
                                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                         let color = if selected {
                                             theme::text_strong()
@@ -738,6 +741,7 @@ mod tests {
             archived_at: Some(now - chrono::TimeDelta::days(days_ago)),
             settled_at: None,
             context_usage: None,
+            last_provider_instance_id: None,
         };
         (thread, now)
     }

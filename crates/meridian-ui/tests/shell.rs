@@ -1,99 +1,20 @@
-use chrono::{TimeZone, Utc};
 use egui::accesskit::Role;
 use egui::epaint::{Shape, TextShape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{
-    InteractionMode, ModelSelection, PermissionDecision, Project, ProviderRequestKind, Run,
-    RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState, TurnItem, TurnItemKind,
-    TurnItemStatus,
+    ModelSelection, PermissionDecision, ProviderRequestKind, Run, RunStatus, RuntimeRequest,
+    Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
-use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
-use meridian_provider::{
-    ModelOption, ProviderCapabilities, ProviderDescriptor, ReasoningEffortOption,
-};
+use meridian_core::ids::{RunId, RuntimeRequestId, TurnItemId};
+use meridian_provider::{ModelOption, ProviderDescriptor, ReasoningEffortOption};
 use meridian_server::custom_models::{CustomModelSettings, SavedCustomModel};
 use meridian_ui::appearance::CustomTheme;
 use meridian_ui::client::{ClientCommand, ClientUpdate};
 use meridian_ui::shell::Shell;
 
-fn now() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap()
-}
-
-fn project() -> Project {
-    Project {
-        id: ProjectId::new(),
-        title: "Meridian".to_owned(),
-        workspace_root: "/tmp/meridian".to_owned(),
-        created_at: now(),
-        updated_at: now(),
-        archived_at: None,
-    }
-}
-
-fn thread(project_id: &ProjectId, title: &str, provider: &str) -> Thread {
-    Thread {
-        id: ThreadId::new(),
-        project_id: project_id.clone(),
-        title: title.to_owned(),
-        title_state: Default::default(),
-        model_selection: ModelSelection {
-            provider_instance_id: provider.to_owned(),
-            model: None,
-            options: Default::default(),
-        },
-        runtime_mode: RuntimeMode::Auto,
-        interaction_mode: InteractionMode::Default,
-        branch: None,
-        worktree_path: None,
-        worktree_isolation: false,
-        created_at: now(),
-        updated_at: now(),
-        archived_at: None,
-        queue_paused: false,
-        settled_at: None,
-        context_usage: None,
-    }
-}
-
-fn provider(instance_id: &str, display_name: &str) -> ProviderDescriptor {
-    ProviderDescriptor {
-        instance_id: instance_id.to_owned(),
-        display_name: display_name.to_owned(),
-        driver: format!("{instance_id}-driver"),
-        capabilities: ProviderCapabilities {
-            model_selection: true,
-            reasoning_effort: instance_id == "codex",
-            ..ProviderCapabilities::default()
-        },
-    }
-}
-
-fn shell_with_thread(thread_title: &str) -> (Shell, Project, Thread) {
-    let project = project();
-    let thread = thread(&project.id, thread_title, "replay");
-    let mut shell = Shell::default().with_clock(now());
-    shell.apply(ClientUpdate::Connected);
-    shell.apply(ClientUpdate::Projects(vec![project.clone()]));
-    shell.apply(ClientUpdate::Threads(vec![thread.clone()]));
-    shell.apply(ClientUpdate::Providers(vec![
-        provider("replay", "Replay (offline)"),
-        provider("codex", "Codex"),
-    ]));
-    shell.model.select_thread(thread.id.clone());
-    let state = ThreadState {
-        thread: Some(thread.clone()),
-        ..ThreadState::default()
-    };
-    shell.apply(ClientUpdate::ThreadState {
-        load_id: 1,
-        thread_id: thread.id.clone(),
-        state: Box::new(state),
-    });
-    shell.take_commands();
-    (shell, project, thread)
-}
+mod support;
+use support::{now, provider, shell_with_thread, thread};
 
 fn harness(shell: Shell) -> Harness<'static, Shell> {
     Harness::builder()

@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod agent;
 mod delete;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -742,6 +743,7 @@ impl Orchestrator {
                     archived_at: None,
                     settled_at: None,
                     context_usage: None,
+                    last_provider_instance_id: None,
                 };
                 let mut decision = CommandDecision::default();
                 decision.events.push(DomainEvent::new(
@@ -793,26 +795,7 @@ impl Orchestrator {
                 }
                 let mut effects = vec![];
                 if let Some(selection) = model_selection {
-                    if selection.provider_instance_id
-                        != current.model_selection.provider_instance_id
-                    {
-                        if state.runs.iter().any(|run| {
-                            run.status.is_active()
-                                && (!current.queue_paused || run.status != RunStatus::Queued)
-                        }) {
-                            return Err(CommandRejection::ThreadBusy);
-                        }
-                        effects.push(EffectIntent::CloseProviderSession {
-                            thread_id: thread_id.clone(),
-                            provider_instance_id: current
-                                .model_selection
-                                .provider_instance_id
-                                .clone(),
-                        });
-                        // The next provider starts its own session.
-                        thread.context_usage = None;
-                    }
-                    thread.model_selection = selection.clone();
+                    effects.extend(agent::select(state, &mut thread, selection)?);
                 }
                 if let Some(mode) = runtime_mode {
                     thread.runtime_mode = mode.clone();
@@ -1186,6 +1169,7 @@ impl Orchestrator {
                         &mut decision,
                     );
                 }
+                agent::record_turn(state, now, &mut decision);
                 Ok(decision)
             }
             OrchestrationCommand::ProviderAssistantMessage {

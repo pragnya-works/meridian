@@ -114,11 +114,23 @@ pub struct Thread {
     /// window is. Cleared when the thread moves to another provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<ContextUsage>,
+    /// The provider that ran the latest turn. `model_selection` is what the
+    /// next turn will use; this moves only once a provider takes a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_provider_instance_id: Option<String>,
 }
 
 impl Thread {
     /// How long Meridian keeps an archived thread before deleting it.
     pub const ARCHIVE_RETENTION: chrono::TimeDelta = chrono::TimeDelta::days(30);
+
+    /// The agent this conversation belongs to: whoever ran its latest turn,
+    /// or the selected one while none has.
+    pub fn agent_instance_id(&self) -> &str {
+        self.last_provider_instance_id
+            .as_deref()
+            .unwrap_or(&self.model_selection.provider_instance_id)
+    }
 
     /// When the retention sweep deletes this thread, if it is archived.
     pub fn deletes_at(&self) -> Option<DateTime<Utc>> {

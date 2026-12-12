@@ -11,7 +11,7 @@ use egui::{
     Color32, CornerRadius, Frame, Margin, Popup, PopupCloseBehavior, Rect, Response, RichText,
     Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
-use meridian_core::domain::{InteractionMode, RuntimeMode};
+use meridian_core::domain::{InteractionMode, RuntimeMode, Thread};
 
 /// Widest a picker label grows before it is cut short.
 const LABEL_WIDTH: f32 = 132.0;
@@ -70,6 +70,44 @@ impl PickerMark {
             Self::Logo(source) => egui::Image::new(source).paint_at(ui, rect.shrink(1.0)),
         }
     }
+
+    /// Like [`Self::paint`], with branded art tinted too: a mark beside a
+    /// title stays quiet, and stays visible on light surfaces.
+    fn paint_quiet(self, ui: &Ui, rect: Rect, color: Color32) {
+        match self {
+            Self::Glyph(icon) => widgets::paint_icon(ui, rect, icon, color),
+            Self::Logo(source) => egui::Image::new(source)
+                .tint(color)
+                .paint_at(ui, rect.shrink(1.0)),
+        }
+    }
+}
+
+/// The mark of the agent a thread belongs to, named on hover and to screen
+/// readers, along with the next agent when the two differ.
+pub(crate) fn agent_badge(ui: &mut Ui, model: &AppModel, thread: &Thread) {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::splat(widgets::ICON_INLINE), Sense::hover());
+    let ran = thread.agent_instance_id();
+    let next = thread.model_selection.provider_instance_id.as_str();
+    provider_mark(ran).paint_quiet(ui, rect, theme::text_muted());
+    let label = if ran == next {
+        format!("Runs on {}", agent_name(model, ran))
+    } else {
+        format!(
+            "Last ran on {}. Next turn runs on {}",
+            agent_name(model, ran),
+            agent_name(model, next)
+        )
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+    response.on_hover_text(label);
+}
+
+fn agent_name<'a>(model: &'a AppModel, id: &'a str) -> &'a str {
+    model
+        .provider(id)
+        .map_or(id, |provider| provider.display_name.as_str())
 }
 
 pub(crate) fn provider_mark(id: &str) -> PickerMark {
@@ -463,11 +501,7 @@ pub(crate) fn agent_and_model(
     settings: &TurnSettings,
     output: &mut ComposerOutput,
 ) {
-    let agent = model
-        .provider(&settings.provider)
-        .map_or(settings.provider.as_str(), |provider| {
-            provider.display_name.as_str()
-        });
+    let agent = agent_name(model, &settings.provider);
     let model_label = model_label(model, settings);
     let repeated = model_label.is_some_and(|name| name.trim().eq_ignore_ascii_case(agent.trim()));
     provider(ui, model, settings, agent, !repeated, output);

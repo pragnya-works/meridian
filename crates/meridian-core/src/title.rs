@@ -457,6 +457,7 @@ mod tests {
             archived_at: None,
             settled_at: None,
             context_usage: None,
+            last_provider_instance_id: None,
         }
     }
 

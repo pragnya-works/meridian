@@ -1417,16 +1417,8 @@ impl Shell {
     }
 
     fn header_badges(&self, ui: &mut Ui, thread: &Thread, now: DateTime<Utc>) {
-        let id = &thread.model_selection.provider_instance_id;
-        let provider = self
-            .model
-            .provider(id)
-            .map_or(id.as_str(), |provider| provider.display_name.as_str());
         ui.add_space(4.0);
-        let (mark, response) =
-            ui.allocate_exact_size(egui::Vec2::splat(widgets::ICON_INLINE), Sense::hover());
-        pickers::provider_mark(id).paint(ui, mark, theme::text_faint());
-        response.on_hover_text(format!("Runs on {provider}"));
+        pickers::agent_badge(ui, &self.model, thread);
         if let Some(notice) = sidebar::deletion_notice(thread, now) {
             ui.add_space(8.0);
             widgets::pill(ui, "Archived", theme::text_muted(), theme::surface_hover())
