@@ -12,7 +12,7 @@
     <a href="https://getmeridian-app.com/changelog/">Changelog</a>
   </p>
 
-  <img src=".github/readme/hero.webp" alt="Meridian desktop app with an agent thread, changed files, and pull request actions">
+  <img src=".github/readme/hero.webp" alt="Meridian desktop app with many agent threads, a payment bug fix in progress, a queued follow-up, changed files, and pull request actions">
 </div>
 
 Meridian is a local-first desktop workspace for coding agents. It is extremely lightweight, quick to open, and convenient to work with. Keep it beside your editor for the small, constant back-and-forth of real agent work.
