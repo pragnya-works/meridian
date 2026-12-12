@@ -534,6 +534,7 @@ fn options(list: Option<&Value>, id_key: &str, name_key: &str) -> Vec<ModelOptio
             Some(ModelOption {
                 id: id.to_owned(),
                 name: name.to_owned(),
+                description: crate::description_of(item),
                 ..ModelOption::default()
             })
         })
@@ -796,5 +797,19 @@ mod tests {
                 .unwrap()
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn a_models_description_is_carried_through() {
+        let models = super::options(
+            Some(&serde_json::json!([
+                {"modelId": "a", "name": "A", "description": "Quick"},
+                {"modelId": "b"},
+            ])),
+            "modelId",
+            "name",
+        );
+        assert_eq!(models[0].description, "Quick");
+        assert_eq!(models[1].description, "");
     }
 }

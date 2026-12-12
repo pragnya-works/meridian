@@ -69,6 +69,18 @@ fn effort_shell(effort: Option<&str>) -> (Shell, Thread) {
     (shell, thread)
 }
 
+/// Opens the composer's menu and the effort slider beside it.
+fn open_effort(harness: &mut Harness<'_, Shell>) {
+    harness
+        .get_by_role_and_label(Role::Button, "Default model")
+        .click();
+    steps(harness, 8);
+    harness
+        .get_by_role_and_label(Role::Button, "Effort")
+        .click();
+    steps(harness, 8);
+}
+
 fn effort_updates(harness: &mut Harness<'_, Shell>) -> Vec<Option<String>> {
     harness
         .state_mut()
@@ -90,8 +102,7 @@ fn effort_updates(harness: &mut Harness<'_, Shell>) -> Vec<Option<String>> {
 fn the_effort_slider_commits_on_release_and_holds_the_choice_until_it_is_confirmed() {
     let (shell, _) = effort_shell(Some("high"));
     let mut harness = harness(shell);
-    harness.get_by_role_and_label(Role::Button, "High").click();
-    steps(&mut harness, 8);
+    open_effort(&mut harness);
     let slider = harness.get_by_role(Role::Slider).rect();
     assert_eq!(slider.height(), 28.0);
 
@@ -164,13 +175,10 @@ fn the_effort_slider_commits_on_release_and_holds_the_choice_until_it_is_confirm
 }
 
 #[test]
-fn the_effort_picker_reads_as_reasoning_until_a_level_is_chosen() {
+fn an_unchosen_level_rests_on_the_model_default_until_it_is_picked() {
     let (shell, _) = effort_shell(None);
     let mut harness = harness(shell);
-    harness
-        .get_by_role_and_label(Role::Button, "Reasoning")
-        .click();
-    steps(&mut harness, 8);
+    open_effort(&mut harness);
     assert!(
         harness
             .get_by_role_and_label(Role::Button, "Model default")
@@ -210,7 +218,7 @@ fn the_top_effort_level_keeps_its_light_moving_unless_motion_is_reduced() {
     ] {
         let (shell, _) = effort_shell(Some("max"));
         let mut harness = harness(shell.with_motion(motion));
-        harness.get_by_role_and_label(Role::Button, "Max").click();
+        open_effort(&mut harness);
         steps(&mut harness, 90);
         assert_eq!(
             repaint_delay(&harness) < std::time::Duration::from_millis(100),
@@ -225,16 +233,16 @@ fn the_top_effort_level_keeps_its_light_moving_unless_motion_is_reduced() {
 fn an_unpinned_thread_shows_what_it_will_run_and_wraps_the_description_unspaced() {
     let (shell, _) = effort_shell(None);
     let mut harness = harness(shell);
-    for (name, value) in [("Default model", "Test model"), ("Reasoning", "Medium")] {
-        let trigger = harness.get_by_role_and_label(Role::Button, name);
-        assert_eq!(trigger.accesskit_node().value().as_deref(), Some(value));
-        assert!(painted_text(&harness).any(|(text, _)| text.galley.job.text == value));
+    let trigger = harness.get_by_role_and_label(Role::Button, "Default model");
+    assert_eq!(
+        trigger.accesskit_node().value().as_deref(),
+        Some("Test model · Replay (offline) · Medium")
+    );
+    for shown in ["Test model", "Medium"] {
+        assert!(painted_text(&harness).any(|(text, _)| text.galley.job.text == shown));
     }
 
-    harness
-        .get_by_role_and_label(Role::Button, "Reasoning")
-        .click();
-    steps(&mut harness, 8);
+    open_effort(&mut harness);
     let (description, _) = painted_text(&harness)
         .find(|(text, _)| text.galley.job.text == "medium reasoning")
         .expect("the level's description");

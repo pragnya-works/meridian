@@ -382,7 +382,7 @@ impl Server {
             }
             "model/list" => {
                 let page = if params["cursor"].as_str() == Some("page-2") {
-                    json!({ "data": [{ "id": "gpt-smart", "model": "gpt-smart", "displayName": "GPT Smart", "hidden": false, "isDefault": true, "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
+                    json!({ "data": [{ "id": "gpt-smart", "model": "gpt-smart", "displayName": "GPT Smart", "description": "Deep work", "hidden": false, "isDefault": true, "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
                             { "reasoningEffort": "low", "description": "Light reasoning" },
                             { "reasoningEffort": "medium", "description": "Balanced reasoning" },
                             { "reasoningEffort": "high", "description": "Deep reasoning" }

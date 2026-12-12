@@ -486,17 +486,14 @@ impl ProviderDriver for CodexProvider {
                         Some(crate::ReasoningEffortOption {
                             name: None,
                             id: id.to_owned(),
-                            description: effort
-                                .get("description")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned(),
+                            description: crate::description_of(effort),
                         })
                     })
                     .collect();
                 models.push(ModelOption {
                     id: id.to_owned(),
                     name: name.to_owned(),
+                    description: crate::description_of(model),
                     reasoning_efforts,
                     default_reasoning_effort: model
                         .get("defaultReasoningEffort")

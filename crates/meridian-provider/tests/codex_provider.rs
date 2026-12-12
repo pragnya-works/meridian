@@ -558,6 +558,7 @@ async fn models_are_paginated_without_hidden_entries_and_selection_is_sent() {
             ModelOption {
                 id: "gpt-smart".to_owned(),
                 name: "GPT Smart".to_owned(),
+                description: "Deep work".to_owned(),
                 reasoning_efforts: vec![
                     meridian_provider::ReasoningEffortOption {
                         name: None,

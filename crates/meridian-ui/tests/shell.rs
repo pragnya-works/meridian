@@ -3,8 +3,8 @@ use egui::epaint::{Shape, TextShape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{
-    ModelSelection, PermissionDecision, ProviderRequestKind, Run, RunStatus, RuntimeRequest,
-    Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
+    PermissionDecision, ProviderRequestKind, Run, RunStatus, RuntimeRequest, Thread, ThreadState,
+    TurnItem, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{RunId, RuntimeRequestId, TurnItemId};
 use meridian_provider::{ModelOption, ProviderDescriptor, ReasoningEffortOption};
@@ -560,8 +560,14 @@ fn worktree_toggle_is_independent_of_plan_mode() {
     for next in ["Codex", "OpenCode", "Team Coder"] {
         harness.get_by_label(selected).click();
         steps(&mut harness, 5);
+        harness.get_by_label("Agent").click();
+        steps(&mut harness, 8);
         harness.get_by_label(next).click();
-        steps(&mut harness, 5);
+        steps(&mut harness, 8);
+        for _ in 0..2 {
+            harness.key_press(egui::Key::Escape);
+            steps(&mut harness, 5);
+        }
         harness.get_by_label("Worktree on");
         assert_eq!(harness.query_by_label("Plan").is_some(), next == "Codex");
         selected = next;
@@ -685,74 +691,6 @@ fn clicking_allow_resolves_the_pending_approval() {
         )),
         "unexpected commands: {commands:?}"
     );
-}
-
-#[test]
-fn switching_the_provider_updates_the_thread() {
-    let (shell, _, thread) = shell_with_thread("Agent thread");
-    let mut harness = harness(shell);
-
-    harness.get_by_label("Replay (offline)").click();
-    steps(&mut harness, 5);
-    harness.get_by_label("Codex").click();
-    steps(&mut harness, 5);
-
-    let commands = harness.state_mut().take_commands();
-    assert!(
-        commands.iter().any(|command| matches!(
-            command,
-            ClientCommand::UpdateThread(input)
-                if input.thread_id == thread.id
-                    && input.model_selection.as_ref().is_some_and(|selection| selection.provider_instance_id == "codex")
-        )),
-        "unexpected commands: {commands:?}"
-    );
-}
-
-#[test]
-fn provider_picker_renders_bundled_marks_and_selects_factory_droid() {
-    let (mut shell, _, thread) = shell_with_thread("Agent thread");
-    shell.apply(ClientUpdate::Providers(vec![
-        provider("replay", "Replay (offline)"),
-        provider("codex", "Codex"),
-        provider("devin", "Devin"),
-        provider("gemini", "Gemini CLI"),
-        provider("kiro", "Kiro"),
-        provider("factory-droid", "Factory Droid"),
-    ]));
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(860.0, 560.0))
-        .build_ui_state(|ui, shell| shell.ui(ui), shell);
-    harness.get_by_label("Replay (offline)").click();
-    harness.run_steps(5);
-
-    let logos = harness
-        .output()
-        .shapes
-        .iter()
-        .filter_map(|shape| match &shape.shape {
-            egui::Shape::Rect(rect)
-                if rect.fill == egui::Color32::WHITE
-                    && rect.rect.size() == egui::Vec2::splat(16.0) =>
-            {
-                rect.brush.as_ref().map(|brush| brush.fill_texture_id)
-            }
-            _ => None,
-        })
-        .collect::<std::collections::HashSet<_>>();
-    assert_eq!(
-        logos.len(),
-        5,
-        "providers with branded art draw distinct 16-point SVGs"
-    );
-    assert!(harness.query_by_label("Gemini CLI").is_some());
-    harness.get_by_label("Factory Droid").click();
-    harness.run_steps(5);
-    assert!(harness.state_mut().take_commands().iter().any(|command| matches!(
-        command,
-        ClientCommand::UpdateThread(input)
-            if input.thread_id == thread.id && input.model_selection.as_ref().is_some_and(|selection| selection.provider_instance_id == "factory-droid")
-    )));
 }
 
 #[test]
@@ -925,8 +863,10 @@ fn choosing_advertised_reasoning_applies_the_opaque_effort_id() {
     });
     let mut harness = harness(shell);
 
-    harness.get_by_label("Reasoning").click();
-    steps(&mut harness, 5);
+    harness.get_by_label("Default model").click();
+    steps(&mut harness, 8);
+    harness.get_by_label("Effort").click();
+    steps(&mut harness, 8);
     harness.get_by_label("Deep thinking").click();
     steps(&mut harness, 5);
 
@@ -941,127 +881,6 @@ fn choosing_advertised_reasoning_applies_the_opaque_effort_id() {
                     })
         )),
         "unexpected commands: {commands:?}"
-    );
-}
-
-#[test]
-fn model_menu_keeps_long_labels_inside_the_popup_and_searches_the_full_catalog() {
-    let (mut shell, _, thread) = shell_with_thread("Model picker");
-    let long_name = format!(
-        "cloudflare-workers-ai/{}",
-        "Extra long model name ".repeat(10)
-    );
-    let mut models = vec![ModelOption {
-        id: "long-model".to_owned(),
-        name: long_name.clone(),
-        ..Default::default()
-    }];
-    models.extend((0..1000).map(|i| ModelOption {
-        id: format!("provider/model-{i}"),
-        name: format!("Catalog model {i}"),
-        ..Default::default()
-    }));
-    shell.apply(ClientUpdate::Models {
-        model: None,
-        provider_instance_id: thread.model_selection.provider_instance_id.clone(),
-        result: Ok(models),
-    });
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(860.0, 560.0))
-        .build_ui_state(|ui, shell| shell.ui(ui), shell);
-    harness.get_by_label("Default model").click();
-    harness.run();
-
-    let (clip, text) = harness
-        .output()
-        .shapes
-        .iter()
-        .find_map(|shape| {
-            let egui::Shape::Text(text) = &shape.shape else {
-                return None;
-            };
-            (text.galley.job.text == long_name).then_some((shape.clip_rect, text))
-        })
-        .expect("the long model name was drawn");
-    assert!(text.galley.elided);
-    assert!(text.visual_bounding_rect().right() <= clip.right());
-    assert!(harness.query_by_label("Catalog model 999").is_none());
-
-    let search = harness.get_by_role(Role::TextInput);
-    assert!(search.accesskit_node().is_focused());
-    let bounds = search.accesskit_node().bounding_box().unwrap();
-    let search_rect = egui::Rect::from_min_max(
-        egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
-        egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
-    );
-    assert!(harness.output().shapes.iter().any(|shape| matches!(
-        &shape.shape,
-        egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::code()
-            && rect.rect.contains_rect(search_rect)
-            && search_rect.left() - rect.rect.left() >= 24.0
-    )));
-
-    search.type_text("no results for this");
-    harness.run();
-    harness.get_by_label("No matching models");
-    harness
-        .get_by_role_and_label(Role::Button, "Clear search")
-        .click();
-    harness.run();
-    assert!(harness.query_by_label("No matching models").is_none());
-    assert!(harness.query_by_label("Catalog model 999").is_none());
-
-    let search = harness.get_by_role(Role::TextInput);
-    assert!(search.accesskit_node().is_focused());
-    search.type_text("PROVIDER/MODEL-999");
-    harness.run();
-    harness.get_by_label("Catalog model 999").click();
-    harness.run();
-    assert!(harness.query_by_role(Role::TextInput).is_none());
-    assert!(harness.state_mut().take_commands().iter().any(|command| matches!(
-        command,
-        ClientCommand::UpdateThread(input)
-            if input.thread_id == thread.id
-                && input.model_selection.as_ref().and_then(|selection| selection.model.as_deref()) == Some("provider/model-999")
-    )));
-
-    let selection = ModelSelection {
-        model: Some("long-model".to_owned()),
-        ..thread.model_selection.clone()
-    };
-    let shell = harness.state_mut();
-    shell.model.threads[0].model_selection = selection.clone();
-    shell
-        .model
-        .thread
-        .as_mut()
-        .unwrap()
-        .thread
-        .as_mut()
-        .unwrap()
-        .model_selection = selection;
-    harness.run();
-    let button_text = harness
-        .output()
-        .shapes
-        .iter()
-        .find_map(|shape| {
-            let egui::Shape::Text(text) = &shape.shape else {
-                return None;
-            };
-            (text.galley.job.text == long_name).then_some(text)
-        })
-        .expect("selected model label was drawn");
-    assert!(button_text.galley.elided);
-    assert!(button_text.galley.size().x <= 177.0);
-    assert!(
-        harness
-            .get_by_label("Send")
-            .accesskit_node()
-            .bounding_box()
-            .unwrap()
-            .x1
-            <= 860.0
     );
 }
 
@@ -1133,10 +952,14 @@ fn compact_thread_keeps_tool_details_and_composer_controls_inside_the_window() {
             "{rect:?}"
         );
     };
+    // One button covers the agent, model and effort, and speaks all three.
+    let button = harness.get_by_role_and_label(Role::Button, &model_name);
+    assert_eq!(
+        button.accesskit_node().value(),
+        Some(format!("{provider} · {effort}"))
+    );
     for label in [
-        &provider,
         &model_name,
-        &effort,
         &"Auto".to_owned(),
         &"Send".to_owned(),
         &tool_label,
@@ -2070,45 +1893,6 @@ fn searching_agents_keeps_the_search_field_where_it_is() {
     harness.get_by_role(Role::TextInput).type_text("zzz");
     harness.step();
     harness.get_by_label("No matches");
-    assert_eq!(harness.get_by_role(Role::TextInput).rect().top(), search);
-}
-
-#[test]
-fn the_model_menu_holds_its_search_field_still_while_a_search_narrows_it() {
-    let (mut shell, _, thread) = shell_with_thread("Model search");
-    shell.apply(ClientUpdate::Models {
-        model: None,
-        provider_instance_id: thread.model_selection.provider_instance_id.clone(),
-        result: Ok((0..40)
-            .map(|i| ModelOption {
-                id: format!("provider/model-{i}"),
-                name: format!("Catalog model {i}"),
-                ..Default::default()
-            })
-            .collect()),
-    });
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(860.0, 560.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(|ui, shell| shell.ui(ui), shell);
-    harness.run();
-    let button = harness.get_by_label("Default model").rect();
-    harness.get_by_label("Default model").click();
-    steps(&mut harness, 30);
-    let search = harness.get_by_role(Role::TextInput).rect();
-    assert!(search.bottom() < button.top(), "the menu opens upward");
-    let search = search.top();
-
-    harness.get_by_role(Role::TextInput).type_text("model-3");
-    for _ in 0..3 {
-        harness.step();
-        assert_eq!(harness.get_by_role(Role::TextInput).rect().top(), search);
-    }
-    harness.get_by_label("Catalog model 3");
-    assert!(harness.query_by_label("Catalog model 1").is_none());
-    harness.get_by_role(Role::TextInput).type_text("zzz");
-    harness.step();
-    harness.get_by_label("No matching models");
     assert_eq!(harness.get_by_role(Role::TextInput).rect().top(), search);
 }
 

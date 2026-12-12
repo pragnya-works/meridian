@@ -635,8 +635,10 @@ fn a_saved_edit_refreshes_the_composer_catalog() {
         }]),
     });
     harness.run();
-    harness.get_by_label("Reasoning").click();
-    steps(&mut harness, 5);
+    harness.get_by_label("Default model").click();
+    steps(&mut harness, 8);
+    harness.get_by_label("Effort").click();
+    steps(&mut harness, 8);
     harness.get_by_label("Vendor Deep");
 }
 

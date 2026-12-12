@@ -293,10 +293,18 @@ impl ReasoningEffortOption {
     }
 }
 
+/// The `description` an agent sent with a model or level, or nothing.
+pub(crate) fn description_of(value: &serde_json::Value) -> String {
+    value["description"].as_str().unwrap_or_default().to_owned()
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
     pub id: String,
     pub name: String,
+    /// One line about the model in the agent's own words, when it sends one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<ReasoningEffortOption>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

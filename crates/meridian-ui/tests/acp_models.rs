@@ -10,7 +10,7 @@
 #[path = "../../meridian-provider/src/bin/acp_mock_agent.rs"]
 mod mock_agent;
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{InteractionMode, MessageRole, ModelSelection, RuntimeMode};
 use meridian_core::ids::{ProjectId, ThreadId};
 use meridian_provider::ProviderRegistry;
@@ -102,6 +102,18 @@ impl Desktop {
             .get_by_role_and_label(egui::accesskit::Role::Button, label)
             .click();
         self.draw();
+    }
+
+    /// Whether the button `label` speaks a value containing `part`.
+    fn reads(&self, label: &str, part: &str) -> bool {
+        self.window
+            .query_by_role_and_label(egui::accesskit::Role::Button, label)
+            .is_some_and(|button| {
+                button
+                    .accesskit_node()
+                    .value()
+                    .is_some_and(|value| value.contains(part))
+            })
     }
 
     fn model_ids(&self) -> Vec<String> {
@@ -205,8 +217,9 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
     // The session reply has no models; the pickers appear from the updates
     // that follow it, with the agent's final default and its levels.
     desktop.wait_until("the model and reasoning pickers", |desktop| {
-        desktop.has_button("Default model")
-            && desktop.has_button("Reasoning")
+        // The button names the model and, once the levels arrive, the one
+        // it runs at.
+        desktop.reads("Default model", "Default level")
             && desktop.model().provider(AGENT).is_some_and(|provider| {
                 provider.capabilities.model_selection && provider.capabilities.reasoning_effort
             })

@@ -1586,9 +1586,9 @@ impl Shell {
         }
         if let Some(change) = output.change {
             match change {
-                SettingChange::Provider(provider) => {
-                    settings.provider = provider;
-                    settings.model = None;
+                SettingChange::Provider { id, model } => {
+                    settings.provider = id;
+                    settings.model = model;
                     settings.effort = None;
                 }
                 SettingChange::Model(model) => {
@@ -1843,10 +1843,10 @@ fn update_for(thread: &Thread, change: SettingChange) -> UpdateThreadInput {
         worktree_isolation: None,
     };
     match change {
-        SettingChange::Provider(provider) => {
+        SettingChange::Provider { id, model } => {
             update.model_selection = Some(ModelSelection {
-                provider_instance_id: provider,
-                model: None,
+                provider_instance_id: id,
+                model,
                 options: Default::default(),
             });
         }

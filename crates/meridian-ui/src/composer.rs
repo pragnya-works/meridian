@@ -37,7 +37,11 @@ pub struct TurnSettings {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingChange {
-    Provider(String),
+    /// Another agent, with one of its models or its default.
+    Provider {
+        id: String,
+        model: Option<String>,
+    },
     Model(Option<String>),
     Effort(Option<String>),
     WorktreeIsolation(bool),
@@ -433,8 +437,7 @@ pub fn show(
                             ui.ctx().request_repaint();
                         }
                     }
-                    pickers::agent_and_model(ui, model, input.settings, &mut output);
-                    pickers::effort(ui, model, input.settings, input.motion, &mut output);
+                    pickers::agent_and_model(ui, model, input.settings, input.motion, &mut output);
                 },
             );
         });
@@ -580,7 +583,7 @@ fn show_draft_tray(
     let hidden_below = offset + scroll.inner_rect.height() < scroll.content_size.y - 0.5;
     for (hidden, top) in [(hidden_above, true), (hidden_below, false)] {
         if hidden {
-            edge_fade(ui, scroll.inner_rect, top);
+            edge_fade(ui, scroll.inner_rect, top, theme::surface());
         }
     }
     if let Some((index, keyed)) = remove {
@@ -594,20 +597,20 @@ fn show_draft_tray(
     preview
 }
 
-/// Fades the composer surface over scrolled content at one edge of `rect`.
-fn edge_fade(ui: &Ui, rect: Rect, top: bool) {
+/// Fades `surface` over scrolled content at one edge of `rect`.
+pub(crate) fn edge_fade(ui: &Ui, rect: Rect, top: bool, surface: Color32) {
     const HEIGHT: f32 = 24.0;
     let (band, inner, outer) = if top {
         (
             Rect::from_min_size(rect.min, vec2(rect.width(), HEIGHT)),
-            theme::surface(),
+            surface,
             Color32::TRANSPARENT,
         )
     } else {
         (
             Rect::from_min_max(pos2(rect.left(), rect.bottom() - HEIGHT), rect.max),
             Color32::TRANSPARENT,
-            theme::surface(),
+            surface,
         )
     };
     let mut mesh = egui::Mesh::default();

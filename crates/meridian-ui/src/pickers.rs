@@ -1,15 +1,17 @@
-//! The composer's pickers and the menus they open. Inside the box sit the
-//! agent, model and reasoning effort; the row under it holds access mode and
+//! The composer's pickers and the menus they open. Inside the box sits one
+//! control for the agent, model and reasoning effort; the row under it holds access mode and
 //! the plan and worktree toggles.
 
+mod turn_menu;
+pub(crate) use turn_menu::show as agent_and_model;
+
 use crate::composer::{ComposerOutput, SettingChange, TurnSettings};
-use crate::effort;
-use crate::model::{AppModel, ModelCatalog};
+use crate::model::AppModel;
 use crate::theme;
 use crate::widgets::{self, Icon};
 use egui::{
-    Color32, CornerRadius, Frame, Margin, Popup, PopupCloseBehavior, Rect, Response, RichText,
-    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Color32, CornerRadius, Frame, Margin, Popup, Rect, Response, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use meridian_core::domain::{InteractionMode, RuntimeMode, Thread};
 
@@ -130,27 +132,23 @@ pub(crate) fn provider_mark(id: &str) -> PickerMark {
 
 /// What sits in front of a picker's label.
 enum Leading {
-    None,
     Mark(PickerMark),
     /// A mark drawn in the warning color whatever the trigger's state.
     Caution(PickerMark),
-    /// The reasoning brain, filled from the bottom to this share of it.
-    Brain(f32),
 }
 
 impl Leading {
     fn width(&self) -> f32 {
         match self {
-            Self::None => 0.0,
-            Self::Mark(_) | Self::Caution(_) | Self::Brain(_) => widgets::ICON_INLINE + 6.0,
+            Self::Mark(_) | Self::Caution(_) => widgets::ICON_INLINE + 6.0,
         }
     }
 
     fn paint(self, ui: &mut Ui, rect: Rect, color: Color32) {
         match self {
-            Self::Brain(filled) => paint_brain(ui, rect, filled, color),
-            Self::None => {}
-            Self::Mark(mark) => mark.paint(ui, rect, color),
+            // Tinted with its label: the artwork is white, which a light
+            // surface would swallow.
+            Self::Mark(mark) => mark.paint_quiet(ui, rect, color),
             Self::Caution(mark) => mark.paint(ui, rect, theme::warning()),
         }
     }
@@ -232,6 +230,10 @@ struct Shown<'a> {
     name: &'a str,
     text: &'a str,
     color: Option<Color32>,
+    /// Whose value it is, spoken after it.
+    owner: Option<&'a str>,
+    /// A second, quieter part after the value, in its own color.
+    suffix: Option<(&'a str, Color32)>,
 }
 
 impl<'a> Shown<'a> {
@@ -240,6 +242,33 @@ impl<'a> Shown<'a> {
             name: label,
             text: label,
             color: None,
+            owner: None,
+            suffix: None,
+        }
+    }
+
+    fn then(self, text: &'a str, color: Color32) -> Self {
+        Self {
+            suffix: Some((text, color)),
+            ..self
+        }
+    }
+
+    fn of(self, owner: &'a str) -> Self {
+        Self {
+            owner: Some(owner),
+            ..self
+        }
+    }
+
+    /// A control named one thing that reads another.
+    fn spoken(name: &'a str, text: &'a str) -> Self {
+        Self {
+            name,
+            text,
+            color: None,
+            owner: None,
+            suffix: None,
         }
     }
 
@@ -250,6 +279,8 @@ impl<'a> Shown<'a> {
             name,
             text: value,
             color: Some(theme::text_faint()),
+            owner: None,
+            suffix: None,
         }
     }
 }
@@ -289,7 +320,14 @@ fn trigger_as(
     } else {
         widgets::ICON_INLINE
     };
-    let width = galley.size().x + leading_width + PADDING * 2.0 + trailing;
+    let suffix = reads.suffix.map(|(text, color)| {
+        let galley = widgets::single_line(ui, text, theme::medium(12.5), color, LABEL_WIDTH);
+        (galley, color)
+    });
+    let suffix_width = suffix
+        .as_ref()
+        .map_or(0.0, |(galley, _)| galley.size().x + GAP);
+    let width = galley.size().x + suffix_width + leading_width + PADDING * 2.0 + trailing;
     let sense = if enabled {
         Sense::click()
     } else {
@@ -299,9 +337,12 @@ fn trigger_as(
     response.widget_info(|| {
         let mut info =
             egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled() && enabled, label);
-        if reads.text != label {
-            info.current_text_value = Some(reads.text.to_owned());
-        }
+        let value = (reads.text != label).then_some(reads.text);
+        let spoken: Vec<&str> = [value, reads.owner, reads.suffix.map(|(text, _)| text)]
+            .into_iter()
+            .flatten()
+            .collect();
+        info.current_text_value = (!spoken.is_empty()).then(|| spoken.join(" · "));
         info
     });
     let open = enabled && Popup::is_id_open(ui.ctx(), popover_id(&response));
@@ -335,6 +376,11 @@ fn trigger_as(
     let text_size = galley.size();
     ui.painter()
         .galley(pos2(x, rect.center().y - text_size.y / 2.0), galley, color);
+    if let Some((galley, color)) = suffix {
+        let top = rect.center().y - galley.size().y / 2.0;
+        ui.painter()
+            .galley(pos2(x + text_size.x + GAP, top), galley, color);
+    }
     if enabled {
         let chevron = Rect::from_center_size(
             pos2(
@@ -547,253 +593,6 @@ fn menu_heading(ui: &mut Ui, text: &str) {
         });
 }
 
-/// Room for a menu above or below its button, whichever is larger.
-fn menu_room(ui: &Ui, button: &Response) -> f32 {
-    let screen = ui.ctx().content_rect();
-    (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom())
-}
-
-/// The agent's mark beside its model. The agent is named by the mark, on
-/// hover and to screen readers; it spells itself out only when it has no
-/// models to stand beside it.
-pub(crate) fn agent_and_model(
-    ui: &mut Ui,
-    model: &AppModel,
-    settings: &TurnSettings,
-    output: &mut ComposerOutput,
-) {
-    let agent = agent_name(model, &settings.provider);
-    let model_label = model_label(model, settings);
-    provider(ui, model, settings, agent, model_label.is_none(), output);
-    if model_label.is_some() {
-        self::model(ui, model, settings, output);
-    }
-}
-
-/// What the model picker reads, or `None` when the agent has no models.
-fn model_label<'a>(model: &'a AppModel, settings: &'a TurnSettings) -> Option<&'a str> {
-    match model.models(&settings.provider)? {
-        ModelCatalog::Ready(models) if models.iter().any(|option| !option.id.is_empty()) => {
-            Some(selected_model_name(models, settings))
-        }
-        ModelCatalog::Ready(_) => None,
-        ModelCatalog::Loading => Some("Loading models…"),
-        ModelCatalog::Failed(_) => Some("Default model"),
-    }
-}
-
-fn selected_model_name<'a>(
-    models: &'a [meridian_provider::ModelOption],
-    settings: &'a TurnSettings,
-) -> &'a str {
-    settings.model.as_ref().map_or("Default model", |id| {
-        models
-            .iter()
-            .find(|option| &option.id == id)
-            .map_or(id.as_str(), |option| option.name.as_str())
-    })
-}
-
-/// The name of the model an unpinned thread will run, when the catalog says.
-fn resolved_default<'a>(
-    models: &'a [meridian_provider::ModelOption],
-    settings: &TurnSettings,
-) -> Option<&'a str> {
-    if settings.model.is_some() {
-        return None;
-    }
-    models
-        .iter()
-        .find(|option| option.is_default && !option.id.is_empty())
-        .map(|option| option.name.as_str())
-}
-
-fn provider(
-    ui: &mut Ui,
-    model: &AppModel,
-    settings: &TurnSettings,
-    label: &str,
-    named: bool,
-    output: &mut ComposerOutput,
-) {
-    let response = trigger_with(
-        ui,
-        Leading::Mark(provider_mark(&settings.provider)),
-        label,
-        named.then_some(LABEL_WIDTH),
-        true,
-    );
-    let room = menu_room(ui, &response);
-    popover(&response).width(264.0).show(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        menu_heading(ui, "Agent");
-        egui::ScrollArea::vertical()
-            .max_height((room - 52.0).clamp(72.0, 336.0))
-            .show(ui, |ui| {
-                for provider in &model.providers {
-                    let selected = provider.instance_id == settings.provider;
-                    if choice(
-                        ui,
-                        Choice {
-                            detail: Some(&provider.driver),
-                            mark: Some((provider_mark(&provider.instance_id), theme::text_muted())),
-                            ..Choice::new(selected, &provider.display_name)
-                        },
-                    ) && !selected
-                    {
-                        output.change = Some(SettingChange::Provider(provider.instance_id.clone()));
-                    }
-                }
-            });
-    });
-}
-
-fn model(ui: &mut Ui, model: &AppModel, settings: &TurnSettings, output: &mut ComposerOutput) {
-    let width = Some(MODEL_LABEL_WIDTH);
-    match model.models(&settings.provider) {
-        Some(ModelCatalog::Ready(models)) if models.iter().any(|option| !option.id.is_empty()) => {
-            let response = match resolved_default(models, settings) {
-                Some(name) => trigger_as(
-                    ui,
-                    Leading::None,
-                    Shown::inherited("Default model", name),
-                    width,
-                    true,
-                ),
-                None => {
-                    let label = selected_model_name(models, settings);
-                    trigger_with(ui, Leading::None, label, width, true)
-                }
-            };
-            model_menu(ui, &response, models, settings.model.as_deref(), output);
-        }
-        Some(ModelCatalog::Loading) => {
-            trigger_with(ui, Leading::None, "Loading models…", width, false);
-        }
-        Some(ModelCatalog::Failed(error)) => {
-            trigger_with(ui, Leading::None, "Default model", width, false).on_hover_text(error);
-        }
-        _ => {}
-    }
-}
-
-fn model_menu(
-    ui: &Ui,
-    button: &Response,
-    models: &[meridian_provider::ModelOption],
-    selected: Option<&str>,
-    output: &mut ComposerOutput,
-) {
-    let query_id = button.id.with("model-search");
-    let mut query = if button.clicked() {
-        String::new()
-    } else {
-        ui.data_mut(|data| data.get_temp::<String>(query_id))
-            .unwrap_or_default()
-    };
-    const WIDTH: f32 = 320.0;
-    let room = menu_room(ui, button);
-    popover(button)
-        .frame(widgets::menu_frame().inner_margin(Margin::same(6)))
-        .width(WIDTH)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_width(WIDTH);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let changed = model_search(ui, &mut query, button.clicked());
-            ui.add_space(6.0);
-            let needle = query.trim().to_lowercase();
-            let matches = models
-                .iter()
-                .filter(|model| {
-                    !model.id.is_empty()
-                        && (needle.is_empty()
-                            || model.name.to_lowercase().contains(&needle)
-                            || model.id.to_lowercase().contains(&needle))
-                })
-                .collect::<Vec<_>>();
-            if needle.is_empty()
-                && choice(
-                    ui,
-                    Choice {
-                        detail: Some("Whatever the agent picks"),
-                        ..Choice::new(selected.is_none(), "Default model")
-                    },
-                )
-            {
-                output.change = Some(SettingChange::Model(None));
-                ui.close();
-            }
-            if matches.is_empty() {
-                no_matches(ui);
-            } else {
-                if needle.is_empty() {
-                    menu_heading(ui, "Models");
-                } else {
-                    menu_heading(
-                        ui,
-                        &match matches.len() {
-                            1 => "1 match".to_owned(),
-                            count => format!("{count} matches"),
-                        },
-                    );
-                }
-                let budget = (room - 160.0).clamp(64.0, 320.0);
-                let list_height = (budget / CHOICE_HEIGHT).floor() * CHOICE_HEIGHT;
-                let mut list = egui::ScrollArea::vertical()
-                    .auto_shrink([false, true])
-                    .max_height(list_height.max(CHOICE_HEIGHT));
-                if button.clicked() || changed {
-                    list = list.vertical_scroll_offset(0.0);
-                }
-                list.show_rows(ui, CHOICE_HEIGHT, matches.len(), |ui, rows| {
-                    for model in &matches[rows] {
-                        if choice(
-                            ui,
-                            Choice {
-                                highlight: Some(&needle),
-                                ..Choice::new(selected == Some(model.id.as_str()), &model.name)
-                            },
-                        ) {
-                            output.change = Some(SettingChange::Model(Some(model.id.clone())));
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            // A search keeps the height the menu opened with. The menu often
-            // opens upward from the composer, so a shorter one would pull its
-            // search field down under the cursor with every key.
-            let height_id = query_id.with("height");
-            if needle.is_empty() {
-                let height = ui.min_rect().height();
-                ui.data_mut(|data| data.insert_temp(height_id, height));
-            } else if let Some(height) = ui.data(|data| data.get_temp::<f32>(height_id)) {
-                let top = ui.min_rect().top();
-                ui.expand_to_include_y(top + height);
-            }
-            ui.data_mut(|data| data.insert_temp(query_id, query));
-        });
-}
-
-fn no_matches(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover());
-    widgets::paint_icon(
-        ui,
-        Rect::from_center_size(rect.center() - vec2(0.0, 12.0), Vec2::splat(18.0)),
-        Icon::Search,
-        theme::text_faint(),
-    );
-    ui.put(
-        Rect::from_center_size(rect.center() + vec2(0.0, 14.0), vec2(rect.width(), 20.0)),
-        egui::Label::new(
-            RichText::new("No matching models")
-                .font(theme::body(13.0))
-                .color(theme::text_muted()),
-        ),
-    );
-}
-
 fn model_search(ui: &mut Ui, query: &mut String, autofocus: bool) -> bool {
     widgets::input_bar()
         .show(ui, |ui| {
@@ -835,70 +634,6 @@ fn model_search(ui: &mut Ui, query: &mut String, autofocus: bool) -> bool {
             .inner
         })
         .inner
-}
-
-pub(crate) fn effort(
-    ui: &mut Ui,
-    model: &AppModel,
-    settings: &TurnSettings,
-    motion: theme::Motion,
-    output: &mut ComposerOutput,
-) {
-    let Some(ModelCatalog::Ready(models)) = model.models(&settings.provider) else {
-        return;
-    };
-    let active_model = match settings.model.as_deref() {
-        Some(selected) => models.iter().find(|option| option.id == selected),
-        None => models.iter().find(|option| option.is_default),
-    };
-    let Some(mut active_model) = active_model else {
-        return;
-    };
-    if active_model.reasoning_discovery_pending {
-        match model.selected_model_options(&settings.provider, &active_model.id) {
-            Some(ModelCatalog::Ready(models)) => {
-                let Some(selected) = models.iter().find(|option| option.id == active_model.id)
-                else {
-                    return;
-                };
-                active_model = selected;
-            }
-            Some(ModelCatalog::Failed(error)) => {
-                trigger(ui, Leading::Brain(0.0), "Reasoning unavailable", false)
-                    .on_hover_text(error);
-                return;
-            }
-            _ => {
-                trigger(ui, Leading::Brain(0.0), "Loading reasoning…", false);
-                return;
-            }
-        }
-    }
-    let levels = effort::levels(active_model);
-    if levels.is_empty() {
-        return;
-    }
-    let choice = effort::Selection::new(&levels, active_model, settings.effort.as_deref());
-    let reads = match (choice.explicit, choice.default) {
-        (Some(index), _) => Shown {
-            color: (effort::heat(index, levels.len()) > 0.0).then(theme::accent_strong),
-            ..Shown::named(levels[index].label)
-        },
-        (None, Some(index)) => Shown::inherited("Reasoning", levels[index].label),
-        (None, None) => Shown::named("Reasoning"),
-    };
-    let shown = choice.explicit.or(choice.default);
-    let filled = shown.map_or(0.0, |index| brain_fill(index, levels.len()));
-    let response = trigger_as(ui, Leading::Brain(filled), reads, Some(LABEL_WIDTH), true);
-    popover(&response)
-        .width(effort::POPOVER_WIDTH)
-        .frame(widgets::menu_frame().inner_margin(Margin::same(0)))
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            if let Some(change) = effort::popover(ui, &levels, &choice, motion) {
-                output.change = Some(SettingChange::Effort(change));
-            }
-        });
 }
 
 pub(crate) fn access(ui: &mut Ui, settings: &TurnSettings, output: &mut ComposerOutput) {
