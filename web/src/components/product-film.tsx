@@ -187,7 +187,7 @@ function Sidebar() {
     <div className="film-sidebar">
       <div className="film-lights"><i /><i /><i /></div>
       <div className="film-brand"><BrandMark size={18} />Meridian</div>
-      <div className="film-new" data-on={draft}><Icon name="note-pencil" size={14} />New thread</div>
+      <div className="film-new" data-on={draft}><Icon name="pencil" size={14} />New thread</div>
       <div className="film-caption"><span>Projects</span><Icon name="plus" size={12} /></div>
       <div className="film-project">
         <Icon name="caret-down" size={10} className="film-faint" />
@@ -350,7 +350,7 @@ function ComposerA() {
       focused={focused}
       caret={caret}
       agent={agent}
-      access={{ icon: 'pencil-simple', label: 'Accept edits' }}
+      access={{ icon: 'pencil', label: 'Accept edits' }}
       worktree={worktree}
       busy={busy}
       steer={busy}
@@ -429,7 +429,7 @@ function Changes() {
   return (
     <div className="film-card film-changes">
       <div className="film-card-head">
-        <Icon name="pencil-simple" size={13} className="film-faint" />
+        <Icon name="pencil" size={13} className="film-faint" />
         <strong>2 files changed</strong>
         <Counts add={22} del={2} />
         <Icon name="caret-down" size={10} className="film-faint film-push" />
@@ -478,7 +478,7 @@ function QueueRow() {
       <span>{followUp}</span>
       <span className="film-queue-tools">
         <Icon name="lightning" size={12} />
-        <Icon name="pencil-simple" size={12} />
+        <Icon name="pencil" size={12} />
         <Icon name="x" size={12} />
       </span>
     </div>
@@ -496,8 +496,8 @@ function ThreadA() {
           <Item at={T.thought}><Tool icon="brain" verb="Thought for 3s" chip="" /></Item>
           <Item at={T.read}><Tool icon="file-text" verb="Read" chip="src/server.rs" /></Item>
           <Item at={T.searched}><Tool icon="magnifying-glass" verb="Searched" chip="request_id" /></Item>
-          <Item at={T.edit1}><Tool icon="pencil-simple" verb="Edited" chip="src/middleware.rs"><Counts add={18} del={2} /></Tool></Item>
-          <Item at={T.edit2}><Tool icon="pencil-simple" verb="Edited" chip="src/server.rs"><Counts add={4} del={0} /></Tool></Item>
+          <Item at={T.edit1}><Tool icon="pencil" verb="Edited" chip="src/middleware.rs"><Counts add={18} del={2} /></Tool></Item>
+          <Item at={T.edit2}><Tool icon="pencil" verb="Edited" chip="src/server.rs"><Counts add={4} del={0} /></Tool></Item>
           <Item at={T.replyA}><Reply text={replyA} at={T.replyA} /></Item>
           <Item at={T.approval}><Approval /></Item>
           <Item at={T.ranTests}><TestRun /></Item>

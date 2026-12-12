@@ -51,10 +51,10 @@ pub fn mode_label(mode: &RuntimeMode) -> &'static str {
 
 fn mode_icon(mode: &RuntimeMode) -> Icon {
     match mode {
-        RuntimeMode::ApprovalRequired => Icon::ShieldCheck,
+        RuntimeMode::ApprovalRequired => Icon::Hand,
         RuntimeMode::AutoAcceptEdits => Icon::Pencil,
         RuntimeMode::Auto => Icon::Shield,
-        RuntimeMode::FullAccess => Icon::Lightning,
+        RuntimeMode::FullAccess => Icon::LockOpen,
     }
 }
 

@@ -1409,7 +1409,7 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
     let payload = request.payload.as_ref().unwrap_or(&Value::Null);
     card(ui, theme::warning().gamma_multiply(0.38), |ui| {
         ui.horizontal(|ui| {
-            header(ui, Icon::ShieldCheck, theme::warning(), "Approval needed");
+            header(ui, Icon::Hand, theme::warning(), "Approval needed");
             ui.label(
                 RichText::new(request_kind_label(&request.kind))
                     .font(theme::body(12.5))

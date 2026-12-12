@@ -239,7 +239,7 @@ pub fn show(
                                 row.center().y,
                                 1,
                                 true,
-                                Icon::Compose,
+                                Icon::Pencil,
                                 false,
                                 &format!("New thread in {}", project.title),
                                 "New thread in this project",
@@ -553,7 +553,7 @@ fn new_thread_button(ui: &mut Ui) -> egui::Response {
             pos2(rect.left() + ROW_INSET, rect.center().y - GLYPH / 2.0),
             Vec2::splat(GLYPH),
         ),
-        Icon::Compose,
+        Icon::Pencil,
         theme::text_strong(),
     );
     ui.painter().text(

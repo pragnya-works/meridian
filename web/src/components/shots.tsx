@@ -237,7 +237,7 @@ export function DiffShot({ live }: ShotProps) {
     <div className="v-diff" data-step={step}>
       <div className="g-panel g-changes">
         <div className="g-changes-head">
-          <Icon name="pencil-simple" size={13} />
+          <Icon name="pencil" size={13} />
           <strong>2 files changed</strong>
           <span className="g-add">+22</span>
           <span className="g-del">-7</span>
@@ -335,7 +335,7 @@ export function McpShot({ live }: ShotProps) {
 
 const accessModes = [
   { icon: 'shield-check', label: 'Ask first', hint: 'Review approval requests' },
-  { icon: 'pencil-simple', label: 'Accept edits', hint: 'Allow edits without approval' },
+  { icon: 'pencil', label: 'Accept edits', hint: 'Allow edits without approval' },
   { icon: 'shield', label: 'Auto', hint: 'Use the agent\'s Auto policy' },
   { icon: 'lightning', label: 'Full access', hint: 'Skip Meridian approval prompts' },
 ] as const satisfies readonly { icon: IconName; label: string; hint: string }[];
