@@ -21,7 +21,7 @@ pub(super) fn show(ui: &mut Ui, project: &Project) {
                 .color(theme::text_strong()),
         );
     });
-    ui.add_space(8.0);
+    ui.add_space(18.0);
     row(ui, PROJECT_ROW, true, |ui| {
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -40,7 +40,7 @@ pub(super) fn show(ui: &mut Ui, project: &Project) {
             theme::text_faint(),
         );
     });
-    ui.add_space(4.0);
+    ui.add_space(30.0);
     ui.spacing_mut().item_spacing.y = spacing;
 }
 

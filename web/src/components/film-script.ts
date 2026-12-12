@@ -292,11 +292,11 @@ const main: Rect = { x: 232, y: 0, w: W - 232, h: H };
 
 export const shots: Shot[] = [
   { at: 0, dur: 0, wide: full, tight: main },
-  { at: 500, dur: 1100, wide: { x: 270, y: 120, w: 740, h: 330 }, tight: { x: 376, y: 140, w: 520, h: 330 } },
+  { at: 500, dur: 1100, wide: { x: 270, y: 105, w: 740, h: 345 }, tight: { x: 376, y: 115, w: 520, h: 345 } },
   { at: 2800, dur: 700, wide: { x: 270, y: 70, w: 740, h: 380 }, tight: { x: 404, y: 100, w: 520, h: 360 } },
   // The other agent's models and the slider beside them need the most room.
   { at: 4200, dur: 600, wide: { x: 290, y: 24, w: 740, h: 420 }, tight: { x: 408, y: 24, w: 620, h: 420 } },
-  { at: 7150, dur: 600, wide: { x: 270, y: 120, w: 740, h: 330 }, tight: { x: 376, y: 170, w: 520, h: 300 } },
+  { at: 7150, dur: 600, wide: { x: 270, y: 105, w: 740, h: 345 }, tight: { x: 376, y: 130, w: 520, h: 340 } },
   { at: 8450, dur: 1100, wide: full, tight: main },
   { at: 9900, dur: 1500, wide: { x: 270, y: 110, w: 720, h: 420 }, tight: { x: 376, y: 140, w: 520, h: 400 } },
   { at: 16300, dur: 900, wide: { x: 300, y: 170, w: 660, h: 360 }, tight: { x: 376, y: 190, w: 520, h: 340 } },
