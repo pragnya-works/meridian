@@ -27,8 +27,11 @@ import {
   chapters,
   clamp01,
   draftText,
+  dragging,
   draftTyped,
   easePointer,
+  effortLight,
+  effortPosition,
   elapsedLabel,
   followTyped,
   followUp,
@@ -45,10 +48,13 @@ import {
   threadStatus,
   typingNow,
   clicks,
+  efforts,
   type Point,
+  type Rect as ShotRect,
   type Target,
   type ThreadId,
 } from './film-script';
+import { EffortBrain, EffortPopover } from './film-effort';
 import { Icon, type IconName } from './icons';
 import { LoaderGrid, SuccessCheck, useLive, useReducedMotion } from './motion';
 import { ProviderIcon, providerIcons } from './provider-icon';
@@ -89,9 +95,9 @@ function useAppear(at: number) {
 // ---------- Small parts ----------
 
 const agentsInPicker = [
-  { id: 'claude', name: 'Claude Code', icon: providerIcons.claude },
-  { id: 'codex', name: 'Codex', icon: providerIcons.codex },
-  { id: 'opencode', name: 'OpenCode', icon: providerIcons.opencode },
+  { id: 'claude', name: 'Claude Code', icon: providerIcons.claude, model: 'Sonnet 5.5' },
+  { id: 'codex', name: 'Codex', icon: providerIcons.codex, model: 'GPT-5.5' },
+  { id: 'opencode', name: 'OpenCode', icon: providerIcons.opencode, model: 'Default model' },
   { id: 'gemini', name: 'Gemini CLI', icon: providerIcons.gemini },
   { id: 'droid', name: 'Factory Droid', icon: providerIcons.droid },
 ] as const;
@@ -133,7 +139,7 @@ function Counts({ add, del }: { add: number; del: number }) {
 
 function StatusDot({ status }: { status: string }) {
   if (status === 'idle' || status === 'absent') return <span className="film-dot-slot" />;
-  return <span className="film-dot-slot"><i className="film-dot" data-status={status} /></span>;
+  return <span className="film-dot-slot">{status === 'working' ? <i className="film-row-spinner" /> : <i className="film-dot" data-status={status} />}</span>;
 }
 
 function Reply({ text, at }: { text: string; at: number }) {
@@ -200,7 +206,10 @@ function Sidebar() {
         <ThreadRow id="b" title="Review cache strategy" time="4m" icon={providerIcons.opencode} />
         <ThreadRow id="c" title="Update release notes" time="2h" icon={providerIcons.gemini} />
       </ul>
-      <div className="film-connection"><i />Connected</div>
+      <div className="film-footer">
+        <span><Icon name="sliders-horizontal" size={14} />Custom models</span>
+        <span><Icon name="gear-six" size={14} />Settings</span>
+      </div>
     </div>
   );
 }
@@ -217,8 +226,12 @@ function Header() {
       {view !== 'draft' && (
         <div key={view} className="film-header-title">
           <strong>{thread.title}</strong>
-          <ProviderIcon src={thread.icon} size={13} className="film-faint" />
-          <Icon name="dots-three" size={16} className="film-header-menu" />
+          <span className="film-header-actions">
+            <ProviderIcon src={thread.icon} size={13} className="film-faint" />
+            <Icon name="file-text" size={15} />
+            <Icon name="terminal" size={15} />
+            <Icon name="dots-three" size={16} />
+          </span>
         </div>
       )}
     </div>
@@ -232,7 +245,8 @@ type ComposerProps = {
   hint: string;
   focused: boolean;
   caret: boolean;
-  agent: { name: string; icon: string };
+  agent: { name: string; icon: string; model: string };
+  effort?: ReactNode;
   access: { icon: IconName; label: string };
   worktree?: boolean;
   busy: boolean;
@@ -240,7 +254,9 @@ type ComposerProps = {
   sendPressed: boolean;
   sendHover: boolean;
   providerHover?: boolean;
+  providerPressed?: boolean;
   worktreeHover?: boolean;
+  worktreePressed?: boolean;
   tooltip?: 'worktree' | 'queue' | null;
   picker?: { open: boolean; hover: number; selected: number };
   branch: string;
@@ -262,9 +278,8 @@ function ComposerView(props: ComposerProps) {
         </div>
         <div className="film-toolbar">
           <span className="film-tool-button"><Icon name="paperclip" size={14} /></span>
-          <span className="film-pick" data-film-target="provider" data-hover={props.providerHover || props.picker?.open}>
-            <ProviderIcon src={props.agent.icon} size={13} />
-            <span key={props.agent.name} className="film-swap">{props.agent.name}</span>
+          <span className="film-pick film-agent" data-film-target="provider" data-hover={props.providerHover || props.picker?.open} data-pressed={props.providerPressed}>
+            <ProviderIcon key={props.agent.name} src={props.agent.icon} size={14} />
             <Icon name="caret-down" size={9} className="film-faint" />
             {props.picker?.open && (
               <span className="film-popover" style={{ '--row': props.picker.hover } as CSSProperties}>
@@ -285,19 +300,13 @@ function ComposerView(props: ComposerProps) {
               </span>
             )}
           </span>
-          <span className="film-pick">
-            <Icon name={props.access.icon} size={13} />
-            <span>{props.access.label}</span>
+          <span key={props.agent.model} className="film-pick film-swap">
+            <span>{props.agent.model}</span>
             <Icon name="caret-down" size={9} className="film-faint" />
           </span>
-          {props.worktree !== undefined && (
-            <span className="film-pick film-toggle" data-on={props.worktree} data-hover={props.worktreeHover} data-film-target="worktree">
-              <Icon name="git-branch" size={13} />
-              <span>Worktree</span>
-              {props.tooltip === 'worktree' && <Tooltip>Run in an isolated Git worktree</Tooltip>}
-            </span>
-          )}
+          {props.effort}
           <span className="film-toolbar-end">
+            {props.busy && <span className="film-round film-stop"><i /></span>}
             {props.steer && <span className="film-round film-steer" data-ready={ready}><Icon name="lightning" size={13} /></span>}
             <span
               className="film-round film-send"
@@ -312,19 +321,49 @@ function ComposerView(props: ComposerProps) {
           </span>
         </div>
       </div>
-      <div className="film-foot">
-        {props.busy ? (
-          <span><kbd>↵</kbd>to queue for the next turn</span>
-        ) : (
-          <><span><kbd>↵</kbd>to send</span><span><kbd>⇧ ↵</kbd>for a new line</span></>
+      <div className="film-tray">
+        <span className="film-pick">
+          <Icon name={props.access.icon} size={13} />
+          <span>{props.access.label}</span>
+          <Icon name="caret-down" size={9} className="film-faint" />
+        </span>
+        <span className="film-pick"><Icon name="list-checks" size={13} /><span>Plan</span></span>
+        {props.worktree !== undefined && (
+          <span className="film-pick film-toggle" data-on={props.worktree} data-hover={props.worktreeHover} data-pressed={props.worktreePressed} data-film-target="worktree">
+            <Icon name="git-branch" size={13} />
+            <span>Worktree</span>
+            {props.tooltip === 'worktree' && <Tooltip>Run in an isolated Git worktree</Tooltip>}
+          </span>
         )}
-        <span className="film-foot-path">
+        <span className="film-path">
+          <Icon name="folder-simple" size={11} />
           <code>~/code/fieldnotes-api</code>
           <Icon name="git-branch" size={11} />
           <code key={props.branch} className="film-swap">{props.branch}</code>
         </span>
       </div>
     </div>
+  );
+}
+
+/** The reasoning control: a brain that fills, and the slider it opens. */
+function Effort() {
+  const open = useFilm((t) => between(t, T.effortOpen, T.effortClose));
+  const position = useFilm((t) => Math.round(effortPosition(t) * 1000) / 1000);
+  const explicit = useFilm((t) => t >= T.effortDrag);
+  const held = useFilm(dragging);
+  const glow = useFilm((t) => (between(t, T.effortOpen, T.effortClose) ? Math.round(effortLight(t).glow * 100) / 100 : 0));
+  const age = useFilm((t) => (between(t, T.effortOpen, T.effortClose) ? Math.round(effortLight(t).age * 1000) / 1000 : 0));
+  const hover = useFilm((t) => hovering(t, 'effort'));
+  const press = useFilm((t) => pressing(t, 'effort'));
+  const level = Math.round(position);
+  return (
+    <span className="film-pick film-effort-pick" data-film-target="effort" data-hover={hover || open} data-pressed={press} data-top={explicit && level >= 2} data-default={!explicit}>
+      <EffortBrain position={position} />
+      <span key={level} className="film-swap">{efforts[level].name}</span>
+      <Icon name="caret-down" size={9} className="film-faint" />
+      {open && <EffortPopover position={position} explicit={explicit} glow={glow} age={age} held={held} />}
+    </span>
   );
 }
 
@@ -341,6 +380,8 @@ function ComposerA() {
   const sendPressed = useFilm((t) => pressing(t, 'send'));
   const sendHover = useFilm((t) => hovering(t, 'send'));
   const providerHover = useFilm((t) => hovering(t, 'provider'));
+  const providerPressed = useFilm((t) => pressing(t, 'provider'));
+  const worktreePressed = useFilm((t) => pressing(t, 'worktree'));
   const worktreeHover = useFilm((t) => hovering(t, 'worktree'));
   const agent = codex ? agentsInPicker[1] : agentsInPicker[0];
   return (
@@ -350,6 +391,7 @@ function ComposerA() {
       focused={focused}
       caret={caret}
       agent={agent}
+      effort={codex ? <Effort /> : null}
       access={{ icon: 'pencil', label: 'Accept edits' }}
       worktree={worktree}
       busy={busy}
@@ -357,7 +399,9 @@ function ComposerA() {
       sendPressed={sendPressed}
       sendHover={sendHover}
       providerHover={providerHover}
+      providerPressed={providerPressed}
       worktreeHover={worktreeHover}
+      worktreePressed={worktreePressed}
       tooltip={tooltip}
       picker={{ open: picker >= 0, hover: Math.max(0, picker), selected: 0 }}
       branch={worktree ? 'meridian/thr_7f3a' : 'main'}
@@ -618,26 +662,26 @@ function ThreadB() {
   );
 }
 
+// Both threads stay mounted: building one from nothing on every switch costs
+// a long frame on a slow machine.
 function Pane() {
   const thread = useFilm(selectedThread);
   return (
-    <div key={thread} className="film-pane-swap">
-      {thread === 'a' ? <ThreadA /> : <ThreadB />}
+    <div className="film-panes">
+      <div className="film-pane-swap" data-on={thread === 'a'}><ThreadA /></div>
+      <div className="film-pane-swap" data-on={thread === 'b'}><ThreadB /></div>
     </div>
   );
 }
 
 // ---------- Cursor ----------
 
-const Cursor = ({ cursorRef, rippleRef }: { cursorRef: RefObject<HTMLDivElement | null>; rippleRef: RefObject<HTMLDivElement | null> }) => (
-  <>
-    <div ref={rippleRef} className="film-ripple" />
-    <div ref={cursorRef} className="film-cursor">
-      <svg width="22" height="24" viewBox="0 0 18 20" aria-hidden="true">
-        <path d="M2 1.5v14.2l3.9-3.4 2.5 5.9 2.6-1.1-2.5-5.8h5.2z" fill="#fff" stroke="#111214" strokeWidth="1.2" strokeLinejoin="round" />
-      </svg>
-    </div>
-  </>
+const Cursor = ({ cursorRef }: { cursorRef: RefObject<HTMLDivElement | null> }) => (
+  <div ref={cursorRef} className="film-cursor">
+    <svg width="22" height="24" viewBox="0 0 18 20" aria-hidden="true">
+      <path d="M2 1.5v14.2l3.9-3.4 2.5 5.9 2.6-1.1-2.5-5.8h5.2z" fill="#fff" stroke="#111214" strokeWidth="1.2" strokeLinejoin="round" />
+    </svg>
+  </div>
 );
 
 // ---------- Chapter rail ----------
@@ -689,6 +733,8 @@ function Rail({ railRef, playing, canPlay, onToggle, onSeek }: {
 
 const seekOut = 200;
 const seekIn = 320;
+/** How quickly the pointer closes on a target that the page moves under it. */
+const pointerEaseMs = 45;
 
 /**
  * Centres the window while it fits. Once a push-in makes it wider than the
@@ -707,7 +753,7 @@ export function ProductFilm({ paused }: { paused: boolean }) {
   const viewRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
-  const rippleRef = useRef<HTMLDivElement>(null);
+  const pointerRef = useRef<{ t: number; x: number; y: number } | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const seekRef = useRef<{ to: number; start: number; applied: boolean } | null>(null);
   const started = useRef(false);
@@ -738,12 +784,25 @@ export function ProductFilm({ paused }: { paused: boolean }) {
     if (!vw || !vh) return;
     const narrow = vw < 600;
     const pad = narrow ? 10 : 26;
-    const shot = cameraAt(t, narrow);
     // Push in on the action, but never so far that the window stops reading as a window.
     const fit = Math.min((vw - pad * 2) / W, (vh - pad * 2) / H);
-    const scale = Math.min((vw - pad * 2) / shot.w, (vh - pad * 2) / shot.h, fit * (narrow ? 2.4 : 1.3));
-    const x = place(vw / 2 - (shot.x + shot.w / 2) * scale, W * scale, vw, pad);
-    const y = place(vh / 2 - (shot.y + shot.h / 2) * scale, H * scale, vh, pad);
+    const frameFor = (shot: ShotRect) => {
+      const scale = Math.min((vw - pad * 2) / shot.w, (vh - pad * 2) / shot.h, fit * (narrow ? 2.4 : 1.3));
+      return {
+        scale,
+        x: place(vw / 2 - (shot.x + shot.w / 2) * scale, W * scale, vw, pad),
+        y: place(vh / 2 - (shot.y + shot.h / 2) * scale, H * scale, vh, pad),
+      };
+    };
+    // Easing between two framings that already respect the edges keeps every
+    // frame inside them. Clamping the frame in flight instead stops the camera
+    // dead the moment it reaches an edge.
+    const camera = cameraAt(t, narrow);
+    const from = frameFor(camera.from);
+    const to = frameFor(camera.to);
+    const scale = from.scale + (to.scale - from.scale) * camera.p;
+    const x = from.x + (to.x - from.x) * camera.p;
+    const y = from.y + (to.y - from.y) * camera.p;
     world.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
     world.toggleAttribute('data-narrow', narrow);
 
@@ -756,11 +815,9 @@ export function ProductFilm({ paused }: { paused: boolean }) {
       else seekRef.current = null;
     }
     world.style.opacity = fade ? String(1 - fade) : '';
-    world.style.filter = fade > 0.02 ? `blur(${(fade * 6).toFixed(2)}px)` : '';
 
     const cursor = cursorRef.current;
-    const ripple = rippleRef.current;
-    if (cursor && ripple && started.current) {
+    if (cursor && started.current) {
       const origin = world.getBoundingClientRect();
       const pointAt = (time: number): Point => {
         const index = moveIndex(time);
@@ -773,7 +830,15 @@ export function ProductFilm({ paused }: { paused: boolean }) {
         const bow = Math.sin(Math.PI * p) * 0.08;
         return [from[0] + dx * p - dy * bow, from[1] + dy * p + dx * bow];
       };
-      const [px, py] = pointAt(t);
+      // Targets move as the page under them does; close on them smoothly.
+      let [px, py] = pointAt(t);
+      const last = pointerRef.current;
+      if (last && t > last.t && t - last.t < 100) {
+        const follow = 1 - Math.exp(-(t - last.t) / pointerEaseMs);
+        px = last.x + (px - last.x) * follow;
+        py = last.y + (py - last.y) * follow;
+      }
+      pointerRef.current = { t, x: px, y: py };
       // Like the system pointer, it hides while it rests or while someone types.
       const move = moves[moveIndex(t)];
       const next = moves[moveIndex(t) + 1];
@@ -781,16 +846,8 @@ export function ProductFilm({ paused }: { paused: boolean }) {
       const waiting = next ? next.at - t : Infinity;
       const shown = Math.max(clamp01((1500 - resting) / 350), clamp01((700 - waiting) / 300));
       cursor.style.opacity = String(shown);
-      let click = -Infinity;
-      for (const at of clicks) if (at <= t + 30) click = at;
-      const since = t - click;
-      cursor.style.transform = `translate(${px - 2.5}px, ${py - 2}px) scale(${since > -30 && since < 130 ? 0.84 : 1})`;
-      if (since >= 0 && since < 520) {
-        const [cx, cy] = pointAt(click);
-        const q = since / 520;
-        ripple.style.opacity = String(0.55 * (1 - q) ** 1.5);
-        ripple.style.transform = `translate(${cx}px, ${cy}px) scale(${0.35 + easePointer(q) * 1.15})`;
-      } else ripple.style.opacity = '0';
+      const down = dragging(t) || clicks.some((at) => t >= at - 30 && t < at + 110);
+      cursor.style.transform = `translate(${px - 2.5}px, ${py - 2}px) scale(${down ? 0.84 : 1})`;
     }
 
     const rail = railRef.current;
@@ -861,7 +918,7 @@ export function ProductFilm({ paused }: { paused: boolean }) {
                   <Pane />
                 </div>
               </div>
-              <Cursor cursorRef={cursorRef} rippleRef={rippleRef} />
+              <Cursor cursorRef={cursorRef} />
             </div>
           </div>
           <Rail

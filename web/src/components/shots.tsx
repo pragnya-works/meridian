@@ -180,16 +180,19 @@ export function QueueShot({ live }: ShotProps) {
         <li><Icon name="stack-plus" size={13} /><span>Then run clippy and fix the warnings</span><span className="g-tag">Queued</span></li>
         <li className={cn('t-toast', step === 3 && 'is-open')}><Icon name="stack-plus" size={13} /><span>{queueMessage}</span><span className="g-tag">Queued</span></li>
       </ul>
+      <div className="g-tray">
       <div className="g-composer">
         <div className="g-composer-text">
           {draft ? <>{draft}{step === 1 && <i className="g-text-caret" />}</> : <span className="g-placeholder">Send a follow-up</span>}
         </div>
         <div className="g-composer-bar">
-          <span className="g-pick"><ProviderIcon src={providerIcons.codex} size={12} />Codex</span>
-          <span className="g-pick"><Icon name="sliders-horizontal" size={12} />High</span>
-          <span className="g-pick"><Icon name="shield" size={12} />Auto</span>
+          <span className="g-pick"><ProviderIcon src={providerIcons.codex} size={12} /></span>
+          <span className="g-pick">GPT-5.5</span>
+          <span className="g-pick"><Icon name="brain" size={12} />High</span>
           <span className="g-send" data-pressed={step === 2}><Icon name="stack-plus" size={13} /></span>
         </div>
+      </div>
+        <div className="g-tray-row"><span className="g-pick"><Icon name="shield-check" size={12} />Auto</span><span className="g-pick"><Icon name="list-checks" size={12} />Plan</span></div>
       </div>
       <p className="g-hint"><span><kbd>Return</kbd> to queue</span><span><kbd>⌘ Return</kbd> to steer</span></p>
     </div>
