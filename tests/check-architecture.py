@@ -89,8 +89,41 @@ def run_guard(repo, event=None, env=None, args=()):
     )
 
 
+def lookup(repo, revision):
+    result = subprocess.run(
+        ["git", "cat-file", "-t", revision], cwd=repo, capture_output=True, text=True
+    )
+    return result.stdout.strip() or None
+
+
 def mark_origin_main(repo, revision):
     git(repo, "update-ref", "refs/remotes/origin/main", revision)
+
+
+@contextmanager
+def force_pushed_clone(replacement_lines):
+    """A fresh clone after a force push, which lacks the replaced commit."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        remote = root / "remote.git"
+        work = root / "work"
+        clone = root / "clone"
+        subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+        git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+        prepare_guard_repo(work)
+        git(work, "remote", "add", "origin", str(remote))
+        base = commit_all(work, "base")
+        git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+        write_lines(work / "large.rs", 2001)
+        replaced = commit_all(work, "replaced")
+        git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+        git(work, "reset", "-q", "--hard", base)
+        write_lines(work / "large.rs", replacement_lines)
+        commit_all(work, "replacement")
+        git(work, "push", "-q", "--force", "origin", "HEAD:refs/heads/main")
+        # A file:// URL transfers only reachable objects, as a CI checkout does.
+        git(root, "clone", "-q", "-b", "main", remote.as_uri(), str(clone))
+        yield clone, replaced
 
 
 class ArchitectureGuardTests(unittest.TestCase):
@@ -198,6 +231,28 @@ class ArchitectureGuardTests(unittest.TestCase):
             result = run_guard(repo, {"before": before})
 
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_force_pushed_before_is_fetched_from_origin(self):
+        with force_pushed_clone(2001) as (clone, replaced):
+            self.assertIsNone(lookup(clone, replaced))
+
+            result = run_guard(clone, {"before": replaced})
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_force_push_is_still_ratcheted_against_the_fetched_before(self):
+        with force_pushed_clone(2002) as (clone, replaced):
+            result = run_guard(clone, {"before": replaced})
+
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("grew from 2001 to 2002", result.stderr)
+
+    def test_before_that_origin_does_not_have_fails_closed(self):
+        with force_pushed_clone(2001) as (clone, _):
+            result = run_guard(clone, {"before": "a" * 40})
+
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("is not available", result.stderr)
 
     def test_missing_push_before_object_fails_closed(self):
         with guard_repo() as repo:

@@ -51,6 +51,11 @@ def resolve_treeish(candidate: str) -> str | None:
     return result.stdout.strip()
 
 
+def fetch_revision(revision: str) -> None:
+    """Fetch a commit that no branch or tag reaches, such as one a force push replaced."""
+    subprocess.run(["git", "fetch", "--quiet", "--no-tags", "origin", revision], cwd=ROOT)
+
+
 def github_push_base() -> str | None:
     if os.environ.get("GITHUB_EVENT_NAME") != "push":
         return None
@@ -72,6 +77,8 @@ def github_push_base() -> str | None:
         or any(character not in "0123456789abcdef" for character in before)
     ):
         raise ValueError("GitHub push event payload has no valid before revision")
+    if resolve_treeish(before) is None:
+        fetch_revision(before)
     return before
 
 
