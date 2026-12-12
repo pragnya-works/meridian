@@ -55,6 +55,7 @@ import {
   type ThreadId,
 } from './film-script';
 import { EffortBrain, EffortPopover } from './film-effort';
+import { TurnMenu, TurnTrigger, menuAgents } from './turn-menu';
 import { Icon, type IconName } from './icons';
 import { LoaderGrid, SuccessCheck, useLive, useReducedMotion } from './motion';
 import { ProviderIcon, providerIcons } from './provider-icon';
@@ -93,14 +94,6 @@ function useAppear(at: number) {
 }
 
 // ---------- Small parts ----------
-
-const agentsInPicker = [
-  { id: 'claude', name: 'Claude Code', icon: providerIcons.claude, model: 'Sonnet 5.5' },
-  { id: 'codex', name: 'Codex', icon: providerIcons.codex, model: 'GPT-5.5' },
-  { id: 'opencode', name: 'OpenCode', icon: providerIcons.opencode, model: 'Default model' },
-  { id: 'gemini', name: 'Gemini CLI', icon: providerIcons.gemini },
-  { id: 'droid', name: 'Factory Droid', icon: providerIcons.droid },
-] as const;
 
 function Rich({ text }: { text: string }) {
   return <>{text.split('`').map((part, index) => (index % 2 ? <code key={index}>{part}</code> : part))}</>;
@@ -245,20 +238,17 @@ type ComposerProps = {
   hint: string;
   focused: boolean;
   caret: boolean;
-  agent: { name: string; icon: string; model: string };
-  effort?: ReactNode;
+  /** The model button, and the menu it opens. */
+  turn: ReactNode;
   access: { icon: IconName; label: string };
   worktree?: boolean;
   busy: boolean;
   steer: boolean;
   sendPressed: boolean;
   sendHover: boolean;
-  providerHover?: boolean;
-  providerPressed?: boolean;
   worktreeHover?: boolean;
   worktreePressed?: boolean;
   tooltip?: 'worktree' | 'queue' | null;
-  picker?: { open: boolean; hover: number; selected: number };
   branch: string;
 };
 
@@ -278,33 +268,7 @@ function ComposerView(props: ComposerProps) {
         </div>
         <div className="film-toolbar">
           <span className="film-tool-button"><Icon name="paperclip" size={14} /></span>
-          <span className="film-pick film-agent" data-film-target="provider" data-hover={props.providerHover || props.picker?.open} data-pressed={props.providerPressed}>
-            <ProviderIcon key={props.agent.name} src={props.agent.icon} size={14} />
-            <Icon name="caret-down" size={9} className="film-faint" />
-            {props.picker?.open && (
-              <span className="film-popover" style={{ '--row': props.picker.hover } as CSSProperties}>
-                <span className="film-popover-caption">Agents found on this machine</span>
-                <span className="film-popover-glide" />
-                {agentsInPicker.map((agent, index) => (
-                  <span
-                    key={agent.id}
-                    className="film-popover-row"
-                    data-on={index === props.picker!.hover}
-                    data-film-target={agent.id === 'codex' ? 'pick-codex' : undefined}
-                  >
-                    <ProviderIcon src={agent.icon} size={13} />
-                    <span>{agent.name}</span>
-                    {index === props.picker!.selected && <Icon name="check" size={11} className="film-popover-check" />}
-                  </span>
-                ))}
-              </span>
-            )}
-          </span>
-          <span key={props.agent.model} className="film-pick film-swap">
-            <span>{props.agent.model}</span>
-            <Icon name="caret-down" size={9} className="film-faint" />
-          </span>
-          {props.effort}
+          {props.turn}
           <span className="film-toolbar-end">
             {props.busy && <span className="film-round film-stop"><i /></span>}
             {props.steer && <span className="film-round film-steer" data-ready={ready}><Icon name="lightning" size={13} /></span>}
@@ -346,23 +310,41 @@ function ComposerView(props: ComposerProps) {
   );
 }
 
-/** The reasoning control: a brain that fills, and the slider it opens. */
-function Effort() {
-  const open = useFilm((t) => between(t, T.effortOpen, T.effortClose));
+/** The model button and its menu: the agent is switched, then the effort raised. */
+function Turn() {
+  const open = useFilm((t) => between(t, T.pickerOpen, T.worktreeOn));
+  const codex = useFilm((t) => t >= T.pickCodex);
+  const side = useFilm((t) => (between(t, T.agentOpen, T.effortOpen) ? 'agent' : between(t, T.effortOpen, T.worktreeOn) ? 'effort' : null));
   const position = useFilm((t) => Math.round(effortPosition(t) * 1000) / 1000);
   const explicit = useFilm((t) => t >= T.effortDrag);
   const held = useFilm(dragging);
-  const glow = useFilm((t) => (between(t, T.effortOpen, T.effortClose) ? Math.round(effortLight(t).glow * 100) / 100 : 0));
-  const age = useFilm((t) => (between(t, T.effortOpen, T.effortClose) ? Math.round(effortLight(t).age * 1000) / 1000 : 0));
-  const hover = useFilm((t) => hovering(t, 'effort'));
-  const press = useFilm((t) => pressing(t, 'effort'));
+  const glow = useFilm((t) => (between(t, T.effortOpen, T.worktreeOn) ? Math.round(effortLight(t).glow * 100) / 100 : 0));
+  const age = useFilm((t) => (between(t, T.effortOpen, T.worktreeOn) ? Math.round(effortLight(t).age * 1000) / 1000 : 0));
+  const hover = useFilm((t) => hovering(t, 'picker'));
+  const press = useFilm((t) => pressing(t, 'picker'));
+  const pointed = useFilm((t) => (hovering(t, 'agent-row') ? 'agent' : hovering(t, 'pick-codex') ? 'codex' : hovering(t, 'effort') ? 'effort' : null));
+  const agent = codex ? menuAgents.codex : menuAgents.claude;
   const level = Math.round(position);
+  const effort = codex ? efforts[level].name : null;
   return (
-    <span className="film-pick film-effort-pick" data-film-target="effort" data-hover={hover || open} data-pressed={press} data-top={explicit && level >= 2} data-default={!explicit}>
-      <EffortBrain position={position} />
-      <span key={level} className="film-swap">{efforts[level].name}</span>
-      <Icon name="caret-down" size={9} className="film-faint" />
-      {open && <EffortPopover position={position} explicit={explicit} glow={glow} age={age} held={held} />}
+    <span className="turn">
+      <TurnTrigger
+        agent={agent}
+        effort={effort ? { name: effort, top: explicit && level >= 2 } : undefined}
+        open={open}
+        hover={hover}
+        pressed={press}
+        target="picker"
+      />
+      {open && (
+        <TurnMenu
+          agent={agent}
+          effort={effort ? { name: effort, brain: <EffortBrain position={position} /> } : undefined}
+          side={side}
+          hover={pointed}
+          slider={<EffortPopover position={position} explicit={explicit} glow={glow} age={age} held={held} />}
+        />
+      )}
     </span>
   );
 }
@@ -374,36 +356,29 @@ function ComposerA() {
   const caret = useFilm(typingNow);
   const codex = useFilm((t) => t >= T.pickCodex);
   const worktree = useFilm((t) => t >= T.worktreeOn);
-  const picker = useFilm((t) => (between(t, T.pickerOpen, T.pickCodex) ? (t >= T.hoverCodex ? 1 : 0) : -1));
   const tooltip = useFilm((t) => (between(t, ...T.worktreeTip) ? 'worktree' : between(t, ...T.queueTip) ? 'queue' : null));
   const busy = useFilm((t) => !isDraft(t) && threadStatus('a', t) !== 'idle');
   const sendPressed = useFilm((t) => pressing(t, 'send'));
   const sendHover = useFilm((t) => hovering(t, 'send'));
-  const providerHover = useFilm((t) => hovering(t, 'provider'));
-  const providerPressed = useFilm((t) => pressing(t, 'provider'));
   const worktreePressed = useFilm((t) => pressing(t, 'worktree'));
   const worktreeHover = useFilm((t) => hovering(t, 'worktree'));
-  const agent = codex ? agentsInPicker[1] : agentsInPicker[0];
+  const agent = codex ? menuAgents.codex : menuAgents.claude;
   return (
     <ComposerView
       text={text}
       hint={draft ? `Ask ${agent.name} to build, fix, or explain` : 'Send a follow-up'}
       focused={focused}
       caret={caret}
-      agent={agent}
-      effort={codex ? <Effort /> : null}
+      turn={<Turn />}
       access={{ icon: 'pencil', label: 'Accept edits' }}
       worktree={worktree}
       busy={busy}
       steer={busy}
       sendPressed={sendPressed}
       sendHover={sendHover}
-      providerHover={providerHover}
-      providerPressed={providerPressed}
       worktreeHover={worktreeHover}
       worktreePressed={worktreePressed}
       tooltip={tooltip}
-      picker={{ open: picker >= 0, hover: Math.max(0, picker), selected: 0 }}
       branch={worktree ? 'meridian/thr_7f3a' : 'main'}
     />
   );
@@ -649,7 +624,7 @@ function ThreadB() {
           hint="Send a follow-up"
           focused={false}
           caret={false}
-          agent={agentsInPicker[2]}
+          turn={<span className="turn"><TurnTrigger agent={menuAgents.opencode} /></span>}
           access={{ icon: 'shield-check', label: 'Ask first' }}
           busy
           steer={false}

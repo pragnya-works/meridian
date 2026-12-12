@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import { Icon, type IconName } from './icons';
 import { Elapsed, FakeCursor, LoaderGrid, RollingDigits, Shimmer, SuccessCheck, ThinkingStates, useSequence } from './motion';
 import { ProviderIcon, providerIcons } from './provider-icon';
+import { TurnTrigger, menuAgents } from './turn-menu';
 
 export type ShotProps = { live: boolean };
 
@@ -186,9 +187,7 @@ export function QueueShot({ live }: ShotProps) {
           {draft ? <>{draft}{step === 1 && <i className="g-text-caret" />}</> : <span className="g-placeholder">Send a follow-up</span>}
         </div>
         <div className="g-composer-bar">
-          <span className="g-pick"><ProviderIcon src={providerIcons.codex} size={12} /></span>
-          <span className="g-pick">GPT-5.5</span>
-          <span className="g-pick"><Icon name="brain" size={12} />High</span>
+          <span className="turn"><TurnTrigger agent={menuAgents.codex} effort={{ name: 'High', top: true }} /></span>
           <span className="g-send" data-pressed={step === 2}><Icon name="stack-plus" size={13} /></span>
         </div>
       </div>

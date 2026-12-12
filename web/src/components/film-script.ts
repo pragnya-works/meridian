@@ -37,13 +37,12 @@ export function chapterEnd(index: number) {
 export const T = {
   focusDraft: 1000,
   typeDraft: 1150,
-  pickerOpen: 3400,
-  hoverCodex: 3800,
-  pickCodex: 4100,
-  effortOpen: 4750,
-  effortDrag: 5300,
-  effortDropped: 6100,
-  effortClose: 6600,
+  pickerOpen: 3300,
+  agentOpen: 3750,
+  pickCodex: 4350,
+  effortOpen: 4900,
+  effortDrag: 5550,
+  effortDropped: 6350,
   worktreeOn: 7200,
   worktreeTip: [7250, 8050],
   created: 8500,
@@ -215,7 +214,8 @@ export function effortLight(t: number) {
 
 export type Point = readonly [number, number];
 export type Target =
-  | 'provider'
+  | 'picker'
+  | 'agent-row'
   | 'effort'
   | 'effort-thumb'
   | 'pick-codex'
@@ -237,11 +237,11 @@ const aside: Point = [W - 70, 250];
 
 export const moves: Move[] = [
   { at: 0, dur: 0, to: offstage },
-  { at: 2450, dur: 800, to: 'provider' },
-  { at: 3500, dur: 420, to: 'pick-codex' },
-  { at: 4300, dur: 400, to: 'effort' },
-  { at: 4900, dur: 320, to: 'effort-thumb' },
-  { at: 6250, dur: 300, to: 'effort' },
+  { at: 2450, dur: 800, to: 'picker' },
+  { at: 3420, dur: 380, to: 'agent-row' },
+  { at: 3880, dur: 380, to: 'pick-codex' },
+  { at: 4520, dur: 420, to: 'effort' },
+  { at: 5100, dur: 320, to: 'effort-thumb' },
   { at: 6650, dur: 450, to: 'worktree' },
   { at: 7900, dur: 450, to: 'send' },
   { at: 8800, dur: 900, to: aside },
@@ -260,7 +260,7 @@ export const moves: Move[] = [
   { at: 37300, dur: 900, to: offstage },
 ];
 
-export const clicks = [3350, 4100, 4750, 5250, 6600, 7150, 8400, 18600, 22800, 25200, 25900, 26600, 27000, 27700, 29300, 32900, 36300];
+export const clicks = [3250, 4300, 5500, 7150, 8400, 18600, 22800, 25200, 25900, 26600, 27000, 27700, 29300, 32900, 36300];
 
 export function moveIndex(t: number) {
   let index = 0;
@@ -293,9 +293,10 @@ const main: Rect = { x: 232, y: 0, w: W - 232, h: H };
 export const shots: Shot[] = [
   { at: 0, dur: 0, wide: full, tight: main },
   { at: 500, dur: 1100, wide: { x: 270, y: 120, w: 740, h: 330 }, tight: { x: 376, y: 140, w: 520, h: 330 } },
-  { at: 2800, dur: 700, wide: { x: 270, y: 70, w: 740, h: 380 }, tight: { x: 376, y: 70, w: 520, h: 400 } },
-  { at: 4350, dur: 600, wide: { x: 270, y: 60, w: 740, h: 420 }, tight: { x: 376, y: 60, w: 520, h: 420 } },
-  { at: 6500, dur: 600, wide: { x: 270, y: 120, w: 740, h: 330 }, tight: { x: 376, y: 170, w: 520, h: 300 } },
+  { at: 2800, dur: 700, wide: { x: 270, y: 70, w: 740, h: 380 }, tight: { x: 404, y: 100, w: 520, h: 360 } },
+  // The other agent's models and the slider beside them need the most room.
+  { at: 4200, dur: 600, wide: { x: 290, y: 24, w: 740, h: 420 }, tight: { x: 408, y: 24, w: 620, h: 420 } },
+  { at: 7150, dur: 600, wide: { x: 270, y: 120, w: 740, h: 330 }, tight: { x: 376, y: 170, w: 520, h: 300 } },
   { at: 8450, dur: 1100, wide: full, tight: main },
   { at: 9900, dur: 1500, wide: { x: 270, y: 110, w: 720, h: 420 }, tight: { x: 376, y: 140, w: 520, h: 400 } },
   { at: 16300, dur: 900, wide: { x: 300, y: 170, w: 660, h: 360 }, tight: { x: 376, y: 190, w: 520, h: 340 } },
