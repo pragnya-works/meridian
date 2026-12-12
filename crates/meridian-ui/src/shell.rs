@@ -43,6 +43,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod draft_heading;
 mod side_panel;
 
 const HEADER_HEIGHT: f32 = 52.0;
@@ -1517,34 +1518,7 @@ impl Shell {
         let branch = self.workspace_branch(ui, &project.id, None, Some(&project.workspace_root));
         ui.add_space((ui.available_height() * 0.26).max(40.0));
         let output = column(ui, theme::COLUMN_WIDTH, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("What should we build?")
-                        .font(theme::medium(24.0))
-                        .color(theme::text_strong()),
-                );
-            });
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(8.0);
-                ui.spacing_mut().item_spacing.x = 6.0;
-                widgets::icon(ui, Icon::Folder, widgets::ICON_INLINE, theme::text_faint());
-                widgets::truncated(
-                    ui,
-                    RichText::new(&project.title)
-                        .font(theme::medium(13.0))
-                        .color(theme::text_muted()),
-                )
-                .on_hover_text(&project.title);
-                widgets::path_label(
-                    ui,
-                    &project.workspace_root,
-                    theme::mono(12.0),
-                    theme::text_faint(),
-                );
-            });
-            ui.add_space(20.0);
+            draft_heading::show(ui, &project);
             let provider_name = self
                 .model
                 .provider(&settings.provider)
