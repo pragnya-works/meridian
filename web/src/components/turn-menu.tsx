@@ -7,7 +7,7 @@ import { ProviderIcon, providerIcons } from './provider-icon';
 // what the pointer is on arrive as props.
 
 type Model = { name: string; about: string };
-type Agent = { id: string; name: string; icon: string; models: readonly Model[]; more?: boolean };
+type Agent = { id: string; name: string; icon: string; models: readonly Model[] };
 
 // The first model of each list is the agent's default.
 export const menuAgents = {
@@ -26,12 +26,10 @@ export const menuAgents = {
     name: 'Codex',
     icon: providerIcons.codex,
     models: [
-      { name: 'GPT-5.5', about: 'For complex coding and research' },
-      { name: 'GPT-5.5 mini', about: 'Fast and light for everyday tasks' },
-      { name: 'GPT-5.4', about: 'Previous generation coding model' },
-      { name: 'GPT-5.3-Codex', about: 'Tuned for long-running tasks' },
+      { name: 'GPT-6.3-Astra', about: 'Our most capable and intuitive model' },
+      { name: 'GPT-6.2-Sol', about: 'Fast, go-to model for everyday coding' },
+      { name: 'GPT-6.2-Astra', about: 'Previous generation, for complex work' },
     ],
-    more: true,
   },
   opencode: { id: 'opencode', name: 'OpenCode', icon: providerIcons.opencode, models: [{ name: 'Default model', about: '' }] },
 } as const satisfies Record<string, Agent>;
@@ -91,7 +89,6 @@ export function TurnMenu({ agent, model = agent.models[0].name, effort, side, sl
             {option.name === model && <Icon name="check" size={11} className="turn-check" />}
           </span>
         ))}
-        {agent.more && <span className="turn-row">More models<Icon name="caret-down" size={9} className="turn-next" /></span>}
       </span>
       <i className="turn-rule" />
       {effort && (
