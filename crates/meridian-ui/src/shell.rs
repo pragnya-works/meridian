@@ -43,6 +43,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod side_panel;
+
 const HEADER_HEIGHT: f32 = 52.0;
 const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -960,6 +962,17 @@ impl Shell {
         }
     }
 
+    /// Where the thread's files are: its worktree, or the project's folder.
+    fn thread_root(&self, summary: Option<&Thread>) -> Option<String> {
+        summary.and_then(|thread| {
+            thread.worktree_path.clone().or_else(|| {
+                self.model
+                    .project(&thread.project_id)
+                    .map(|project| project.workspace_root.clone())
+            })
+        })
+    }
+
     fn thread_panels(
         &mut self,
         ui: &mut Ui,
@@ -981,6 +994,13 @@ impl Shell {
             .frame(Frame::new())
             .show(ui, |ui| self.header(ui, summary, now));
 
+        // A side panel placed before the composer's runs the full height and
+        // leaves the composer under the transcript. In a window too narrow
+        // for that, the composer keeps the full width below both.
+        let beside = self.composer_fits_beside_side_panel(ui);
+        if beside {
+            self.side_panel(ui, thread_id, summary);
+        }
         let dock =
             self.model.thread.as_ref().and_then(|state| {
                 plan_dock::dock(ui.ctx(), state, now, &self.view.collapsed_plans)
@@ -1114,6 +1134,7 @@ impl Shell {
                         request_focus: focus,
                         hint: &hint,
                         compact: compact_composer,
+                        motion: self.motion,
                         context_usage,
                     },
                     &mut self.outbox,
@@ -1176,55 +1197,11 @@ impl Shell {
             }
         });
 
-        if self.terminal_visible(thread_id) {
-            let screen = ui.ctx().content_rect().width();
-            let max = (screen * 0.5).round().max(280.0);
-            let default = (screen * 0.42).round().clamp(280.0, max.min(560.0));
-            Panel::right("file-inspector")
-                .resizable(true)
-                .default_size(default)
-                .size_range(280.0..=max)
-                .frame(Frame::new().fill(theme::bg()))
-                .show(ui, |ui| {
-                    let connected = self.model.connection == ConnectionState::Connected;
-                    let Some(terminal) = self.view.terminals.get_mut(thread_id) else {
-                        return;
-                    };
-                    let actions = terminal.show(ui, connected);
-                    self.terminal_actions(thread_id, actions);
-                });
+        if !beside {
+            self.side_panel(ui, thread_id, summary);
         }
 
-        let root = summary.and_then(|thread| {
-            thread.worktree_path.clone().or_else(|| {
-                self.model
-                    .project(&thread.project_id)
-                    .map(|project| project.workspace_root.clone())
-            })
-        });
-        if self.view.inspector.is_open(thread_id) {
-            // The panel stretches by dragging its left edge, up to half the
-            // window; widths stay on whole points so hairlines do not blur.
-            let screen = ui.ctx().content_rect().width();
-            let max = (screen * 0.5).round().max(280.0);
-            let default = (screen * 0.42).round().clamp(280.0, max.min(560.0));
-            Panel::right("file-inspector")
-                .resizable(true)
-                .default_size(default)
-                .size_range(280.0..=max)
-                .frame(Frame::new().fill(theme::bg()))
-                .show(ui, |ui| {
-                    let connected = self.model.connection == ConnectionState::Connected;
-                    self.view.inspector.show(
-                        ui,
-                        self.model.thread.as_ref(),
-                        root.as_deref().map(std::path::Path::new),
-                        connected,
-                        &mut self.outbox,
-                    );
-                });
-        }
-
+        let root = self.thread_root(summary);
         CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
             let Some(state) = self.model.thread.as_ref() else {
                 ui.centered_and_justified(|ui| {
@@ -1597,6 +1574,7 @@ impl Shell {
                     request_focus: focus,
                     hint: &hint,
                     compact: false,
+                    motion: self.motion,
                     context_usage: None,
                 },
                 &mut self.outbox,

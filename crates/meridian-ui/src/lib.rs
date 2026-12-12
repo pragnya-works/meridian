@@ -10,6 +10,7 @@ mod context_usage;
 mod custom_models;
 mod deletion;
 mod effort;
+mod effort_field;
 pub mod file_inspector;
 mod local_open;
 mod markdown;

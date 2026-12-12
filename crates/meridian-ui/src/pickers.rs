@@ -134,43 +134,61 @@ enum Leading {
     Mark(PickerMark),
     /// A mark drawn in the warning color whatever the trigger's state.
     Caution(PickerMark),
-    /// A small bar meter: `filled` of four bars lit.
-    Meter(usize),
+    /// The reasoning brain, filled from the bottom to this share of it.
+    Brain(f32),
 }
 
 impl Leading {
     fn width(&self) -> f32 {
         match self {
             Self::None => 0.0,
-            Self::Mark(_) | Self::Caution(_) | Self::Meter(_) => widgets::ICON_INLINE + 6.0,
+            Self::Mark(_) | Self::Caution(_) | Self::Brain(_) => widgets::ICON_INLINE + 6.0,
         }
     }
 
-    fn paint(self, ui: &Ui, rect: Rect, color: Color32) {
+    fn paint(self, ui: &mut Ui, rect: Rect, color: Color32) {
         match self {
+            Self::Brain(filled) => paint_brain(ui, rect, filled, color),
             Self::None => {}
             Self::Mark(mark) => mark.paint(ui, rect, color),
             Self::Caution(mark) => mark.paint(ui, rect, theme::warning()),
-            Self::Meter(filled) => paint_meter(ui, rect, filled, color),
         }
     }
 }
 
-/// Four ascending bars, like a signal meter, for how hard the model thinks.
-fn paint_meter(ui: &Ui, rect: Rect, filled: usize, color: Color32) {
-    let painter = ui.painter();
-    let bottom = rect.bottom() - 1.5;
-    for bar in 0..4 {
-        let height = 3.5 + bar as f32 * 3.0;
-        let x = rect.left() + 1.5 + bar as f32 * 3.25;
-        let bar_rect = Rect::from_min_max(pos2(x, bottom - height), pos2(x + 2.0, bottom));
-        let fill = if bar < filled {
-            color
-        } else {
-            theme::border_strong()
-        };
-        painter.rect_filled(bar_rect, CornerRadius::same(1), fill);
+/// The share of the brain that `index` of `count` levels fills. The lowest
+/// level still fills enough to read as on.
+fn brain_fill(index: usize, count: usize) -> f32 {
+    const LOWEST: f32 = 0.4;
+    if count < 2 {
+        return 1.0;
     }
+    LOWEST + (1.0 - LOWEST) * index as f32 / (count - 1) as f32
+}
+
+/// The mark the timeline puts on reasoning, here filling with the level: a
+/// faint brain with its lower part inked over.
+fn paint_brain(ui: &mut Ui, rect: Rect, filled: f32, color: Color32) {
+    let filled = ui
+        .ctx()
+        .animate_value_with_time(ui.scope_id().with("brain-fill"), filled, 0.25);
+    widgets::paint_icon(ui, rect, Icon::Brain, color.gamma_multiply(0.35));
+    if filled <= 0.0 {
+        return;
+    }
+    // The drawing stops short of its box, so measure the fill on the drawing.
+    let (top, bottom) = (
+        rect.top() + rect.height() * 0.1,
+        rect.bottom() - rect.height() * 0.1,
+    );
+    let level = if filled >= 1.0 {
+        rect.top()
+    } else {
+        bottom - (bottom - top) * filled
+    };
+    let mut inked = ui.new_child(egui::UiBuilder::new());
+    inked.shrink_clip_rect(Rect::from_min_max(pos2(rect.left(), level), rect.max));
+    widgets::paint_icon(&inked, rect, Icon::Brain, color);
 }
 
 pub(crate) fn popover_id(button: &Response) -> egui::Id {
@@ -206,12 +224,50 @@ fn trigger_with(
     label_width: Option<f32>,
     enabled: bool,
 ) -> Response {
-    let base = if enabled {
+    trigger_as(ui, leading, Shown::named(label), label_width, enabled)
+}
+
+/// What a trigger reads, and how it is spoken.
+struct Shown<'a> {
+    name: &'a str,
+    text: &'a str,
+    color: Option<Color32>,
+}
+
+impl<'a> Shown<'a> {
+    fn named(label: &'a str) -> Self {
+        Self {
+            name: label,
+            text: label,
+            color: None,
+        }
+    }
+
+    /// A value nobody chose: it shows quietly, the control keeps the name of
+    /// the choice and speaks the value alongside.
+    fn inherited(name: &'a str, value: &'a str) -> Self {
+        Self {
+            name,
+            text: value,
+            color: Some(theme::text_faint()),
+        }
+    }
+}
+
+fn trigger_as(
+    ui: &mut Ui,
+    leading: Leading,
+    reads: Shown<'_>,
+    label_width: Option<f32>,
+    enabled: bool,
+) -> Response {
+    let label = reads.name;
+    let base = reads.color.unwrap_or(if enabled {
         theme::text_muted()
     } else {
         theme::text_faint()
-    };
-    let shown = label_width.map_or("", |_| label);
+    });
+    let shown = label_width.map_or("", |_| reads.text);
     let galley = widgets::single_line(
         ui,
         shown,
@@ -241,7 +297,12 @@ fn trigger_with(
     };
     let (rect, response) = ui.allocate_exact_size(vec2(width, TRIGGER_HEIGHT), sense);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled() && enabled, label)
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled() && enabled, label);
+        if reads.text != label {
+            info.current_text_value = Some(reads.text.to_owned());
+        }
+        info
     });
     let open = enabled && Popup::is_id_open(ui.ctx(), popover_id(&response));
     let hover = widgets::ease(ui, response.id.with("hover"), enabled && response.hovered());
@@ -291,7 +352,7 @@ fn trigger_with(
         }
     }
     if elided {
-        response.on_hover_text(label)
+        response.on_hover_text(reads.text)
     } else {
         response
     }
@@ -492,9 +553,9 @@ fn menu_room(ui: &Ui, button: &Response) -> f32 {
     (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom())
 }
 
-/// The agent and its model, read as one path: `Codex / gpt-5.5`. A model
-/// named after its agent, as custom models are, leaves the agent its mark
-/// alone so the name is not said twice.
+/// The agent's mark beside its model. The agent is named by the mark, on
+/// hover and to screen readers; it spells itself out only when it has no
+/// models to stand beside it.
 pub(crate) fn agent_and_model(
     ui: &mut Ui,
     model: &AppModel,
@@ -503,11 +564,8 @@ pub(crate) fn agent_and_model(
 ) {
     let agent = agent_name(model, &settings.provider);
     let model_label = model_label(model, settings);
-    let repeated = model_label.is_some_and(|name| name.trim().eq_ignore_ascii_case(agent.trim()));
-    provider(ui, model, settings, agent, !repeated, output);
+    provider(ui, model, settings, agent, model_label.is_none(), output);
     if model_label.is_some() {
-        let (rect, _) = ui.allocate_exact_size(vec2(6.0, TRIGGER_HEIGHT), Sense::hover());
-        widgets::centered_text(ui, rect, "/", theme::body(13.0), theme::text_faint());
         self::model(ui, model, settings, output);
     }
 }
@@ -534,6 +592,20 @@ fn selected_model_name<'a>(
             .find(|option| &option.id == id)
             .map_or(id.as_str(), |option| option.name.as_str())
     })
+}
+
+/// The name of the model an unpinned thread will run, when the catalog says.
+fn resolved_default<'a>(
+    models: &'a [meridian_provider::ModelOption],
+    settings: &TurnSettings,
+) -> Option<&'a str> {
+    if settings.model.is_some() {
+        return None;
+    }
+    models
+        .iter()
+        .find(|option| option.is_default && !option.id.is_empty())
+        .map(|option| option.name.as_str())
 }
 
 fn provider(
@@ -580,8 +652,19 @@ fn model(ui: &mut Ui, model: &AppModel, settings: &TurnSettings, output: &mut Co
     let width = Some(MODEL_LABEL_WIDTH);
     match model.models(&settings.provider) {
         Some(ModelCatalog::Ready(models)) if models.iter().any(|option| !option.id.is_empty()) => {
-            let label = selected_model_name(models, settings);
-            let response = trigger_with(ui, Leading::None, label, width, true);
+            let response = match resolved_default(models, settings) {
+                Some(name) => trigger_as(
+                    ui,
+                    Leading::None,
+                    Shown::inherited("Default model", name),
+                    width,
+                    true,
+                ),
+                None => {
+                    let label = selected_model_name(models, settings);
+                    trigger_with(ui, Leading::None, label, width, true)
+                }
+            };
             model_menu(ui, &response, models, settings.model.as_deref(), output);
         }
         Some(ModelCatalog::Loading) => {
@@ -758,6 +841,7 @@ pub(crate) fn effort(
     ui: &mut Ui,
     model: &AppModel,
     settings: &TurnSettings,
+    motion: theme::Motion,
     output: &mut ComposerOutput,
 ) {
     let Some(ModelCatalog::Ready(models)) = model.models(&settings.provider) else {
@@ -780,11 +864,12 @@ pub(crate) fn effort(
                 active_model = selected;
             }
             Some(ModelCatalog::Failed(error)) => {
-                trigger(ui, Leading::Meter(0), "Reasoning unavailable", false).on_hover_text(error);
+                trigger(ui, Leading::Brain(0.0), "Reasoning unavailable", false)
+                    .on_hover_text(error);
                 return;
             }
             _ => {
-                trigger(ui, Leading::Meter(0), "Loading reasoning…", false);
+                trigger(ui, Leading::Brain(0.0), "Loading reasoning…", false);
                 return;
             }
         }
@@ -794,18 +879,23 @@ pub(crate) fn effort(
         return;
     }
     let choice = effort::Selection::new(&levels, active_model, settings.effort.as_deref());
-    let label = choice
-        .explicit
-        .map_or("Reasoning", |index| levels[index].label);
-    let shown = choice.shown();
-    let filled = ((shown + 1) * 4).div_ceil(levels.len()).clamp(1, 4);
-    let response = trigger(ui, Leading::Meter(filled), label, true);
+    let reads = match (choice.explicit, choice.default) {
+        (Some(index), _) => Shown {
+            color: (effort::heat(index, levels.len()) > 0.0).then(theme::accent_strong),
+            ..Shown::named(levels[index].label)
+        },
+        (None, Some(index)) => Shown::inherited("Reasoning", levels[index].label),
+        (None, None) => Shown::named("Reasoning"),
+    };
+    let shown = choice.explicit.or(choice.default);
+    let filled = shown.map_or(0.0, |index| brain_fill(index, levels.len()));
+    let response = trigger_as(ui, Leading::Brain(filled), reads, Some(LABEL_WIDTH), true);
     popover(&response)
         .width(effort::POPOVER_WIDTH)
         .frame(widgets::menu_frame().inner_margin(Margin::same(0)))
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            if let Some(change) = effort::popover(ui, &levels, &choice) {
+            if let Some(change) = effort::popover(ui, &levels, &choice, motion) {
                 output.change = Some(SettingChange::Effort(change));
             }
         });
@@ -943,7 +1033,7 @@ fn toggle_chip(
 
 #[cfg(test)]
 mod tests {
-    use super::find_ignoring_case;
+    use super::{brain_fill, find_ignoring_case};
 
     #[test]
     fn matches_ignore_case_and_keep_byte_ranges_on_the_original_text() {
@@ -953,5 +1043,13 @@ mod tests {
         assert_eq!(find_ignoring_case("Café Model", "é m"), Some((3, 7)));
         assert_eq!(find_ignoring_case(title, "  "), None);
         assert_eq!(find_ignoring_case(title, "opus"), None);
+    }
+
+    #[test]
+    fn the_brain_fills_from_a_visible_floor_to_full() {
+        assert_eq!(brain_fill(0, 7), 0.4);
+        assert_eq!(brain_fill(6, 7), 1.0);
+        assert!((1..7).all(|level| brain_fill(level, 7) > brain_fill(level - 1, 7)));
+        assert_eq!(brain_fill(0, 1), 1.0);
     }
 }

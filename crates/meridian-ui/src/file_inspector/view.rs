@@ -576,7 +576,13 @@ fn title_block(
     );
     let sub_galley =
         widgets::single_line(ui, subtitle, theme::body(11.5), theme::text_faint(), width);
-    let total = title_galley.size().y + 1.0 + sub_galley.size().y;
+    // A title on its own centres on the row, not above an empty second line.
+    let below = if subtitle.is_empty() {
+        0.0
+    } else {
+        1.0 + sub_galley.size().y
+    };
+    let total = title_galley.size().y + below;
     let mut y = center.y - total / 2.0;
     let title_height = title_galley.size().y;
     painter.galley(pos2(center.x, y), title_galley, theme::text_strong());
@@ -671,10 +677,12 @@ pub(super) fn status(ui: &mut Ui, icon: Option<Icon>, title: &str, detail: &str)
                     );
                     if !detail.is_empty() {
                         ui.add_space(4.0);
-                        ui.add_sized(
-                            [ui.available_width().min(280.0), 0.0],
-                            Label::new(quiet(detail)).halign(Align::Center).wrap(),
-                        );
+                        // `add_sized` justifies, which would space the
+                        // sentence's words out to the column's edges.
+                        ui.scope(|ui| {
+                            ui.set_max_width(ui.available_width().min(280.0));
+                            ui.add(Label::new(quiet(detail)).halign(Align::Center).wrap());
+                        });
                     }
                 });
             });

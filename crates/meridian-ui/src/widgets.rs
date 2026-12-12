@@ -533,7 +533,7 @@ pub(crate) fn preparing_tile(ui: &mut Ui, label: &str) -> Response {
 }
 
 /// Looping status animations redraw at about 30fps, not at the display rate.
-const ANIMATION_FRAME: Duration = Duration::from_millis(33);
+pub(crate) const ANIMATION_FRAME: Duration = Duration::from_millis(33);
 
 /// Work that answers sooner than this changes nothing on screen.
 const BUSY_DELAY: f64 = 0.25;

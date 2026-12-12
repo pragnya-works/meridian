@@ -1,6 +1,7 @@
 //! Message composer with the pickers that apply to the next turn. What runs
 //! (agent, model, effort) sits in the box beside the send button; where and
-//! how it runs (access, plan, worktree, workspace) sits in a row under it.
+//! how it runs (access, plan, worktree, workspace) sits on the tray the box
+//! rests in.
 
 use crate::attachments::{ImageJobs, ImageResult, ImageSource, SelectedAttachment};
 use crate::client::ClientCommand;
@@ -215,6 +216,7 @@ pub struct ComposerInput<'a> {
     pub request_focus: bool,
     pub hint: &'a str,
     pub compact: bool,
+    pub motion: theme::Motion,
     /// The thread's last reported context use; none for a new thread.
     pub context_usage: Option<ContextUsage>,
 }
@@ -284,7 +286,7 @@ pub fn show(
         .fill(theme::surface())
         .stroke(Stroke::new(
             1.0_f32,
-            theme::border_strong().lerp_to_gamma(theme::text_faint(), focus * 0.6),
+            theme::border_strong().lerp_to_gamma(theme::accent(), focus * 0.55),
         ))
         .corner_radius(CornerRadius::same(theme::RADIUS_XL))
         // Text and attachments inset by 16; toolbar hit targets by 8, so
@@ -301,16 +303,24 @@ pub fn show(
                 14
             },
             bottom: 8,
-        })
+        });
+    // The box and the row under it are one object: the box rests in a tray a
+    // step darker, which carries the shadow for both.
+    let tray_frame = Frame::new()
+        .fill(theme::code())
+        .stroke(Stroke::new(1.0_f32, theme::border()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_XL + TRAY_INSET as u8))
+        .inner_margin(Margin::same(TRAY_INSET))
         .shadow(egui::epaint::Shadow {
-            offset: [0, 8],
-            blur: 24,
+            offset: [0, 10],
+            blur: 32,
             spread: 0,
-            color: theme::shadow(48),
+            color: theme::shadow(64),
         });
     let mut send_clicked = false;
     let mut steer_clicked = false;
-    frame.show(ui, |ui| {
+    let mut resting = tray_frame.begin(ui);
+    frame.show(&mut resting.content_ui, |ui| {
         ui.set_width(ui.available_width());
         if tray {
             Frame::new()
@@ -424,12 +434,13 @@ pub fn show(
                         }
                     }
                     pickers::agent_and_model(ui, model, input.settings, &mut output);
-                    pickers::effort(ui, model, input.settings, &mut output);
+                    pickers::effort(ui, model, input.settings, input.motion, &mut output);
                 },
             );
         });
     });
-    context_row(ui, model, &input, &mut output);
+    context_row(&mut resting.content_ui, model, &input, &mut output);
+    resting.end(ui);
 
     output.steer = steer_key || steer_clicked;
     if (submit_key || send_clicked || output.steer) && !input.draft.is_empty() {
@@ -440,6 +451,9 @@ pub fn show(
     output
 }
 
+/// How far the tray shows around the box.
+const TRAY_INSET: i8 = 4;
+
 /// The row under the composer: how the turn may act on the left, the
 /// workspace it acts on at the right.
 fn context_row(
@@ -448,7 +462,7 @@ fn context_row(
     input: &ComposerInput<'_>,
     output: &mut ComposerOutput,
 ) {
-    ui.add_space(6.0);
+    ui.add_space(f32::from(TRAY_INSET) - ui.spacing().item_spacing.y);
     ui.horizontal(|ui| {
         // Puts the controls' glyphs on the composer text's left edge.
         ui.add_space(8.0);
