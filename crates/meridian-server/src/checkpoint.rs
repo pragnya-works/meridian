@@ -23,7 +23,7 @@ mod staging;
 
 use elsewhere::{Inside, Origin, Repository, Start, Surroundings, origin, real};
 use evidence::Evidence;
-use staging::{Base, LIMITS, Limits, UNTRACKED_FOLDERS, Unstaged};
+use staging::{Base, LIMITS, Limits, UNTRACKED_FOLDERS, Unstaged, fit_patch};
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// Inline, so no detached process outlives the call; cheap until loose
@@ -229,7 +229,7 @@ impl CheckpointStore {
             .sort_by(|left, right| left.path.cmp(&right.path));
         capture.diff = (!diffs.is_empty()).then(|| {
             let diff = join_patches(diffs);
-            crate::git::clip_patch(diff, self.limits.diff_bytes).0
+            fit_patch(&diff, self.limits.diff_bytes)
         });
     }
 
@@ -540,7 +540,7 @@ impl CheckpointStore {
         let mut files = parse_numstat(&String::from_utf8_lossy(&stat_output));
         files.extend(nested_files);
         files.sort_by(|left, right| left.path.cmp(&right.path));
-        let own_diff = base.git_prefix(
+        let own_diff = base.git_patch(
             &[
                 "diff-tree",
                 "-r",
@@ -555,7 +555,7 @@ impl CheckpointStore {
             self.limits.diff_bytes,
         )?;
         let diff = join_patches(std::iter::once(own_diff).chain(nested_diffs));
-        let (diff, _) = crate::git::clip_patch(diff, self.limits.diff_bytes);
+        let diff = fit_patch(&diff, self.limits.diff_bytes);
         if let Err(error) = base.git(&GC, false) {
             tracing::warn!(%error, "checkpoint repository maintenance failed");
         }
@@ -1432,9 +1432,11 @@ mod tests {
         assert_eq!(Case::paths(&capture), ["a.txt", "z-new.txt", "z-old.txt"]);
         let diff = capture.diff.as_deref().unwrap();
         assert!(diff.len() <= 1024);
+        // Whichever file the patch ends in, it ends on one of its whole lines.
+        let last = diff.lines().last().unwrap();
         assert!(
-            diff.ends_with("\n+filler") || diff.ends_with("\n+filler\n"),
-            "cut on a whole line"
+            diff.ends_with('\n') || ["+filler", "+edited", "-line 99"].contains(&last),
+            "cut on a whole line: {last:?}"
         );
     }
 
@@ -1550,5 +1552,27 @@ mod tests {
         case.baseline();
         case.write("a.txt", "three\n");
         assert_eq!(Case::paths(&case.capture()), ["a.txt"]);
+    }
+
+    #[test]
+    fn one_huge_file_does_not_take_the_lines_of_the_files_after_it() {
+        let case = Case::new(Limits {
+            diff_bytes: 4096,
+            ..LIMITS
+        });
+        case.baseline();
+        // Sorted before the others: a minified bundle, and a long ordinary file.
+        case.write("a-bundle.js", "y".repeat(100_000));
+        case.write("b-long.txt", "line\n".repeat(5000));
+        case.write("c.rs", "fn c() {}\n");
+        case.write("sub/d.rs", "fn d() {}\n");
+        let capture = case.capture();
+        assert_eq!(capture.files.len(), 4);
+        let diff = capture.diff.as_deref().unwrap();
+        assert!(diff.len() <= 4096, "{}", diff.len());
+        assert!(diff.contains("+fn c() {}"), "{diff}");
+        assert!(diff.contains("+fn d() {}"), "{diff}");
+        // What room is left still shows the start of a file too large for it.
+        assert!(diff.contains("a-bundle.js"), "{diff}");
     }
 }
