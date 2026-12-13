@@ -14,7 +14,7 @@ pub(crate) use changes::{file_link, tool_paths};
 
 use crate::client::{ClientCommand, ClientUpdate, DecodedImage, LoadedFile};
 use crate::local_open::{LocalApp, LocalApps};
-use changes::{Changes, workspace_label};
+use changes::{TurnChanges, workspace_label};
 use egui::{ColorImage, Context, TextureHandle, Ui};
 use egui_commonmark::CommonMarkCache;
 use meridian_core::orchestration::DomainEventKind;
@@ -29,7 +29,7 @@ use std::sync::mpsc::{self, Receiver};
 pub(crate) struct Inspector {
     thread: Option<ThreadId>,
     file: Option<Selected>,
-    changes: Changes,
+    changes: TurnChanges,
     dirty: bool,
     markdown: CommonMarkCache,
     pub local_apps: bool,
@@ -259,7 +259,7 @@ impl Inspector {
     pub(crate) fn close(&mut self) {
         self.thread = None;
         self.file = None;
-        self.changes.clear();
+        self.changes = TurnChanges::default();
         self.dirty = false;
         self.git.reset();
     }
@@ -345,8 +345,9 @@ impl Inspector {
                         && match &event.event.kind {
                             DomainEventKind::TurnItemUpdated { item } => {
                                 item.payload.as_ref().is_some_and(|payload| {
-                                    payload.get("changes").is_some()
-                                        || payload.get("content").is_some()
+                                    ["changes", "content", "locations", "cwd"]
+                                        .iter()
+                                        .any(|key| payload.get(key).is_some())
                                 })
                             }
                             DomainEventKind::CheckpointUpdated { .. }
@@ -391,7 +392,8 @@ impl Inspector {
         commands: &mut Vec<ClientCommand>,
     ) {
         if self.dirty {
-            self.changes = state.map_or_else(Changes::new, |state| changes::collect(state, root));
+            self.changes =
+                state.map_or_else(TurnChanges::default, |state| changes::collect(state, root));
             self.dirty = false;
         }
         if let Some(thread_id) = self.thread.clone()
@@ -451,6 +453,7 @@ impl Inspector {
                     // branch's commits, then the uncommitted work on top.
                     let mut revisions = self
                         .changes
+                        .files
                         .get(&file.path)
                         .map_or(Vec::new(), |revisions| revisions.iter().collect::<Vec<_>>());
                     for diff in [&self.git.branch.value, &self.git.uncommitted.value]
@@ -500,7 +503,7 @@ impl Inspector {
             }
             return;
         };
-        git_view::tabs(ui, &mut self.git, self.changes.len());
+        git_view::tabs(ui, &mut self.git, self.changes.files.len());
         // The dock is laid out first so the list fills what is left.
         egui::Panel::bottom("git-dock")
             .show_separator_line(true)
@@ -549,6 +552,7 @@ impl Inspector {
     fn select_turn_file(&mut self, path: String) {
         let source = self
             .changes
+            .files
             .get(&path)
             .and_then(|revisions| revisions.last())
             .map(|revision| revision.source.clone());

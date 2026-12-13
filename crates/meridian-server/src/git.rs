@@ -676,7 +676,7 @@ async fn collect_diff(
     let patch = git_with(cwd, &refs(&patch), Options::read().env(env))
         .await?
         .success()?;
-    let (patch, truncated) = clip_patch(patch);
+    let (patch, truncated) = clip_patch(patch, MAX_PATCH_BYTES);
     Ok((files, patch, truncated))
 }
 
@@ -684,11 +684,12 @@ fn refs(args: &[String]) -> Vec<&str> {
     args.iter().map(String::as_str).collect()
 }
 
-fn clip_patch(patch: String) -> (String, bool) {
-    if patch.len() <= MAX_PATCH_BYTES {
+/// Cuts a patch to at most `limit` bytes, between files where it can.
+pub(crate) fn clip_patch(patch: String, limit: usize) -> (String, bool) {
+    if patch.len() <= limit {
         return (patch, false);
     }
-    let cut = patch.floor_char_boundary(MAX_PATCH_BYTES);
+    let cut = patch.floor_char_boundary(limit);
     let end = patch[..cut]
         .rfind("\ndiff --git ")
         .map_or(cut, |end| end + 1);
@@ -1168,7 +1169,7 @@ mod tests {
         let patch = (0..(MAX_PATCH_BYTES / 1024 + 8))
             .map(|index| file(&format!("f{index}")))
             .collect::<String>();
-        let (clipped, truncated) = clip_patch(patch);
+        let (clipped, truncated) = clip_patch(patch, MAX_PATCH_BYTES);
         assert!(truncated);
         assert!(clipped.len() <= MAX_PATCH_BYTES);
         assert!(clipped.ends_with('\n'));

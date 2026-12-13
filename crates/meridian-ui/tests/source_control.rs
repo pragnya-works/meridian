@@ -2,8 +2,12 @@
 //! repositories and a bare remote: review, draft, commit, push, open a pull
 //! request, and see a rejected push as durable state.
 
+#[path = "support/git.rs"]
+mod git_support;
+
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
+use git_support::git;
 use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeMode};
 use meridian_core::git::{GitFailure, GitOperationStatus, PullRequestRef};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
@@ -169,20 +173,6 @@ fn input_value(desktop: &Desktop, prefix: &str) -> Option<String> {
         .query_all_by_role(Role::TextInput)
         .filter_map(|node| node.value())
         .find(|value| value.starts_with(prefix))
-}
-
-fn git(cwd: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 struct Desktop {

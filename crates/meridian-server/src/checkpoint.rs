@@ -12,12 +12,19 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+mod staging;
 
+use staging::{Base, LIMITS, Limits, UNTRACKED_FOLDERS};
+
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/// Inline, so no detached process outlives the call; cheap until loose
+/// objects pile up.
+const GC: [&str; 5] = ["-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"];
 #[derive(Clone)]
 pub struct CheckpointStore {
     root: PathBuf,
     project_locks: Arc<Mutex<HashMap<ProjectId, Arc<Mutex<()>>>>>,
+    limits: Limits,
 }
 
 impl CheckpointStore {
@@ -25,6 +32,7 @@ impl CheckpointStore {
         Self {
             root: root.into(),
             project_locks: Arc::default(),
+            limits: LIMITS,
         }
     }
 
@@ -77,11 +85,14 @@ impl CheckpointStore {
 
     /// Drops a deleted thread's refs from the project's shadow repositories.
     /// A repository no other thread references is removed; otherwise Git's
-    /// automatic garbage collection reclaims the unreachable snapshots.
+    /// automatic garbage collection reclaims the unreachable snapshots. The
+    /// staging indexes of the thread's own worktree go too: a large
+    /// repository's index is megabytes.
     pub fn delete_thread(
         &self,
         project_id: &ProjectId,
         thread_id: &ThreadId,
+        worktree_path: Option<&str>,
     ) -> Result<(), String> {
         let lock = self.project_lock(project_id);
         let _guard = lock.lock().expect("checkpoint lock poisoned");
@@ -105,8 +116,12 @@ impl CheckpointStore {
         {
             let base = Base {
                 workspace: repo.clone(),
+                index: repo.join("index"),
                 repo: repo.clone(),
             };
+            if let Some(worktree) = worktree_path {
+                let _ = std::fs::remove_file(index_path(&repo, worktree));
+            }
             let result = base
                 .git(&["update-ref", "-d", &reference], false)
                 .and_then(|()| base.git_stdout(&["for-each-ref", "--count=1"], false))
@@ -114,7 +129,7 @@ impl CheckpointStore {
                     if remaining.is_empty() {
                         std::fs::remove_dir_all(&repo).map_err(|e| e.to_string())
                     } else {
-                        base.git(&["gc", "--auto", "--quiet"], false)
+                        base.git(&GC, false)
                     }
                 });
             if let Err(error) = result {
@@ -162,7 +177,7 @@ impl CheckpointStore {
             &workspace,
             thread_id,
             run_id,
-            ("", 0),
+            (workspace_root, "", 0),
             summarize,
         )
     }
@@ -177,10 +192,10 @@ impl CheckpointStore {
         workspace: &PathBuf,
         thread_id: &ThreadId,
         run_id: &RunId,
-        scope: (&str, usize),
+        scope: (&str, &str, usize),
         summarize: bool,
     ) -> Result<CheckpointCapture, String> {
-        let (relative_workspace, depth) = scope;
+        let (root, relative_workspace, depth) = scope;
         if depth > 8 {
             return Err("nested repository depth exceeds checkpoint limit".to_owned());
         }
@@ -191,14 +206,13 @@ impl CheckpointStore {
         let mut nested_state = Vec::new();
         let mut nested_changed = false;
         for nested_relative in &nested {
-            let child_workspace = workspace.join(nested_relative);
             let child_key = join_relative(relative_workspace, nested_relative);
             let child = self.capture_level(
                 project_id,
-                &child_workspace,
+                &workspace.join(nested_relative),
                 thread_id,
                 run_id,
-                (&child_key, depth + 1),
+                (root, &child_key, depth + 1),
                 summarize,
             )?;
             nested_changed |= child.commit_id != child.parent_commit_id;
@@ -229,25 +243,15 @@ impl CheckpointStore {
             }
             run(&mut init)?;
         }
-        // The index is only a staging scratchpad. Rebuilding it prevents stale
-        // gitlinks or deleted nested repositories from contaminating later turns.
+        // Snapshots once rebuilt one shared index from scratch every time.
         let _ = std::fs::remove_file(repo.join("index"));
         let base = Base {
+            index: index_path(&repo, root),
             repo: repo.clone(),
             workspace: workspace.clone(),
         };
-        let mut add_args = vec![
-            "add".to_owned(),
-            "-A".to_owned(),
-            "--".to_owned(),
-            ".".to_owned(),
-        ];
-        for nested_relative in &nested {
-            add_args.push(format!(":(exclude){nested_relative}"));
-        }
-        let add_refs = add_args.iter().map(String::as_str).collect::<Vec<_>>();
-        base.git(&add_refs, true)?;
-        let tree = base.git_stdout(&["write-tree"], false)?;
+        base.stage(&nested, !workspace.join(".git").exists(), self.limits)?;
+        let tree = base.git_stdout(&["write-tree"], true)?;
         let reference = format!("refs/heads/thread-{}", thread_id.as_str());
         let parent = base.git_optional_stdout(&["rev-parse", "--verify", &reference], false)?;
         let same_tree = if let Some(parent) = parent.as_deref() {
@@ -288,8 +292,10 @@ impl CheckpointStore {
             });
         }
         let base_commit = parent.clone().unwrap_or_else(|| EMPTY_TREE.to_owned());
-        let stat_output =
-            base.git_stdout(&["diff", "--numstat", &base_commit, &commit, "--"], false)?;
+        let stat_output = base.git_stdout(
+            &["diff", "--numstat", "-z", &base_commit, &commit, "--"],
+            false,
+        )?;
         let mut files = parse_numstat(&stat_output);
         files.extend(nested_files);
         files.sort_by(|left, right| left.path.cmp(&right.path));
@@ -309,6 +315,10 @@ impl CheckpointStore {
             .filter(|diff| !diff.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n");
+        let (diff, _) = crate::git::clip_patch(diff, self.limits.diff_bytes);
+        if let Err(error) = base.git(&GC, false) {
+            tracing::warn!(%error, "checkpoint repository maintenance failed");
+        }
         Ok(CheckpointCapture {
             commit_id: Some(commit),
             parent_commit_id: parent,
@@ -330,6 +340,13 @@ impl CheckpointStore {
     }
 }
 
+/// The staging index for the thread root `root` in one of the project's
+/// shadow repositories. Each nested repository has its own shadow
+/// repository, so the root alone tells their indexes apart.
+fn index_path(repo: &std::path::Path, root: &str) -> PathBuf {
+    repo.join(format!("index-{}", stable_key(root)))
+}
+
 fn stable_key(path: &str) -> String {
     // 64-bit FNV-1a. This is not security-sensitive; it only gives nested
     // repositories stable, collision-resistant-enough directory names.
@@ -349,23 +366,40 @@ fn join_relative(prefix: &str, path: &str) -> String {
     }
 }
 
+/// Names a nested repository's files from the outer workspace. Only header
+/// lines are rewritten: inside a hunk, `--- a/x` is a removed `-- a/x`.
 fn prefix_diff(diff: &str, prefix: &str) -> String {
+    let side = |line: &str, marker: &str, side: &str| {
+        let quoted = format!("{marker}\"{side}");
+        if let Some(path) = line.strip_prefix(quoted.as_str()) {
+            return Some(format!("{quoted}{}", join_relative(prefix, path)));
+        }
+        line.strip_prefix(format!("{marker}{side}").as_str())
+            .map(|path| format!("{marker}{side}{}", join_relative(prefix, path)))
+    };
+    let mut header = false;
     diff.lines()
         .map(|line| {
-            if let Some(rest) = line.strip_prefix("diff --git a/")
-                && let Some((left, right)) = rest.split_once(" b/")
+            if let Some(rest) = line.strip_prefix("diff --git ") {
+                header = true;
+                // Snapshots never detect renames, so both sides are one path.
+                let half = rest.len().saturating_sub(1) / 2;
+                if let (Some(left), Some(right)) = (rest.get(..half), rest.get(half + 1..))
+                    && rest.as_bytes().get(half) == Some(&b' ')
+                {
+                    let left = side(left, "", "a/").unwrap_or_else(|| left.to_owned());
+                    let right = side(right, "", "b/").unwrap_or_else(|| right.to_owned());
+                    return format!("diff --git {left} {right}");
+                }
+                return line.to_owned();
+            }
+            if line.starts_with("@@") {
+                header = false;
+            }
+            if header
+                && let Some(line) = side(line, "--- ", "a/").or_else(|| side(line, "+++ ", "b/"))
             {
-                return format!(
-                    "diff --git a/{} b/{}",
-                    join_relative(prefix, left),
-                    join_relative(prefix, right)
-                );
-            }
-            if let Some(path) = line.strip_prefix("--- a/") {
-                return format!("--- a/{}", join_relative(prefix, path));
-            }
-            if let Some(path) = line.strip_prefix("+++ b/") {
-                return format!("+++ b/{}", join_relative(prefix, path));
+                return line;
             }
             line.to_owned()
         })
@@ -407,96 +441,12 @@ fn scan_nested(
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if matches!(
-            name.as_str(),
-            ".git" | "target" | "node_modules" | ".next" | "dist" | "build" | ".cache" | ".venv"
-        ) {
+        if name == ".git" || UNTRACKED_FOLDERS.contains(&name.as_str()) {
             continue;
         }
         scan_nested(root, &entry.path(), depth + 1, output)?;
     }
     Ok(())
-}
-
-struct Base {
-    repo: PathBuf,
-    workspace: PathBuf,
-}
-
-impl Base {
-    fn command(&self, args: &[&str], with_index: bool) -> Command {
-        let mut command = Command::new("git");
-        command
-            .arg("--git-dir")
-            .arg(&self.repo)
-            .arg("--work-tree")
-            .arg(&self.workspace)
-            .args(args)
-            // Variables inherited from the host shell would break the
-            // exclude rules or redirect the repository. The GIT_INDEX_FILE
-            // for the staging pass is set afterwards and still wins.
-            .env("GIT_AUTHOR_NAME", "Meridian")
-            .env("GIT_AUTHOR_EMAIL", "meridian@localhost")
-            .env("GIT_COMMITTER_NAME", "Meridian")
-            .env("GIT_COMMITTER_EMAIL", "meridian@localhost");
-        for key in crate::git::SCRUBBED_ENV {
-            command.env_remove(key);
-        }
-        if with_index {
-            command.env("GIT_INDEX_FILE", self.repo.join("index"));
-        }
-        command
-    }
-
-    fn git(&self, args: &[&str], with_index: bool) -> Result<(), String> {
-        let output = self
-            .command(args, with_index)
-            .output()
-            .map_err(|e| format!("failed to run git: {e}"))?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "git {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ))
-        }
-    }
-
-    fn git_stdout(&self, args: &[&str], with_index: bool) -> Result<String, String> {
-        let output = self
-            .command(args, with_index)
-            .output()
-            .map_err(|e| format!("failed to run git: {e}"))?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        } else {
-            Err(format!(
-                "git {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ))
-        }
-    }
-
-    fn git_optional_stdout(
-        &self,
-        args: &[&str],
-        with_index: bool,
-    ) -> Result<Option<String>, String> {
-        let output = self
-            .command(args, with_index)
-            .output()
-            .map_err(|e| format!("failed to run git: {e}"))?;
-        if output.status.success() {
-            Ok(Some(
-                String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-            ))
-        } else {
-            Ok(None)
-        }
-    }
 }
 
 fn run(command: &mut Command) -> Result<(), String> {
@@ -510,12 +460,14 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
+/// Reads `git diff --numstat -z`: `added TAB removed TAB path NUL`, with
+/// `-` counts for binary files.
 fn parse_numstat(output: &str) -> Vec<CheckpointFile> {
     output
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, '\t');
-            let added = parts.next()?.parse::<u32>().unwrap_or(0);
+        .split('\0')
+        .filter_map(|record| {
+            let mut parts = record.splitn(3, '\t');
+            let added = parts.next()?.trim().parse::<u32>().unwrap_or(0);
             let removed = parts.next()?.parse::<u32>().unwrap_or(0);
             let path = parts.next()?.to_owned();
             (!path.is_empty()).then_some(CheckpointFile {
@@ -667,5 +619,312 @@ mod tests {
         assert_eq!(second.error, None);
         assert_eq!(second.commit_id, first.commit_id);
         assert!(second.files.is_empty());
+    }
+
+    fn git_in(cwd: &std::path::Path, args: &[&str]) -> String {
+        let mut command = Command::new("git");
+        command.args(args).current_dir(cwd);
+        for key in crate::git::SCRUBBED_ENV {
+            command.env_remove(key);
+        }
+        let output = command
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    struct Case {
+        _temp: tempfile::TempDir,
+        workspace: PathBuf,
+        data: PathBuf,
+        store: CheckpointStore,
+        project: ProjectId,
+        thread: ThreadId,
+    }
+
+    impl Case {
+        fn new(limits: Limits) -> Self {
+            let temp = tempdir().unwrap();
+            let workspace = temp.path().join("workspace");
+            let data = temp.path().join("checkpoints");
+            std::fs::create_dir_all(&workspace).unwrap();
+            let mut store = CheckpointStore::new(&data);
+            store.limits = limits;
+            Self {
+                _temp: temp,
+                workspace,
+                data,
+                store,
+                project: ProjectId::new(),
+                thread: ThreadId::new(),
+            }
+        }
+
+        fn write(&self, path: &str, contents: impl AsRef<[u8]>) {
+            let path = self.workspace.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+
+        fn baseline(&self) -> CheckpointCapture {
+            let capture = self.store.capture_baseline(
+                &self.project,
+                self.workspace.to_str().unwrap(),
+                &self.thread,
+                &RunId::new(),
+            );
+            assert_eq!(capture.error, None);
+            capture
+        }
+
+        fn capture(&self) -> CheckpointCapture {
+            self.store.capture(
+                &self.project,
+                self.workspace.to_str().unwrap(),
+                &self.thread,
+                &RunId::new(),
+            )
+        }
+
+        fn paths(capture: &CheckpointCapture) -> Vec<&str> {
+            capture
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_nested_repository_the_parent_ignores_is_still_captured() {
+        // `merlin` ignores its own nested repositories, as a real workspace
+        // does; excluding an ignored path used to fail the whole capture.
+        let case = Case::new(LIMITS);
+        case.write("merlin/.gitignore", "/bonkers/\nvendor/\n");
+        case.write("merlin/readme.md", "merlin\n");
+        case.write("merlin/bonkers/lib.rs", "one\n");
+        case.write("merlin/vendor/deep/lib.rs", "one\n");
+        git_in(&case.workspace.join("merlin"), &["init", "-q"]);
+        git_in(&case.workspace.join("merlin/bonkers"), &["init", "-q"]);
+        git_in(&case.workspace.join("merlin/vendor/deep"), &["init", "-q"]);
+        case.baseline();
+        case.write("merlin/bonkers/lib.rs", "one\ntwo\n");
+        case.write("merlin/vendor/deep/lib.rs", "one\ntwo\n");
+        case.write("merlin/readme.md", "merlin\nmore\n");
+        let capture = case.capture();
+        assert_eq!(capture.error, None);
+        assert_eq!(
+            Case::paths(&capture),
+            [
+                "merlin/bonkers/lib.rs",
+                "merlin/readme.md",
+                "merlin/vendor/deep/lib.rs"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_kept_index_still_sees_same_size_rewrites() {
+        let case = Case::new(LIMITS);
+        case.write("a.txt", "aaaa\n");
+        case.baseline();
+        // Same size, same second: Git's racy-index check must catch it.
+        case.write("a.txt", "bbbb\n");
+        let first = case.capture();
+        assert_eq!(Case::paths(&first), ["a.txt"]);
+        case.write("a.txt", "cccc\n");
+        let second = case.capture();
+        assert_eq!(Case::paths(&second), ["a.txt"]);
+        assert!(second.diff.as_deref().unwrap().contains("+cccc"));
+        let unchanged = case.capture();
+        assert!(unchanged.files.is_empty());
+        assert_eq!(unchanged.commit_id, second.commit_id);
+    }
+
+    #[test]
+    fn files_over_the_size_limit_are_recorded_by_size() {
+        let limit = 64;
+        let case = Case::new(Limits {
+            file_bytes: limit,
+            ..LIMITS
+        });
+        case.write("small.bin", vec![b'a'; limit as usize]);
+        case.baseline();
+        // Exactly at the limit is content; one byte over is a stand-in.
+        case.write("small.bin", vec![b'b'; limit as usize]);
+        case.write("big.bin", vec![b'c'; limit as usize + 1]);
+        let capture = case.capture();
+        assert_eq!(capture.error, None);
+        assert_eq!(Case::paths(&capture), ["big.bin", "small.bin"]);
+        let diff = capture.diff.as_deref().unwrap();
+        assert!(
+            diff.contains(&format!("+Size: {} bytes", limit + 1)),
+            "{diff}"
+        );
+        assert!(
+            !diff.contains(&"c".repeat(limit as usize)),
+            "no content stored"
+        );
+        assert!(diff.contains(&format!("+{}", "b".repeat(limit as usize))));
+        // Unchanged, the stand-in stays the same; grown, it changes; gone,
+        // it is a deletion.
+        assert!(case.capture().files.is_empty());
+        case.write("big.bin", vec![b'c'; limit as usize + 2]);
+        assert_eq!(Case::paths(&case.capture()), ["big.bin"]);
+        std::fs::remove_file(case.workspace.join("big.bin")).unwrap();
+        let removed = case.capture();
+        assert_eq!(Case::paths(&removed), ["big.bin"]);
+        assert!(removed.files[0].removed_lines > 0);
+    }
+
+    #[test]
+    fn a_folder_with_too_many_changes_is_refused_at_the_limit() {
+        let case = Case::new(Limits {
+            changes: 3,
+            ..LIMITS
+        });
+        for name in ["a", "b", "c"] {
+            case.write(name, name);
+        }
+        case.baseline();
+        for name in ["d", "e", "f"] {
+            case.write(name, name);
+        }
+        assert_eq!(case.capture().error, None, "exactly at the limit is taken");
+        for name in ["g", "h", "i", "j"] {
+            case.write(name, name);
+        }
+        let refused = case.capture();
+        assert!(
+            refused
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("4 new or changed files")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn dependency_folders_stay_out_only_where_no_repository_says_otherwise() {
+        let case = Case::new(LIMITS);
+        case.write("plain/node_modules/pkg/index.js", "x\n");
+        case.write("plain/dist/app.js", "x\n");
+        case.write("plain/app.js", "x\n");
+        case.write("repo/dist/app.js", "x\n");
+        case.write("repo/node_modules/pkg/index.js", "x\n");
+        git_in(&case.workspace.join("repo"), &["init", "-q"]);
+        let first = case.capture();
+        assert_eq!(first.error, None);
+        // A repository's own `.gitignore` decides; it has none here.
+        assert_eq!(
+            Case::paths(&first),
+            [
+                "plain/app.js",
+                "repo/dist/app.js",
+                "repo/node_modules/pkg/index.js"
+            ]
+        );
+    }
+
+    #[test]
+    fn unusual_file_names_are_named_plainly() {
+        let case = Case::new(LIMITS);
+        case.baseline();
+        case.write("café menu.txt", "x\n");
+        case.write("tab\there.txt", "x\n");
+        let capture = case.capture();
+        assert_eq!(Case::paths(&capture), ["café menu.txt", "tab\there.txt"]);
+        assert!(capture.diff.as_deref().unwrap().contains("b/café menu.txt"));
+    }
+
+    #[test]
+    fn a_large_turn_keeps_every_file_but_cuts_the_patch() {
+        let case = Case::new(Limits {
+            diff_bytes: 2048,
+            ..LIMITS
+        });
+        case.baseline();
+        for index in 0..20 {
+            case.write(&format!("f{index:02}.txt"), "line\n".repeat(50));
+        }
+        let capture = case.capture();
+        assert_eq!(capture.files.len(), 20);
+        let diff = capture.diff.as_deref().unwrap();
+        assert!(diff.len() <= 2048);
+        assert!(diff.starts_with("diff --git"));
+        assert!(diff.matches("diff --git").count() < 20);
+    }
+
+    #[test]
+    fn a_folder_that_becomes_a_repository_moves_to_its_own_snapshot() {
+        let case = Case::new(LIMITS);
+        case.write("lib/a.rs", "one\n");
+        case.baseline();
+        git_in(&case.workspace.join("lib"), &["init", "-q"]);
+        case.write("lib/a.rs", "one\ntwo\n");
+        let capture = case.capture();
+        assert_eq!(capture.error, None);
+        // The outer snapshot loses the folder and its own snapshot starts
+        // with it, as when the index was rebuilt every time.
+        assert_eq!(Case::paths(&capture), ["lib/a.rs", "lib/a.rs"]);
+        std::fs::remove_dir_all(case.workspace.join("lib/.git")).unwrap();
+        case.write("lib/a.rs", "one\ntwo\nthree\n");
+        let back = case.capture();
+        assert_eq!(back.error, None);
+        assert!(Case::paths(&back).contains(&"lib/a.rs"));
+    }
+
+    #[test]
+    fn nested_patches_are_prefixed_only_in_headers() {
+        let diff = "diff --git a/q.sql b/q.sql\nindex 1..2 100644\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- a/comment\n+++ b/heading\ndiff --git \"a/caf\u{e9}\" \"b/caf\u{e9}\"\n--- \"a/caf\u{e9}\"\n+++ \"b/caf\u{e9}\"\n@@ -1 +1 @@\n-x\n+y";
+        assert_eq!(
+            prefix_diff(diff, "sub"),
+            "diff --git a/sub/q.sql b/sub/q.sql\nindex 1..2 100644\n--- a/sub/q.sql\n+++ b/sub/q.sql\n@@ -1,2 +1,2 @@\n--- a/comment\n+++ b/heading\ndiff --git \"a/sub/caf\u{e9}\" \"b/sub/caf\u{e9}\"\n--- \"a/sub/caf\u{e9}\"\n+++ \"b/sub/caf\u{e9}\"\n@@ -1 +1 @@\n-x\n+y"
+        );
+    }
+
+    #[test]
+    fn deleting_a_thread_drops_its_worktree_index() {
+        let case = Case::new(LIMITS);
+        case.write("a.txt", "a\n");
+        case.baseline();
+        let worktree = case._temp.path().join("worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join("b.txt"), "b\n").unwrap();
+        let other = ThreadId::new();
+        let capture = case.store.capture_baseline(
+            &case.project,
+            worktree.to_str().unwrap(),
+            &other,
+            &RunId::new(),
+        );
+        assert_eq!(capture.error, None);
+        let repo = case.data.join(case.project.as_str()).join("git");
+        let indexes = || {
+            let mut names = std::fs::read_dir(&repo)
+                .unwrap()
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter(|name| name.starts_with("index-"))
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        assert_eq!(indexes().len(), 2, "one index per workspace");
+        case.store
+            .delete_thread(&case.project, &other, worktree.to_str())
+            .unwrap();
+        assert_eq!(indexes().len(), 1, "the project folder keeps its index");
+        // The remaining thread still captures incrementally.
+        case.write("a.txt", "a\nb\n");
+        assert_eq!(Case::paths(&case.capture()), ["a.txt"]);
     }
 }

@@ -2,6 +2,9 @@
 //! run outcomes, ordered as they happened.
 
 use crate::client::ClientCommand;
+use crate::diff::{
+    DiffLine, DiffLineKind, FileDiff, diff_stats, file_diffs, has_file_diffs, parse_unified,
+};
 use crate::file_inspector::{FileSelection, tool_paths};
 use crate::plan_dock;
 use crate::preview::{Preview, PreviewJobs};
@@ -472,10 +475,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     let title = tool_title(item, kind);
     let output = item.text.as_deref().filter(|text| !text.trim().is_empty());
     let command = (kind == "execute" && !title.is_empty()).then_some(title.as_str());
-    let has_diffs = payload["changes"]
-        .as_array()
-        .is_some_and(|changes| !changes.is_empty())
-        || diff_content(payload).any(|block| block["type"] == "diff");
+    let has_diffs = has_file_diffs(payload);
     let can_expand = command.is_some() || output.is_some() || has_diffs;
     let open = can_expand && cx.is_open(&id, false);
     let category = match (kind, &item.kind) {
@@ -1349,20 +1349,8 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
                 rule.top() + 0.5,
                 Stroke::new(1.0, theme::border()),
             );
-            let lines = parse_unified(diff, false);
-            if lines.is_empty() {
-                Frame::new()
-                    .inner_margin(Margin::symmetric(12, 10))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(diff)
-                                .font(theme::mono(12.0))
-                                .color(theme::text_muted()),
-                        );
-                    });
-            } else {
-                diff_lines(ui, &lines, MAX_DIFF_LINES, None);
-            }
+            // Every file in a Git diff yields at least a note line.
+            diff_lines(ui, &parse_unified(diff), MAX_DIFF_LINES, None);
         }
     });
 }
@@ -1669,124 +1657,6 @@ fn notice(ui: &mut Ui, text: &str) {
     });
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DiffLineKind {
-    Add,
-    Remove,
-    Context,
-    Hunk,
-    Note,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiffLine {
-    pub kind: DiffLineKind,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileDiff {
-    pub path: String,
-    pub lines: Vec<DiffLine>,
-}
-
-/// Extracts file diffs from a tool or approval payload. Codex sends unified
-/// diffs under `changes`; ACP agents send old and new text as `diff` content
-/// blocks, either directly or under `toolCall`.
-pub fn file_diffs(payload: &Value) -> Vec<FileDiff> {
-    let mut diffs = vec![];
-    if let Some(changes) = payload.get("changes").and_then(Value::as_array) {
-        for change in changes {
-            let path = change.get("path").and_then(Value::as_str).unwrap_or("file");
-            let text = change.get("diff").and_then(Value::as_str).unwrap_or("");
-            let added_file = change.get("kind").and_then(Value::as_str) == Some("add");
-            diffs.push(FileDiff {
-                path: path.to_owned(),
-                lines: parse_unified(text, added_file),
-            });
-        }
-    }
-    for block in diff_content(payload) {
-        if block.get("type").and_then(Value::as_str) != Some("diff") {
-            continue;
-        }
-        let path = block.get("path").and_then(Value::as_str).unwrap_or("file");
-        let old = block.get("oldText").and_then(Value::as_str).unwrap_or("");
-        let new = block.get("newText").and_then(Value::as_str).unwrap_or("");
-        let unified = similar::TextDiff::from_lines(old, new)
-            .unified_diff()
-            .context_radius(3)
-            .to_string();
-        diffs.push(FileDiff {
-            path: path.to_owned(),
-            lines: parse_unified(&unified, false),
-        });
-    }
-    diffs
-}
-
-fn diff_content(payload: &Value) -> impl Iterator<Item = &Value> {
-    payload
-        .get("content")
-        .or_else(|| payload.pointer("/toolCall/content"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-}
-
-fn parse_unified(text: &str, added_file: bool) -> Vec<DiffLine> {
-    let is_patch = text
-        .lines()
-        .any(|line| line.starts_with("@@") || line.starts_with("+++") || line.starts_with("---"));
-    if added_file && !is_patch {
-        return text
-            .lines()
-            .map(|line| DiffLine {
-                kind: DiffLineKind::Add,
-                text: line.to_owned(),
-            })
-            .collect();
-    }
-    text.lines()
-        .filter(|line| {
-            !(line.starts_with("diff --git")
-                || line.starts_with("index ")
-                || line.starts_with("--- ")
-                || line.starts_with("+++ ")
-                || line.starts_with("\\ No newline"))
-        })
-        .map(|line| {
-            let (kind, text) = if line.starts_with("@@") {
-                (DiffLineKind::Hunk, line)
-            } else if let Some(rest) = line.strip_prefix('+') {
-                (DiffLineKind::Add, rest)
-            } else if let Some(rest) = line.strip_prefix('-') {
-                (DiffLineKind::Remove, rest)
-            } else {
-                (
-                    DiffLineKind::Context,
-                    line.strip_prefix(' ').unwrap_or(line),
-                )
-            };
-            DiffLine {
-                kind,
-                text: text.to_owned(),
-            }
-        })
-        .collect()
-}
-
-pub fn diff_stats(diffs: &[FileDiff]) -> (usize, usize) {
-    diffs
-        .iter()
-        .flat_map(|diff| &diff.lines)
-        .fold((0, 0), |(added, removed), line| match line.kind {
-            DiffLineKind::Add => (added + 1, removed),
-            DiffLineKind::Remove => (added, removed + 1),
-            _ => (added, removed),
-        })
-}
-
 /// Shows the command a shell wrapper runs: `/bin/zsh -lc 'cargo test'`
 /// reads as `cargo test`.
 pub fn display_command(command: &str) -> String {
@@ -1888,55 +1758,6 @@ mod tests {
         assert_eq!(color(added, "print"), Some(theme::syntax_function()));
         assert_eq!(color(added, "\"new\""), Some(theme::syntax_string()));
         assert_eq!(color(added, "# done"), Some(theme::text_faint()));
-    }
-
-    #[test]
-    fn codex_changes_parse_as_unified_diffs() {
-        let payload = json!({
-            "changes": [{
-                "path": "src/lib.rs",
-                "kind": "update",
-                "diff": "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n fn main() {\n-    old();\n+    new();\n"
-            }]
-        });
-        let diffs = file_diffs(&payload);
-        assert_eq!(diffs.len(), 1);
-        assert_eq!(diffs[0].path, "src/lib.rs");
-        let kinds = diffs[0]
-            .lines
-            .iter()
-            .map(|line| &line.kind)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            kinds,
-            [
-                &DiffLineKind::Hunk,
-                &DiffLineKind::Context,
-                &DiffLineKind::Remove,
-                &DiffLineKind::Add
-            ]
-        );
-        assert_eq!(diff_stats(&diffs), (1, 1));
-    }
-
-    #[test]
-    fn added_files_without_patch_markers_count_as_additions() {
-        let payload =
-            json!({"changes": [{"path": "new.txt", "kind": "add", "diff": "one\ntwo\n"}]});
-        assert_eq!(diff_stats(&file_diffs(&payload)), (2, 0));
-    }
-
-    #[test]
-    fn acp_diff_blocks_are_diffed_from_old_and_new_text() {
-        let payload = json!({
-            "toolCall": {"content": [
-                {"type": "content", "content": {"type": "text", "text": "ignored"}},
-                {"type": "diff", "path": "a.txt", "oldText": "keep\nold\n", "newText": "keep\nnew\nmore\n"}
-            ]}
-        });
-        let diffs = file_diffs(&payload);
-        assert_eq!(diffs.len(), 1);
-        assert_eq!(diff_stats(&diffs), (2, 1));
     }
 
     #[test]

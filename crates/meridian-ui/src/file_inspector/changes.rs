@@ -1,9 +1,11 @@
-//! Collects the file changes a thread made, from tool diffs and checkpoints,
-//! and parses file references out of tool payloads and reply links.
+//! Collects the file changes a thread made, from tool diffs and turn
+//! checkpoints, and parses file references out of tool payloads and reply
+//! links.
 
-use crate::timeline::{self, DiffLine, DiffLineKind, FileDiff};
+use crate::diff::{self, DiffLine, DiffLineKind, FileDiff};
 use chrono::{DateTime, Utc};
-use meridian_core::domain::ThreadState;
+use meridian_core::domain::{Checkpoint, CheckpointStatus, ThreadState, TurnItem, TurnItemStatus};
+use meridian_core::ids::RunId;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -58,35 +60,53 @@ pub(crate) fn file_link(target: &str) -> Option<FileSelection> {
 /// The files a tool call touched, with the line a read started at: read
 /// locations first, else edited paths.
 pub(crate) fn tool_paths(payload: &Value) -> Vec<(String, Option<usize>)> {
-    let mut paths = vec![];
-    if let Some(locations) = payload.get("locations").and_then(Value::as_array) {
-        for location in locations {
-            if let Some(path) = location.get("path").and_then(Value::as_str) {
-                let line = location
-                    .get("line")
-                    .and_then(Value::as_u64)
-                    .map(|line| line as usize)
-                    .filter(|line| *line > 0);
-                paths.push((path.to_owned(), line));
-            }
-        }
+    let mut paths = Vec::new();
+    for (path, line) in locations(payload) {
+        paths.push((path.to_owned(), line));
     }
     if paths.is_empty() {
-        for diff in timeline::file_diffs(payload) {
+        for diff in diff::file_diffs(payload) {
             paths.push((diff.path, None));
         }
     }
     paths
 }
 
+/// ACP tool locations: the paths a tool call works on, with a line.
+fn locations(payload: &Value) -> Vec<(&str, Option<usize>)> {
+    let mut found = Vec::new();
+    for location in payload
+        .get("locations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(path) = location.get("path").and_then(Value::as_str) {
+            let line = location
+                .get("line")
+                .and_then(Value::as_u64)
+                .and_then(|line| usize::try_from(line).ok())
+                .filter(|line| *line > 0);
+            found.push((path, line));
+        }
+    }
+    found
+}
+
 /// Displays a path relative to the workspace root when it is inside it.
+/// Paths compare by component, so `/root//src/./a.rs` is `src/a.rs`.
 pub(super) fn workspace_label(path: &str, root: Option<&Path>) -> String {
     let path = path.strip_prefix("file://").unwrap_or(path);
     // Component-wise, so `/tmp/app-data` is not inside a root of `/tmp/app`.
-    if let Some(rest) = root.and_then(|root| Path::new(path).strip_prefix(root).ok()) {
-        return rest.to_string_lossy().into_owned();
-    }
-    path.trim_start_matches("./").to_owned()
+    let path = Path::new(path);
+    let path = root
+        .and_then(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path);
+    path.components()
+        .filter(|part| *part != std::path::Component::CurDir)
+        .collect::<std::path::PathBuf>()
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(super) struct Revision {
@@ -96,6 +116,8 @@ pub(super) struct Revision {
     /// "vs origin/main" for a branch comparison.
     pub detail: Option<String>,
     pub at: DateTime<Utc>,
+    /// The turn that made the change; None for a live Git diff.
+    pub run: Option<RunId>,
     pub rows: Vec<PatchRow>,
     pub columns: usize,
     pub max_line: usize,
@@ -121,6 +143,7 @@ impl Revision {
             label,
             detail: None,
             at,
+            run: None,
             rows: Vec::new(),
             columns: 0,
             max_line: 0,
@@ -189,112 +212,202 @@ fn line_number(text: &str) -> Option<usize> {
 
 pub(super) type Changes = BTreeMap<String, Vec<Revision>>;
 
-/// Splits a multi-file git diff into per-file diffs, dropping the diff
-/// headers the timeline's parser does not need. Header lines only come
-/// before a file's first hunk: inside a hunk, `--- x` is a removed `-- x`.
-pub(super) fn split_git_diff(diff: &str) -> Vec<(String, Vec<DiffLine>)> {
-    let mut files = vec![];
-    let mut path = String::new();
-    let mut lines: Vec<DiffLine> = vec![];
-    let mut in_header = false;
-    let mut flush = |path: &mut String, lines: &mut Vec<DiffLine>| {
-        if !path.is_empty() && !lines.is_empty() {
-            files.push((std::mem::take(path), std::mem::take(lines)));
-        }
+/// What the Turns list shows: the files, and why the list may be short.
+#[derive(Default)]
+pub(super) struct TurnChanges {
+    pub files: Changes,
+    /// Folders outside the thread's workspace where the agent ran commands.
+    /// Turn snapshots cover only the workspace, so files changed there show
+    /// only when the agent reports them.
+    pub outside: Vec<String>,
+    /// Turns whose snapshot failed, so files they changed may be missing.
+    pub failed: usize,
+}
+
+/// The session total for one file. A turn's snapshot is what the turn did to
+/// the file on disk, so it replaces the turn's tool-call revisions instead
+/// of adding to them; turns without a snapshot count their tool calls.
+pub(super) fn session_tally(revisions: &[Revision]) -> Tally {
+    let snapshotted = |run: &RunId| {
+        revisions
+            .iter()
+            .any(|revision| revision.label == CHECKPOINT && revision.run.as_ref() == Some(run))
     };
-    for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            flush(&mut path, &mut lines);
-            // "a/src/x b/src/x" — take the b-side, which is the new path.
-            path = rest
-                .rsplit_once(" b/")
-                .map(|(_, path)| path.to_owned())
-                .unwrap_or_default();
-            in_header = true;
-            continue;
-        }
-        if in_header {
-            if line.starts_with("Binary files") {
-                lines.push(DiffLine {
-                    kind: DiffLineKind::Note,
-                    text: "Binary file changed".to_owned(),
-                });
-            }
-            if !line.starts_with("@@") {
-                continue;
-            }
-            in_header = false;
-        }
-        if line.starts_with("\\ No newline") {
-            continue;
-        }
-        let (kind, text) = if line.starts_with("@@") {
-            (DiffLineKind::Hunk, line.to_owned())
-        } else if let Some(rest) = line.strip_prefix('+') {
-            (DiffLineKind::Add, rest.to_owned())
-        } else if let Some(rest) = line.strip_prefix('-') {
-            (DiffLineKind::Remove, rest.to_owned())
-        } else {
-            (
-                DiffLineKind::Context,
-                line.strip_prefix(' ').unwrap_or(line).to_owned(),
-            )
-        };
-        lines.push(DiffLine { kind, text });
+    revisions
+        .iter()
+        .filter(|revision| {
+            revision.label == CHECKPOINT
+                || revision.run.as_ref().is_none_or(|run| !snapshotted(run))
+        })
+        .fold(Tally::default(), |total, revision| Tally {
+            added: total.added + revision.tally.added,
+            removed: total.removed + revision.tally.removed,
+        })
+}
+
+const TOOL_CALL: &str = "Tool call";
+const CHECKPOINT: &str = "Checkpoint";
+
+struct Origin<'a> {
+    source: String,
+    label: &'static str,
+    at: DateTime<Utc>,
+    run: Option<&'a RunId>,
+}
+
+fn add(changes: &mut Changes, path: String, lines: Vec<DiffLine>, origin: &Origin<'_>) {
+    if path.is_empty() {
+        return;
     }
-    flush(&mut path, &mut lines);
+    let revisions = changes.entry(path).or_default();
+    if let Some(revision) = revisions
+        .iter_mut()
+        .find(|revision| revision.source == origin.source)
+    {
+        revision.extend(lines);
+    } else {
+        let mut revision = Revision::new(origin.source.clone(), origin.label, origin.at);
+        revision.run = origin.run.cloned();
+        revision.extend(lines);
+        revisions.push(revision);
+    }
+}
+
+/// The files an edit tool names when it reports no diff, as ACP agents may:
+/// a write that sends only its path, a delete, or a move.
+fn reported_without_diff(payload: &Value) -> Vec<FileDiff> {
+    let note = match payload.get("kind").and_then(Value::as_str) {
+        Some("edit") => "The agent changed this file without reporting the lines.",
+        Some("delete") => "The agent deleted this file.",
+        Some("move") => "The agent moved this file.",
+        _ => return vec![],
+    };
+    let mut files: Vec<FileDiff> = Vec::new();
+    for (path, _) in locations(payload) {
+        if !files.iter().any(|file| file.path == path) {
+            files.push(FileDiff {
+                path: path.to_owned(),
+                lines: vec![DiffLine::note(note)],
+            });
+        }
+    }
     files
 }
 
-pub(super) fn collect(state: &ThreadState, root: Option<&Path>) -> Changes {
-    let mut changes = Changes::new();
-    let mut add = |files: Vec<FileDiff>, source: String, label, at| {
-        for file in files {
-            let path = workspace_label(&file.path, root);
-            if !path.is_empty() {
-                let revisions = changes.entry(path).or_default();
-                if let Some(revision) = revisions
-                    .iter_mut()
-                    .find(|revision| revision.source == source)
-                {
-                    revision.extend(file.lines);
-                } else {
-                    let mut revision = Revision::new(source.clone(), label, at);
-                    revision.extend(file.lines);
-                    revisions.push(revision);
-                }
-            }
-        }
-    };
+/// The folder a command ran in when it is outside the workspace root.
+fn outside_folder(payload: &Value, root: &Path) -> Option<String> {
+    if payload.get("kind").and_then(Value::as_str) != Some("execute") {
+        return None;
+    }
+    let cwd = payload.get("cwd").and_then(Value::as_str)?;
+    let path = Path::new(cwd);
+    (path.is_absolute() && !path.starts_with(root)).then(|| cwd.trim_end_matches('/').to_owned())
+}
+
+/// Builds the Turns list in the order things happened, so each file's
+/// revisions read oldest to newest.
+pub(super) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
+    let mut turn = TurnChanges::default();
+    let mut checkpoints = state.checkpoints.iter().peekable();
     for item in &state.turn_items {
-        if let Some(payload) = &item.payload {
-            add(
-                timeline::file_diffs(payload),
-                item.id.to_string(),
-                "Tool call",
-                item.created_at,
-            );
-        }
-    }
-    for checkpoint in &state.checkpoints {
-        if let Some(diff) = checkpoint
-            .diff
-            .as_deref()
-            .filter(|diff| !diff.trim().is_empty())
+        while let Some(checkpoint) =
+            checkpoints.next_if(|checkpoint| checkpoint.created_at <= item.created_at)
         {
-            let files = split_git_diff(diff)
-                .into_iter()
-                .map(|(path, lines)| FileDiff { path, lines })
-                .collect();
-            add(
-                files,
-                checkpoint.id.to_string(),
-                "Checkpoint",
-                checkpoint.created_at,
-            );
+            add_checkpoint(&mut turn, checkpoint, root);
         }
+        add_item(&mut turn, item, root);
     }
-    changes
+    for checkpoint in checkpoints {
+        add_checkpoint(&mut turn, checkpoint, root);
+    }
+    turn
+}
+
+fn add_item(turn: &mut TurnChanges, item: &TurnItem, root: Option<&Path>) {
+    let Some(payload) = &item.payload else {
+        return;
+    };
+    if let Some(folder) = root.and_then(|root| outside_folder(payload, root))
+        && !turn.outside.contains(&folder)
+    {
+        turn.outside.push(folder);
+    }
+    // A declined, failed or abandoned edit never reached the files; the
+    // turn's snapshot records whatever did.
+    if matches!(
+        item.status,
+        TurnItemStatus::Failed | TurnItemStatus::Cancelled
+    ) {
+        return;
+    }
+    let mut files = diff::file_diffs(payload);
+    if files.is_empty() {
+        files = reported_without_diff(payload);
+    }
+    let origin = Origin {
+        source: item.id.to_string(),
+        label: TOOL_CALL,
+        at: item.created_at,
+        run: item.run_id.as_ref(),
+    };
+    for file in files {
+        add(
+            &mut turn.files,
+            workspace_label(&file.path, root),
+            file.lines,
+            &origin,
+        );
+    }
+}
+
+fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, root: Option<&Path>) {
+    if checkpoint.status == CheckpointStatus::Failed {
+        turn.failed += 1;
+        return;
+    }
+    let origin = Origin {
+        source: checkpoint.id.to_string(),
+        label: CHECKPOINT,
+        at: checkpoint.created_at,
+        run: Some(&checkpoint.run_id),
+    };
+    let diff = checkpoint.diff.as_deref().unwrap_or_default();
+    for (path, lines) in diff::split_git_diff(diff) {
+        add(
+            &mut turn.files,
+            workspace_label(&path, root),
+            lines,
+            &origin,
+        );
+    }
+    // The file list is complete even where the stored diff was cut, and its
+    // line counts cover binary and cut files alike.
+    for file in &checkpoint.files {
+        let path = workspace_label(&file.path, root);
+        let revision = match turn
+            .files
+            .get_mut(&path)
+            .and_then(|revisions| revisions.iter_mut().find(|r| r.source == origin.source))
+        {
+            Some(revision) => revision,
+            None => {
+                let note = DiffLine::note("This turn changed too much to keep every file's lines.");
+                add(&mut turn.files, path.clone(), vec![note], &origin);
+                let Some(revision) = turn
+                    .files
+                    .get_mut(&path)
+                    .and_then(|revisions| revisions.last_mut())
+                else {
+                    continue;
+                };
+                revision
+            }
+        };
+        revision.tally = Tally {
+            added: file.added_lines as usize,
+            removed: file.removed_lines as usize,
+        };
+    }
 }
 
 #[cfg(test)]
@@ -328,38 +441,307 @@ mod tests {
             "/tmp/project-snap/crop.png",
             "a sibling folder sharing the root's prefix is outside it"
         );
-    }
-
-    #[test]
-    fn splits_git_diffs_per_file() {
-        let diff = "diff --git a/a.rs b/a.rs\nindex 111..222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\ndiff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-x\n+y\n";
-        let files = split_git_diff(diff);
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0].0, "a.rs");
-        assert_eq!(files[1].0, "b.rs");
-        assert!(files[0].1.iter().any(|line| line.kind == DiffLineKind::Add));
-    }
-
-    #[test]
-    fn hunk_lines_that_look_like_headers_stay_in_the_diff() {
-        let diff = "diff --git a/q.sql b/q.sql\nindex 1..2 100644\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- old comment\n+++ new heading\n context\ndiff --git a/logo.png b/logo.png\nnew file mode 100644\nBinary files /dev/null and b/logo.png differ\n";
-        let files = split_git_diff(diff);
-        assert_eq!(files.len(), 2);
-        let texts = files[0]
-            .1
-            .iter()
-            .map(|line| (line.kind.clone(), line.text.as_str()))
-            .collect::<Vec<_>>();
+        assert_eq!(workspace_label("./src/main.rs", Some(root)), "src/main.rs");
         assert_eq!(
-            texts,
-            [
-                (DiffLineKind::Hunk, "@@ -1,2 +1,2 @@"),
-                (DiffLineKind::Remove, "-- old comment"),
-                (DiffLineKind::Add, "++ new heading"),
-                (DiffLineKind::Context, "context"),
-            ]
+            workspace_label(
+                "/tmp/project//src/./main.rs",
+                Some(Path::new("/tmp/project/"))
+            ),
+            "src/main.rs"
         );
-        assert_eq!(files[1].1[0].text, "Binary file changed");
+        assert_eq!(
+            workspace_label("../outside.rs", Some(root)),
+            "../outside.rs"
+        );
+        assert_eq!(
+            workspace_label("file:///tmp/project/a.rs", Some(root)),
+            "a.rs"
+        );
+    }
+
+    use meridian_core::domain::{Checkpoint, CheckpointFile, TurnItem, TurnItemKind};
+    use meridian_core::ids::{CheckpointId, ThreadId, TurnItemId};
+    use serde_json::json;
+
+    const ROOT: &str = "/w";
+
+    fn at(minute: u32) -> DateTime<Utc> {
+        use chrono::TimeZone;
+        Utc.with_ymd_and_hms(2026, 1, 1, 12, minute, 0).unwrap()
+    }
+
+    fn tool(run: &RunId, minute: u32, status: TurnItemStatus, payload: Value) -> TurnItem {
+        TurnItem {
+            id: TurnItemId::new(),
+            thread_id: ThreadId::new(),
+            run_id: Some(run.clone()),
+            ordinal: minute,
+            kind: TurnItemKind::ToolCall,
+            status,
+            title: None,
+            text: None,
+            payload: Some(payload),
+            created_at: at(minute),
+            updated_at: at(minute),
+        }
+    }
+
+    fn snapshot(run: &RunId, minute: u32, diff: &str, files: &[(&str, u32, u32)]) -> Checkpoint {
+        Checkpoint {
+            id: CheckpointId::new(),
+            thread_id: ThreadId::new(),
+            run_id: run.clone(),
+            ordinal: minute,
+            status: CheckpointStatus::Completed,
+            commit_id: None,
+            parent_commit_id: None,
+            files: files
+                .iter()
+                .map(|(path, added, removed)| CheckpointFile {
+                    path: (*path).to_owned(),
+                    added_lines: *added,
+                    removed_lines: *removed,
+                })
+                .collect(),
+            diff: Some(diff.to_owned()),
+            error: None,
+            created_at: at(minute),
+        }
+    }
+
+    fn edit(path: &str, diff: &str) -> Value {
+        json!({"kind": "edit", "changes": [{"path": path, "kind": "update", "diff": diff}]})
+    }
+
+    fn listed(turn: &TurnChanges) -> Vec<(&str, usize, usize)> {
+        turn.files
+            .iter()
+            .map(|(path, revisions)| {
+                let tally = session_tally(revisions);
+                (path.as_str(), tally.added, tally.removed)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_turn_snapshot_lists_files_no_tool_reported() {
+        // The agent edited `src/a.rs` with a shell command: no tool diff.
+        let run = RunId::new();
+        let state = ThreadState {
+            turn_items: vec![tool(
+                &run,
+                1,
+                TurnItemStatus::Completed,
+                json!({"kind": "execute", "command": "sed -i '' s/a/b/ src/a.rs", "cwd": "/w"}),
+            )],
+            checkpoints: vec![snapshot(
+                &run,
+                2,
+                "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-a\n+b\n",
+                &[("src/a.rs", 1, 1)],
+            )],
+            ..ThreadState::default()
+        };
+        let turn = collect(&state, Some(Path::new(ROOT)));
+        assert_eq!(listed(&turn), [("src/a.rs", 1, 1)]);
+        assert!(turn.outside.is_empty());
+        assert_eq!(turn.files["src/a.rs"][0].label, CHECKPOINT);
+    }
+
+    #[test]
+    fn a_snapshot_replaces_its_turns_tool_counts_and_turns_add_up() {
+        let (first, second, third) = (RunId::new(), RunId::new(), RunId::new());
+        let ten = "@@ -0,0 +1,10 @@\n+1\n+2\n+3\n+4\n+5\n+6\n+7\n+8\n+9\n+10\n";
+        let state = ThreadState {
+            turn_items: vec![
+                // Turn one: two edits, then the snapshot of what they did.
+                tool(&first, 1, TurnItemStatus::Completed, edit("/w/c.rs", ten)),
+                tool(
+                    &first,
+                    2,
+                    TurnItemStatus::Completed,
+                    edit("/w/c.rs", "@@ -3 +3 @@\n-3\n+three\n"),
+                ),
+                // Turn two predates snapshots: its tool call counts.
+                tool(
+                    &second,
+                    4,
+                    TurnItemStatus::Completed,
+                    edit("/w/c.rs", "@@ -1 +1 @@\n-1\n+one\n"),
+                ),
+            ],
+            checkpoints: vec![
+                snapshot(
+                    &first,
+                    3,
+                    "diff --git a/c.rs b/c.rs\nnew file mode 100644\n--- /dev/null\n+++ b/c.rs\n@@ -0,0 +1,10 @@\n+1\n+2\n+three\n+4\n+5\n+6\n+7\n+8\n+9\n+10\n",
+                    &[("c.rs", 10, 0)],
+                ),
+                // Turn three: a snapshot alone.
+                snapshot(
+                    &third,
+                    6,
+                    "diff --git a/c.rs b/c.rs\n--- a/c.rs\n+++ b/c.rs\n@@ -10 +10 @@\n-10\n+ten\n",
+                    &[("c.rs", 1, 1)],
+                ),
+            ],
+            ..ThreadState::default()
+        };
+        let turn = collect(&state, Some(Path::new(ROOT)));
+        assert_eq!(listed(&turn), [("c.rs", 12, 2)]);
+        let revisions = &turn.files["c.rs"];
+        assert_eq!(revisions.len(), 5);
+        assert!(revisions.windows(2).all(|pair| pair[0].at <= pair[1].at));
+        assert_eq!(revisions.last().unwrap().label, CHECKPOINT, "newest last");
+    }
+
+    #[test]
+    fn declined_and_failed_edits_are_not_changes() {
+        let run = RunId::new();
+        let state = ThreadState {
+            turn_items: vec![
+                tool(
+                    &run,
+                    1,
+                    TurnItemStatus::Cancelled,
+                    edit("/w/declined.rs", "@@ -1 +1 @@\n-a\n+b\n"),
+                ),
+                tool(
+                    &run,
+                    2,
+                    TurnItemStatus::Failed,
+                    edit("/w/failed.rs", "@@ -1 +1 @@\n-a\n+b\n"),
+                ),
+                tool(
+                    &run,
+                    3,
+                    TurnItemStatus::Streaming,
+                    edit("/w/awaiting.rs", "@@ -1 +1 @@\n-a\n+b\n"),
+                ),
+            ],
+            ..ThreadState::default()
+        };
+        let turn = collect(&state, Some(Path::new(ROOT)));
+        assert_eq!(listed(&turn), [("awaiting.rs", 1, 1)]);
+    }
+
+    #[test]
+    fn edits_reported_without_a_diff_list_their_locations() {
+        let run = RunId::new();
+        // The OpenCode `write` from a real thread: a path and no diff block.
+        let write = json!({
+            "kind": "edit", "name": "write", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "Created file successfully: /w/notes.md"}}],
+            "locations": [{"path": "/w/notes.md"}],
+            "rawInput": {"path": "/w/notes.md", "content": "# Notes\n"},
+        });
+        let state = ThreadState {
+            turn_items: vec![
+                tool(&run, 1, TurnItemStatus::Completed, write),
+                tool(
+                    &run,
+                    2,
+                    TurnItemStatus::Completed,
+                    json!({"kind": "delete", "locations": [{"path": "/w/old.rs"}]}),
+                ),
+                tool(
+                    &run,
+                    3,
+                    TurnItemStatus::Completed,
+                    json!({"kind": "move", "locations": [{"path": "/w/a.rs"}, {"path": "/w/b.rs"}]}),
+                ),
+                // A read names locations too, and is not a change.
+                tool(
+                    &run,
+                    4,
+                    TurnItemStatus::Completed,
+                    json!({"kind": "read", "locations": [{"path": "/w/read.rs"}]}),
+                ),
+            ],
+            ..ThreadState::default()
+        };
+        let turn = collect(&state, Some(Path::new(ROOT)));
+        let paths = turn.files.keys().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(paths, ["a.rs", "b.rs", "notes.md", "old.rs"]);
+        let note = &turn.files["notes.md"][0].rows[0].line;
+        assert_eq!(note.kind, DiffLineKind::Note);
+        assert!(note.text.contains("without reporting"));
+    }
+
+    #[test]
+    fn snapshot_files_beyond_the_kept_diff_are_still_listed() {
+        let run = RunId::new();
+        let state = ThreadState {
+            checkpoints: vec![snapshot(
+                &run,
+                1,
+                "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n",
+                &[("a.rs", 1, 1), ("big.lock", 4000, 3000), ("logo.png", 0, 0)],
+            )],
+            ..ThreadState::default()
+        };
+        let turn = collect(&state, Some(Path::new(ROOT)));
+        assert_eq!(
+            listed(&turn),
+            [("a.rs", 1, 1), ("big.lock", 4000, 3000), ("logo.png", 0, 0)]
+        );
+        assert_eq!(
+            turn.files["big.lock"][0].rows[0].line.kind,
+            DiffLineKind::Note
+        );
+    }
+
+    #[test]
+    fn the_list_says_what_it_cannot_see() {
+        let run = RunId::new();
+        let mut failed = snapshot(&run, 3, "", &[]);
+        failed.status = CheckpointStatus::Failed;
+        failed.error = Some("git add failed".into());
+        let state = ThreadState {
+            turn_items: vec![
+                tool(
+                    &run,
+                    1,
+                    TurnItemStatus::Completed,
+                    json!({"kind": "execute", "cwd": "/private/tmp/usage"}),
+                ),
+                tool(
+                    &run,
+                    2,
+                    TurnItemStatus::Failed,
+                    json!({"kind": "execute", "cwd": "/private/tmp/usage/"}),
+                ),
+                tool(
+                    &run,
+                    4,
+                    TurnItemStatus::Completed,
+                    json!({"kind": "execute", "cwd": "/w/crates"}),
+                ),
+                tool(
+                    &run,
+                    5,
+                    TurnItemStatus::Completed,
+                    json!({"kind": "execute", "cwd": "relative"}),
+                ),
+                tool(
+                    &run,
+                    6,
+                    TurnItemStatus::Completed,
+                    json!({"kind": "read", "cwd": "/elsewhere"}),
+                ),
+            ],
+            checkpoints: vec![failed],
+            ..ThreadState::default()
+        };
+        let turn = collect(&state, Some(Path::new(ROOT)));
+        assert_eq!(
+            turn.outside.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["/private/tmp/usage"]
+        );
+        assert_eq!(turn.failed, 1);
+        assert!(turn.files.is_empty());
+        // Without a root there is no inside to be outside of.
+        assert!(collect(&state, None).outside.is_empty());
     }
 
     #[test]

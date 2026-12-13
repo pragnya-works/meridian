@@ -2,7 +2,7 @@
 //! bar, and one meta bar. Icons share one inset column, labels share one
 //! text column, and trailing controls share one right edge.
 
-use super::changes::{Changes, Revision, Tally};
+use super::changes::{Revision, Tally, TurnChanges, session_tally};
 use super::{Content, ImageState, Mode, Selected, code, is_markdown};
 use crate::theme;
 use crate::widgets::{self, Icon};
@@ -376,8 +376,9 @@ fn revision_picker(ui: &mut Ui, revisions: &[&Revision], index: &mut usize) {
         });
 }
 
-pub(super) fn changed_files(ui: &mut Ui, changes: &Changes) -> Option<String> {
-    if changes.is_empty() {
+pub(super) fn changed_files(ui: &mut Ui, changes: &TurnChanges) -> Option<String> {
+    if changes.files.is_empty() {
+        gaps(ui, changes);
         status(
             ui,
             Some(Icon::Branch),
@@ -388,23 +389,21 @@ pub(super) fn changed_files(ui: &mut Ui, changes: &Changes) -> Option<String> {
     }
     band(ui, META, theme::surface(), true, |ui| {
         ui.add(
-            Label::new(quiet(match changes.len() {
+            Label::new(quiet(match changes.files.len() {
                 1 => "1 file in this thread".into(),
                 count => format!("{count} files in this thread"),
             }))
             .truncate(),
         );
     });
+    gaps(ui, changes);
     let mut selection = None;
     ScrollArea::vertical()
         .id_salt("changed-files")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (path, revisions) in changes {
-                let Some(latest) = revisions.last() else {
-                    continue;
-                };
-                if changed_file(ui, path, latest).clicked() {
+            for (path, revisions) in &changes.files {
+                if changed_file(ui, path, session_tally(revisions)).clicked() {
                     selection = Some(path.clone());
                 }
             }
@@ -412,9 +411,52 @@ pub(super) fn changed_files(ui: &mut Ui, changes: &Changes) -> Option<String> {
     selection
 }
 
+/// Says when the list may be missing files: a turn whose snapshot failed,
+/// or commands the agent ran outside the thread's folder.
+fn gaps(ui: &mut Ui, changes: &TurnChanges) {
+    let failed = (changes.failed > 0).then(|| {
+        format!(
+            "Meridian couldn’t record the files changed by {} of this thread’s turns.",
+            changes.failed
+        )
+    });
+    let outside = (!changes.outside.is_empty()).then(|| {
+        format!(
+            "The agent also worked in {}. Files changed there show only when the agent reports them.",
+            changes.outside.join(", ")
+        )
+    });
+    for text in [failed, outside].into_iter().flatten() {
+        Frame::new()
+            .fill(theme::surface())
+            .inner_margin(Margin::symmetric(INSET as i8, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::warning());
+                    ui.add(
+                        Label::new(
+                            RichText::new(text)
+                                .font(theme::body(12.0))
+                                .color(theme::text_muted()),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+        let rule = ui.available_rect_before_wrap();
+        ui.painter().hline(
+            rule.x_range(),
+            rule.top() - 0.5,
+            Stroke::new(1.0, theme::border()),
+        );
+    }
+}
+
 /// One 32pt row: file icon on the shared inset column, name on the shared
 /// text column with its folder trailing faintly, counts on the right edge.
-fn changed_file(ui: &mut Ui, path: &str, latest: &Revision) -> Response {
+fn changed_file(ui: &mut Ui, path: &str, tally: Tally) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), path));
     let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
@@ -444,7 +486,7 @@ fn changed_file(ui: &mut Ui, path: &str, latest: &Revision) -> Response {
         theme::text_faint(),
     );
     let right = rect.right() - INSET;
-    let stats = changes_label(latest.tally);
+    let stats = changes_label(tally);
     let stats_galley = ui.fonts_mut(|fonts| fonts.layout_job(stats.clone()));
     let stats_width = stats_galley.size().x;
     if stats_width > 0.0 {

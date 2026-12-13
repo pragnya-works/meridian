@@ -9,6 +9,7 @@ pub mod composer;
 mod context_usage;
 mod custom_models;
 mod deletion;
+mod diff;
 mod effort;
 mod effort_field;
 pub mod file_inspector;

@@ -1,7 +1,7 @@
 //! Fixed-pitch code canvas shared by the file and diff views: a pinned line
 //! number gutter, per-row tints, and horizontal scrolling for long lines.
 
-use crate::timeline::DiffLineKind;
+use crate::diff::DiffLineKind;
 use crate::{theme, widgets};
 use egui::{Align2, AsIdSalt, Color32, Rect, ScrollArea, Sense, Ui, pos2, vec2};
 use std::{borrow::Cow, ops::Range};

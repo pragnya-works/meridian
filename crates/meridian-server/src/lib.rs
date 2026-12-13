@@ -1371,7 +1371,7 @@ fn delete_thread_files(
         failures.push(format!("worktree: {error}"));
     }
     if let Some(checkpoints) = &workspace_effects.checkpoints
-        && let Err(error) = checkpoints.delete_thread(project_id, thread_id)
+        && let Err(error) = checkpoints.delete_thread(project_id, thread_id, worktree_path)
     {
         failures.push(format!("checkpoints: {error}"));
     }
