@@ -692,6 +692,8 @@ pub(crate) fn clip_patch(patch: String, limit: usize) -> (String, bool) {
     let cut = patch.floor_char_boundary(limit);
     let end = patch[..cut]
         .rfind("\ndiff --git ")
+        // One file alone is over the limit: end on a whole line of it.
+        .or_else(|| patch[..cut].rfind('\n'))
         .map_or(cut, |end| end + 1);
     (patch[..end].to_owned(), true)
 }

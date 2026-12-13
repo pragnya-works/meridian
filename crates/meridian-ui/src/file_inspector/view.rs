@@ -2,7 +2,7 @@
 //! bar, and one meta bar. Icons share one inset column, labels share one
 //! text column, and trailing controls share one right edge.
 
-use super::changes::{Revision, Tally, TurnChanges, session_tally};
+use super::changes::{Revision, Tally, TurnChanges};
 use super::{Content, ImageState, Mode, Selected, code, is_markdown};
 use crate::theme;
 use crate::widgets::{self, Icon};
@@ -402,8 +402,8 @@ pub(super) fn changed_files(ui: &mut Ui, changes: &TurnChanges) -> Option<String
         .id_salt("changed-files")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (path, revisions) in &changes.files {
-                if changed_file(ui, path, session_tally(revisions)).clicked() {
+            for (path, total) in &changes.totals {
+                if changed_file(ui, path, *total).clicked() {
                     selection = Some(path.clone());
                 }
             }
@@ -416,14 +416,14 @@ pub(super) fn changed_files(ui: &mut Ui, changes: &TurnChanges) -> Option<String
 fn gaps(ui: &mut Ui, changes: &TurnChanges) {
     let failed = (changes.failed > 0).then(|| {
         format!(
-            "Meridian couldn’t record the files changed by {} of this thread’s turns.",
+            "Meridian couldn’t record every file changed by {} of this thread’s turns.",
             changes.failed
         )
     });
     let outside = (!changes.outside.is_empty()).then(|| {
         format!(
             "The agent also worked in {}. Files changed there show only when the agent reports them.",
-            changes.outside.join(", ")
+            folder_names(&changes.outside)
         )
     });
     for text in [failed, outside].into_iter().flatten() {
@@ -451,6 +451,16 @@ fn gaps(ui: &mut Ui, changes: &TurnChanges) {
             rule.top() - 0.5,
             Stroke::new(1.0, theme::border()),
         );
+    }
+}
+
+/// The first few folders by name, so a long list cannot fill the panel.
+fn folder_names(folders: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let names = folders[..folders.len().min(SHOWN)].join(", ");
+    match folders.len().saturating_sub(SHOWN) {
+        0 => names,
+        more => format!("{names} and {more} more"),
     }
 }
 

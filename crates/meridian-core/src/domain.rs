@@ -367,7 +367,30 @@ pub struct Checkpoint {
     pub diff: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Repositories outside the thread's folder that this snapshot covers as
+    /// well, by absolute path. Their files are named the same way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
     pub created_at: DateTime<Utc>,
+}
+
+/// What a snapshot found, before it is recorded as a [`Checkpoint`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CheckpointCapture {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_commit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<CheckpointFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Repositories outside the thread's folder that this snapshot covers as
+    /// well, by absolute path. Their files are named the same way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
 }
 
 impl Checkpoint {
@@ -570,6 +593,7 @@ mod tests {
             diff: None,
             error: None,
             created_at: now,
+            folders: vec![],
         };
         assert_eq!(checkpoint.added_lines(), 5);
         assert_eq!(checkpoint.removed_lines(), 5);
@@ -690,6 +714,7 @@ mod tests {
                 diff: None,
                 error: None,
                 created_at: now,
+                folders: vec![],
             }],
             turn_items: vec![TurnItem {
                 id: TurnItemId::new(),

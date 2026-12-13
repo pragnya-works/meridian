@@ -6,9 +6,10 @@ use crate::diff::{self, DiffLine, DiffLineKind, FileDiff};
 use chrono::{DateTime, Utc};
 use meridian_core::domain::{Checkpoint, CheckpointStatus, ThreadState, TurnItem, TurnItemStatus};
 use meridian_core::ids::RunId;
+use meridian_server::checkpoint::evidence::{command_folders, same_spelling};
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// A file the timeline or a reply link asked the inspector to show.
 pub struct FileSelection {
@@ -98,9 +99,9 @@ fn locations(payload: &Value) -> Vec<(&str, Option<usize>)> {
 pub(super) fn workspace_label(path: &str, root: Option<&Path>) -> String {
     let path = path.strip_prefix("file://").unwrap_or(path);
     // Component-wise, so `/tmp/app-data` is not inside a root of `/tmp/app`.
-    let path = Path::new(path);
+    let path = same_spelling(Path::new(path));
     let path = root
-        .and_then(|root| path.strip_prefix(root).ok())
+        .and_then(|root| path.strip_prefix(same_spelling(root)).ok())
         .unwrap_or(path);
     path.components()
         .filter(|part| *part != std::path::Component::CurDir)
@@ -216,33 +217,61 @@ pub(super) type Changes = BTreeMap<String, Vec<Revision>>;
 #[derive(Default)]
 pub(super) struct TurnChanges {
     pub files: Changes,
-    /// Folders outside the thread's workspace where the agent ran commands.
-    /// Turn snapshots cover only the workspace, so files changed there show
-    /// only when the agent reports them.
+    /// Each file's session total, worked out once for every repaint.
+    pub totals: BTreeMap<String, Tally>,
+    /// Folders outside the thread's workspace where the agent ran commands
+    /// and the turn's snapshot did not reach, so files changed there show only
+    /// when the agent reports them.
     pub outside: Vec<String>,
     /// Turns whose snapshot failed, so files they changed may be missing.
     pub failed: usize,
+    /// Turns whose snapshot succeeded, whether or not it found changes.
+    snapshotted: HashSet<RunId>,
 }
 
 /// The session total for one file. A turn's snapshot is what the turn did to
 /// the file on disk, so it replaces the turn's tool-call revisions instead
 /// of adding to them; turns without a snapshot count their tool calls.
-pub(super) fn session_tally(revisions: &[Revision]) -> Tally {
-    let snapshotted = |run: &RunId| {
-        revisions
+fn session_tally(revisions: &[Revision], snapshotted: &HashSet<RunId>) -> Tally {
+    let counted = |revision: &Revision| {
+        let Some(run) = revision
+            .run
+            .as_ref()
+            .filter(|_| revision.label == TOOL_CALL)
+        else {
+            return true;
+        };
+        let mut turn = revisions
             .iter()
-            .any(|revision| revision.label == CHECKPOINT && revision.run.as_ref() == Some(run))
+            .filter(|other| other.run.as_ref() == Some(run));
+        if turn.clone().any(|other| other.label == CHECKPOINT) {
+            return false;
+        }
+        // A snapshot without this file means it ended as it began, or that
+        // snapshots leave it out, as they do ignored files and files outside
+        // the folder. Only edits that undo each other were the first.
+        !(snapshotted.contains(run) && undone(&mut turn))
     };
-    revisions
-        .iter()
-        .filter(|revision| {
-            revision.label == CHECKPOINT
-                || revision.run.as_ref().is_none_or(|run| !snapshotted(run))
-        })
-        .fold(Tally::default(), |total, revision| Tally {
+    revisions.iter().filter(|revision| counted(revision)).fold(
+        Tally::default(),
+        |total, revision| Tally {
             added: total.added + revision.tally.added,
             removed: total.removed + revision.tally.removed,
-        })
+        },
+    )
+}
+
+/// Whether the edits took out exactly the lines they put in.
+fn undone(revisions: &mut dyn Iterator<Item = &Revision>) -> bool {
+    let mut balance: BTreeMap<&str, i64> = BTreeMap::new();
+    for row in revisions.flat_map(|revision| &revision.rows) {
+        match row.line.kind {
+            DiffLineKind::Add => *balance.entry(&row.line.text).or_default() += 1,
+            DiffLineKind::Remove => *balance.entry(&row.line.text).or_default() -= 1,
+            _ => {}
+        }
+    }
+    balance.values().all(|count| *count == 0)
 }
 
 const TOOL_CALL: &str = "Tool call";
@@ -294,20 +323,13 @@ fn reported_without_diff(payload: &Value) -> Vec<FileDiff> {
     files
 }
 
-/// The folder a command ran in when it is outside the workspace root.
-fn outside_folder(payload: &Value, root: &Path) -> Option<String> {
-    if payload.get("kind").and_then(Value::as_str) != Some("execute") {
-        return None;
-    }
-    let cwd = payload.get("cwd").and_then(Value::as_str)?;
-    let path = Path::new(cwd);
-    (path.is_absolute() && !path.starts_with(root)).then(|| cwd.trim_end_matches('/').to_owned())
-}
-
 /// Builds the Turns list in the order things happened, so each file's
 /// revisions read oldest to newest.
 pub(super) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
-    let mut turn = TurnChanges::default();
+    let mut turn = TurnChanges {
+        outside: unseen_folders(state, root),
+        ..TurnChanges::default()
+    };
     let mut checkpoints = state.checkpoints.iter().peekable();
     for item in &state.turn_items {
         while let Some(checkpoint) =
@@ -320,18 +342,63 @@ pub(super) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
     for checkpoint in checkpoints {
         add_checkpoint(&mut turn, checkpoint, root);
     }
+    turn.totals = turn
+        .files
+        .iter()
+        .map(|(path, revisions)| (path.clone(), session_tally(revisions, &turn.snapshotted)))
+        .collect();
     turn
+}
+
+/// Folders outside `root` where a turn ran commands that its snapshot does
+/// not cover. A running turn is left out until its snapshot is in.
+fn unseen_folders(state: &ThreadState, root: Option<&Path>) -> Vec<String> {
+    let Some(root) = root else {
+        return Vec::new();
+    };
+    let mut unseen: Vec<PathBuf> = Vec::new();
+    for item in &state.turn_items {
+        if item.status == TurnItemStatus::Cancelled {
+            continue;
+        }
+        let Some(payload) = &item.payload else {
+            continue;
+        };
+        let snapshot = state
+            .checkpoints
+            .iter()
+            .find(|checkpoint| Some(&checkpoint.run_id) == item.run_id.as_ref());
+        let running = state
+            .runs
+            .iter()
+            .any(|run| Some(&run.id) == item.run_id.as_ref() && !run.status.is_terminal());
+        if running && snapshot.is_none() {
+            continue;
+        }
+        for folder in command_folders(payload, root) {
+            let folder = same_spelling(&folder);
+            let covered = folder.starts_with(same_spelling(root))
+                || snapshot.is_some_and(|snapshot| {
+                    snapshot
+                        .folders
+                        .iter()
+                        .any(|covered| folder.starts_with(same_spelling(Path::new(covered))))
+                });
+            if !covered && !unseen.iter().any(|known| known == folder) {
+                unseen.push(folder.to_owned());
+            }
+        }
+    }
+    unseen
+        .iter()
+        .map(|folder| folder.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn add_item(turn: &mut TurnChanges, item: &TurnItem, root: Option<&Path>) {
     let Some(payload) = &item.payload else {
         return;
     };
-    if let Some(folder) = root.and_then(|root| outside_folder(payload, root))
-        && !turn.outside.contains(&folder)
-    {
-        turn.outside.push(folder);
-    }
     // A declined, failed or abandoned edit never reached the files; the
     // turn's snapshot records whatever did.
     if matches!(
@@ -362,8 +429,10 @@ fn add_item(turn: &mut TurnChanges, item: &TurnItem, root: Option<&Path>) {
 
 fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, root: Option<&Path>) {
     if checkpoint.status == CheckpointStatus::Failed {
+        // What it did record, such as another worktree, still counts.
         turn.failed += 1;
-        return;
+    } else {
+        turn.snapshotted.insert(checkpoint.run_id.clone());
     }
     let origin = Origin {
         source: checkpoint.id.to_string(),
@@ -403,10 +472,18 @@ fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, root: Option<
                 revision
             }
         };
-        revision.tally = Tally {
+        let total = Tally {
             added: file.added_lines as usize,
             removed: file.removed_lines as usize,
         };
+        let kept = revision.tally;
+        if kept.added + kept.removed > 0
+            && (kept.added < total.added || kept.removed < total.removed)
+        {
+            let note = DiffLine::note("The rest of this file's changes are too long to keep.");
+            revision.extend(vec![note]);
+        }
+        revision.tally = total;
     }
 }
 
@@ -505,6 +582,7 @@ mod tests {
                 .collect(),
             diff: Some(diff.to_owned()),
             error: None,
+            folders: vec![],
             created_at: at(minute),
         }
     }
@@ -514,12 +592,10 @@ mod tests {
     }
 
     fn listed(turn: &TurnChanges) -> Vec<(&str, usize, usize)> {
-        turn.files
+        assert!(turn.files.keys().eq(turn.totals.keys()));
+        turn.totals
             .iter()
-            .map(|(path, revisions)| {
-                let tally = session_tally(revisions);
-                (path.as_str(), tally.added, tally.removed)
-            })
+            .map(|(path, tally)| (path.as_str(), tally.added, tally.removed))
             .collect()
     }
 
@@ -692,6 +768,119 @@ mod tests {
     }
 
     #[test]
+    fn a_partly_kept_file_says_lines_are_missing() {
+        let run = RunId::new();
+        let state = ThreadState {
+            checkpoints: vec![snapshot(
+                &run,
+                1,
+                "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1,900 @@\n+a\n+b\n",
+                &[("a.rs", 900, 0)],
+            )],
+            ..ThreadState::default()
+        };
+        let turn = collect(&state, Some(Path::new(ROOT)));
+        assert_eq!(listed(&turn), [("a.rs", 900, 0)]);
+        let last = &turn.files["a.rs"][0].rows.last().unwrap().line;
+        assert_eq!(last.kind, DiffLineKind::Note);
+        assert!(last.text.contains("too long to keep"));
+    }
+
+    #[test]
+    fn edits_a_turn_undid_count_for_nothing_but_unseen_files_keep_theirs() {
+        let run = RunId::new();
+        let done = TurnItemStatus::Completed;
+        let there = "@@ -1 +1 @@\n-a\n+b\n";
+        let back = "@@ -1 +1 @@\n-b\n+a\n";
+        let mut state = ThreadState {
+            turn_items: vec![
+                tool(&run, 1, done.clone(), edit("/w/undone.rs", there)),
+                tool(&run, 2, done.clone(), edit("/w/undone.rs", back)),
+                // Ignored and outside files are in no snapshot either.
+                tool(&run, 3, done.clone(), edit("/w/.env", there)),
+                tool(&run, 4, done, edit("/elsewhere/x.rs", there)),
+            ],
+            checkpoints: vec![snapshot(&run, 5, "", &[])],
+            ..ThreadState::default()
+        };
+        let root = Some(Path::new(ROOT));
+        assert_eq!(
+            listed(&collect(&state, root)),
+            [
+                (".env", 1, 1),
+                ("/elsewhere/x.rs", 1, 1),
+                ("undone.rs", 0, 0)
+            ]
+        );
+        // A failed snapshot says nothing about the file.
+        state.checkpoints[0].status = CheckpointStatus::Failed;
+        assert!(listed(&collect(&state, root)).contains(&("undone.rs", 2, 2)));
+    }
+
+    #[test]
+    fn folders_are_named_once_and_only_where_no_snapshot_reached() {
+        let run = RunId::new();
+        let command = |cwd: &str| {
+            let payload = json!({"kind": "execute", "rawInput": {"command": "x", "workdir": cwd}});
+            tool(&run, 1, TurnItemStatus::Completed, payload)
+        };
+        let mut covering = snapshot(&run, 5, "", &[]);
+        covering.folders = vec!["/worktree".into()];
+        let state = ThreadState {
+            turn_items: [
+                "/",
+                "/elsewhere/",
+                "/elsewhere",
+                "/w/",
+                "/worktree/src",
+                "/worktrees",
+            ]
+            .map(command)
+            .to_vec(),
+            checkpoints: vec![covering],
+            ..ThreadState::default()
+        };
+        let turn = collect(&state, Some(Path::new(ROOT)));
+        assert_eq!(turn.outside, ["/", "/elsewhere", "/worktrees"]);
+    }
+
+    #[test]
+    fn files_in_another_worktree_are_listed_even_beside_a_failure() {
+        let run = RunId::new();
+        let mut partial = snapshot(
+            &run,
+            2,
+            "diff --git a//worktree/a.rs b//worktree/a.rs\n--- a//worktree/a.rs\n+++ b//worktree/a.rs\n@@ -1 +1 @@\n-a\n+b\n",
+            &[("/worktree/a.rs", 1, 1)],
+        );
+        partial.folders = vec!["/worktree".into()];
+        partial.status = CheckpointStatus::Failed;
+        let state = ThreadState {
+            // The agent's own report of the same edit is the same file.
+            turn_items: vec![tool(
+                &run,
+                1,
+                TurnItemStatus::Completed,
+                edit("/worktree/a.rs", "@@ -1 +1 @@\n-a\n+b\n"),
+            )],
+            checkpoints: vec![partial],
+            ..ThreadState::default()
+        };
+        let turn = collect(&state, Some(Path::new(ROOT)));
+        assert_eq!(listed(&turn), [("/worktree/a.rs", 1, 1)]);
+        assert_eq!(turn.failed, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn both_spellings_of_a_temporary_folder_are_one_file() {
+        let label = |path, root| workspace_label(path, Some(Path::new(root)));
+        assert_eq!(label("/private/tmp/w/a.rs", "/tmp/w"), "a.rs");
+        assert_eq!(label("/private/tmp/x/a.rs", "/w"), "/tmp/x/a.rs");
+        assert_eq!(label("/tmp/x/a.rs", "/w"), "/tmp/x/a.rs");
+    }
+
+    #[test]
     fn the_list_says_what_it_cannot_see() {
         let run = RunId::new();
         let mut failed = snapshot(&run, 3, "", &[]);
@@ -703,13 +892,13 @@ mod tests {
                     &run,
                     1,
                     TurnItemStatus::Completed,
-                    json!({"kind": "execute", "cwd": "/private/tmp/usage"}),
+                    json!({"kind": "execute", "cwd": "/srv/usage"}),
                 ),
                 tool(
                     &run,
                     2,
                     TurnItemStatus::Failed,
-                    json!({"kind": "execute", "cwd": "/private/tmp/usage/"}),
+                    json!({"kind": "execute", "cwd": "/srv/usage/"}),
                 ),
                 tool(
                     &run,
@@ -736,7 +925,7 @@ mod tests {
         let turn = collect(&state, Some(Path::new(ROOT)));
         assert_eq!(
             turn.outside.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["/private/tmp/usage"]
+            ["/srv/usage"]
         );
         assert_eq!(turn.failed, 1);
         assert!(turn.files.is_empty());

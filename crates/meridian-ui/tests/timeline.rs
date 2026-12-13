@@ -237,6 +237,7 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
         diff: Some(String::new()),
         error: None,
         created_at: now,
+        folders: vec![],
     };
     let mut state = ThreadState {
         checkpoints: vec![checkpoint(1)],

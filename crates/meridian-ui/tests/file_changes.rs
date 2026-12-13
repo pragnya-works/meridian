@@ -17,6 +17,7 @@ use meridian_provider::{
     ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent, ProviderRegistry,
     ProviderTurnRequest,
 };
+use meridian_server::checkpoint::evidence::same_spelling;
 use meridian_server::transport::{TransportConfig, TransportHandle, serve};
 use meridian_server::{CreateProjectInput, CreateThreadInput, Runtime};
 use meridian_store::Store;
@@ -33,6 +34,7 @@ const BIG: usize = 10 * 1024 * 1024 + 1;
 
 /// Does what its prompt names in the thread's folder, reporting a diff only
 /// where a real agent would.
+#[derive(Clone)]
 struct ShellAgent {
     outside: PathBuf,
 }
@@ -54,6 +56,7 @@ impl ShellAgent {
         match prompt {
             "one" => self.first_turn(root),
             "two" => second_turn(root),
+            "worktree" => worktree_turn(root),
             "deep" => deep_turn(root),
             other => panic!("unexpected prompt {other}"),
         }
@@ -111,6 +114,21 @@ fn second_turn(root: &Path) -> std::io::Result<Reported> {
     )])
 }
 
+/// Work in a worktree the agent makes beside the project, as agents do to
+/// leave the checkout alone. Devin states the folder in its raw input.
+fn worktree_turn(root: &Path) -> std::io::Result<Reported> {
+    let fix = root.with_file_name("fix");
+    let path = fix.to_string_lossy().into_owned();
+    git(root, &["worktree", "add", "-q", "-b", "fix", &path]);
+    write(&fix, "README.md", b"fixed\n")?;
+    git(&fix, &["commit", "-qam", "Fix"]);
+    write(&fix, "src/fix.rs", b"fn fix() {}\n")?;
+    Ok(vec![(
+        TurnItemStatus::Completed,
+        json!({"kind": "execute", "rawInput": {"command": "python3 edit.py", "workdir": path}}),
+    )])
+}
+
 /// Nine repositories inside each other: past what a snapshot follows, so
 /// this turn's snapshot fails.
 fn deep_turn(root: &Path) -> std::io::Result<Reported> {
@@ -149,8 +167,10 @@ impl ProviderDriver for ShellAgent {
             .worktree_path
             .clone()
             .unwrap_or(request.workspace_root.clone());
-        let items = self
-            .work(&request.prompt.text, Path::new(&root))
+        let (agent, prompt) = (self.clone(), request.prompt.text.clone());
+        let items = tokio::task::spawn_blocking(move || agent.work(&prompt, Path::new(&root)))
+            .await
+            .map_err(|error| ProviderError::Runtime(error.to_string()))?
             .map_err(|error| ProviderError::Runtime(error.to_string()))?;
         for (status, payload) in items {
             events
@@ -400,7 +420,8 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
     desktop.click(Role::Button, "Change files");
     desktop.settle(1);
     desktop.click(Role::Button, "Changed files");
-    let notes = outside.join("notes.md").to_string_lossy().into_owned();
+    let notes = outside.join("notes.md");
+    let notes = same_spelling(&notes).display().to_string();
     let first_turn = [
         "README.md",
         "big.bin",
@@ -416,7 +437,10 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
     let mut expected = first_turn.map(str::to_owned).to_vec();
     expected.sort();
     assert_eq!(desktop.listed(), expected);
-    assert!(desktop.shows(&format!("The agent also worked in {}", outside.display())));
+    assert!(desktop.shows(&format!(
+        "The agent also worked in {}",
+        same_spelling(&outside).display()
+    )));
     assert!(!desktop.shows("couldn’t record"));
     // The big file is listed by size, never stored.
     desktop.click(Role::Button, "big.bin");
@@ -462,11 +486,27 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
     });
     assert_eq!(desktop.listed(), expected);
 
+    // Work in another worktree is listed by its full path.
+    desktop.send("worktree");
+    desktop.settle(3);
+    desktop.wait_until("the worktree's files", |desktop| {
+        desktop.has(Role::Tab, "Turns, 12 files")
+    });
+    let fix = root.canonicalize().unwrap().with_file_name("fix");
+    for path in ["README.md", "src/fix.rs"] {
+        let path = same_spelling(&fix.join(path)).display().to_string();
+        assert!(desktop.has(Role::Button, &path), "{path} is missing");
+    }
+    assert!(desktop.shows(&format!(
+        "The agent also worked in {}.",
+        same_spelling(&outside).display()
+    )));
+
     // A turn whose snapshot fails says so instead of looking complete.
     desktop.send("deep");
-    desktop.settle(3);
+    desktop.settle(4);
     desktop.wait_until("the failed snapshot notice", |desktop| {
-        desktop.shows("Meridian couldn’t record the files changed by 1 of this thread’s turns.")
+        desktop.shows("Meridian couldn’t record every file changed by 1 of this thread’s turns.")
     });
     drop(desktop);
     second.runtime.block_on(second.server.shutdown()).unwrap();

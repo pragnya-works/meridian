@@ -12,6 +12,7 @@ mod retention;
 mod source_control;
 pub mod terminal;
 pub mod transport;
+mod turn_snapshots;
 pub mod workspace_files;
 pub mod worktree;
 
@@ -1473,31 +1474,22 @@ async fn execute_effect(
             .await
         }
         EffectIntent::CaptureCheckpoint { thread_id, run_id } => {
-            let Some(checkpoints) = workspace_effects.capture() else {
-                return Ok(());
-            };
+            let state = store.load_thread(thread_id).await?;
             // A thread deleted since the turn ended has nothing to record.
-            let Some(thread) = store.load_thread(thread_id.clone()).await?.thread else {
+            let Some(thread) = state.thread else {
                 return Ok(());
             };
             let project = store
                 .get_project(thread.project_id.clone())
                 .await?
                 .ok_or(RuntimeError::ProjectMissing)?;
-            let capture_run_id = run_id.clone();
-            let capture = tokio::task::spawn_blocking(move || {
-                checkpoints.capture(
-                    &thread.project_id,
-                    thread
-                        .worktree_path
-                        .as_deref()
-                        .unwrap_or(&project.workspace_root),
-                    &thread_id,
-                    &capture_run_id,
-                )
-            })
-            .await
-            .map_err(|_| RuntimeError::WorkerStopped)?;
+            let items = state.turn_items;
+            let Some(capture) =
+                turn_snapshots::after_turn(&workspace_effects, &project, &thread, &run_id, items)
+                    .await?
+            else {
+                return Ok(());
+            };
             submit_checkpoint(tx, thread.id, run_id, capture).await
         }
         EffectIntent::GenerateThreadTitle {
@@ -1775,29 +1767,9 @@ async fn execute_effect(
                 thread.branch = Some(branch);
                 thread.worktree_path = Some(path);
             }
-            if let Some(checkpoints) = workspace_effects.capture() {
-                let baseline_project_id = thread.project_id.clone();
-                let baseline_workspace = thread
-                    .worktree_path
-                    .clone()
-                    .unwrap_or_else(|| project.workspace_root.clone());
-                let baseline_thread_id = thread_id.clone();
-                let baseline_run_id = run_id.clone();
-                let baseline = tokio::task::spawn_blocking(move || {
-                    checkpoints.capture_baseline(
-                        &baseline_project_id,
-                        &baseline_workspace,
-                        &baseline_thread_id,
-                        &baseline_run_id,
-                    )
-                })
+            let items = state.turn_items;
+            turn_snapshots::before_turn(&workspace_effects, &project, &thread, &run_id, items)
                 .await;
-                if let Ok(capture) = baseline
-                    && let Some(error) = capture.error
-                {
-                    tracing::warn!(%error, "failed to capture pre-turn checkpoint baseline");
-                }
-            }
             let stopping = store
                 .load_thread(thread_id.clone())
                 .await?
@@ -2272,8 +2244,14 @@ mod tests {
         std::fs::write(prepared.path.join("draft.txt"), "uncommitted").unwrap();
         let checkpoints = effects.checkpoints.as_ref().unwrap();
         for thread in [&deleted, &kept] {
-            let capture =
-                checkpoints.capture(&project, repo.to_str().unwrap(), thread, &RunId::new());
+            let capture = checkpoints.capture(&checkpoint::Turn {
+                project_id: &project,
+                workspace_root: repo.to_str().unwrap(),
+                thread_id: thread,
+                run_id: &RunId::new(),
+                evidence: &Default::default(),
+                managed_worktrees: None,
+            });
             assert_eq!(capture.error, None);
         }
         let checkpoint_repo = temp

@@ -2,8 +2,10 @@
 //! repository and one workspace share, and the rules for what a snapshot
 //! takes in.
 
-use std::path::PathBuf;
-use std::process::Command;
+use std::borrow::Cow;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// How much one snapshot takes in.
 #[derive(Clone, Copy, Debug)]
@@ -39,185 +41,362 @@ pub(super) const UNTRACKED_FOLDERS: [&str; 7] = [
     ".venv",
 ];
 
+/// Keeps snapshots byte for byte what is on disk. Line-ending conversion and
+/// filters such as Git LFS would otherwise rewrite files, run programs the
+/// desktop app may not find, and fail the snapshot when they do.
+const ATTRIBUTES: &str = "* -text -ident -filter !working-tree-encoding\n";
+
+/// Why a workspace was not staged.
+#[derive(Debug)]
+pub(super) enum Unstaged {
+    /// The workspace is over a limit; trying again changes nothing.
+    Refused(String),
+    Git(String),
+}
+
+impl From<String> for Unstaged {
+    fn from(error: String) -> Self {
+        Self::Git(error)
+    }
+}
+
+impl From<Unstaged> for String {
+    fn from(error: Unstaged) -> Self {
+        match error {
+            Unstaged::Refused(error) | Unstaged::Git(error) => error,
+        }
+    }
+}
+
+/// A file recorded by size and time: over the limit, or unreadable.
+struct StandIn {
+    path: Vec<u8>,
+    metadata: std::fs::Metadata,
+    reason: String,
+}
+
 pub(super) struct Base {
     pub repo: PathBuf,
     pub workspace: PathBuf,
     /// The staging index for this workspace. It persists between captures,
     /// so Git rehashes only files whose size or time changed.
     pub index: PathBuf,
+    /// Another object store to read from, such as the user's repository.
+    pub objects: Option<PathBuf>,
 }
 
 impl Base {
+    /// For work on a shadow repository alone.
+    pub(super) fn bare(repo: &Path) -> Self {
+        Self {
+            workspace: repo.to_owned(),
+            index: repo.join("index"),
+            repo: repo.to_owned(),
+            objects: None,
+        }
+    }
+
+    /// Sets the shadow repository up for this workspace: content is stored as
+    /// it is, and what the workspace's own repository ignores stays out.
+    pub(super) fn isolate(&self) -> Result<(), String> {
+        let info = self.repo.join("info");
+        std::fs::create_dir_all(&info)
+            .and_then(|()| std::fs::write(info.join("attributes"), ATTRIBUTES))
+            .and_then(|()| std::fs::write(info.join("exclude"), self.ignored_by_owner()))
+            .map_err(|e| format!("cannot prepare the snapshot repository: {e}"))
+    }
+
+    /// Exclude patterns for what the repository around this workspace
+    /// ignores. The shadow repository reads only the `.gitignore` files
+    /// inside the workspace; `.git/info/exclude`, and the `.gitignore` files
+    /// above a workspace that is a subfolder, are known to the owner alone.
+    fn ignored_by_owner(&self) -> Vec<u8> {
+        let mut command = Command::new("git");
+        command
+            .current_dir(&self.workspace)
+            .args(["-c", "core.fsmonitor=false", "ls-files", "-z"])
+            .args(["--others", "--ignored", "--exclude-standard", "--directory"]);
+        for key in crate::git::SCRUBBED_ENV {
+            command.env_remove(key);
+        }
+        // Outside a repository Git fails, and there is nothing to add.
+        let Some(output) = command.output().ok().filter(|o| o.status.success()) else {
+            return Vec::new();
+        };
+        let paths = records(&output.stdout).collect::<Vec<_>>();
+        // The whole workspace is ignored, as by a repository of dotfiles in
+        // the home folder: its rules are not about this project.
+        if paths.contains(&b"./".as_slice()) {
+            return Vec::new();
+        }
+        let mut patterns = Vec::new();
+        // One pattern a line, so a name with a line break has none.
+        for path in paths.into_iter().filter(|path| !path.contains(&b'\n')) {
+            patterns.push(b'/');
+            for byte in path {
+                if b"\\*?[ ".contains(byte) {
+                    patterns.push(b'\\');
+                }
+                patterns.push(*byte);
+            }
+            patterns.push(b'\n');
+        }
+        patterns
+    }
+
+    /// Removes the staging index, and the lock of a Git that never finished.
+    /// The caller holds the project's lock, so no other capture uses them.
+    pub(super) fn discard_index(&self) {
+        let _ = std::fs::remove_file(&self.index);
+        let mut lock = self.index.clone().into_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(lock);
+    }
+
     /// Stages the workspace: every file Git would track, without nested
     /// repositories (each has its own snapshot) and with large files as a
     /// stand-in. `untracked_folders` leaves dependency and build folders out
-    /// of a workspace that is not a repository.
+    /// of a workspace that is not a repository. Returns the files that left
+    /// the snapshot because they are ignored now, though still on disk.
     pub(super) fn stage(
         &self,
-        nested: &[String],
+        nested: &[PathBuf],
         untracked_folders: bool,
         limits: Limits,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<Vec<u8>>, Unstaged> {
         self.forget(nested)?;
-        let (changed, large) = self.changes(untracked_folders, limits)?;
+        let left = self.forget_ignored(untracked_folders)?;
+        let (changed, stand_ins) = self.changes(untracked_folders, limits)?;
         // Nothing new, changed or deleted: the index already is the tree.
         if changed == 0 && nested.is_empty() {
-            return Ok(());
+            return Ok(left);
         }
         if changed > limits.changes {
-            return Err(format!(
+            return Err(Unstaged::Refused(format!(
                 "{} has {changed} new or changed files, more than the {} a snapshot takes. Point the project at the folder you work in.",
                 self.workspace.display(),
                 limits.changes
-            ));
+            )));
         }
-        self.add_all(nested, &large, untracked_folders)?;
-        for (path, metadata) in &large {
-            self.stand_in(path, metadata, limits)?;
-        }
-        Ok(())
+        self.add_all(nested, &stand_ins, untracked_folders)?;
+        self.add_stand_ins(&stand_ins)?;
+        Ok(left)
     }
 
     /// Drops the index entries of folders that became repositories: they
     /// leave this snapshot for their own.
-    fn forget(&self, nested: &[String]) -> Result<(), String> {
+    fn forget(&self, nested: &[PathBuf]) -> Result<(), String> {
         if nested.is_empty() {
             return Ok(());
         }
-        let literal = nested
-            .iter()
-            .map(|path| format!(":(literal){path}"))
-            .collect::<Vec<_>>();
-        let mut remove = vec![
-            "rm",
-            "-r",
-            "--cached",
-            "-q",
-            "--ignore-unmatch",
-            "--force",
-            "--",
-        ];
-        remove.extend(literal.iter().map(String::as_str));
-        self.git(&remove, true)
+        let mut pathspecs = Vec::new();
+        for path in nested {
+            pathspecs.extend_from_slice(b":(literal)");
+            pathspecs.extend_from_slice(&path_bytes(path));
+            pathspecs.push(0);
+        }
+        self.git_with_pathspecs(
+            &["rm", "-r", "--cached", "-q", "--ignore-unmatch", "--force"],
+            &pathspecs,
+        )
+    }
+
+    /// Drops the entries the current ignore rules leave out. Git keeps
+    /// following a file it already tracks, so a kept index would go on
+    /// recording, say, a `.env` after it was added to `.gitignore`.
+    fn forget_ignored(&self, untracked_folders: bool) -> Result<Vec<Vec<u8>>, String> {
+        let listed = self.list(&["--cached", "--ignored"], untracked_folders)?;
+        if listed.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.remove_entries(&listed)?;
+        Ok(records(&listed)
+            .filter(|path| {
+                std::fs::symlink_metadata(self.workspace.join(path_from_bytes(path))).is_ok()
+            })
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    /// `paths`: NUL-separated and relative to the workspace.
+    pub(super) fn remove_entries(&self, paths: &[u8]) -> Result<(), String> {
+        self.git_bytes(
+            &["update-index", "--force-remove", "-z", "--stdin"],
+            Some(paths),
+            true,
+        )
+        .map(drop)
+    }
+
+    /// `commit`'s tree without `paths`, so files that only left the snapshot
+    /// do not read as deleted by the turn.
+    pub(super) fn tree_without(&self, commit: &str, paths: &[Vec<u8>]) -> Result<String, String> {
+        if paths.is_empty() {
+            return Ok(commit.to_owned());
+        }
+        let scratch = Self {
+            repo: self.repo.clone(),
+            workspace: self.workspace.clone(),
+            index: self.index.with_extension("before"),
+            objects: None,
+        };
+        scratch.discard_index();
+        let mut list = paths.join(&0);
+        list.push(0);
+        let tree = scratch
+            .git(&["read-tree", commit], true)
+            .and_then(|()| scratch.remove_entries(&list))
+            .and_then(|()| scratch.git_stdout(&["write-tree"], true));
+        scratch.discard_index();
+        tree
+    }
+
+    fn list(&self, kinds: &[&str], untracked_folders: bool) -> Result<Vec<u8>, String> {
+        let mut args = vec!["ls-files", "-z"];
+        args.extend(kinds);
+        args.push("--exclude-standard");
+        let excludes = UNTRACKED_FOLDERS.map(|name| format!("--exclude={name}/"));
+        if untracked_folders {
+            args.extend(excludes.iter().map(String::as_str));
+        }
+        self.git_bytes(&args, None, true)
     }
 
     /// How many files are new, changed or deleted since the last snapshot,
-    /// and which of them are over the size limit.
+    /// and which of them are recorded by size and time.
     fn changes(
         &self,
         untracked_folders: bool,
         limits: Limits,
-    ) -> Result<(usize, Vec<(String, std::fs::Metadata)>), String> {
-        let mut list = vec![
-            "ls-files",
-            "-z",
-            "--others",
-            "--modified",
-            "--exclude-standard",
-        ];
-        let excludes = UNTRACKED_FOLDERS.map(|name| format!("--exclude={name}/"));
-        if untracked_folders {
-            list.extend(excludes.iter().map(String::as_str));
-        }
-        let listed = self.git_stdout(&list, true)?;
+    ) -> Result<(usize, Vec<StandIn>), String> {
+        let listed = self.list(&["--others", "--modified"], untracked_folders)?;
         let mut changed = 0;
-        let mut large = Vec::new();
+        let mut stand_ins = Vec::new();
         // Nested repositories are listed as folders: `path/`.
-        for path in listed
-            .split('\0')
-            .filter(|path| !path.is_empty() && !path.ends_with('/'))
-        {
+        for path in records(&listed).filter(|path| !path.ends_with(b"/")) {
             changed += 1;
-            if let Ok(metadata) = std::fs::symlink_metadata(self.workspace.join(path))
-                && metadata.is_file()
-                && metadata.len() > limits.file_bytes
-            {
-                large.push((path.to_owned(), metadata));
+            if changed > limits.changes {
+                // Refused anyway; only the count still matters.
+                continue;
             }
+            let file = self.workspace.join(path_from_bytes(path));
+            let Ok(metadata) = std::fs::symlink_metadata(&file) else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let reason = if metadata.len() > limits.file_bytes {
+                format!("Over {} bytes", limits.file_bytes)
+            } else if std::fs::File::open(&file)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+            {
+                // One file Git cannot open would fail the whole snapshot.
+                "Not readable".to_owned()
+            } else {
+                continue;
+            };
+            stand_ins.push(StandIn {
+                path: path.to_vec(),
+                metadata,
+                reason,
+            });
         }
-        Ok((changed, large))
+        Ok((changed, stand_ins))
     }
 
-    /// `git add -A` of everything but nested repositories, large files and,
+    /// `git add -A` of everything but nested repositories, stand-ins and,
     /// outside a repository, dependency and build folders.
     fn add_all(
         &self,
-        nested: &[String],
-        large: &[(String, std::fs::Metadata)],
+        nested: &[PathBuf],
+        stand_ins: &[StandIn],
         untracked_folders: bool,
     ) -> Result<(), String> {
         // Git refuses to exclude what `.gitignore` already leaves out.
         let ignored = self.ignored(nested)?;
         let mut pathspecs = b".\0".to_vec();
-        let mut exclude = |kind: &str, path: &str| {
-            pathspecs.extend_from_slice(format!(":(exclude,{kind}){path}\0").as_bytes());
+        let mut exclude = |kind: &str, path: &[u8]| {
+            pathspecs.extend_from_slice(format!(":(exclude,{kind})").as_bytes());
+            pathspecs.extend_from_slice(path);
+            pathspecs.push(0);
         };
-        let kept = nested
-            .iter()
-            .filter(|path| !ignored.contains(&path.as_str()));
-        for path in kept.chain(large.iter().map(|(path, _)| path)) {
-            exclude("literal", path);
+        for path in nested.iter().filter(|path| !ignored.contains(path)) {
+            exclude("literal", &path_bytes(path));
+        }
+        for file in stand_ins {
+            exclude("literal", &file.path);
         }
         if untracked_folders {
             for name in UNTRACKED_FOLDERS {
-                exclude("glob", &format!("**/{name}/**"));
+                exclude("glob", format!("**/{name}/**").as_bytes());
             }
         }
-        // From a file, not arguments: the list has no length limit.
-        let scratch = self.index.with_extension("pathspecs");
-        std::fs::write(&scratch, &pathspecs).map_err(|e| e.to_string())?;
-        let from_file = format!("--pathspec-from-file={}", scratch.display());
-        let added = self.git(&["add", "-A", &from_file, "--pathspec-file-nul"], true);
-        let _ = std::fs::remove_file(&scratch);
-        added
+        self.git_with_pathspecs(&["add", "-A"], &pathspecs)
     }
 
-    /// Stages a stand-in for a file over the size limit: its size and time.
-    fn stand_in(
-        &self,
-        path: &str,
-        metadata: &std::fs::Metadata,
-        limits: Limits,
-    ) -> Result<(), String> {
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |time| time.as_nanos());
-        let stand_in = format!(
-            "Over {} bytes: recorded by size and time, not content.\nSize: {} bytes\nModified: {modified}\n",
-            limits.file_bytes,
-            metadata.len()
-        );
-        let scratch = self.index.with_extension("stand-in");
-        std::fs::write(&scratch, stand_in).map_err(|e| e.to_string())?;
-        let blob = self.git_stdout(
-            &["hash-object", "-w", "--", &scratch.to_string_lossy()],
-            false,
-        );
-        let _ = std::fs::remove_file(&scratch);
-        let mode = if is_executable(metadata) {
-            "100755"
-        } else {
-            "100644"
-        };
-        let entry = format!("{mode},{},{path}", blob?);
-        self.git(&["update-index", "--add", "--cacheinfo", &entry], true)
+    /// Stages what stands in for a file's content: its size and time.
+    fn add_stand_ins(&self, files: &[StandIn]) -> Result<(), String> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut entries = Vec::new();
+        for file in files {
+            let modified = file
+                .metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |time| time.as_nanos());
+            let text = format!(
+                "{}: recorded by size and time, not content.\nSize: {} bytes\nModified: {modified}\n",
+                file.reason,
+                file.metadata.len()
+            );
+            let blob = self.git_bytes(
+                &["hash-object", "-w", "--stdin"],
+                Some(text.as_bytes()),
+                false,
+            )?;
+            let mode = if is_executable(&file.metadata) {
+                "100755"
+            } else {
+                "100644"
+            };
+            let blob = String::from_utf8_lossy(&blob);
+            entries.extend_from_slice(format!("{mode} {}\t", blob.trim()).as_bytes());
+            entries.extend_from_slice(&file.path);
+            entries.push(0);
+        }
+        // Replaces the entries of a folder the file took the place of.
+        self.git_bytes(
+            &["update-index", "-z", "--index-info"],
+            Some(&entries),
+            true,
+        )
+        .map(drop)
     }
+
     /// The nested repositories this workspace's ignore rules leave out:
     /// `check-ignore` exits 0 for an ignored path and 1 for any other.
-    fn ignored<'a>(&self, nested: &'a [String]) -> Result<Vec<&'a str>, String> {
+    fn ignored<'a>(&self, nested: &'a [PathBuf]) -> Result<Vec<&'a PathBuf>, String> {
         let mut ignored = Vec::new();
         for path in nested {
             let status = self
-                .command(&["check-ignore", "-q", "--", path], true)
+                .command(&["check-ignore", "-q", "--"], true)
+                .arg(path)
                 .output()
                 .map_err(|e| format!("failed to run git: {e}"))?
                 .status;
             match status.code() {
-                Some(0) => ignored.push(path.as_str()),
+                Some(0) => ignored.push(path),
                 Some(1) => {}
-                _ => return Err(format!("git check-ignore failed for {path}: {status}")),
+                _ => {
+                    return Err(format!(
+                        "git check-ignore failed for {}: {status}",
+                        path.display()
+                    ));
+                }
             }
         }
         Ok(ignored)
@@ -226,7 +405,7 @@ impl Base {
     pub(super) fn command(&self, args: &[&str], with_index: bool) -> Command {
         let mut command = Command::new("git");
         command
-            // Pathspecs read from stdin resolve against the working directory.
+            // Pathspecs read from a file resolve against the working directory.
             .current_dir(&self.workspace)
             .arg("--git-dir")
             .arg(&self.repo)
@@ -234,6 +413,9 @@ impl Base {
             .arg(&self.workspace)
             // Unusual file names stay readable in patches.
             .args(["-c", "core.quotePath=false"])
+            // Nothing from the user's setup runs on a snapshot.
+            .args(["-c", "core.fsmonitor=false"])
+            .args(["-c", "core.hooksPath=/dev/null"])
             .args(args)
             // Variables inherited from the host shell would break the
             // exclude rules or redirect the repository. The GIT_INDEX_FILE
@@ -245,6 +427,9 @@ impl Base {
         for key in crate::git::SCRUBBED_ENV {
             command.env_remove(key);
         }
+        if let Some(objects) = &self.objects {
+            command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
+        }
         if with_index {
             command.env("GIT_INDEX_FILE", &self.index);
         }
@@ -252,12 +437,42 @@ impl Base {
     }
 
     pub(super) fn git(&self, args: &[&str], with_index: bool) -> Result<(), String> {
-        let output = self
+        self.git_bytes(args, None, with_index).map(drop)
+    }
+
+    /// Textual output, such as an object id. File names need [`Self::git_bytes`].
+    pub(super) fn git_stdout(&self, args: &[&str], with_index: bool) -> Result<String, String> {
+        let output = self.git_bytes(args, None, with_index)?;
+        Ok(String::from_utf8_lossy(&output).trim().to_owned())
+    }
+
+    /// Exact output: names may start with spaces or hold any byte but NUL.
+    pub(super) fn git_bytes(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        with_index: bool,
+    ) -> Result<Vec<u8>, String> {
+        let mut child = self
             .command(args, with_index)
-            .output()
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to run git: {e}"))?;
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            // A Git that stops early explains itself on stderr below.
+            let _ = stdin.write_all(input);
+        }
+        let output = child
+            .wait_with_output()
             .map_err(|e| format!("failed to run git: {e}"))?;
         if output.status.success() {
-            Ok(())
+            Ok(output.stdout)
         } else {
             Err(format!(
                 "git {} failed: {}",
@@ -267,20 +482,47 @@ impl Base {
         }
     }
 
-    pub(super) fn git_stdout(&self, args: &[&str], with_index: bool) -> Result<String, String> {
-        let output = self
-            .command(args, with_index)
-            .output()
+    /// Whole lines of output up to about `limit` bytes, so a huge patch is
+    /// never held in memory.
+    pub(super) fn git_prefix(&self, args: &[&str], limit: usize) -> Result<String, String> {
+        let mut child = self
+            .command(args, false)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
             .map_err(|e| format!("failed to run git: {e}"))?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        } else {
-            Err(format!(
-                "git {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ))
+        let mut output = Vec::new();
+        let read = match child.stdout.take() {
+            Some(stdout) => stdout.take(limit as u64 + 1).read_to_end(&mut output),
+            None => Ok(0),
+        };
+        let cut = output.len() > limit;
+        if cut || read.is_err() {
+            let _ = child.kill();
         }
+        let status = child.wait().map_err(|e| e.to_string())?;
+        read.map_err(|e| format!("failed to read git output: {e}"))?;
+        if !cut && !status.success() {
+            return Err(format!("git {} failed: {status}", args.join(" ")));
+        }
+        if cut && let Some(end) = output.iter().rposition(|byte| *byte == b'\n') {
+            output.truncate(end + 1);
+        }
+        Ok(String::from_utf8_lossy(&output).into_owned())
+    }
+
+    /// Runs on NUL-separated pathspecs, from a file: the list has no length
+    /// limit there, unlike arguments.
+    fn git_with_pathspecs(&self, args: &[&str], pathspecs: &[u8]) -> Result<(), String> {
+        let scratch = self.index.with_extension("pathspecs");
+        std::fs::write(&scratch, pathspecs).map_err(|e| e.to_string())?;
+        let from_file = format!("--pathspec-from-file={}", scratch.display());
+        let mut args = args.to_vec();
+        args.extend([from_file.as_str(), "--pathspec-file-nul"]);
+        let result = self.git(&args, true);
+        let _ = std::fs::remove_file(&scratch);
+        result
     }
 
     pub(super) fn git_optional_stdout(
@@ -300,6 +542,35 @@ impl Base {
             Ok(None)
         }
     }
+}
+
+pub(super) fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    output
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+}
+
+/// Git's spelling of a relative path, byte for byte.
+#[cfg(unix)]
+fn path_bytes(path: &Path) -> Cow<'_, [u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    Cow::Borrowed(path.as_os_str().as_bytes())
+}
+
+#[cfg(not(unix))]
+fn path_bytes(path: &Path) -> Cow<'_, [u8]> {
+    Cow::Owned(path.to_string_lossy().replace('\\', "/").into_bytes())
+}
+
+#[cfg(unix)]
+pub(super) fn path_from_bytes(path: &[u8]) -> Cow<'_, Path> {
+    use std::os::unix::ffi::OsStrExt;
+    Cow::Borrowed(Path::new(std::ffi::OsStr::from_bytes(path)))
+}
+
+#[cfg(not(unix))]
+pub(super) fn path_from_bytes(path: &[u8]) -> Cow<'_, Path> {
+    Cow::Owned(PathBuf::from(String::from_utf8_lossy(path).into_owned()))
 }
 
 #[cfg(unix)]

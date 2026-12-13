@@ -1,8 +1,9 @@
+pub use crate::domain::CheckpointCapture;
 use crate::domain::{
-    AssistantStreamTiming, Attachment, Checkpoint, CheckpointFile, CheckpointStatus, ContextUsage,
-    InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision,
-    ProviderRequestKind, Run, RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
-    ThreadTitleOrigin, ThreadTitleState, TurnItem, TurnItemKind, TurnItemStatus,
+    AssistantStreamTiming, Attachment, Checkpoint, CheckpointStatus, ContextUsage, InteractionMode,
+    Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision, ProviderRequestKind,
+    Run, RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState, ThreadTitleOrigin,
+    ThreadTitleState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use crate::git::{GitAction, GitOperation, GitOperationResult, GitOperationStatus};
 use crate::ids::{
@@ -29,20 +30,6 @@ pub struct MessageInput {
     pub attachments: Vec<crate::domain::Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CheckpointCapture {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commit_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_commit_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<CheckpointFile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diff: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1580,6 +1567,7 @@ impl Orchestrator {
                     files: capture.files.clone(),
                     diff: capture.diff.clone(),
                     error: capture.error.clone(),
+                    folders: capture.folders.clone(),
                     created_at: now,
                 };
                 Ok(CommandDecision {
