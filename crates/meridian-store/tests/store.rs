@@ -661,3 +661,36 @@ async fn retried_sends_stay_duplicates_after_a_queued_edit() {
         Err(meridian_store::StoreError::MessageIdConflict)
     ));
 }
+
+/// A second connection writes while a command commits: another app instance
+/// migrating the database before it is refused, or a backup tool. The command
+/// has to wait its turn. Giving up loses it, and with it the run it settles.
+#[tokio::test]
+async fn a_command_waits_for_another_writer_instead_of_failing() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("state.sqlite");
+    let store = Store::open(&database).await.unwrap();
+    let mut other = rusqlite::Connection::open(&database).unwrap();
+    let writing = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    writing
+        .execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (999, 'x')",
+            [],
+        )
+        .unwrap();
+
+    let command = create_command(ThreadId::new());
+    let decision = Orchestrator::decide(&ThreadState::default(), &command, now()).unwrap();
+    let append = store.append_command(command, decision);
+    tokio::pin!(append);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut append)
+            .await
+            .is_err(),
+        "the command did not wait for the other writer"
+    );
+    writing.commit().unwrap();
+    append.await.unwrap();
+}

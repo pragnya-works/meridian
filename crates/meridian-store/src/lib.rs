@@ -803,7 +803,9 @@ fn append_command(
     decision: &CommandDecision,
     files: &[Vec<u8>],
 ) -> StoreResult<AppendOutcome> {
-    let tx = connection.transaction()?;
+    // Take the write lock before reading. A transaction that starts by reading
+    // fails at once, without waiting, if another connection writes first.
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let outcome = append_command_tx(&tx, command, decision, files)?;
     tx.commit()?;
     Ok(outcome)
