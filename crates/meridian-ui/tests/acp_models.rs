@@ -13,8 +13,8 @@ mod mock_agent;
 use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{InteractionMode, MessageRole, ModelSelection, RuntimeMode};
 use meridian_core::ids::{ProjectId, ThreadId};
-use meridian_provider::ProviderRegistry;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
+use meridian_provider::{ProviderRegistry, ReplayProvider};
 use meridian_server::transport::{TransportConfig, serve};
 use meridian_server::{CreateProjectInput, CreateThreadInput, Runtime};
 use meridian_store::Store;
@@ -146,6 +146,7 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
     let workspace = tempfile::tempdir().unwrap();
     let server = rt.block_on(async {
         let mut registry = ProviderRegistry::default();
+        registry.register(Arc::new(ReplayProvider::default()));
         registry.register(Arc::new(AcpProvider::new(AcpProviderConfig {
             instance_id: AGENT.into(),
             display_name: "Late agent".into(),
@@ -154,6 +155,7 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
             env: vec![
                 ("MERIDIAN_ACP_MOCK_AGENT".into(), "1".into()),
                 ("MOCK_LATE_CONFIG".into(), "1".into()),
+                ("MOCK_ACCOUNT_QUOTA".into(), "weekly".into()),
             ],
             mcp_servers: serde_json::json!([]),
         })));
@@ -260,6 +262,51 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
     assert_eq!(desktop.model_ids(), ["fast", "smart", "huge"]);
     assert_eq!(desktop.menu_lists(&["huge"]), [true]);
 
+    check_account_usage(&mut desktop);
+
     drop(desktop);
     rt.block_on(server.shutdown()).unwrap();
+}
+
+fn check_account_usage(desktop: &mut Desktop) {
+    desktop.click("Settings");
+    desktop.click("Usage");
+    desktop.wait_until("account usage from the ACP process", |desktop| {
+        desktop
+            .window
+            .query_by_label("12.34567890123456789% used")
+            .is_some()
+    });
+    desktop.window.get_by_label("Weekly limit");
+    desktop.window.get_by_label("9007199254740993 tokens used");
+    assert!(desktop.window.query_by_label("5-hour limit").is_none());
+
+    desktop.click("Refresh");
+    desktop.wait_until("the refreshed reading", |desktop| {
+        desktop
+            .window
+            .query_by_label("12.34567890123456789% used")
+            .is_some()
+    });
+    desktop.click("Late agent");
+    desktop.click("Replay (offline)");
+    desktop.wait_until("the other agent's unavailable quota", |desktop| {
+        desktop
+            .window
+            .query_by_label("Usage reporting unavailable")
+            .is_some()
+    });
+    assert!(
+        desktop
+            .window
+            .query_by_label("12.34567890123456789% used")
+            .is_none()
+    );
+    desktop.click("Theme");
+    assert!(
+        desktop
+            .window
+            .query_by_label("12.34567890123456789% used")
+            .is_none()
+    );
 }

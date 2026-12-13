@@ -11,7 +11,7 @@ use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
 use meridian_core::git::PullRequestDraft;
 use meridian_core::ids::{GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_provider::agents::{AgentDraft, AgentInventory, AgentProbe, AgentProbeInput};
-use meridian_provider::{ModelOption, ProviderDescriptor};
+use meridian_provider::{ModelOption, ProviderDescriptor, usage::AccountUsage};
 use meridian_server::attachments::{AttachmentUpload, LIMITS, MAX_FILES, MAX_MESSAGE_BYTES};
 use meridian_server::custom_models::{CustomModelEdit, CustomModelInput, SavedCustomModel};
 use meridian_server::git::{DiffScope, GitDiff, GitStatus};
@@ -93,6 +93,10 @@ pub enum ClientUpdate {
     },
     Threads(Vec<Thread>),
     Providers(Vec<ProviderDescriptor>),
+    AccountUsage {
+        request: RuntimeRequestId,
+        reading: AccountUsage,
+    },
     CustomModelAdded(Result<String, String>),
     CustomModelTested(Result<(), String>),
     CustomModelsListed(Result<Vec<SavedCustomModel>, String>),
@@ -191,6 +195,10 @@ pub enum GitReply {
 
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    ReadAccountUsage {
+        request: RuntimeRequestId,
+        provider_instance_id: String,
+    },
     ReloadAgents,
     SaveAgent(AgentDraft),
     SetAgentEnabled {
@@ -397,6 +405,7 @@ enum Pending {
     ListCustomModels,
     UpdateCustomModel,
     Agents(AgentChange),
+    AccountUsage(RuntimeRequestId),
     AgentProbe,
     Obsolete,
     Models(String, Option<String>),
@@ -495,6 +504,17 @@ where
         notifier: &Notifier,
     ) -> Result<bool, String> {
         match command {
+            ClientCommand::ReadAccountUsage {
+                request,
+                provider_instance_id,
+            } => {
+                self.call(
+                    "provider.usage",
+                    json!({ "provider_instance_id": provider_instance_id }),
+                    Pending::AccountUsage(request),
+                )
+                .await?;
+            }
             ClientCommand::ReloadAgents => {
                 self.call(
                     "provider.reloadAgents",
@@ -883,6 +903,10 @@ where
             (Pending::ListCustomModels, result) => {
                 notifier.send(ClientUpdate::CustomModelsListed(result.and_then(decode)));
             }
+            (Pending::AccountUsage(request), result) => {
+                let reading = result.and_then(decode).unwrap_or(AccountUsage::Unavailable);
+                notifier.send(ClientUpdate::AccountUsage { request, reading });
+            }
             (Pending::Agents(kind), result) => {
                 let result = result.and_then(decode);
                 let saved = result.is_ok();
@@ -1059,6 +1083,7 @@ impl Pending {
             Self::Agents(AgentChange::Enable) => "provider.setAgentEnabled",
             Self::Agents(AgentChange::Remove) => "provider.removeAgent",
             Self::AgentProbe => "provider.probeAgent",
+            Self::AccountUsage(_) => "provider.usage",
             Self::Obsolete => "obsolete request",
             Self::Models(..) => "provider.models",
             Self::Thread(..) => "thread.get",

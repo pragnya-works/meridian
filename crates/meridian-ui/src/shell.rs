@@ -606,6 +606,7 @@ impl Shell {
                 mode,
                 connected,
                 &mut self.updates,
+                &self.model.providers,
             );
             self.outbox.extend(outcome.commands);
             self.appearance_changed |= outcome.changed;

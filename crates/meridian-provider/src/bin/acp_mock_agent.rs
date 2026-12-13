@@ -319,9 +319,40 @@ impl Agent {
     }
 }
 
+fn write_quota(id: Option<Value>, params: &Value, mode: Option<&str>) {
+    assert_eq!(params, &json!({}));
+    match mode {
+        Some("auth") => write(
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Auth required"}}),
+        ),
+        Some("empty") => write(json!({"jsonrpc":"2.0","id":id,"result":{"pools":[]}})),
+        Some("malformed") => write(json!({"jsonrpc":"2.0","id":id,"result":{"pools":null}})),
+        Some("weekly") => {
+            // A literal keeps the provider's full decimal precision.
+            let stdout = io::stdout();
+            let mut output = stdout.lock();
+            let _ = writeln!(
+                output,
+                concat!(
+                    r#"{{"jsonrpc":"2.0","id":{},"result":{{"pools":["#,
+                    r#"{{"poolId":"plan","label":"Caf\u00e9","meters":["#,
+                    r#"{{"meterId":"primary","window":"P7D","usedPercent":12.34567890123456789,"#,
+                    r#""used":9007199254740993,"unit":"tokens","resetsAt":"2100-01-01T00:00:00.123456789Z"}}"#,
+                    r#"]}}]}}}}"#,
+                ),
+                id.unwrap_or(Value::Null)
+            );
+        }
+        _ => write(
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
+        ),
+    }
+}
+
 /// Public so end-to-end tests in other crates can run this agent as a child
 /// of their own test binary.
 pub fn main() {
+    let quota = std::env::var("MOCK_ACCOUNT_QUOTA").ok();
     let late_config = std::env::var_os("MOCK_LATE_CONFIG").is_some();
     let config_options = late_config || std::env::var("MOCK_CONFIG_OPTIONS").is_ok();
     let mut agent = Agent {
@@ -355,12 +386,13 @@ pub fn main() {
                 eprintln!("mock agent initializing");
                 write(json!({"jsonrpc":"2.0","id":id,"result":{
                     "protocolVersion":1,
-                    "agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":std::env::var_os("MOCK_IMAGE_INPUT").is_some()}},
+                    "agentCapabilities":{"quota":quota.as_ref().map(|_| json!({})),"loadSession":false,"promptCapabilities":{"image":std::env::var_os("MOCK_IMAGE_INPUT").is_some()}},
                     "authMethods":[],
                     "agentInfo":{"name":name,"version":"0.2.0"},
                     "_meta":{"steering":{"supported":agent.steering}}
                 }}));
             }
+            "quota/status" => write_quota(id, &params, quota.as_deref()),
             "session/new" if late_config => {
                 write(json!({"jsonrpc":"2.0","id":id,"result":{
                     "sessionId": SESSION,

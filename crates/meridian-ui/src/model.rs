@@ -245,7 +245,9 @@ impl AppModel {
                     self.stale_models.insert((id, None));
                 }
             }
-            ClientUpdate::AgentsChanged { .. } | ClientUpdate::AgentProbed(_) => {}
+            ClientUpdate::AgentsChanged { .. }
+            | ClientUpdate::AgentProbed(_)
+            | ClientUpdate::AccountUsage { .. } => {}
             ClientUpdate::Models {
                 provider_instance_id,
                 model,

@@ -9,6 +9,9 @@ use crate::client::{ClientCommand, ClientUpdate};
 use crate::theme::{self, Palette, Seed};
 use crate::update::{self, Updates};
 use crate::widgets::{self, ButtonKind, Icon};
+use meridian_provider::ProviderDescriptor;
+
+mod usage;
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, Frame, Label, LayerId, Layout, Margin, Painter,
     Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Theme, Ui, UiBuilder, Vec2,
@@ -18,8 +21,8 @@ use egui::{
 const MAX_WIDTH: f32 = 880.0;
 const NAV_WIDTH: f32 = 136.0;
 const NAV_GAP: f32 = 20.0;
-/// The rail's three rows: the shortest a page can make the dialog.
-const NAV_HEIGHT: f32 = 3.0 * 32.0 + 2.0 * 4.0;
+/// The rail's rows set the minimum dialog height.
+const NAV_HEIGHT: f32 = Page::COUNT as f32 * 36.0 - 4.0;
 /// Width of the Updates card, which the dialog narrows to fit.
 const UPDATE_WIDTH: f32 = 380.0;
 /// Angular frequency of the springs that resize the dialog, per second.
@@ -40,8 +43,9 @@ pub(crate) struct Settings {
     editor: Option<Editor>,
     agents: AgentsUi,
     agents_started: bool,
+    usage: usage::Page,
     /// Each page's content height as it was last drawn.
-    natural: [Option<f32>; 3],
+    natural: [Option<f32>; Page::COUNT],
     /// The page height the dialog is heading for.
     goal: Option<f32>,
     width: Spring,
@@ -61,10 +65,19 @@ pub(crate) struct Settings {
 enum Page {
     Theme,
     Agents,
+    Usage,
     Updates,
 }
 
 impl Page {
+    const SECTIONS: [(Icon, &str, Self); 4] = [
+        (Icon::Palette, "Theme", Self::Theme),
+        (Icon::Robot, "Agents", Self::Agents),
+        (Icon::Chart, "Usage", Self::Usage),
+        (Icon::Download, "Updates", Self::Updates),
+    ];
+    const COUNT: usize = Self::SECTIONS.len();
+
     fn index(self) -> usize {
         self as usize
     }
@@ -193,7 +206,8 @@ impl Settings {
             editor: None,
             agents: AgentsUi::loading(),
             agents_started: false,
-            natural: [None; 3],
+            usage: usage::Page::default(),
+            natural: [None; Page::COUNT],
             goal: None,
             width: Spring::default(),
             height: Spring::default(),
@@ -210,6 +224,7 @@ impl Settings {
     fn target(&mut self, bounds: Vec2) -> Vec2 {
         let width = match self.page {
             Page::Updates => (NAV_WIDTH + NAV_GAP + UPDATE_WIDTH).min(bounds.x),
+            Page::Usage => (NAV_WIDTH + NAV_GAP + usage::WIDTH).min(bounds.x),
             Page::Theme | Page::Agents => bounds.x,
         };
         // A page not measured yet, such as agents still loading, holds the
@@ -230,6 +245,7 @@ impl Settings {
     /// Folds a server update into the agents page once it has been opened.
     /// Returns the reload a reconnect needs.
     pub(crate) fn apply(&mut self, update: &ClientUpdate) -> Option<ClientCommand> {
+        self.usage.apply(update);
         if !self.agents_started {
             return None;
         }
@@ -257,6 +273,7 @@ impl Settings {
         mode: Theme,
         connected: bool,
         updates: &mut Updates,
+        providers: &[ProviderDescriptor],
     ) -> Outcome {
         let mut outcome = Outcome::default();
         let before = appearance.clone();
@@ -300,6 +317,7 @@ impl Settings {
                     target,
                     &mut outcome.commands,
                     updates,
+                    providers,
                 );
             } else {
                 let editor = self.editor.as_mut().expect("the editor is open");
@@ -372,6 +390,7 @@ impl Settings {
         target: Vec2,
         commands: &mut Vec<ClientCommand>,
         updates: &mut Updates,
+        providers: &[ProviderDescriptor],
     ) {
         let region = Rect::from_min_size(ui.cursor().min, size);
         let mut page = self.page;
@@ -382,11 +401,7 @@ impl Settings {
         );
         rail.set_width(NAV_WIDTH);
         rail.spacing_mut().item_spacing = Vec2::ZERO;
-        for (icon, label, section) in [
-            (Icon::Palette, "Theme", Page::Theme),
-            (Icon::Robot, "Agents", Page::Agents),
-            (Icon::Download, "Updates", Page::Updates),
-        ] {
+        for (icon, label, section) in Page::SECTIONS {
             if section != Page::Theme {
                 rail.add_space(4.0);
             }
@@ -398,6 +413,9 @@ impl Settings {
         let now = ui.input(|input| input.time);
         let mut target = target;
         if page != self.page {
+            if self.page == Page::Usage {
+                self.usage.clear();
+            }
             self.page = page;
             self.switched_at = Some(now);
             // The new page lays out at its own size from its first pass.
@@ -447,6 +465,9 @@ impl Settings {
                 commands.extend(self.agents.show(&mut content, connected));
                 self.agents.natural_height()
             }
+            Page::Usage => Some(scrolled(&mut content, target.y, |ui| {
+                commands.extend(self.usage.show(ui, providers, connected));
+            })),
             Page::Updates => Some(updates_page(&mut content, updates)),
         };
         if natural.is_some() {
@@ -1571,6 +1592,7 @@ mod tests {
                         Theme::Dark,
                         true,
                         &mut dialog.updates,
+                        &[],
                     );
                     areas.settle(context);
                 },

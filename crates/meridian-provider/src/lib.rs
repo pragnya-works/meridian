@@ -4,6 +4,7 @@ pub mod acp;
 pub mod agents;
 pub mod catalog;
 pub mod codex;
+pub mod usage;
 mod user_input;
 
 use async_trait::async_trait;
@@ -327,6 +328,11 @@ pub trait ProviderDriver: Send + Sync {
             driver: "custom".to_owned(),
             capabilities: ProviderCapabilities::default(),
         }
+    }
+
+    /// Reads account allowances on demand without starting an agent turn.
+    async fn account_usage(&self) -> usage::AccountUsage {
+        usage::AccountUsage::Unsupported
     }
 
     /// Models the provider offers for a workspace. Drivers may start the

@@ -195,7 +195,14 @@ struct SharedState {
 
 struct PendingReply {
     reply: Reply,
-    ordered: bool,
+    mode: ReplyMode,
+}
+
+#[derive(Clone, Copy)]
+enum ReplyMode {
+    Standard,
+    Ordered,
+    Raw { max_bytes: usize },
 }
 
 impl SharedState {
@@ -303,6 +310,21 @@ impl AcpClient {
         self.start_request(method, params).await?.response().await
     }
 
+    /// Reads the result JSON without converting decimal numbers to floats.
+    pub async fn request_raw_json(
+        &self,
+        method: &str,
+        params: Value,
+        max_bytes: usize,
+    ) -> AcpResult<String> {
+        let result = self
+            .enqueue_request(method.into(), params, ReplyMode::Raw { max_bytes })
+            .await?
+            .response()
+            .await?;
+        Ok(serde_json::from_value(result)?)
+    }
+
     pub async fn sequenced_request(
         &self,
         method: impl Into<String>,
@@ -320,14 +342,15 @@ impl AcpClient {
         method: impl Into<String>,
         params: Value,
     ) -> AcpResult<PendingRequest> {
-        self.enqueue_request(method.into(), params, false).await
+        self.enqueue_request(method.into(), params, ReplyMode::Standard)
+            .await
     }
 
     async fn enqueue_request(
         &self,
         method: String,
         params: Value,
-        ordered: bool,
+        mode: ReplyMode,
     ) -> AcpResult<PendingRequest> {
         if let Some(reason) = self.shared.close_reason() {
             return Err(AcpError::TransportClosed(reason));
@@ -339,7 +362,7 @@ impl AcpClient {
             .pending
             .lock()
             .expect("ACP pending mutex poisoned")
-            .insert(key.clone(), PendingReply { reply, ordered });
+            .insert(key.clone(), PendingReply { reply, mode });
         let pending = PendingRequest {
             shared: self.shared.clone(),
             key,
@@ -483,7 +506,7 @@ impl AcpClient {
                 "cwd": cwd.into(),
                 "mcpServers": mcp_servers
             }),
-            true,
+            ReplyMode::Ordered,
         )
         .await?
         .sequenced_response()
@@ -523,7 +546,11 @@ impl AcpClient {
         self.enqueue_request(
             "session/prompt".into(),
             serde_json::json!({ "sessionId": session_id, "prompt": prompt }),
-            ordered,
+            if ordered {
+                ReplyMode::Ordered
+            } else {
+                ReplyMode::Standard
+            },
         )
         .await
     }
@@ -738,7 +765,7 @@ fn process_line(line: &[u8], seq: u64, shared: &Arc<SharedState>, events: &Event
             .lock()
             .expect("ACP pending mutex poisoned")
             .remove(&key);
-        if let Some(PendingReply { reply, ordered }) = reply {
+        if let Some(PendingReply { reply, mode }) = reply {
             let response = if let Some(error) = value.get("error") {
                 let error =
                     serde_json::from_value::<JsonRpcError>(error.clone()).unwrap_or(JsonRpcError {
@@ -747,16 +774,37 @@ fn process_line(line: &[u8], seq: u64, shared: &Arc<SharedState>, events: &Event
                         data: Some(error.clone()),
                     });
                 Err(error)
+            } else if let ReplyMode::Raw { max_bytes } = mode {
+                raw_result(line, max_bytes)
             } else {
                 Ok(value.get("result").cloned().unwrap_or(Value::Null))
             };
-            if ordered {
+            if matches!(mode, ReplyMode::Ordered) {
                 let _ = events.send(Incoming::OrderedResponse(reply, (response, seq)));
             } else {
                 let _ = reply.send((response, seq));
             }
         }
     }
+}
+
+fn raw_result(line: &str, max_bytes: usize) -> Result<Value, JsonRpcError> {
+    #[derive(Deserialize)]
+    struct Envelope<'a> {
+        #[serde(borrow)]
+        result: &'a serde_json::value::RawValue,
+    }
+
+    let result = serde_json::from_str::<Envelope<'_>>(line)
+        .ok()
+        .map(|envelope| envelope.result.get())
+        .filter(|result| result.len() <= max_bytes)
+        .ok_or_else(|| JsonRpcError {
+            code: -32603,
+            message: "Missing, invalid or oversized JSON-RPC result".to_owned(),
+            data: None,
+        })?;
+    Ok(Value::String(result.to_owned()))
 }
 
 fn id_key(id: &Value) -> String {

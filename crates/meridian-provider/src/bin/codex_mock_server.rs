@@ -380,6 +380,22 @@ impl Server {
                 self.experimental = params["capabilities"]["experimentalApi"] == true;
                 write(json!({ "id": id, "result": { "userAgent": "codex-mock/0.1" } }));
             }
+            "account/rateLimits/read" => {
+                assert_eq!(params, &json!({}));
+                write(json!({ "id": id, "result": {
+                    "rateLimits": { "primary": { "usedPercent": 33, "windowDurationMins": 300 } },
+                    "rateLimitsByLimitId": {
+                        "codex": {
+                            "primary": { "usedPercent": 33, "windowDurationMins": 300 },
+                            "secondary": { "usedPercent": 0, "windowDurationMins": 10080, "resetsAt": 4102444800_i64 }
+                        },
+                        "daily": {
+                            "limitName": "Model allowance",
+                            "primary": { "usedPercent": 101, "windowDurationMins": 1440 }
+                        }
+                    }
+                }}));
+            }
             "model/list" => {
                 let page = if params["cursor"].as_str() == Some("page-2") {
                     json!({ "data": [{ "id": "gpt-smart", "model": "gpt-smart", "displayName": "GPT Smart", "description": "Deep work", "hidden": false, "isDefault": true, "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [

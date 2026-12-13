@@ -15,7 +15,9 @@ use meridian_acp::{
     JsonRpcError, StderrTail, spawn_process,
 };
 
+mod account_usage;
 mod config;
+mod models;
 use config::{Catalog, Discovery, LiveConfig, Setting};
 use meridian_core::domain::{
     ContextUsage, InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode,
@@ -27,7 +29,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
@@ -69,6 +71,7 @@ struct LaunchProfile {
     /// about changes.
     changes: Arc<std::sync::Mutex<Option<ProviderChanges>>>,
     fixed_model: Option<FixedModel>,
+    usage_session: std::sync::Mutex<Weak<AcpSession>>,
 }
 
 struct FixedModel {
@@ -109,6 +112,7 @@ struct AcpSession {
     images: bool,
     /// The agent serves `_session/steering` for its running turn.
     native_steering: bool,
+    account_quota: bool,
     turn_lock: Mutex<()>,
     sink: TurnSink,
     active: std::sync::Mutex<Option<ActiveTurn>>,
@@ -189,6 +193,7 @@ impl AcpProvider {
                 discovery: Mutex::new(()),
                 changes: Arc::default(),
                 fixed_model: None,
+                usage_session: std::sync::Mutex::default(),
             })),
             sessions: Mutex::new(HashMap::new()),
         }
@@ -446,6 +451,7 @@ impl LaunchProfile {
                 .pointer("/agentCapabilities/promptCapabilities/image")
                 .and_then(Value::as_bool)
                 == Some(true),
+            account_quota: account_usage::advertises_quota(init),
             native_steering: init.pointer("/_meta/steering/supported") == Some(&json!(true)),
             turn_lock: Mutex::new(()),
             sink: connection.sink,
@@ -838,6 +844,10 @@ impl ProviderDriver for AcpProvider {
             .expect("ACP changes mutex poisoned") = Some(changes);
     }
 
+    async fn account_usage(&self) -> crate::usage::AccountUsage {
+        self.read_account_usage().await
+    }
+
     async fn list_models(&self, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
         self.profile().list_models(cwd).await
     }
@@ -866,6 +876,7 @@ impl ProviderDriver for AcpProvider {
         events: mpsc::Sender<ProviderEvent>,
     ) -> Result<(), ProviderError> {
         let session = self.session_for(&request).await?;
+        session.profile.remember_usage_session(&session);
         let _turn_guard = session.turn_lock.lock().await;
         session.profile.apply_settings(&session, &request).await?;
         let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
@@ -1247,43 +1258,6 @@ impl ProviderDriver for AcpProvider {
             tracing::warn!(%error, "failed to kill ACP child process");
         }
         Ok(())
-    }
-}
-
-impl LaunchProfile {
-    async fn list_models(self: &Arc<Self>, cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
-        let catalog = self.discovered_catalog(cwd).await?;
-        let Some(fixed) = &self.fixed_model else {
-            return Ok(catalog.options());
-        };
-        let mut model = fixed.model.clone();
-        if fixed.discover_reasoning {
-            let control = catalog
-                .reasoning
-                .filter(|_| catalog.default_model.as_deref() == Some(model.id.as_str()))
-                .ok_or_else(|| {
-                    ProviderError::Runtime(
-                        "The coding agent did not advertise reasoning choices for the configured model."
-                            .into(),
-                    )
-                })?;
-            model.default_reasoning_effort = control.default_value(true);
-            model.reasoning_efforts = control.choices;
-        }
-        Ok(vec![model])
-    }
-
-    /// The catalog, after a discovery session when no session has reported
-    /// models yet and none has looked.
-    async fn discovered_catalog(self: &Arc<Self>, cwd: &str) -> Result<Catalog, ProviderError> {
-        let unknown = |catalog: &Catalog| !catalog.knows_models() && !catalog.probed;
-        if unknown(&self.catalog()) {
-            let _discovery = self.discovery.lock().await;
-            if unknown(&self.catalog()) {
-                self.probe(cwd, None).await?;
-            }
-        }
-        Ok(self.catalog())
     }
 }
 

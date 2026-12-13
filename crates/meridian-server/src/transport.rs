@@ -258,6 +258,11 @@ fn default_event_limit() -> usize {
     500
 }
 
+#[derive(Deserialize)]
+struct ProviderUsageInput {
+    provider_instance_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderModelsInput {
     pub provider_instance_id: String,
@@ -550,6 +555,7 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
                 if matches!(
                     request.method.as_str(),
                     "provider.models"
+                        | "provider.usage"
                         | "provider.testCustomModel"
                         | "workspace.branch"
                         | "git.status"
@@ -978,6 +984,11 @@ async fn dispatch_request(
             })
         }
         "provider.list" => to_value(runtime.providers()),
+        "provider.usage" => {
+            let input: ProviderUsageInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(runtime.provider_usage(&input.provider_instance_id).await)
+        }
         "provider.listAgents" => {
             to_value(runtime.list_agents().await.map_err(WireError::internal)?)
         }

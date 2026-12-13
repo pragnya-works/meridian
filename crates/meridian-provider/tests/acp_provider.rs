@@ -1139,3 +1139,41 @@ async fn title_generation_finds_a_late_reported_plan_mode_and_model() {
         Some("Mock conversation title [mode=plan]")
     );
 }
+
+#[tokio::test]
+async fn account_quota_is_negotiated_and_preserves_wire_precision() {
+    use meridian_provider::usage::{AccountUsage, UsageReset};
+
+    let read = async |mode: Option<&str>| {
+        let mut config = provider_config();
+        if let Some(mode) = mode {
+            config.env.push(("MOCK_ACCOUNT_QUOTA".into(), mode.into()));
+        }
+        timeout(
+            Duration::from_secs(5),
+            AcpProvider::new(config).account_usage(),
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(read(None).await, AccountUsage::Unsupported);
+    assert_eq!(read(Some("auth")).await, AccountUsage::SignInRequired);
+    assert_eq!(read(Some("empty")).await, AccountUsage::NoData);
+    assert_eq!(read(Some("malformed")).await, AccountUsage::Unavailable);
+    let AccountUsage::Reported(pools) = read(Some("weekly")).await else {
+        panic!("the adapter did not report the weekly quota");
+    };
+    assert_eq!(pools.len(), 1);
+    assert_eq!(pools[0].label, "Café");
+    let [weekly] = pools[0].meters.as_slice() else {
+        panic!("expected a single weekly meter");
+    };
+    assert_eq!(weekly.window.as_deref(), Some("P7D"));
+    assert_eq!(weekly.used_percent.as_deref(), Some("12.34567890123456789"));
+    assert_eq!(weekly.used.as_deref(), Some("9007199254740993"));
+    assert_eq!(
+        weekly.reset,
+        Some(UsageReset::Rfc3339("2100-01-01T00:00:00.123456789Z".into()))
+    );
+    assert!(weekly.limit.is_none());
+}
