@@ -342,24 +342,27 @@ fn meter_footer(ui: &mut Ui, reset: Option<DateTime<Utc>>, meter: &UsageMeter) {
         return;
     }
     ui.add_space(8.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(12.0, 4.0);
-        if let Some(date) = reset {
-            detail(
-                ui,
-                &format!(
-                    "Resets {}",
-                    date.with_timezone(&Local)
-                        .format("%a, %b %-d · %-I:%M:%S%.f %p %:z")
-                ),
-            )
-            .on_hover_text(date.to_rfc3339());
-        }
-        if let Some(status) = status {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                detail(ui, status)
-            });
-        }
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(12.0, 4.0);
+            if let Some(date) = reset {
+                detail(
+                    ui,
+                    &format!(
+                        "Resets {}",
+                        date.with_timezone(&Local)
+                            .format("%a, %b %-d · %-I:%M:%S%.f %p %:z")
+                    ),
+                )
+                .on_hover_text(date.to_rfc3339());
+            }
+            if let Some(status) = status {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    detail(ui, status)
+                });
+            }
+        });
     });
 }
 
