@@ -30,6 +30,7 @@ impl Evidence {
                 .filter(|item| item.run_id.as_ref() == Some(run))
         };
         let unstated = turn()
+            .filter(|item| item.status != TurnItemStatus::Cancelled)
             .filter_map(|item| item.payload.as_ref())
             .any(|payload| is_command(payload) && stated_folder(payload).is_none());
         if unstated {
@@ -214,7 +215,13 @@ fn changed_folders(command: &str) -> Vec<(&str, bool)> {
             if !starts_word {
                 continue;
             }
-            let rest = command[at + marker.len()..].trim_start();
+            let mut rest = command[at + marker.len()..].trim_start();
+            while let Some(after) = ["-- ", "-P ", "-L "]
+                .iter()
+                .find_map(|option| rest.strip_prefix(option))
+            {
+                rest = after.trim_start();
+            }
             let target = match rest.chars().next() {
                 Some(quote @ ('"' | '\'')) => {
                     let inner = &rest[1..];
@@ -407,5 +414,40 @@ mod tests {
             json!({"kind": "execute", "command": "make"}),
         ));
         assert!(Evidence::of_turn(&items, &second, root).worked_in(fix));
+    }
+
+    #[test]
+    fn a_declined_command_does_not_widen_the_turn() {
+        let (first, second) = (RunId::new(), RunId::new());
+        let root = Path::new(ROOT);
+        let items = [
+            item(
+                &first,
+                TurnItemStatus::Completed,
+                json!({"kind": "execute", "cwd": "/work/fix"}),
+            ),
+            item(
+                &second,
+                TurnItemStatus::Cancelled,
+                json!({"kind": "execute", "command": "make"}),
+            ),
+        ];
+        assert!(!Evidence::of_turn(&items, &second, root).worked_in(Path::new("/work/fix")));
+    }
+
+    #[test]
+    fn options_before_a_folder_are_not_the_folder() {
+        for command in [
+            "cd -- ../fix && ls",
+            "cd -P /work/fix",
+            "pushd -- /work/fix",
+        ] {
+            assert_eq!(
+                folders(&json!({"kind": "execute", "command": command})),
+                ["/work/fix"],
+                "{command}"
+            );
+        }
+        assert!(folders(&json!({"kind": "execute", "command": "cd - && ls"})).is_empty());
     }
 }

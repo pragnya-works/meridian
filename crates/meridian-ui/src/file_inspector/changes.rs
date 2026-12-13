@@ -241,7 +241,7 @@ fn session_tally(revisions: &[Revision], snapshotted: &HashSet<RunId>) -> Tally 
         else {
             return true;
         };
-        let mut turn = revisions
+        let turn = revisions
             .iter()
             .filter(|other| other.run.as_ref() == Some(run));
         if turn.clone().any(|other| other.label == CHECKPOINT) {
@@ -250,7 +250,7 @@ fn session_tally(revisions: &[Revision], snapshotted: &HashSet<RunId>) -> Tally 
         // A snapshot without this file means it ended as it began, or that
         // snapshots leave it out, as they do ignored files and files outside
         // the folder. Only edits that undo each other were the first.
-        !(snapshotted.contains(run) && undone(&mut turn))
+        !(snapshotted.contains(run) && undone(turn))
     };
     revisions.iter().filter(|revision| counted(revision)).fold(
         Tally::default(),
@@ -261,17 +261,70 @@ fn session_tally(revisions: &[Revision], snapshotted: &HashSet<RunId>) -> Tally 
     )
 }
 
-/// Whether the edits took out exactly the lines they put in.
-fn undone(revisions: &mut dyn Iterator<Item = &Revision>) -> bool {
-    let mut balance: BTreeMap<&str, i64> = BTreeMap::new();
-    for row in revisions.flat_map(|revision| &revision.rows) {
-        match row.line.kind {
-            DiffLineKind::Add => *balance.entry(&row.line.text).or_default() += 1,
-            DiffLineKind::Remove => *balance.entry(&row.line.text).or_default() -= 1,
-            _ => {}
+/// A run of changed lines, with where it starts on each side.
+#[derive(Default)]
+struct Change<'a> {
+    old_at: Option<usize>,
+    new_at: Option<usize>,
+    removed: Vec<&'a str>,
+    added: Vec<&'a str>,
+}
+
+impl Change<'_> {
+    /// Whether `next` puts back what this took out, where this left it. Lines
+    /// that merely moved are not a reverse.
+    fn is_reversed_by(&self, next: &Change<'_>) -> bool {
+        self.added == next.removed
+            && self.removed == next.added
+            && (self.added.is_empty() || self.new_at == next.old_at)
+            && (self.removed.is_empty() || self.old_at == next.new_at)
+    }
+}
+
+fn changes(revision: &Revision) -> Vec<Change<'_>> {
+    let mut found: Vec<Change<'_>> = Vec::new();
+    let mut open = false;
+    for row in &revision.rows {
+        let added = match row.line.kind {
+            DiffLineKind::Add => true,
+            DiffLineKind::Remove => false,
+            DiffLineKind::Context | DiffLineKind::Hunk => {
+                open = false;
+                continue;
+            }
+            DiffLineKind::Note => continue,
+        };
+        if !open {
+            found.push(Change::default());
+            open = true;
+        }
+        let change = found.last_mut().expect("just pushed");
+        if added {
+            change.new_at = change.new_at.or(row.new);
+            change.added.push(&row.line.text);
+        } else {
+            change.old_at = change.old_at.or(row.old);
+            change.removed.push(&row.line.text);
         }
     }
-    balance.values().all(|count| *count == 0)
+    found
+}
+
+/// Whether the edits cancel out: taken newest first, each one reverses the one
+/// before it. Anything less certain keeps its counts.
+fn undone<'a>(revisions: impl Iterator<Item = &'a Revision>) -> bool {
+    let mut standing: Vec<Vec<Change<'a>>> = Vec::new();
+    for next in revisions.map(changes).filter(|next| !next.is_empty()) {
+        let reverses = standing.last().is_some_and(|last| {
+            last.len() == next.len() && last.iter().zip(&next).all(|(a, b)| a.is_reversed_by(b))
+        });
+        if reverses {
+            standing.pop();
+        } else {
+            standing.push(next);
+        }
+    }
+    standing.is_empty()
 }
 
 const TOOL_CALL: &str = "Tool call";
@@ -453,6 +506,7 @@ fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, root: Option<
     // line counts cover binary and cut files alike.
     for file in &checkpoint.files {
         let path = workspace_label(&file.path, root);
+        let mut noted = false;
         let revision = match turn
             .files
             .get_mut(&path)
@@ -462,6 +516,7 @@ fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, root: Option<
             None => {
                 let note = DiffLine::note("This turn changed too much to keep every file's lines.");
                 add(&mut turn.files, path.clone(), vec![note], &origin);
+                noted = true;
                 let Some(revision) = turn
                     .files
                     .get_mut(&path)
@@ -477,9 +532,7 @@ fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, root: Option<
             removed: file.removed_lines as usize,
         };
         let kept = revision.tally;
-        if kept.added + kept.removed > 0
-            && (kept.added < total.added || kept.removed < total.removed)
-        {
+        if !noted && (kept.added < total.added || kept.removed < total.removed) {
             let note = DiffLine::note("The rest of this file's changes are too long to keep.");
             revision.extend(vec![note]);
         }
@@ -960,5 +1013,49 @@ mod tests {
         assert_eq!(revision.rows[3].old, Some(6));
         assert_eq!(revision.tally.added, 1);
         assert_eq!(revision.tally.removed, 1);
+    }
+
+    #[test]
+    fn lines_that_only_moved_are_still_a_change() {
+        let run = RunId::new();
+        let moved = "@@ -1,3 +1,3 @@\n-a\n b\n+a\n c\n";
+        let state = ThreadState {
+            turn_items: vec![tool(
+                &run,
+                1,
+                TurnItemStatus::Completed,
+                edit("/w/.env", moved),
+            )],
+            checkpoints: vec![snapshot(&run, 2, "", &[])],
+            ..ThreadState::default()
+        };
+        assert_eq!(
+            listed(&collect(&state, Some(Path::new(ROOT)))),
+            [(".env", 1, 1)]
+        );
+    }
+
+    #[test]
+    fn a_file_with_no_line_kept_says_lines_are_missing() {
+        let run = RunId::new();
+        let header = "diff --git a/one.txt b/one.txt\nnew file mode 100644\n--- /dev/null\n+++ b/one.txt\n@@ -0,0 +1 @@\n";
+        let state = ThreadState {
+            checkpoints: vec![snapshot(
+                &run,
+                1,
+                header,
+                &[("one.txt", 1, 0), ("x.bin", 0, 0)],
+            )],
+            ..ThreadState::default()
+        };
+        let turn = collect(&state, Some(Path::new(ROOT)));
+        let notes = |path: &str| {
+            turn.files[path][0]
+                .rows
+                .iter()
+                .filter(|row| row.line.kind == DiffLineKind::Note)
+                .count()
+        };
+        assert_eq!((notes("one.txt"), notes("x.bin")), (1, 1));
     }
 }

@@ -2,7 +2,7 @@
 //! project's other worktrees, and any repository the agent went to.
 
 use super::evidence::Evidence;
-use super::staging::Base;
+use super::staging::{Base, Limits, is_file_at, stand_in_text};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,8 +31,9 @@ pub(super) struct Start {
     pub at: SystemTime,
     /// Why the thread's own folder could not be recorded.
     pub error: Option<String>,
-    /// Repositories elsewhere, each with why it could not be recorded.
-    pub recorded: HashMap<PathBuf, Option<String>>,
+    /// Repositories elsewhere, each with its shadow repository's key and why
+    /// it could not be recorded.
+    pub recorded: HashMap<PathBuf, (String, Option<String>)>,
     /// Repositories elsewhere past [`MAX_RECORDED`].
     pub skipped: HashSet<PathBuf>,
 }
@@ -116,8 +117,18 @@ impl<'a> Surroundings<'a> {
                 && self.is_elsewhere(&path)
                 && !found.iter().any(|repository| repository.path == path)
             {
-                let key = path.to_string_lossy().into_owned();
-                found.push(Repository { path, key });
+                // Reached through a link, a worktree is still that worktree.
+                let known = self
+                    .worktrees
+                    .iter()
+                    .find(|worktree| worktree.repository.path == path);
+                found.push(match known {
+                    Some(worktree) => worktree.repository.clone(),
+                    None => Repository {
+                        key: path.to_string_lossy().into_owned(),
+                        path,
+                    },
+                });
             }
         }
         found.sort_by(|left, right| left.path.cmp(&right.path));
@@ -186,9 +197,16 @@ fn worktrees(owner: &Path) -> Vec<PathBuf> {
     if git.is_dir() && !git.join("worktrees").is_dir() {
         return Vec::new();
     }
-    owner_git(owner, &["worktree", "list", "--porcelain"])
-        .unwrap_or_default()
-        .split(|byte| *byte == b'\n')
+    // `-z` needs Git 2.36; older Git still lists every ordinary name.
+    let (listed, end) = match owner_git(owner, &["worktree", "list", "--porcelain", "-z"]) {
+        Some(listed) => (listed, 0),
+        None => (
+            owner_git(owner, &["worktree", "list", "--porcelain"]).unwrap_or_default(),
+            b'\n',
+        ),
+    };
+    listed
+        .split(|byte| *byte == end)
         .filter_map(|line| line.strip_prefix(b"worktree "))
         .map(|path| super::staging::path_from_bytes(path).into_owned())
         .collect()
@@ -263,13 +281,53 @@ pub(super) fn origin(checkout: &Path, since: SystemTime) -> Option<Origin> {
 }
 
 impl Base {
+    /// Swaps each blob over the size limit for a stand-in, as a snapshot
+    /// does with such a file on disk.
+    fn within_limits(
+        &self,
+        mut files: Vec<(String, String, Vec<u8>)>,
+        limits: Limits,
+    ) -> Result<Vec<(String, String, Vec<u8>)>, String> {
+        let ids = files
+            .iter()
+            .flat_map(|(_, id, _)| [id.as_bytes(), b"\n"].concat())
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(files);
+        }
+        // `<id> blob <size>`, in the order asked.
+        let sizes = self.git_bytes(&["cat-file", "--batch-check"], Some(&ids), false)?;
+        for ((_, id, _), line) in files.iter_mut().zip(sizes.split(|byte| *byte == b'\n')) {
+            let size = String::from_utf8_lossy(line)
+                .rsplit(' ')
+                .next()
+                .and_then(|size| size.parse::<u64>().ok())
+                .ok_or_else(|| format!("cannot size a file in {}", self.workspace.display()))?;
+            if size > limits.file_bytes {
+                let text = stand_in_text(&format!("Over {} bytes", limits.file_bytes), size, None);
+                let blob = self.git_bytes(
+                    &["hash-object", "-w", "--stdin"],
+                    Some(text.as_bytes()),
+                    false,
+                )?;
+                *id = String::from_utf8_lossy(&blob).trim().to_owned();
+            }
+        }
+        Ok(files)
+    }
+
     /// The tree to compare `tree` with for a checkout that began at `commit`,
     /// and the base that can read it: the commit is in the user's repository.
     ///
     /// It is `tree` with what Git says changed since put back. Comparing with
     /// the commit itself would also report files a snapshot stores in its own
     /// way: those with line endings or filters applied, and large ones.
-    pub(super) fn before_turn(&self, tree: &str, commit: &str) -> Result<(String, Self), String> {
+    pub(super) fn before_turn(
+        &self,
+        tree: &str,
+        commit: &str,
+        limits: Limits,
+    ) -> Result<(String, Self), String> {
         let unreadable = || format!("cannot read where {} began", self.workspace.display());
         let read = |args: &[&str]| owner_git(&self.workspace, args).ok_or_else(unreadable);
         let objects = read(&["rev-parse", "--git-path", "objects"])?;
@@ -304,7 +362,7 @@ impl Base {
             added.push(0);
         }
         base.remove_entries(&added)?;
-        let mut put_back = Vec::new();
+        let mut originals = Vec::new();
         let mut records = super::staging::records(&changed);
         // `:<old mode> <new mode> <old id> <new id> <status> NUL <path> NUL`
         while let (Some(change), Some(path)) = (records.next(), records.next()) {
@@ -313,16 +371,18 @@ impl Base {
             let (Some(mode), Some(id)) = (fields.next(), fields.nth(1)) else {
                 return Err(unreadable());
             };
-            let gone = std::fs::symlink_metadata(
-                self.workspace.join(super::staging::path_from_bytes(path)),
-            )
-            .is_err();
-            // Neither a submodule nor a file snapshots leave out.
+            // Neither a submodule nor a file snapshots leave out. A folder in
+            // a file's place means the file is gone.
+            let gone = !is_file_at(&self.workspace, path);
             if mode != "160000" && original.contains(path) && (gone || current.contains(path)) {
-                put_back.extend_from_slice(format!("{mode} {id}\t").as_bytes());
-                put_back.extend_from_slice(path);
-                put_back.push(0);
+                originals.push((mode.to_owned(), id.to_owned(), path.to_vec()));
             }
+        }
+        let mut put_back = Vec::new();
+        for (mode, id, path) in base.within_limits(originals, limits)? {
+            put_back.extend_from_slice(format!("{mode} {id}\t").as_bytes());
+            put_back.extend_from_slice(&path);
+            put_back.push(0);
         }
         base.git_bytes(
             &["update-index", "-z", "--index-info"],
@@ -736,5 +796,114 @@ mod tests {
             .delete_thread(&case.project, &case.thread, None)
             .unwrap();
         assert!(!root.exists(), "nothing refers to the snapshots any more");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_snapshot_folder_is_private_even_when_only_another_repository_is_recorded() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut case = Case::new();
+        let fix = case.worktree("fix");
+        let run = RunId::new();
+        case.worked(&run, &fix);
+        let evidence = Evidence::of_thread(&case.items, &case.app);
+        let gone = case.home.join("gone");
+        case.store.capture_baseline(&Turn {
+            project_id: &case.project,
+            workspace_root: gone.to_str().unwrap(),
+            thread_id: &case.thread,
+            run_id: &run,
+            evidence: &evidence,
+            managed_worktrees: None,
+        });
+        let data = std::fs::metadata(case.home.join("data")).unwrap();
+        assert_eq!(data.permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn a_file_another_thread_saw_become_ignored_is_not_called_deleted() {
+        let case = Case::new();
+        write(&case.app, ".env", "KEY=secret\n");
+        let run = RunId::new();
+        case.before(&run);
+        write(&case.app, ".gitignore", ".env\n");
+        let other = ThreadId::new();
+        case.take(&other, &RunId::new(), &Evidence::default(), false);
+        let capture = case.after(&run);
+        assert_eq!(case.paths(&capture), [".gitignore"]);
+        assert!(!capture.diff.unwrap().contains("KEY=secret"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_reached_through_a_link_is_the_same_worktree() {
+        let mut case = Case::new();
+        let fix = case.worktree("fix");
+        std::os::unix::fs::symlink(&fix, case.home.join("alias")).unwrap();
+        let run = RunId::new();
+        case.before(&run);
+        write(&fix, "b.txt", "two\n");
+        let alias = case.home.join("alias");
+        case.worked(&run, &alias);
+        assert_eq!(case.paths(&case.after(&run)), ["fix/b.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_with_a_line_break_in_its_name_is_found() {
+        let mut case = Case::new();
+        let odd = case.home.join("odd\nname");
+        git(
+            &case.app,
+            &["worktree", "add", "-q", "-b", "odd", odd.to_str().unwrap()],
+        );
+        let run = RunId::new();
+        case.before(&run);
+        write(&odd, "b.txt", "two\n");
+        case.worked(&run, &odd);
+        assert_eq!(case.paths(&case.after(&run)), ["odd\nname/b.txt"]);
+    }
+
+    #[test]
+    fn a_folder_that_replaces_a_file_in_a_new_worktree_reports_both() {
+        let mut case = Case::new();
+        let run = RunId::new();
+        case.before(&run);
+        let fix = case.worktree("fix");
+        std::fs::remove_file(fix.join("a.txt")).unwrap();
+        write(&fix, "a.txt/x", "inside\n");
+        case.worked(&run, &fix);
+        assert_eq!(case.paths(&case.after(&run)), ["fix/a.txt", "fix/a.txt/x"]);
+    }
+
+    #[test]
+    fn a_large_file_in_a_new_worktree_is_never_shown_by_content() {
+        let mut case = Case::new();
+        case.store.limits.file_bytes = 64;
+        let original = "original line\n".repeat(10);
+        write(&case.app, "big.txt", &original);
+        git(&case.app, &["add", "."]);
+        git(&case.app, &["commit", "-qm", "big"]);
+        let run = RunId::new();
+        case.before(&run);
+        let fix = case.worktree("fix");
+        write(&fix, "big.txt", &format!("{original}more\n"));
+        case.worked(&run, &fix);
+        let capture = case.after(&run);
+        assert_eq!(case.paths(&capture), ["fix/big.txt"]);
+        let diff = capture.diff.unwrap();
+        assert!(!diff.contains("original line"), "{diff}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_owners_ignore_rule_covers_names_with_line_breaks() {
+        let case = Case::new();
+        write(&case.app, ".git/info/exclude", "*.local\n");
+        let run = RunId::new();
+        case.before(&run);
+        write(&case.app, "plain.local", "secret\n");
+        write(&case.app, "line\nname.local", "secret\n");
+        assert!(case.after(&run).files.is_empty());
     }
 }

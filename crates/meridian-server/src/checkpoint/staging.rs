@@ -68,6 +68,17 @@ impl From<Unstaged> for String {
     }
 }
 
+/// What a snapshot holds in place of a file's content. A file rebuilt from a
+/// commit has no time.
+pub(super) fn stand_in_text(reason: &str, size: u64, modified: Option<u128>) -> String {
+    let mut text =
+        format!("{reason}: recorded by size and time, not content.\nSize: {size} bytes\n");
+    if let Some(modified) = modified {
+        text.push_str(&format!("Modified: {modified}\n"));
+    }
+    text
+}
+
 /// A file recorded by size and time: over the limit, or unreadable.
 struct StandIn {
     path: Vec<u8>,
@@ -130,10 +141,14 @@ impl Base {
             return Vec::new();
         }
         let mut patterns = Vec::new();
-        // One pattern a line, so a name with a line break has none.
-        for path in paths.into_iter().filter(|path| !path.contains(&b'\n')) {
+        for path in paths {
             patterns.push(b'/');
             for byte in path {
+                // A pattern is one line: `?` stands for a line break.
+                if matches!(byte, b'\n' | b'\r') {
+                    patterns.push(b'?');
+                    continue;
+                }
                 if b"\\*?[ ".contains(byte) {
                     patterns.push(b'\\');
                 }
@@ -156,20 +171,19 @@ impl Base {
     /// Stages the workspace: every file Git would track, without nested
     /// repositories (each has its own snapshot) and with large files as a
     /// stand-in. `untracked_folders` leaves dependency and build folders out
-    /// of a workspace that is not a repository. Returns the files that left
-    /// the snapshot because they are ignored now, though still on disk.
+    /// of a workspace that is not a repository.
     pub(super) fn stage(
         &self,
         nested: &[PathBuf],
         untracked_folders: bool,
         limits: Limits,
-    ) -> Result<Vec<Vec<u8>>, Unstaged> {
+    ) -> Result<(), Unstaged> {
         self.forget(nested)?;
-        let left = self.forget_ignored(untracked_folders)?;
+        self.forget_ignored(untracked_folders)?;
         let (changed, stand_ins) = self.changes(untracked_folders, limits)?;
         // Nothing new, changed or deleted: the index already is the tree.
         if changed == 0 && nested.is_empty() {
-            return Ok(left);
+            return Ok(());
         }
         if changed > limits.changes {
             return Err(Unstaged::Refused(format!(
@@ -180,7 +194,7 @@ impl Base {
         }
         self.add_all(nested, &stand_ins, untracked_folders)?;
         self.add_stand_ins(&stand_ins)?;
-        Ok(left)
+        Ok(())
     }
 
     /// Drops the index entries of folders that became repositories: they
@@ -204,18 +218,12 @@ impl Base {
     /// Drops the entries the current ignore rules leave out. Git keeps
     /// following a file it already tracks, so a kept index would go on
     /// recording, say, a `.env` after it was added to `.gitignore`.
-    fn forget_ignored(&self, untracked_folders: bool) -> Result<Vec<Vec<u8>>, String> {
+    fn forget_ignored(&self, untracked_folders: bool) -> Result<(), String> {
         let listed = self.list(&["--cached", "--ignored"], untracked_folders)?;
         if listed.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
-        self.remove_entries(&listed)?;
-        Ok(records(&listed)
-            .filter(|path| {
-                std::fs::symlink_metadata(self.workspace.join(path_from_bytes(path))).is_ok()
-            })
-            .map(<[u8]>::to_vec)
-            .collect())
+        self.remove_entries(&listed)
     }
 
     /// `paths`: NUL-separated and relative to the workspace.
@@ -228,10 +236,28 @@ impl Base {
         .map(drop)
     }
 
-    /// `commit`'s tree without `paths`, so files that only left the snapshot
-    /// do not read as deleted by the turn.
-    pub(super) fn tree_without(&self, commit: &str, paths: &[Vec<u8>]) -> Result<String, String> {
-        if paths.is_empty() {
+    /// What to compare `tree` with: `commit` without the files that are
+    /// ignored now and still on disk: they left the snapshot, the turn did not delete them. Judged
+    /// from the tree itself, since every thread in a folder shares the index
+    /// and another may have dropped them already.
+    pub(super) fn tree_without_ignored(
+        &self,
+        commit: &str,
+        tree: &str,
+        untracked_folders: bool,
+    ) -> Result<String, String> {
+        // Nothing left the tree, so there is nothing to tell apart.
+        let gone = [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=D",
+            commit,
+            tree,
+        ];
+        if self.git_bytes(&gone, None, false)?.is_empty() {
             return Ok(commit.to_owned());
         }
         let scratch = Self {
@@ -241,12 +267,19 @@ impl Base {
             objects: None,
         };
         scratch.discard_index();
-        let mut list = paths.join(&0);
-        list.push(0);
-        let tree = scratch
-            .git(&["read-tree", commit], true)
-            .and_then(|()| scratch.remove_entries(&list))
-            .and_then(|()| scratch.git_stdout(&["write-tree"], true));
+        let tree = scratch.git(&["read-tree", commit], true).and_then(|()| {
+            let listed = scratch.list(&["--cached", "--ignored"], untracked_folders)?;
+            let mut left = Vec::new();
+            for path in records(&listed).filter(|path| is_file_at(&self.workspace, path)) {
+                left.extend_from_slice(path);
+                left.push(0);
+            }
+            if left.is_empty() {
+                return Ok(commit.to_owned());
+            }
+            scratch.remove_entries(&left)?;
+            scratch.git_stdout(&["write-tree"], true)
+        });
         scratch.discard_index();
         tree
     }
@@ -348,11 +381,7 @@ impl Base {
                 .ok()
                 .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |time| time.as_nanos());
-            let text = format!(
-                "{}: recorded by size and time, not content.\nSize: {} bytes\nModified: {modified}\n",
-                file.reason,
-                file.metadata.len()
-            );
+            let text = stand_in_text(&file.reason, file.metadata.len(), Some(modified));
             let blob = self.git_bytes(
                 &["hash-object", "-w", "--stdin"],
                 Some(text.as_bytes()),
@@ -541,6 +570,14 @@ impl Base {
         } else {
             Ok(None)
         }
+    }
+}
+
+/// Whether a file is still at `path`; a folder in its place is not it.
+pub(super) fn is_file_at(workspace: &Path, path: &[u8]) -> bool {
+    match std::fs::symlink_metadata(workspace.join(path_from_bytes(path))) {
+        Ok(metadata) => !metadata.is_dir(),
+        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
     }
 }
 

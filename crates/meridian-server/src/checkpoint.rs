@@ -131,7 +131,9 @@ impl CheckpointStore {
                 let folder = repository.path.display();
                 tracing::warn!(%folder, %error, "failed to record a repository before a turn");
             }
-            start.recorded.insert(repository.path, error);
+            start
+                .recorded
+                .insert(repository.path, (repository.key, error));
         }
         self.starts
             .lock()
@@ -180,11 +182,15 @@ impl CheckpointStore {
                     continue;
                 }
                 Some(start) => match start.recorded.get(&repository.path) {
-                    Some(Some(error)) => {
+                    Some((_, Some(error))) => {
                         report(error);
                         continue;
                     }
-                    Some(None) => true,
+                    // Compare with what was recorded, under the same key.
+                    Some((key, None)) => {
+                        repository.key.clone_from(key);
+                        true
+                    }
                     None => false,
                 },
                 // Meridian restarted since; the snapshot itself is durable.
@@ -238,8 +244,6 @@ impl CheckpointStore {
         if !workspace.is_dir() {
             return Err(format!("workspace does not exist: {}", turn.workspace_root));
         }
-        private_folder(&self.root)
-            .map_err(|error| format!("cannot protect the snapshot folder: {error}"))?;
         let checkout = Checkout {
             project_id: turn.project_id,
             run_id: turn.run_id,
@@ -391,6 +395,8 @@ impl CheckpointStore {
         if depth > 8 {
             return Err("nested repository depth exceeds checkpoint limit".to_owned());
         }
+        private_folder(&self.root)
+            .map_err(|error| format!("cannot protect the snapshot folder: {error}"))?;
         inside.push(Inside {
             key: key.to_owned(),
             path: real(workspace),
@@ -446,10 +452,10 @@ impl CheckpointStore {
         base.isolate()?;
         let untracked_folders = !workspace.join(".git").exists();
         let write_tree = || {
-            let left = base.stage(&nested, untracked_folders, self.limits)?;
-            Ok((base.git_stdout(&["write-tree"], true)?, left))
+            base.stage(&nested, untracked_folders, self.limits)?;
+            Ok(base.git_stdout(&["write-tree"], true)?)
         };
-        let (tree, left) = match write_tree() {
+        let tree = match write_tree() {
             // Git killed midway leaves a lock, a crash can damage the file,
             // and garbage collection drops objects only this index names.
             // Each would fail every later snapshot, so start the index over.
@@ -503,11 +509,14 @@ impl CheckpointStore {
             });
         }
         let (before, base) = match parent.as_deref() {
-            Some(parent) => (base.tree_without(parent, &left)?, base),
+            Some(parent) => (
+                base.tree_without_ignored(parent, &tree, untracked_folders)?,
+                base,
+            ),
             // New since the turn began. A worktree or clone brought files the
             // turn did not write.
             None => match checkout.since.and_then(|since| origin(workspace, since)) {
-                Some(Origin::Commit(commit)) => base.before_turn(&tree, &commit)?,
+                Some(Origin::Commit(commit)) => base.before_turn(&tree, &commit, self.limits)?,
                 Some(Origin::Empty) | None => (EMPTY_TREE.to_owned(), base),
             },
         };
@@ -987,6 +996,8 @@ mod tests {
         store: CheckpointStore,
         project: ProjectId,
         thread: ThreadId,
+        /// The turn the last baseline opened.
+        run: std::cell::RefCell<RunId>,
     }
 
     impl Case {
@@ -1004,6 +1015,7 @@ mod tests {
                 store,
                 project: ProjectId::new(),
                 thread: ThreadId::new(),
+                run: std::cell::RefCell::new(RunId::new()),
             }
         }
 
@@ -1014,11 +1026,12 @@ mod tests {
         }
 
         fn baseline(&self) -> CheckpointCapture {
+            *self.run.borrow_mut() = RunId::new();
             let capture = self.store.capture_baseline(&turn(
                 &self.project,
                 self.workspace.to_str().unwrap(),
                 &self.thread,
-                &RunId::new(),
+                &self.run.borrow(),
             ));
             assert_eq!(capture.error, None);
             capture
@@ -1029,7 +1042,7 @@ mod tests {
                 &self.project,
                 self.workspace.to_str().unwrap(),
                 &self.thread,
-                &RunId::new(),
+                &self.run.borrow(),
             ))
         }
 
