@@ -310,7 +310,7 @@ fn usage_meter(ui: &mut Ui, meter: &UsageMeter, now: DateTime<Utc>) {
         .label
         .as_deref()
         .or(window.as_deref())
-        .unwrap_or("Usage limit");
+        .unwrap_or("Usage");
     let reset = meter.reset.as_ref().and_then(reset_time);
     if reset.is_some_and(|date| date <= now) {
         meter_title(ui, title);
@@ -469,7 +469,7 @@ fn reset_time(reset: &UsageReset) -> Option<DateTime<Utc>> {
 
 fn window_label(window: &str) -> String {
     match window {
-        "P1D" | "PT24H" | "PT1440M" => "Daily limit".into(),
+        "P1D" => "Daily limit".into(),
         "P1W" | "P7D" | "PT168H" | "PT10080M" => "Weekly limit".into(),
         "P1M" => "Monthly limit".into(),
         _ => window
@@ -507,7 +507,7 @@ mod tests {
             state: None,
             meters: vec![
                 bucket("PT5H", now.timestamp() - 1, "50"),
-                bucket("P1D", now.timestamp(), "80"),
+                bucket("P7D", now.timestamp(), "80"),
                 bucket("P7D", now.timestamp() + 1, "0"),
             ],
         };
@@ -516,9 +516,10 @@ mod tests {
             .with_size(egui::vec2(520.0, 420.0))
             .build_ui(move |ui| pool_card(ui, &pool, now));
         harness.run();
-        for label in ["5-hour limit", "Daily limit", "Weekly limit", "0% used"] {
-            harness.get_by_label(label);
-        }
+        harness.get_by_label("5-hour limit");
+        assert_eq!(harness.query_all_by_label("Weekly limit").count(), 2);
+        harness.get_by_label("0% used");
+        assert!(harness.query_by_label("Daily limit").is_none());
         assert!(harness.query_by_label("50% used").is_none());
         assert!(harness.query_by_label("80% used").is_none());
     }

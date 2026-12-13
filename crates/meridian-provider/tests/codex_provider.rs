@@ -665,7 +665,7 @@ async fn codex_title_generation_uses_a_hidden_read_only_thread() {
 }
 
 #[tokio::test]
-async fn codex_reads_native_quota_buckets_before_opening_a_thread() {
+async fn codex_reports_only_the_two_windows_in_its_account_snapshot() {
     use meridian_provider::usage::{AccountUsage, UsageReset};
 
     let provider = provider();
@@ -673,8 +673,8 @@ async fn codex_reads_native_quota_buckets_before_opening_a_thread() {
     let AccountUsage::Reported(pools) = usage else {
         panic!("unexpected account usage {usage:?}");
     };
-    let [plan, daily] = pools.as_slice() else {
-        panic!("expected one plan and one daily pool, got {pools:?}");
+    let [plan] = pools.as_slice() else {
+        panic!("expected just the reported plan pool, got {pools:?}");
     };
     let [short, weekly] = plan.meters.as_slice() else {
         panic!("expected both windows");
@@ -684,7 +684,5 @@ async fn codex_reads_native_quota_buckets_before_opening_a_thread() {
     assert_eq!(weekly.window.as_deref(), Some("P7D"));
     assert_eq!(weekly.used_percent.as_deref(), Some("0"));
     assert_eq!(weekly.reset, Some(UsageReset::UnixSeconds(4102444800)));
-    assert_eq!(daily.meters[0].window.as_deref(), Some("P1D"));
-    assert_eq!(daily.meters[0].used_percent.as_deref(), Some("101"));
-    assert!(daily.meters[0].reset.is_none());
+    assert!(short.reset.is_none());
 }

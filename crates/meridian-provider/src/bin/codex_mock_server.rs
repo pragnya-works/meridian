@@ -388,10 +388,6 @@ impl Server {
                         "codex": {
                             "primary": { "usedPercent": 33, "windowDurationMins": 300 },
                             "secondary": { "usedPercent": 0, "windowDurationMins": 10080, "resetsAt": 4102444800_i64 }
-                        },
-                        "daily": {
-                            "limitName": "Model allowance",
-                            "primary": { "usedPercent": 101, "windowDurationMins": 1440 }
                         }
                     }
                 }}));

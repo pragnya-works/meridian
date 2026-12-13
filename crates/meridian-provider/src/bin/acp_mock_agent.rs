@@ -327,6 +327,9 @@ fn write_quota(id: Option<Value>, params: &Value, mode: Option<&str>) {
         ),
         Some("empty") => write(json!({"jsonrpc":"2.0","id":id,"result":{"pools":[]}})),
         Some("malformed") => write(json!({"jsonrpc":"2.0","id":id,"result":{"pools":null}})),
+        Some("daily") => write(json!({"jsonrpc":"2.0","id":id,"result":{"pools":[{
+            "poolId":"plan","meters":[{"meterId":"request-quota","window":"P1D","used":0,"limit":17}]
+        }]}})),
         Some("weekly") => {
             // A literal keeps the provider's full decimal precision.
             let stdout = io::stdout();

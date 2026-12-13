@@ -1177,3 +1177,33 @@ async fn account_quota_is_negotiated_and_preserves_wire_precision() {
     );
     assert!(weekly.limit.is_none());
 }
+
+#[tokio::test]
+async fn acp_preserves_an_explicit_daily_meter_and_does_not_add_other_windows() {
+    use meridian_provider::usage::{AccountUsage, UsageMeter, UsagePool};
+
+    let mut config = provider_config();
+    config
+        .env
+        .push(("MOCK_ACCOUNT_QUOTA".into(), "daily".into()));
+    let result = timeout(
+        Duration::from_secs(5),
+        AcpProvider::new(config).account_usage(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result,
+        AccountUsage::Reported(vec![UsagePool {
+            label: "plan".into(),
+            description: None,
+            state: None,
+            meters: vec![UsageMeter {
+                window: Some("P1D".into()),
+                used: Some("0".into()),
+                limit: Some("17".into()),
+                ..UsageMeter::default()
+            }],
+        }])
+    );
+}

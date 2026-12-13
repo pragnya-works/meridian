@@ -213,14 +213,13 @@ fn codex_pool(id: Option<&str>, value: &Value) -> Option<UsagePool> {
 }
 
 fn codex_window(value: &Value) -> Option<UsageMeter> {
-    if !value.is_object() {
-        return None;
-    }
+    // Codex requires usedPercent for each RateLimitWindow. A duration or
+    // reset on its own does not establish a quota reading.
+    let used_percent = value["usedPercent"].as_u64()?.to_string();
     let window = value["windowDurationMins"]
         .as_u64()
         .filter(|&minutes| minutes > 0)
         .map(|minutes| match minutes {
-            1_440 => "P1D".into(),
             10_080 => "P7D".into(),
             n if n.is_multiple_of(60) => format!("PT{}H", n / 60),
             n => format!("PT{n}M"),
@@ -228,21 +227,21 @@ fn codex_window(value: &Value) -> Option<UsageMeter> {
     Some(UsageMeter {
         window,
         reset: unix_reset(&value["resetsAt"]),
-        used_percent: value["usedPercent"]
-            .as_u64()
-            .map(|number| number.to_string()),
+        used_percent: Some(used_percent),
         ..UsageMeter::default()
     })
 }
 
 fn codex_spend(value: &Value) -> Option<UsageMeter> {
-    if !value.is_object() {
-        return None;
-    }
+    let used = decimal_amount(&value["used"])?;
+    let limit = match value["limit"].as_str() {
+        Some("unlimited") => None,
+        _ => Some(decimal_amount(&value["limit"])?),
+    };
     Some(UsageMeter {
         label: Some("Individual spend".into()),
-        used: decimal_amount(&value["used"]),
-        limit: decimal_amount(&value["limit"]),
+        used: Some(used),
+        limit,
         unit: match value["unit"].as_str() {
             Some("usd") => Some("USD".into()),
             Some("credit") | None => Some("credits".into()),
@@ -300,4 +299,43 @@ fn plain_text(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control))
         .then(|| value.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_ignores_incomplete_quota_records() {
+        let snapshot = json!({
+            "rateLimits": {
+                "primary": {"windowDurationMins": 1440},
+                "secondary": {},
+                "individualLimit": {"used": "12.4", "resetsAt": 4102444800_i64}
+            }
+        });
+        assert_eq!(codex_usage(&snapshot), AccountUsage::NoData);
+    }
+
+    #[test]
+    fn codex_keeps_a_reading_with_an_unspecified_duration_unspecified() {
+        let snapshot = json!({
+            "rateLimits": {
+                "primary": {"usedPercent": 0},
+                "secondary": null
+            }
+        });
+        assert_eq!(
+            codex_usage(&snapshot),
+            AccountUsage::Reported(vec![UsagePool {
+                label: "Plan usage".into(),
+                description: None,
+                state: None,
+                meters: vec![UsageMeter {
+                    used_percent: Some("0".into()),
+                    ..UsageMeter::default()
+                }]
+            }])
+        );
+    }
 }

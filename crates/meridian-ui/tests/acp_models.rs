@@ -280,6 +280,7 @@ fn check_account_usage(desktop: &mut Desktop) {
     desktop.window.get_by_label("Weekly limit");
     desktop.window.get_by_label("9007199254740993 tokens used");
     assert!(desktop.window.query_by_label("5-hour limit").is_none());
+    assert!(desktop.window.query_by_label("Daily limit").is_none());
 
     desktop.click("Refresh");
     desktop.wait_until("the refreshed reading", |desktop| {
