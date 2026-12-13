@@ -264,7 +264,8 @@ async fn build_runtime(
     let database = data_dir.join("state.sqlite");
     let store = Store::open(&database).await?;
     let (providers, launches) = build_providers(&data_dir, acp_providers)?;
-    let checkpoints = std::env::var("MERIDIAN_CHECKPOINTS").as_deref() == Ok("1");
+    // Turn snapshots are how the Turns list sees edits no agent reported.
+    let checkpoints = std::env::var("MERIDIAN_CHECKPOINTS").as_deref() != Ok("0");
     let runtime = Runtime::with_workspace(store, providers, data_dir, checkpoints).await?;
     runtime.protect_launch_agents(launches).await;
     Ok((runtime, database))
