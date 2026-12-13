@@ -14,7 +14,7 @@ pub(crate) use changes::{file_link, tool_paths};
 
 use crate::client::{ClientCommand, ClientUpdate, DecodedImage, LoadedFile};
 use crate::local_open::{LocalApp, LocalApps};
-use changes::{Changes, workspace_label};
+use changes::{TurnChanges, workspace_label};
 use egui::{ColorImage, Context, TextureHandle, Ui};
 use egui_commonmark::CommonMarkCache;
 use meridian_core::orchestration::DomainEventKind;
@@ -29,7 +29,7 @@ use std::sync::mpsc::{self, Receiver};
 pub(crate) struct Inspector {
     thread: Option<ThreadId>,
     file: Option<Selected>,
-    changes: Changes,
+    changes: TurnChanges,
     dirty: bool,
     markdown: CommonMarkCache,
     pub local_apps: bool,
@@ -259,7 +259,7 @@ impl Inspector {
     pub(crate) fn close(&mut self) {
         self.thread = None;
         self.file = None;
-        self.changes.clear();
+        self.changes = TurnChanges::default();
         self.dirty = false;
         self.git.reset();
     }
@@ -345,10 +345,13 @@ impl Inspector {
                         && match &event.event.kind {
                             DomainEventKind::TurnItemUpdated { item } => {
                                 item.payload.as_ref().is_some_and(|payload| {
-                                    payload.get("changes").is_some()
-                                        || payload.get("content").is_some()
+                                    ["changes", "content", "locations", "cwd", "rawInput"]
+                                        .iter()
+                                        .any(|key| payload.get(key).is_some())
                                 })
                             }
+                            // Folders no snapshot covered show once the turn ends.
+                            DomainEventKind::RunUpdated { run } => run.status.is_terminal(),
                             DomainEventKind::CheckpointUpdated { .. }
                             | DomainEventKind::RuntimeRequestUpdated { .. } => true,
                             _ => false,
@@ -391,7 +394,8 @@ impl Inspector {
         commands: &mut Vec<ClientCommand>,
     ) {
         if self.dirty {
-            self.changes = state.map_or_else(Changes::new, |state| changes::collect(state, root));
+            self.changes =
+                state.map_or_else(TurnChanges::default, |state| changes::collect(state, root));
             self.dirty = false;
         }
         if let Some(thread_id) = self.thread.clone()
@@ -451,6 +455,7 @@ impl Inspector {
                     // branch's commits, then the uncommitted work on top.
                     let mut revisions = self
                         .changes
+                        .files
                         .get(&file.path)
                         .map_or(Vec::new(), |revisions| revisions.iter().collect::<Vec<_>>());
                     for diff in [&self.git.branch.value, &self.git.uncommitted.value]
@@ -500,7 +505,7 @@ impl Inspector {
             }
             return;
         };
-        git_view::tabs(ui, &mut self.git, self.changes.len());
+        git_view::tabs(ui, &mut self.git, self.changes.files.len());
         // The dock is laid out first so the list fills what is left.
         egui::Panel::bottom("git-dock")
             .show_separator_line(true)
@@ -549,6 +554,7 @@ impl Inspector {
     fn select_turn_file(&mut self, path: String) {
         let source = self
             .changes
+            .files
             .get(&path)
             .and_then(|revisions| revisions.last())
             .map(|revision| revision.source.clone());
@@ -622,4 +628,67 @@ fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
         return Err("The file is outside the workspace.".to_owned());
     }
     Ok(root.join(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use meridian_core::domain::{Run, RunStatus, TurnItem, TurnItemKind, TurnItemStatus};
+    use meridian_core::ids::{EventId, RunId, TurnItemId};
+    use meridian_core::orchestration::DomainEvent;
+    use meridian_store::StoredEvent;
+
+    fn dirtied_by(thread: &ThreadId, kind: DomainEventKind) -> bool {
+        let mut inspector = Inspector::default();
+        inspector.open_changes(thread);
+        inspector.dirty = false;
+        inspector.observe(&ClientUpdate::Events(vec![StoredEvent {
+            sequence: 1,
+            event: DomainEvent {
+                id: EventId::new(),
+                thread_id: thread.clone(),
+                run_id: None,
+                occurred_at: Utc::now(),
+                kind,
+            },
+        }]));
+        inspector.dirty
+    }
+
+    #[test]
+    fn the_list_refreshes_when_a_turn_ends_or_states_its_folder() {
+        let thread = ThreadId::new();
+        let item = TurnItem {
+            id: TurnItemId::new(),
+            thread_id: thread.clone(),
+            run_id: Some(RunId::new()),
+            ordinal: 1,
+            kind: TurnItemKind::ToolCall,
+            status: TurnItemStatus::Completed,
+            title: None,
+            text: None,
+            payload: Some(serde_json::json!({"kind": "execute", "rawInput": {"workdir": "/x"}})),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        assert!(dirtied_by(
+            &thread,
+            DomainEventKind::TurnItemUpdated { item }
+        ));
+        let run = Run {
+            id: RunId::new(),
+            thread_id: thread.clone(),
+            ordinal: 1,
+            status: RunStatus::Completed,
+            trigger_message_id: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            error: None,
+            metadata: Default::default(),
+            root_node_id: Default::default(),
+        };
+        assert!(dirtied_by(&thread, DomainEventKind::RunUpdated { run }));
+    }
 }

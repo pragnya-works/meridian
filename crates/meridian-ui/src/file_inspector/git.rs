@@ -3,8 +3,9 @@
 //! written, and the requests the user makes. Operation progress itself is
 //! durable thread state; this keeps only what the panel is editing.
 
-use super::changes::{Changes, Revision, split_git_diff};
+use super::changes::{Changes, Revision};
 use crate::client::{ClientCommand, ClientUpdate, GitReply, GitRequest};
+use crate::diff::split_git_diff;
 use chrono::Utc;
 use meridian_core::domain::{RunStatus, ThreadState};
 use meridian_core::git::{

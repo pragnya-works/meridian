@@ -49,7 +49,16 @@ Meridian stores custom model settings in `custom-models.json`. Saved keys are no
 
 ## Git
 
-Set `MERIDIAN_CHECKPOINTS=1` on the host to capture per-turn file diffs. This uses a separate Git repository under the data directory and leaves the workspace index alone.
+Meridian records the files every turn changes, whichever tool the agent changed them with. Before and after each turn it snapshots the thread's folder into a separate Git repository under the data directory; your workspace's own index, branches and refs are left alone. **Changed files** lists these snapshots in its Turns tab together with the edits agents report.
+
+- Snapshots leave out what each repository ignores: its `.gitignore` files, `.git/info/exclude` and your global ignore file. A file you ignore later leaves the next snapshot; earlier snapshots keep what they recorded. A folder that is not a repository also leaves out `node_modules`, `target`, `dist`, `build`, `.next`, `.cache` and `.venv`. Nested repositories are snapshotted on their own, even when the outer folder ignores them.
+- Files are stored as they are on disk, without Git LFS or other filters, in a folder only your user can open. Files over 10 MiB, and files Meridian may not read, are recorded by size and modification time, not content. A turn keeps up to 256 KiB of patch; past that, files are listed with their line counts but without their lines. A folder with more than 250,000 new or changed files is refused; point the project at the folder you work in.
+- The first turn in a folder reads every file once, which takes seconds in a very large folder. Later turns read only files whose size or time changed.
+- Snapshots also cover Git repositories outside the thread's folder that the agent worked in during the turn: the project's other worktrees, new worktrees and clones, and repositories it worked in before. Their files are listed by full path, and only in the thread whose agent worked there. Up to 16 of these are recorded before a turn, recently used ones first.
+- Some changes outside the folder show only when the agent reports them: files that are not in a Git repository, an unrelated repository in the first turn the agent goes there, and a worktree it deletes before the turn ends. The Turns list names folders where the agent ran commands that no snapshot covered.
+- Threads that share a folder and run at the same time each see the other's changes. Use **Worktree** to keep them apart.
+
+Set `MERIDIAN_CHECKPOINTS=0` on the host to turn snapshots off.
 
 Use **Worktree** in the composer with any agent to give a thread a separate Git checkout. It starts from committed `HEAD`; uncommitted changes in the original checkout are not copied. Once Meridian creates the worktree, the thread stays in it even if you switch agents. Start a new thread to return to the original checkout.
 
