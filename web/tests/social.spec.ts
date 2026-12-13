@@ -14,6 +14,23 @@ function jpegSize(bytes: Buffer) {
 
 const pngSize = (bytes: Buffer) => ({ width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) });
 
+test('the published JPEG retains the Dawn background on both sides of the workspace', async ({ page }) => {
+  await page.goto('/og.jpg');
+  const edges = await page.evaluate(async () => {
+    const image = document.images[0];
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d')!;
+    return [0.04, 0.96].map((x) => {
+      context.drawImage(image, x * image.naturalWidth, image.naturalHeight * 0.75, 32, 32, 0, 0, 1, 1);
+      const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
+      return blue - Math.max(red, green);
+    });
+  });
+  for (const blueContrast of edges) expect(blueContrast).toBeGreaterThan(60);
+});
+
 for (const path of ['/', '/setup/', '/changelog/']) {
   test(`${path} shares a large card with the social image`, async ({ page, request }) => {
     await page.goto(path);

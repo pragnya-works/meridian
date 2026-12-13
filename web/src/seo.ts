@@ -4,7 +4,7 @@ import { changelogUrl, macosDownload, setupGuideUrl, sourceIssues, sourceLicense
 export const siteOrigin = 'https://getmeridian-app.com';
 
 const ogImage = `${siteOrigin}/og.jpg`;
-const cardAlt = 'Meridian, one place for your coding agents. The macOS app shows a coding agent thread waiting for approval to run cargo test.';
+const cardAlt = 'Meridian, one place for your coding agents. Four agent threads appear beside a code diff fixing webhook retries, with 42 tests passing.';
 
 export const indexRobots = 'index, follow, max-image-preview:large, max-snippet:-1';
 
