@@ -63,6 +63,7 @@ fn mode_icon(mode: &RuntimeMode) -> Icon {
 pub(crate) enum PickerMark {
     Glyph(Icon),
     Logo(egui::ImageSource<'static>),
+    TintedLogo(egui::ImageSource<'static>),
 }
 
 impl PickerMark {
@@ -70,17 +71,21 @@ impl PickerMark {
         match self {
             Self::Glyph(icon) => widgets::paint_icon(ui, rect, icon, color),
             Self::Logo(source) => egui::Image::new(source).paint_at(ui, rect.shrink(1.0)),
+            Self::TintedLogo(source) => egui::Image::new(source)
+                .tint(color)
+                .paint_at(ui, rect.shrink(1.0)),
         }
     }
 
-    /// Like [`Self::paint`], with branded art tinted too: a mark beside a
-    /// title stays quiet, and stays visible on light surfaces.
     fn paint_quiet(self, ui: &Ui, rect: Rect, color: Color32) {
+        self.tinted().paint(ui, rect, color);
+    }
+
+    /// Use the current palette for marks on neutral surfaces.
+    pub(crate) fn tinted(self) -> Self {
         match self {
-            Self::Glyph(icon) => widgets::paint_icon(ui, rect, icon, color),
-            Self::Logo(source) => egui::Image::new(source)
-                .tint(color)
-                .paint_at(ui, rect.shrink(1.0)),
+            Self::Logo(source) => Self::TintedLogo(source),
+            mark => mark,
         }
     }
 }
@@ -92,7 +97,9 @@ pub(crate) fn agent_badge(ui: &mut Ui, model: &AppModel, thread: &Thread) {
         ui.allocate_exact_size(Vec2::splat(widgets::ICON_INLINE), Sense::hover());
     let ran = thread.agent_instance_id();
     let next = thread.model_selection.provider_instance_id.as_str();
-    provider_mark(ran).paint_quiet(ui, rect, theme::text_muted());
+    provider_mark(ran)
+        .tinted()
+        .paint(ui, rect, theme::text_muted());
     let label = if ran == next {
         format!("Runs on {}", agent_name(model, ran))
     } else {

@@ -133,7 +133,9 @@ fn agent_picker<'a>(
     let response = widgets::row(ui, false, 36.0, &current.display_name, |ui, _| {
         let color = theme::text_strong();
         let (mark, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
-        crate::pickers::provider_mark(&current.instance_id).paint(ui, mark, color);
+        crate::pickers::provider_mark(&current.instance_id)
+            .tinted()
+            .paint(ui, mark, color);
         ui.add_space(8.0);
         let chevron = widgets::ICON_INLINE;
         ui.allocate_ui_with_layout(
@@ -173,7 +175,7 @@ fn agent_picker<'a>(
                         &provider.display_name,
                     );
                     choice.mark = Some((
-                        crate::pickers::provider_mark(&provider.instance_id),
+                        crate::pickers::provider_mark(&provider.instance_id).tinted(),
                         theme::text(),
                     ));
                     if crate::pickers::choice(ui, choice) {
@@ -323,20 +325,49 @@ fn usage_meter(ui: &mut Ui, meter: &UsageMeter, now: DateTime<Utc>) {
         meter_title(ui, title);
     }
     amount_details(ui, meter);
-    if let Some(date) = reset {
-        if let Ok(until) = (date - now).to_std() {
-            ui.ctx().request_repaint_after(until);
+    if let Some(date) = reset
+        && let Ok(until) = (date - now).to_std()
+    {
+        ui.ctx().request_repaint_after(until);
+    }
+    meter_footer(ui, reset, meter);
+}
+
+fn meter_footer(ui: &mut Ui, reset: Option<DateTime<Utc>>, meter: &UsageMeter) {
+    let status = meter
+        .used_percent
+        .as_ref()
+        .and_then(|_| status_label(meter));
+    if reset.is_none() && status.is_none() {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(12.0, 4.0);
+        if let Some(date) = reset {
+            detail(
+                ui,
+                &format!(
+                    "Resets {}",
+                    date.with_timezone(&Local)
+                        .format("%a, %b %-d · %-I:%M:%S%.f %p %:z")
+                ),
+            )
+            .on_hover_text(date.to_rfc3339());
         }
-        ui.add_space(8.0);
-        detail(
-            ui,
-            &format!(
-                "Resets {}",
-                date.with_timezone(&Local)
-                    .format("%a, %b %-d · %-I:%M:%S%.f %p %:z")
-            ),
-        )
-        .on_hover_text(date.to_rfc3339());
+        if let Some(status) = status {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                detail(ui, status)
+            });
+        }
+    });
+}
+
+fn status_label(meter: &UsageMeter) -> Option<&'static str> {
+    match meter.status.as_deref() {
+        Some("warning") => Some("Near limit"),
+        Some("exceeded") => Some("Limit reached"),
+        _ => None,
     }
 }
 
@@ -362,7 +393,7 @@ fn percentage_meter(ui: &mut Ui, title: &str, percent: &str, status: Option<&str
             .size()
             .x
     });
-    let label = |ui: &mut Ui| ui.label(RichText::new(value).font(font).color(color));
+    let label = |ui: &mut Ui| ui.label(RichText::new(value).font(font).color(theme::text_strong()));
     if ui.available_width() >= value_width + 132.0 {
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
@@ -412,14 +443,7 @@ fn amount_details(ui: &mut Ui, meter: &UsageMeter) {
     }
     if meter.used_percent.is_none() && meter.used.is_none() && meter.remaining.is_none() {
         ui.add_space(4.0);
-        detail(
-            ui,
-            match meter.status.as_deref() {
-                Some("warning") => "Near the limit",
-                Some("exceeded") => "Limit reached",
-                _ => "Usage amount unreported",
-            },
-        );
+        detail(ui, status_label(meter).unwrap_or("Usage amount unreported"));
     }
 }
 
