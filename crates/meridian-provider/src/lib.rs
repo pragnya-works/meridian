@@ -30,6 +30,8 @@ pub enum ProviderError {
     NotRegistered(String),
     #[error("provider runtime error: {0}")]
     Runtime(String),
+    #[error("{0}")]
+    Workspace(String),
     #[error("provider event consumer stopped")]
     EventConsumerStopped,
 }

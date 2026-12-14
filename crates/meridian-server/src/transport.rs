@@ -125,7 +125,12 @@ impl WireError {
     fn internal(error: RuntimeError) -> Self {
         Self {
             code: -32603,
-            message: error.to_string(),
+            message: match error {
+                RuntimeError::Provider(meridian_provider::ProviderError::Workspace(message)) => {
+                    message
+                }
+                other => other.to_string(),
+            },
         }
     }
 }

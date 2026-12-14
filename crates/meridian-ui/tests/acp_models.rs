@@ -116,6 +116,32 @@ impl Desktop {
         }
     }
 
+    fn switch_from_missing_folder(&mut self, missing: &str) {
+        self.wait_until("the missing folder warning", |desktop| {
+            matches!(desktop.model().models(AGENT), Some(ModelCatalog::Failed(_)))
+        });
+        let warning = format!(
+            "Can’t find the project folder “{missing}”. Restore it or choose another project."
+        );
+        assert_eq!(
+            self.model().models(AGENT),
+            Some(&ModelCatalog::Failed(warning.clone()))
+        );
+        self.click("Late agent");
+        self.window.get_by_label(&warning);
+        self.window.key_press(egui::Key::Escape);
+        self.draw();
+
+        self.window
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Late project")
+            .hover();
+        self.draw();
+        self.click("New thread in Late project");
+        self.wait_until("models in the valid project", |desktop| {
+            desktop.model_ids() == ["fast", "smart"]
+        });
+    }
+
     /// Opens the model menu, reads which of `names` it lists, and closes it.
     fn menu_lists(&mut self, names: &[&str]) -> Vec<bool> {
         self.click("Default model");
@@ -135,6 +161,8 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
         .build()
         .unwrap();
     let workspace = tempfile::tempdir().unwrap();
+    let removed = tempfile::tempdir().unwrap();
+    let missing = removed.path().display().to_string();
     let server = rt.block_on(async {
         let mut registry = ProviderRegistry::default();
         registry.register(Arc::new(AcpProvider::new(AcpProviderConfig {
@@ -179,6 +207,15 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
             })
             .await
             .unwrap();
+        runtime
+            .create_project(CreateProjectInput {
+                project_id: ProjectId::new(),
+                title: "Removed project".into(),
+                workspace_root: missing.clone(),
+            })
+            .await
+            .unwrap();
+        removed.close().unwrap();
         serve(
             runtime,
             TransportConfig {
@@ -203,6 +240,7 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
     desktop.wait_until("the thread list", |desktop| {
         desktop.has_button("Late models")
     });
+    desktop.switch_from_missing_folder(&missing);
     desktop.click("Late models");
 
     // The session reply has no models; the pickers appear from the updates

@@ -319,13 +319,15 @@ impl LaunchProfile {
 
     /// Starts the agent and its event pump, and negotiates the protocol.
     async fn connect(self: &Arc<Self>, cwd: &str) -> Result<Connection, ProviderError> {
-        let process = spawn_process(
+        let process = match spawn_process(
             &self.config.program,
             &self.config.args,
             Some(PathBuf::from(cwd)),
             &self.config.env,
-        )
-        .map_err(|error| self.spawn_error(error))?;
+        ) {
+            Ok(process) => process,
+            Err(error) => return Err(self.spawn_error(cwd, error).await),
+        };
         let profile = Arc::downgrade(self);
         let live = Arc::new(LiveConfig::new(move |discovery| {
             if let Some(profile) = profile.upgrade() {
@@ -437,7 +439,30 @@ impl LaunchProfile {
         Ok(discovery)
     }
 
-    fn spawn_error(&self, error: std::io::Error) -> ProviderError {
+    async fn spawn_error(&self, cwd: &str, error: std::io::Error) -> ProviderError {
+        use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+
+        // A failed chdir and a missing executable can produce the same spawn error.
+        if matches!(error.kind(), NotFound | NotADirectory | PermissionDenied) {
+            let message = match tokio::fs::metadata(cwd).await {
+                Err(err) if err.kind() == NotFound => Some(format!(
+                    "Can’t find the project folder “{cwd}”. Restore it or choose another project."
+                )),
+                Err(err) if err.kind() == PermissionDenied => Some(format!(
+                    "Can’t access the project folder “{cwd}”. Check its permissions or choose another project."
+                )),
+                Ok(meta) if !meta.is_dir() => Some(format!(
+                    "“{cwd}” is no longer a folder. Choose another project."
+                )),
+                Err(err) if err.kind() == NotADirectory => Some(format!(
+                    "The project path “{cwd}” contains a file where a folder was expected. Choose another project."
+                )),
+                _ => None,
+            };
+            if let Some(message) = message {
+                return ProviderError::Workspace(message);
+            }
+        }
         ProviderError::Runtime(format!(
             "{}: failed to start `{}`: {error}",
             self.config.instance_id, self.config.program

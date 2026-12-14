@@ -1141,3 +1141,28 @@ async fn title_generation_finds_a_late_reported_plan_mode_and_model() {
         Some("Mock conversation title [mode=plan]")
     );
 }
+
+#[tokio::test]
+async fn launch_errors_distinguish_a_missing_agent_from_an_invalid_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("absent-agent").display().to_string();
+    let provider = AcpProvider::new(AcpProviderConfig {
+        program: program.clone(),
+        ..provider_config()
+    });
+    let error = provider
+        .list_models(dir.path().to_str().unwrap())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Runtime(message) if message.contains(&program)));
+
+    let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    let provider = AcpProvider::new(provider_config());
+    for path in [file.path().to_owned(), file.path().join("child")] {
+        let cwd = path.to_str().unwrap();
+        let error = provider.list_models(cwd).await.unwrap_err();
+        assert!(
+            matches!(error, ProviderError::Workspace(message) if message.contains(cwd) && message.contains("folder"))
+        );
+    }
+}
