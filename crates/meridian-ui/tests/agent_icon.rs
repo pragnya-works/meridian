@@ -1,6 +1,9 @@
 //! The agent mark beside a thread's title, driven through a real server,
 //! client and window.
 
+#[path = "support/sidebar.rs"]
+mod sidebar;
+
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode};
@@ -298,7 +301,9 @@ fn the_mark_follows_the_agent_that_ran_the_chat() {
 
     app.close();
     let mut app = App::open(data.path());
-    app.wait_until("the saved thread", |shell| !shell.model.threads.is_empty());
+    app.wait_until("the saved sidebar thread", |shell| {
+        sidebar::has_thread(&shell.model, &thread_id)
+    });
     assert_eq!(app.marks("Runs on Codex"), 1, "kept across a restart");
     app.open_thread(&thread_id);
     assert_eq!(app.marks("Runs on Codex"), 2);

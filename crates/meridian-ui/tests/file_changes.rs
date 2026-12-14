@@ -2,6 +2,9 @@
 //! the way agents do: mostly through commands that report no diff. Every
 //! file a turn changed must be listed, and nothing else.
 
+#[path = "support/sidebar.rs"]
+mod sidebar;
+
 #[path = "support/git.rs"]
 mod git_support;
 
@@ -200,6 +203,8 @@ impl ProviderDriver for ShellAgent {
     }
 }
 
+const THREAD_TITLE: &str = "Change files";
+
 struct Desktop {
     window: egui_kittest::Harness<'static, Shell>,
     client: UiClient,
@@ -277,6 +282,14 @@ impl Desktop {
             .query_all_by_label_contains(text)
             .next()
             .is_some()
+    }
+
+    fn open_thread(&mut self, id: &ThreadId) {
+        self.wait_until("the thread button in the sidebar", |desktop| {
+            sidebar::has_thread(&desktop.window.state().model, id)
+                && desktop.has(Role::Button, THREAD_TITLE)
+        });
+        self.click(Role::Button, THREAD_TITLE);
     }
 
     fn click(&mut self, role: Role, label: &str) {
@@ -390,7 +403,7 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
             .create_thread(CreateThreadInput {
                 thread_id: thread_id.clone(),
                 project_id,
-                title: "Change files".to_owned(),
+                title: THREAD_TITLE.to_owned(),
                 model_selection: ModelSelection {
                     provider_instance_id: "shell".to_owned(),
                     model: None,
@@ -414,10 +427,7 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
     drop(orchestration);
 
     let mut desktop = Desktop::connect(&first.server);
-    desktop.wait("the thread", |model| {
-        model.threads.iter().any(|thread| thread.id == thread_id)
-    });
-    desktop.click(Role::Button, "Change files");
+    desktop.open_thread(&thread_id);
     desktop.settle(1);
     desktop.click(Role::Button, "Changed files");
     let notes = outside.join("notes.md");
@@ -475,10 +485,7 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
     let (second, orchestration) = host(temp.path(), &outside);
     drop(orchestration);
     let mut desktop = Desktop::connect(&second.server);
-    desktop.wait("the thread after a restart", |model| {
-        model.threads.iter().any(|thread| thread.id == thread_id)
-    });
-    desktop.click(Role::Button, "Change files");
+    desktop.open_thread(&thread_id);
     desktop.settle(2);
     desktop.click(Role::Button, "Changed files");
     desktop.wait_until("the list after a restart", |desktop| {
