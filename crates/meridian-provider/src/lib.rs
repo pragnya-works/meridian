@@ -4,6 +4,7 @@ pub mod acp;
 pub mod agents;
 pub mod catalog;
 pub mod codex;
+mod continuity;
 mod user_input;
 
 use async_trait::async_trait;
@@ -11,6 +12,7 @@ use meridian_core::domain::{
     AssistantStreamTiming, Attachment, ContextUsage, Message, PermissionDecision,
     ProviderRequestKind, Run, RuntimeMode, Thread, TurnItemKind, TurnItemStatus,
 };
+use meridian_core::handoff::Conversation;
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
 use meridian_core::user_input::{Answers, InputStatus};
@@ -40,6 +42,9 @@ pub struct ProviderTurnRequest {
     pub attachments: Vec<ProviderAttachment>,
     pub workspace_root: String,
     pub permission_handler: Arc<dyn PermissionHandler>,
+    /// What came before this turn. A driver whose session does not hold it
+    /// must give it to the agent.
+    pub conversation: Conversation,
 }
 
 /// A one-shot prompt answered outside the thread's provider session: a
@@ -176,6 +181,13 @@ pub enum ProviderEvent {
     TurnStarted {
         thread_id: ThreadId,
         run_id: RunId,
+    },
+    /// The agent took this turn in the session it calls `session_id`, which
+    /// a later turn can reopen.
+    SessionBound {
+        thread_id: ThreadId,
+        run_id: RunId,
+        session_id: String,
     },
     AssistantDelta {
         thread_id: ThreadId,

@@ -16,6 +16,7 @@ use meridian_acp::{
 };
 
 mod config;
+mod wire;
 use config::{Catalog, Discovery, LiveConfig, Setting};
 use meridian_core::domain::{
     ContextUsage, InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode,
@@ -25,13 +26,18 @@ use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemI
 use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use wire::{
+    auth_hint, content_text, invalid_params, io_error, last_lines, normalize, permission_response,
+    plan_text, stop_status, tool_status, tool_text,
+};
 
+use crate::continuity::{Binding, Holds, SessionMemory, with_preamble};
 use crate::user_input::{InputAdmission, InputRequests, Reply as InputReply, acp_form};
 use crate::{
     AssistantStream, IsolatedPrompt, ModelOption, PermissionRequest, ProviderAttachment,
@@ -40,6 +46,8 @@ use crate::{
 };
 
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
+/// How long an agent may take to reload a session before a new one replaces it.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const STEER_METHOD: &str = "_session/steering";
 /// How long a steer may wait for the agent to confirm it or to stop for it.
 const STEER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -107,6 +115,7 @@ struct AcpSession {
     agent_name: String,
     opencode: bool,
     images: bool,
+    memory: SessionMemory,
     /// The agent serves `_session/steering` for its running turn.
     native_steering: bool,
     turn_lock: Mutex<()>,
@@ -116,6 +125,13 @@ struct AcpSession {
     stderr: StderrTail,
     live: Arc<LiveConfig>,
     settings: Mutex<SessionSettings>,
+}
+
+/// An initialized agent process that has no session yet.
+struct Launched {
+    inner: AcpSession,
+    loads_sessions: bool,
+    auth_hint: String,
 }
 
 /// Handles for the turn in flight. Its receivers close when the turn ends.
@@ -249,21 +265,23 @@ impl AcpProvider {
         let cwd = turn_cwd(request);
         let mut sessions = self.sessions.lock().await;
         let profile = self.profile();
-        let mut resume = None;
+        let mut resume = request
+            .conversation
+            .session_id
+            .clone()
+            .map(|id| (id, Holds::Reopened));
         if let Some(session) = sessions.get(&key) {
             let same_profile = Arc::ptr_eq(&session.profile, &profile);
             let same_cwd = session.cwd == cwd;
             if same_profile && same_cwd && session.client.close_reason().is_none() {
                 return Ok(session.clone());
             }
-            let reload = same_cwd && !same_profile && profile.fixed_model.is_some();
-            if !same_cwd || reload {
-                let _turn = session.turn_lock.lock().await;
-                let _ = session.child.lock().await.kill().await;
-                // Loading a session from another checkout can retain its old directory.
-                if reload {
-                    resume = Some(session.session_id.as_str());
-                }
+            let _turn = session.turn_lock.lock().await;
+            let _ = session.child.lock().await.kill().await;
+            // A session stays with its directory: loading it from another
+            // checkout can retain the old one.
+            if same_cwd {
+                resume = Some((session.session_id.clone(), session.memory.reopened()));
             }
         }
         let session = Arc::new(profile.open_session(cwd, resume).await?);
@@ -426,13 +444,92 @@ impl LaunchProfile {
         ))
     }
 
+    /// A session for `cwd`: the one named by `resume` when the agent can
+    /// reload it, and otherwise a new one.
     async fn open_session(
         self: &Arc<Self>,
         cwd: String,
-        resume: Option<&str>,
+        resume: Option<(String, Holds)>,
     ) -> Result<AcpSession, ProviderError> {
+        let mut session = self.launch(cwd.clone()).await?;
+        if let Some((id, holds)) = resume
+            && session.loads_sessions
+        {
+            match self.load_session(&mut session.inner, &id, holds).await {
+                Ok(()) => return Ok(session.inner),
+                // Deleted or unreadable on the agent's side. The turn carries
+                // the conversation to a new session instead.
+                Err(error) => {
+                    tracing::warn!(%error, "ACP session/load failed; starting a new session");
+                    let _ = session.inner.child.lock().await.kill().await;
+                    session = self.launch(cwd).await?;
+                }
+            }
+        }
+        self.create_session(session).await
+    }
+
+    async fn load_session(
+        &self,
+        session: &mut AcpSession,
+        id: &str,
+        holds: Holds,
+    ) -> Result<(), ProviderError> {
+        // The loaded session keeps the choices of its earlier runs, so none
+        // of its values are the agent's defaults. Mark it before the replayed
+        // history arrives.
+        session.live.update(id, |discovery| {
+            discovery.chosen = true;
+            false
+        });
+        // No turn is running, so the replayed history is dropped: Meridian
+        // already has it. The reply waits until the pump has taken it.
+        let load = session
+            .client
+            .session_load(id, &session.cwd, self.config.mcp_servers.clone());
+        let loaded = tokio::time::timeout(LOAD_TIMEOUT, load)
+            .await
+            .map_err(|_| session.failure("session/load failed", "timed out"))?
+            .map_err(|error| session.failure("session/load failed", error))?;
+        session.session_id = id.to_owned();
+        session.memory = SessionMemory::new(holds);
+        session.live.update(id, |discovery| {
+            discovery.apply_session(&loaded.value, loaded.seq)
+        });
+        // Agents may report settings after the reply; read them once they stop.
+        settle(&session.live, &session.session_id).await;
+        Ok(())
+    }
+
+    async fn create_session(&self, launched: Launched) -> Result<AcpSession, ProviderError> {
+        let Launched {
+            inner: mut session,
+            auth_hint,
+            ..
+        } = launched;
+        let created = session
+            .client
+            .session_new(&session.cwd, self.config.mcp_servers.clone())
+            .await
+            .map_err(|error| {
+                session.failure("session/new failed", format!("{error}{auth_hint}"))
+            })?;
+        session.session_id = created.session_id;
+        session.live.update(&session.session_id, |discovery| {
+            discovery.apply_session(&created.result, created.seq)
+        });
+        settle(&session.live, &session.session_id).await;
+        Ok(session)
+    }
+
+    /// Starts the agent and describes what it supports. The session itself
+    /// does not exist yet.
+    async fn launch(self: &Arc<Self>, cwd: String) -> Result<Launched, ProviderError> {
         let connection = self.connect(&cwd).await?;
         let init = &connection.init;
+        let loads_sessions =
+            init.pointer("/agentCapabilities/loadSession") == Some(&Value::Bool(true));
+        let auth_hint = auth_hint(init);
         let mut session = AcpSession {
             profile: self.clone(),
             cwd,
@@ -446,6 +543,7 @@ impl LaunchProfile {
                 .pointer("/agentCapabilities/promptCapabilities/image")
                 .and_then(Value::as_bool)
                 == Some(true),
+            memory: SessionMemory::default(),
             native_steering: init.pointer("/_meta/steering/supported") == Some(&json!(true)),
             turn_lock: Mutex::new(()),
             sink: connection.sink,
@@ -462,42 +560,11 @@ impl LaunchProfile {
         {
             session.agent_name = format!("{} ({name})", self.config.instance_id);
         }
-        if let Some(id) = resume {
-            // The loaded session keeps the choices of its earlier runs, so
-            // none of its values are the agent's defaults. Mark it before the
-            // replayed history arrives.
-            session.live.update(id, |discovery| {
-                discovery.chosen = true;
-                false
-            });
-            // No turn is running, so the replayed history is dropped: Meridian
-            // already has it. The reply waits until the pump has taken it.
-            let loaded = session
-                .client
-                .session_load(id, &session.cwd, self.config.mcp_servers.clone())
-                .await
-                .map_err(|error| session.failure("session/load failed", error))?;
-            session.session_id = id.to_owned();
-            session.live.update(id, |discovery| {
-                discovery.apply_session(&loaded.value, loaded.seq)
-            });
-        } else {
-            let created = session
-                .client
-                .session_new(&session.cwd, self.config.mcp_servers.clone())
-                .await
-                .map_err(|error| {
-                    let hint = auth_hint(init);
-                    session.failure("session/new failed", format!("{error}{hint}"))
-                })?;
-            session.session_id = created.session_id;
-            session.live.update(&session.session_id, |discovery| {
-                discovery.apply_session(&created.result, created.seq)
-            });
-        }
-        // Agents may report settings after the reply; read them once they stop.
-        settle(&session.live, &session.session_id).await;
-        Ok(session)
+        Ok(Launched {
+            inner: session,
+            loads_sessions,
+            auth_hint,
+        })
     }
 
     async fn apply_settings(
@@ -879,7 +946,11 @@ impl ProviderDriver for AcpProvider {
             steer: steer_tx,
         });
 
+        let preamble = session
+            .memory
+            .preamble(&request.conversation, &request.prompt.text);
         let mut turn = TurnState {
+            binding: Binding::new(&request.thread.id, &request.run.id, &preamble),
             session: session.clone(),
             input: InputRequests::new(&request, events.clone(), cancel_rx.clone()),
             events: events.clone(),
@@ -890,7 +961,9 @@ impl ProviderDriver for AcpProvider {
             attachment_paths: request
                 .attachments
                 .iter()
-                .map(|file| file.path.clone())
+                .map(|file| &file.path)
+                .chain(&request.conversation.files)
+                .cloned()
                 .collect(),
             permission_handler: request.permission_handler.clone(),
             cancel: cancel_rx,
@@ -903,8 +976,9 @@ impl ProviderDriver for AcpProvider {
             resend: None,
             cancelled_for_steer: false,
         };
+        let text = with_preamble(preamble.text, &request.prompt.text);
         let (prompt, native_image_bytes) =
-            prompt_blocks(&session, &request.prompt.text, &request.attachments).await?;
+            prompt_blocks(&session, &text, &request.attachments).await?;
         let prompt = session
             .client
             .start_ordered_prompt(&session.session_id, prompt)
@@ -985,6 +1059,16 @@ impl ProviderDriver for AcpProvider {
                 }
             }
         };
+        // A refused or cancelled prompt may be dropped from the agent's history.
+        let answered = result.as_ref().is_ok_and(|result| {
+            matches!(
+                result.get("stopReason").and_then(Value::as_str),
+                None | Some("end_turn" | "max_tokens" | "max_turn_requests")
+            )
+        });
+        turn.binding
+            .report(answered, &session.memory, &session.session_id, &turn.events)
+            .await?;
         let interrupted = *turn.cancel.borrow();
         let (status, error) = match result {
             // Only a steer that gave up cancelled this prompt; the run is done.
@@ -1293,6 +1377,7 @@ struct ToolCall {
 }
 
 struct TurnState {
+    binding: Binding,
     session: Arc<AcpSession>,
     input: InputRequests,
     events: mpsc::Sender<ProviderEvent>,
@@ -1415,13 +1500,37 @@ impl TurnState {
                 {
                     return Ok(());
                 }
-                self.on_update(
-                    params.get("update").cloned().unwrap_or(Value::Null),
-                    received_at,
-                )
-                .await
+                let update = params.get("update").cloned().unwrap_or(Value::Null);
+                let answered = matches!(
+                    update.get("sessionUpdate").and_then(Value::as_str),
+                    Some(
+                        "agent_message_chunk"
+                            | "agent_thought_chunk"
+                            | "tool_call"
+                            | "tool_call_update"
+                            | "plan"
+                    )
+                );
+                self.binding
+                    .report(
+                        answered,
+                        &self.session.memory,
+                        &self.session.session_id,
+                        &self.events,
+                    )
+                    .await?;
+                self.on_update(update, received_at).await
             }
             AcpClientEvent::Request { id, method, params } => {
+                // Asking the client for anything is an answer too.
+                self.binding
+                    .report(
+                        true,
+                        &self.session.memory,
+                        &self.session.session_id,
+                        &self.events,
+                    )
+                    .await?;
                 self.on_request(id, &method, params).await
             }
             AcpClientEvent::Notification { method, params, .. } if method == "$/cancel_request" => {
@@ -1819,195 +1928,9 @@ impl TurnState {
     }
 }
 
-fn stop_status(
-    stop_reason: Option<&str>,
-    interrupted: bool,
-) -> (TerminalRunStatus, Option<String>) {
-    match stop_reason.unwrap_or("end_turn") {
-        "end_turn" => (TerminalRunStatus::Completed, None),
-        "cancelled" if interrupted => (TerminalRunStatus::Interrupted, None),
-        "cancelled" => (TerminalRunStatus::Cancelled, None),
-        "max_tokens" => (
-            TerminalRunStatus::Failed,
-            Some("agent stopped: token limit reached".to_owned()),
-        ),
-        "max_turn_requests" => (
-            TerminalRunStatus::Failed,
-            Some("agent stopped: turn request limit reached".to_owned()),
-        ),
-        "refusal" => (
-            TerminalRunStatus::Failed,
-            Some("agent refused to continue".to_owned()),
-        ),
-        other => (
-            TerminalRunStatus::Failed,
-            Some(format!("agent stopped with unknown reason: {other}")),
-        ),
-    }
-}
-
-fn tool_status(status: Option<&str>) -> TurnItemStatus {
-    match status {
-        Some("pending") => TurnItemStatus::Pending,
-        Some("completed") => TurnItemStatus::Completed,
-        Some("failed") => TurnItemStatus::Failed,
-        Some("cancelled") => TurnItemStatus::Cancelled,
-        _ => TurnItemStatus::Streaming,
-    }
-}
-
-fn content_text(content: Option<&Value>) -> Option<String> {
-    let content = content?;
-    match content.get("type").and_then(Value::as_str) {
-        Some("text") => content
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        Some("resource_link") => content
-            .get("uri")
-            .and_then(Value::as_str)
-            .map(|uri| format!("[{uri}]")),
-        _ => None,
-    }
-}
-
-fn tool_text(content: Option<&Value>) -> Option<String> {
-    let blocks = content?.as_array()?;
-    let text = blocks
-        .iter()
-        .filter_map(|block| match block.get("type").and_then(Value::as_str) {
-            Some("content") => content_text(block.get("content")),
-            Some("diff") => block
-                .get("path")
-                .and_then(Value::as_str)
-                .map(|path| format!("Edited {path}")),
-            Some("terminal") => Some("Terminal output".to_owned()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    (!text.is_empty()).then_some(text)
-}
-
-fn plan_text(entries: &Value) -> String {
-    entries
-        .as_array()
-        .map(|entries| {
-            entries
-                .iter()
-                .map(|entry| {
-                    let mark = match entry.get("status").and_then(Value::as_str) {
-                        Some("completed") => "[x]",
-                        Some("in_progress") => "[~]",
-                        _ => "[ ]",
-                    };
-                    let content = entry.get("content").and_then(Value::as_str).unwrap_or("");
-                    format!("{mark} {content}")
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
-
-fn auth_hint(init: &Value) -> String {
-    let methods = init
-        .get("authMethods")
-        .and_then(Value::as_array)
-        .map(|methods| {
-            methods
-                .iter()
-                .filter_map(|method| {
-                    method
-                        .get("description")
-                        .or_else(|| method.get("name"))
-                        .and_then(Value::as_str)
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    if methods.is_empty() {
-        String::new()
-    } else {
-        format!(" (if the agent needs sign-in: {})", methods.join("; "))
-    }
-}
-
-fn last_lines(text: &str, count: usize) -> String {
-    let lines = text.lines().collect::<Vec<_>>();
-    lines[lines.len().saturating_sub(count)..].join("\n")
-}
-
-fn normalize(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::CurDir => {}
-            other => normalized.push(other),
-        }
-    }
-    normalized
-}
-
-fn invalid_params(message: &str) -> JsonRpcError {
-    JsonRpcError {
-        code: -32602,
-        message: message.to_owned(),
-        data: None,
-    }
-}
-
-fn io_error(error: std::io::Error) -> JsonRpcError {
-    JsonRpcError {
-        code: -32603,
-        message: error.to_string(),
-        data: None,
-    }
-}
-
-fn permission_response(decision: &PermissionDecision, params: &Value) -> Value {
-    let options = params
-        .get("options")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let preferred: &[&str] = match decision {
-        PermissionDecision::Cancel => return json!({"outcome":{"outcome":"cancelled"}}),
-        PermissionDecision::Accept => &["allow_once", "allow_always"],
-        PermissionDecision::AcceptForSession | PermissionDecision::AcceptAlways => {
-            &["allow_always", "allow_once"]
-        }
-        PermissionDecision::Decline => &["reject_once", "reject_always"],
-    };
-    let selected = preferred.iter().find_map(|wanted| {
-        options
-            .iter()
-            .find(|option| option.get("kind").and_then(Value::as_str) == Some(wanted))
-    });
-    match selected
-        .and_then(|option| option.get("optionId"))
-        .and_then(Value::as_str)
-    {
-        Some(option_id) => json!({"outcome":{"outcome":"selected","optionId":option_id}}),
-        None => json!({"outcome":{"outcome":"cancelled"}}),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decline_never_falls_back_to_an_allow_option() {
-        let params = json!({"options":[{"optionId":"allow","kind":"allow_once"}]});
-        assert_eq!(
-            permission_response(&PermissionDecision::Decline, &params),
-            json!({"outcome":{"outcome":"cancelled"}})
-        );
-    }
 
     #[test]
     fn normalize_removes_parent_traversal() {

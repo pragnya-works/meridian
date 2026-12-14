@@ -118,6 +118,21 @@ pub struct Thread {
     /// next turn will use; this moves only once a provider takes a turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_provider_instance_id: Option<String>,
+    /// The agent's own session for this conversation, so a restarted agent or
+    /// app can reattach to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<AgentSession>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSession {
+    pub provider_instance_id: String,
+    /// The id the agent gave the session.
+    pub session_id: String,
+    /// The directory the session works in.
+    pub cwd: String,
+    /// The latest run the agent is known to have taken in this session.
+    pub run_id: RunId,
 }
 
 impl Thread {

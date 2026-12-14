@@ -37,3 +37,24 @@ pub fn two_page_pdf() -> Vec<u8> {
     .unwrap();
     out
 }
+
+/// The `main` of a `harness = false` test binary that is also the agent its
+/// one test starts: with `agent_variable` set it runs `agent`, whose stdout
+/// must carry nothing else, and otherwise `test`.
+pub fn agent_or_test(name: &str, agent_variable: &str, agent: fn(), test: fn()) {
+    use std::io::Write;
+    // Answers nextest's libtest-compatible list call without running anything.
+    if std::env::args().any(|arg| arg == "--list") {
+        if !std::env::args().any(|arg| arg == "--ignored") {
+            // A closed pipe only loses the listing, which the runner reports.
+            writeln!(std::io::stdout(), "{name}: test").ok();
+        }
+        return;
+    }
+    if std::env::var_os(agent_variable).is_some() {
+        agent();
+        return;
+    }
+    test();
+    writeln!(std::io::stdout(), "test {name} ... ok").ok();
+}

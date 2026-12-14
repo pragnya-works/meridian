@@ -2642,6 +2642,7 @@ dependencies = [
  "meridian-core",
  "meridian-provider",
  "meridian-store",
+ "meridian-testkit",
  "portable-pty",
  "reqwest",
  "serde",

@@ -1,9 +1,9 @@
 pub use crate::domain::CheckpointCapture;
 use crate::domain::{
-    AssistantStreamTiming, Attachment, Checkpoint, CheckpointStatus, ContextUsage, InteractionMode,
-    Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision, ProviderRequestKind,
-    Run, RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState, ThreadTitleOrigin,
-    ThreadTitleState, TurnItem, TurnItemKind, TurnItemStatus,
+    AgentSession, AssistantStreamTiming, Attachment, Checkpoint, CheckpointStatus, ContextUsage,
+    InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, PermissionDecision,
+    ProviderRequestKind, Run, RunStatus, RuntimeMode, RuntimeRequest, Thread, ThreadState,
+    ThreadTitleOrigin, ThreadTitleState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use crate::git::{GitAction, GitOperation, GitOperationResult, GitOperationStatus};
 use crate::ids::{
@@ -21,6 +21,9 @@ use serde_json::Value;
 
 mod agent;
 mod delete;
+mod git_operations;
+
+use git_operations::{git_decision, git_operation, request_git_operation};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageInput {
@@ -175,6 +178,13 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         run_id: RunId,
     },
+    /// The agent took this turn in the session it calls `session_id`.
+    /// Reports from a provider the thread no longer uses are ignored.
+    ProviderSessionBound {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        session: AgentSession,
+    },
     ProviderAssistantMessage {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -325,6 +335,7 @@ impl OrchestrationCommand {
             | Self::ProviderSteerStarted { command_id, .. }
             | Self::ProviderSteerSettled { command_id, .. }
             | Self::ProviderTurnStarted { command_id, .. }
+            | Self::ProviderSessionBound { command_id, .. }
             | Self::ProviderAssistantMessage { command_id, .. }
             | Self::ProviderPermissionRequest { command_id, .. }
             | Self::PermissionResolve { command_id, .. }
@@ -359,6 +370,7 @@ impl OrchestrationCommand {
             | Self::ProviderSteerStarted { thread_id, .. }
             | Self::ProviderSteerSettled { thread_id, .. }
             | Self::ProviderTurnStarted { thread_id, .. }
+            | Self::ProviderSessionBound { thread_id, .. }
             | Self::ProviderAssistantMessage { thread_id, .. }
             | Self::ProviderPermissionRequest { thread_id, .. }
             | Self::PermissionResolve { thread_id, .. }
@@ -396,6 +408,7 @@ impl OrchestrationCommand {
             Self::ProviderSteerStarted { .. } => "provider.steer-started",
             Self::ProviderSteerSettled { .. } => "provider.steer-settled",
             Self::ProviderTurnStarted { .. } => "provider.turn-started",
+            Self::ProviderSessionBound { .. } => "provider.session-bound",
             Self::ProviderAssistantMessage { .. } => "provider.assistant-message",
             Self::ProviderPermissionRequest { .. } => "provider.permission-request",
             Self::PermissionResolve { .. } => "permission.resolve",
@@ -731,6 +744,7 @@ impl Orchestrator {
                     settled_at: None,
                     context_usage: None,
                     last_provider_instance_id: None,
+                    agent_session: None,
                 };
                 let mut decision = CommandDecision::default();
                 decision.events.push(DomainEvent::new(
@@ -1159,6 +1173,9 @@ impl Orchestrator {
                 agent::record_turn(state, now, &mut decision);
                 Ok(decision)
             }
+            OrchestrationCommand::ProviderSessionBound {
+                thread_id, session, ..
+            } => agent::bind_session(state, thread_id, session, now),
             OrchestrationCommand::ProviderAssistantMessage {
                 thread_id,
                 run_id,
@@ -1634,121 +1651,6 @@ impl Orchestrator {
                 Ok(git_decision(thread_id, operation, now, vec![]))
             }
         }
-    }
-}
-
-fn request_git_operation(
-    state: &ThreadState,
-    thread_id: &ThreadId,
-    operation_id: &GitOperationId,
-    action: &GitAction,
-    allow_default_branch: bool,
-    now: DateTime<Utc>,
-) -> Result<CommandDecision, CommandRejection> {
-    let thread = existing_thread(state, thread_id)?;
-    // A retried request names the operation it already started.
-    if state.git_operations.iter().any(|op| op.id == *operation_id) {
-        return Ok(CommandDecision::default());
-    }
-    if thread.archived_at.is_some() {
-        return Err(CommandRejection::ThreadArchived);
-    }
-    if state
-        .git_operations
-        .iter()
-        .any(|op| !op.status.is_terminal())
-    {
-        return Err(CommandRejection::GitOperationInFlight);
-    }
-    let action = match action {
-        GitAction::Commit { message, paths } => {
-            let message = message.trim();
-            if message.is_empty() {
-                return Err(CommandRejection::EmptyCommitMessage);
-            }
-            // Committing while the agent edits would record a half-made change.
-            if state
-                .runs
-                .iter()
-                .any(|run| run.status.is_active() && run.status != RunStatus::Queued)
-            {
-                return Err(CommandRejection::AgentWorking);
-            }
-            let mut paths = paths.clone();
-            paths.sort();
-            paths.dedup();
-            GitAction::Commit {
-                message: message.to_owned(),
-                paths,
-            }
-        }
-        GitAction::Push => GitAction::Push,
-        GitAction::CreatePullRequest { title, body, draft } => {
-            let title = title.trim();
-            if title.is_empty() {
-                return Err(CommandRejection::EmptyPullRequestTitle);
-            }
-            GitAction::CreatePullRequest {
-                title: title.to_owned(),
-                body: body.trim().to_owned(),
-                draft: *draft,
-            }
-        }
-    };
-    let operation = GitOperation {
-        id: operation_id.clone(),
-        thread_id: thread_id.clone(),
-        action,
-        allow_default_branch,
-        status: GitOperationStatus::Pending,
-        head_before: None,
-        outcome: None,
-        failure: None,
-        created_at: now,
-        updated_at: now,
-        completed_at: None,
-    };
-    Ok(git_decision(
-        thread_id,
-        operation,
-        now,
-        vec![EffectIntent::RunGitOperation {
-            thread_id: thread_id.clone(),
-            operation_id: operation_id.clone(),
-        }],
-    ))
-}
-
-/// An operation the worker may still report on.
-fn git_operation<'a>(
-    state: &'a ThreadState,
-    operation_id: &GitOperationId,
-) -> Result<&'a GitOperation, CommandRejection> {
-    let operation = state
-        .git_operations
-        .iter()
-        .find(|op| op.id == *operation_id)
-        .ok_or(CommandRejection::GitOperationMissing)?;
-    if operation.status.is_terminal() {
-        return Err(CommandRejection::GitOperationFinished);
-    }
-    Ok(operation)
-}
-
-fn git_decision(
-    thread_id: &ThreadId,
-    operation: GitOperation,
-    now: DateTime<Utc>,
-    effects: Vec<EffectIntent>,
-) -> CommandDecision {
-    CommandDecision {
-        events: vec![DomainEvent::new(
-            thread_id.clone(),
-            None,
-            now,
-            DomainEventKind::GitOperationUpdated { operation },
-        )],
-        effects,
     }
 }
 

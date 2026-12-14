@@ -92,6 +92,7 @@ fn request(questions: Arc<Questions>, prompt: &str) -> ProviderTurnRequest {
             settled_at: None,
             context_usage: None,
             last_provider_instance_id: None,
+            agent_session: None,
         },
         run: Run {
             id: run_id.clone(),
@@ -120,6 +121,7 @@ fn request(questions: Arc<Questions>, prompt: &str) -> ProviderTurnRequest {
         attachments: vec![],
         workspace_root: std::env::temp_dir().display().to_string(),
         permission_handler: questions,
+        conversation: Default::default(),
     }
 }
 

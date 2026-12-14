@@ -36,5 +36,11 @@ uuid.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+meridian-testkit = { path = "../meridian-testkit" }
 # Paused time, to test lookups that never answer without waiting for them.
 tokio = { workspace = true, features = ["test-util"] }
+
+[[test]]
+name = "continuity"
+# The binary is also the ACP agent it starts, so stdout must carry only JSON-RPC.
+harness = false

@@ -25,6 +25,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 
 mod items;
 
+use crate::continuity::{Binding, Holds, SessionMemory, with_preamble};
 use crate::user_input::{InputRequests, Reply as InputReply, codex_form};
 use crate::{
     AssistantStream, IsolatedPrompt, ModelOption, PermissionHandler, PermissionRequest,
@@ -35,6 +36,8 @@ use items::ToolSummary;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_MODEL_PAGES: usize = 20;
+/// How long Codex may take to reopen a thread before a new one replaces it.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct CodexConfig {
@@ -85,6 +88,7 @@ impl AppServer {
 
 struct CodexThread {
     codex_id: String,
+    memory: SessionMemory,
     default_model: Option<String>,
     used_plan: std::sync::atomic::AtomicBool,
     server: Arc<AppServer>,
@@ -294,23 +298,36 @@ impl CodexProvider {
         if let Some(model) = request.thread.model_selection.model.as_deref() {
             settings["model"] = json!(model);
         }
-        // A restarted app-server can reopen a persisted Codex thread, which
-        // keeps the agent's conversation history across process crashes.
-        let resumed = match &previous {
-            Some(thread) => {
+        // Codex persists its threads, so one can be reopened after the
+        // app-server, or Meridian itself, restarts.
+        let resume = match &previous {
+            Some(thread) => Some((thread.codex_id.clone(), thread.memory.reopened())),
+            None => request
+                .conversation
+                .session_id
+                .clone()
+                .map(|id| (id, Holds::Reopened)),
+        };
+        let resumed = match resume {
+            Some((codex_id, holds)) => {
                 let mut params = settings.clone();
-                params["threadId"] = json!(thread.codex_id);
-                match server.client.request("thread/resume", params).await {
-                    Ok(result) => Some((thread.codex_id.clone(), result)),
-                    Err(error) => {
+                params["threadId"] = json!(codex_id);
+                let reply = server.client.request("thread/resume", params);
+                match tokio::time::timeout(RESUME_TIMEOUT, reply).await {
+                    Ok(Ok(result)) => Some((codex_id, result, holds)),
+                    Ok(Err(error)) => {
                         tracing::warn!(%error, "codex thread/resume failed; starting a new thread");
+                        None
+                    }
+                    Err(_) => {
+                        tracing::warn!("codex thread/resume timed out; starting a new thread");
                         None
                     }
                 }
             }
             None => None,
         };
-        let (codex_id, response) = match resumed {
+        let (codex_id, response, holds) = match resumed {
             Some(resumed) => resumed,
             None => {
                 let result = server
@@ -325,11 +342,12 @@ impl CodexProvider {
                     .ok_or_else(|| {
                         server.failure("thread/start failed", "response missing thread.id")
                     })?;
-                (id, result)
+                (id, result, Holds::Nothing)
             }
         };
         let thread = Arc::new(CodexThread {
             codex_id,
+            memory: SessionMemory::new(holds),
             default_model: request
                 .thread
                 .model_selection
@@ -533,7 +551,13 @@ impl ProviderDriver for CodexProvider {
         });
         let _guard = TurnGuard(thread.clone());
 
+        let preamble = thread
+            .memory
+            .preamble(&request.conversation, &request.prompt.text);
+        let mut prompt = request.prompt.clone();
+        prompt.text = with_preamble(preamble.text, &prompt.text);
         let mut turn = CodexTurn {
+            binding: Binding::new(&request.thread.id, &request.run.id, &preamble),
             thread: thread.clone(),
             input: InputRequests::new(&request, events.clone(), cancel_rx.clone()),
             events,
@@ -556,7 +580,7 @@ impl ProviderDriver for CodexProvider {
         let policy = Policy::for_mode(&request.thread.runtime_mode);
         let mut params = json!({
             "threadId": thread.codex_id,
-            "input": turn_input(&request.prompt, &request.attachments),
+            "input": turn_input(&prompt, &request.attachments),
             "cwd": turn_cwd(&request),
             "approvalPolicy": policy.approval,
             "sandboxPolicy": policy.sandbox_policy,
@@ -655,7 +679,24 @@ impl ProviderDriver for CodexProvider {
                 }
                 answer = turn.input.next() => turn.input.finish(&thread.server.client, answer).await?,
             }
+            // Codex records the input in its thread once it starts the turn.
+            turn.binding
+                .report(
+                    turn.turn_id.is_some(),
+                    &thread.memory,
+                    &thread.codex_id,
+                    &turn.events,
+                )
+                .await?;
         };
+        turn.binding
+            .report(
+                turn.turn_id.is_some(),
+                &thread.memory,
+                &thread.codex_id,
+                &turn.events,
+            )
+            .await?;
         turn.settle_open_items(status).await?;
         turn.emit(ProviderEvent::TurnFinished {
             thread_id: turn.thread_id.clone(),
@@ -1003,6 +1044,7 @@ enum Tracked {
 type Outcome = (TerminalRunStatus, Option<String>);
 
 struct CodexTurn {
+    binding: Binding,
     thread: Arc<CodexThread>,
     input: InputRequests,
     events: mpsc::Sender<ProviderEvent>,

@@ -12,6 +12,11 @@
 //! `fast` current, and a second switches to the saved default `smart` and adds
 //! its reasoning levels. The prompt `add model` then adds a model and reports
 //! it mid-session.
+//! With `MOCK_SESSION_STORE=<dir>` sessions outlive the process: the agent
+//! advertises `loadSession`, remembers each prompt it was given, and reports
+//! them all for a prompt ending in `recall`. A prompt ending in `reject` is
+//! refused before any output, and one ending in `exit now` kills the agent.
+//! `MOCK_LOAD_FAILS=1` makes `session/load` fail.
 
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -319,6 +324,50 @@ impl Agent {
     }
 }
 
+/// Where the one mock session keeps what it was told.
+fn session_store() -> Option<std::path::PathBuf> {
+    std::env::var_os("MOCK_SESSION_STORE").map(|dir| std::path::Path::new(&dir).join(SESSION))
+}
+
+/// Reloads the session, replaying its history first as real agents do.
+fn load_session(id: Value) {
+    let saved = session_store().filter(|store| store.exists());
+    if saved.is_none() || std::env::var_os("MOCK_LOAD_FAILS").is_some() {
+        write(json!({"jsonrpc":"2.0","id":id,
+            "error":{"code":-32002,"message":"session not found"}}));
+        return;
+    }
+    text_chunk("replayed history");
+    write(json!({"jsonrpc":"2.0","id":id,"result":{}}));
+}
+
+/// Records a prompt in a stored session. True when the prompt was one of the
+/// stored-session commands and has been answered.
+fn remember(id: &Value, params: &Value) -> bool {
+    let Some(store) = session_store() else {
+        return false;
+    };
+    let text = params["prompt"][0]["text"].as_str().unwrap_or_default();
+    if text.ends_with("reject") {
+        write(json!({"jsonrpc":"2.0","id":id,
+            "error":{"code":-32000,"message":"quota exceeded"}}));
+        return true;
+    }
+    let mut memory = std::fs::read_to_string(&store).unwrap_or_default();
+    memory.push_str(text);
+    memory.push('\u{1e}');
+    std::fs::write(&store, &memory).ok();
+    if text.ends_with("exit now") {
+        std::process::abort();
+    }
+    if !text.ends_with("recall") {
+        return false;
+    }
+    text_chunk(&format!("remembered: {memory}"));
+    finish(id, "end_turn");
+    true
+}
+
 /// Public so end-to-end tests in other crates can run this agent as a child
 /// of their own test binary.
 pub fn main() {
@@ -341,10 +390,16 @@ pub fn main() {
         };
         let id = value.get("id").cloned();
         let params = value.get("params").cloned().unwrap_or(Value::Null);
-        if method == "session/new" {
+        if method == "session/new" || method == "session/load" {
             agent.cwd = params["cwd"].as_str().unwrap().to_owned();
         }
+        if method == "session/new"
+            && let Some(store) = session_store()
+        {
+            std::fs::write(store, "").ok();
+        }
         match method {
+            "session/load" => load_session(id.unwrap_or(Value::Null)),
             "initialize" => {
                 agent.forms = params["clientCapabilities"]["elicitation"]["form"].is_object();
                 let name = if agent.opencode {
@@ -355,7 +410,7 @@ pub fn main() {
                 eprintln!("mock agent initializing");
                 write(json!({"jsonrpc":"2.0","id":id,"result":{
                     "protocolVersion":1,
-                    "agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":std::env::var_os("MOCK_IMAGE_INPUT").is_some()}},
+                    "agentCapabilities":{"loadSession":session_store().is_some(),"promptCapabilities":{"image":std::env::var_os("MOCK_IMAGE_INPUT").is_some()}},
                     "authMethods":[],
                     "agentInfo":{"name":name,"version":"0.2.0"},
                     "_meta":{"steering":{"supported":agent.steering}}
@@ -407,7 +462,12 @@ pub fn main() {
                 agent.mode = params["modeId"].as_str().unwrap_or("default").to_owned();
                 write(json!({"jsonrpc":"2.0","id":id,"result":{}}));
             }
-            "session/prompt" => agent.on_prompt(id.unwrap_or(Value::Null), &params),
+            "session/prompt" => {
+                let id = id.unwrap_or(Value::Null);
+                if !remember(&id, &params) {
+                    agent.on_prompt(id, &params);
+                }
+            }
             "session/cancel" => {
                 agent.waiting = false;
                 if !agent.prompt.contains("permission") && !agent.prompt.starts_with("question") {

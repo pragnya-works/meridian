@@ -96,6 +96,7 @@ fn request(spec: &Spec<'_>, thread_id: ThreadId, handler: Arc<Recorded>) -> Prov
             settled_at: None,
             context_usage: None,
             last_provider_instance_id: None,
+            agent_session: None,
         },
         run: Run {
             id: run_id.clone(),
@@ -124,6 +125,7 @@ fn request(spec: &Spec<'_>, thread_id: ThreadId, handler: Arc<Recorded>) -> Prov
         attachments: vec![],
         workspace_root: std::env::temp_dir().display().to_string(),
         permission_handler: handler,
+        conversation: Default::default(),
     }
 }
 

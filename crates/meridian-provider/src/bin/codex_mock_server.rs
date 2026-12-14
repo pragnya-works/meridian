@@ -406,6 +406,9 @@ impl Server {
                     "approvalPolicy": params["approvalPolicy"], "cwd": params["cwd"]
                 }}));
             }
+            "thread/resume" if std::env::var_os("MOCK_RESUME_FAILS").is_some() => write(
+                json!({ "id": id, "error": { "code": -32600, "message": "no rollout found" } }),
+            ),
             "thread/resume" => {
                 let thread = params["threadId"].as_str().unwrap_or("").to_owned();
                 self.resumed.insert(thread.clone());

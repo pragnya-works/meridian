@@ -1,8 +1,12 @@
 //! A thread's two agents: the one selected for the next turn and the one that
 //! ran the latest.
 
-use super::{CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent};
-use crate::domain::{ModelSelection, RunStatus, Thread, ThreadState};
+use super::{
+    CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent, existing_thread,
+    find_run,
+};
+use crate::domain::{AgentSession, ModelSelection, RunStatus, Thread, ThreadState};
+use crate::ids::ThreadId;
 use chrono::{DateTime, Utc};
 
 /// Selects what the next turn runs on. Choosing another provider closes the
@@ -69,4 +73,32 @@ pub(super) fn record_turn(state: &ThreadState, now: DateTime<Utc>, decision: &mu
         now,
         DomainEventKind::ThreadUpdated { thread },
     ));
+}
+
+/// Remembers the session that holds the conversation. Like context usage it
+/// is not activity, so the thread keeps its place in recency-ordered lists.
+pub(super) fn bind_session(
+    state: &ThreadState,
+    thread_id: &ThreadId,
+    session: &AgentSession,
+    now: DateTime<Utc>,
+) -> Result<CommandDecision, CommandRejection> {
+    find_run(state, thread_id, &session.run_id)?;
+    let current = existing_thread(state, thread_id)?;
+    if current.model_selection.provider_instance_id != session.provider_instance_id
+        || current.agent_session.as_ref() == Some(session)
+    {
+        return Ok(CommandDecision::default());
+    }
+    let mut thread = current.clone();
+    thread.agent_session = Some(session.clone());
+    Ok(CommandDecision {
+        events: vec![DomainEvent::new(
+            thread_id.clone(),
+            None,
+            now,
+            DomainEventKind::ThreadUpdated { thread },
+        )],
+        effects: vec![],
+    })
 }

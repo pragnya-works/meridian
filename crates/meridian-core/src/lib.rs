@@ -2,6 +2,7 @@
 
 pub mod domain;
 pub mod git;
+pub mod handoff;
 pub mod ids;
 pub mod orchestration;
 pub mod title;

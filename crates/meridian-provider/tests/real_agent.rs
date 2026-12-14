@@ -39,7 +39,58 @@ async fn real_agent_answers_a_prompt() {
         mcp_servers: serde_json::json!([]),
     });
     let request = smoke_request("Reply with exactly the single word: pong. Do not use any tools.");
-    smoke(&provider, request).await;
+    let (reply, _) = smoke(&provider, request).await;
+    assert!(reply.to_lowercase().contains("pong"), "{reply}");
+}
+
+#[tokio::test]
+#[ignore = "requires an installed, signed-in ACP agent"]
+async fn real_agent_keeps_a_conversation_across_restarts() {
+    let spec = std::env::var("MERIDIAN_ACP_SMOKE").expect("set MERIDIAN_ACP_SMOKE");
+    keeps_a_conversation_across_restarts(|| {
+        let mut parts = spec.split_whitespace().map(str::to_owned);
+        let program = parts.next().expect("program");
+        Box::new(AcpProvider::new(AcpProviderConfig {
+            instance_id: "smoke".to_owned(),
+            display_name: "smoke".to_owned(),
+            program,
+            args: parts.collect(),
+            env: vec![],
+            mcp_servers: serde_json::json!([]),
+        }))
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an installed, signed-in Codex CLI"]
+async fn real_codex_keeps_a_conversation_across_restarts() {
+    keeps_a_conversation_across_restarts(|| Box::new(codex_provider())).await;
+}
+
+/// The agent's own session survives its process, and a new session accepts the
+/// record Meridian gives it instead. Each `agent` call is a fresh process.
+async fn keeps_a_conversation_across_restarts(agent: impl Fn() -> Box<dyn ProviderDriver>) {
+    let first = smoke_request("Remember the code word MARIGOLD. Reply with only: ok");
+    let workspace = first.workspace_root.clone();
+    let (_, session) = smoke(agent().as_ref(), first).await;
+    let session = session.expect("the agent's session was not reported");
+
+    let ask = "What was the code word? Reply with only that word. Do not use any tools.";
+    let mut reopened = smoke_request(ask);
+    reopened.workspace_root = workspace;
+    reopened.conversation.session_id = Some(session.clone());
+    let (reply, reloaded) = smoke(agent().as_ref(), reopened).await;
+    assert_eq!(reloaded.as_deref(), Some(session.as_str()), "not reloaded");
+    assert!(reply.contains("MARIGOLD"), "{reply}");
+
+    let mut restored = smoke_request(ask);
+    restored.conversation.history = Some(
+        "<meridian-history>\nUser: Remember the code word SAFFRON.\n\nYou: ok\n</meridian-history>"
+            .to_owned(),
+    );
+    let (reply, _) = smoke(agent().as_ref(), restored).await;
+    assert!(reply.contains("SAFFRON"), "{reply}");
 }
 
 #[tokio::test]
@@ -62,7 +113,8 @@ async fn real_codex_answers_a_prompt() {
         "codex did not advertise model reasoning efforts"
     );
     let request = smoke_request("Reply with exactly the single word: pong. Do not use any tools.");
-    smoke(&provider, request).await;
+    let (reply, _) = smoke(&provider, request).await;
+    assert!(reply.to_lowercase().contains("pong"), "{reply}");
 }
 
 #[derive(Debug, Default)]
@@ -152,6 +204,7 @@ fn smoke_request(prompt: &str) -> ProviderTurnRequest {
             settled_at: None,
             context_usage: None,
             last_provider_instance_id: None,
+            agent_session: None,
         },
         run: Run {
             id: run_id.clone(),
@@ -180,10 +233,15 @@ fn smoke_request(prompt: &str) -> ProviderTurnRequest {
         attachments: vec![],
         workspace_root: workspace.display().to_string(),
         permission_handler: Arc::new(AutoPermissionHandler),
+        conversation: Default::default(),
     }
 }
 
-async fn smoke(provider: &dyn ProviderDriver, request: ProviderTurnRequest) {
+/// Runs one turn and returns the reply and the session the agent took it in.
+async fn smoke(
+    provider: &dyn ProviderDriver,
+    request: ProviderTurnRequest,
+) -> (String, Option<String>) {
     let thread_id = request.thread.id.clone();
     let (events, mut rx) = mpsc::channel(4096);
     let started = std::time::Instant::now();
@@ -196,6 +254,7 @@ async fn smoke(provider: &dyn ProviderDriver, request: ProviderTurnRequest) {
     .expect("turn failed");
     let mut text = String::new();
     let mut status = None;
+    let mut session = None;
     let mut kinds = Vec::new();
     while let Ok(event) = rx.try_recv() {
         match event {
@@ -209,6 +268,7 @@ async fn smoke(provider: &dyn ProviderDriver, request: ProviderTurnRequest) {
                 }
             }
             ProviderEvent::TurnItemUpdate { kind, .. } => kinds.push(format!("{kind:?}")),
+            ProviderEvent::SessionBound { session_id, .. } => session = Some(session_id),
             _ => {}
         }
     }
@@ -218,5 +278,5 @@ async fn smoke(provider: &dyn ProviderDriver, request: ProviderTurnRequest) {
     );
     provider.close_thread(thread_id).await.unwrap();
     assert_eq!(status, Some(TerminalRunStatus::Completed));
-    assert!(text.to_lowercase().contains("pong"));
+    (text, session)
 }

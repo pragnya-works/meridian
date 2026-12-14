@@ -97,6 +97,7 @@ fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
             settled_at: None,
             context_usage: None,
             last_provider_instance_id: None,
+            agent_session: None,
         },
         run: Run {
             id: run_id.clone(),
@@ -125,6 +126,7 @@ fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
         attachments: vec![],
         workspace_root: spec.workspace_root.clone(),
         permission_handler: Arc::new(FixedDecision(spec.decision.clone())),
+        conversation: Default::default(),
     }
 }
 
