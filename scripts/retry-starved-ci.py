@@ -7,8 +7,7 @@ step run and the STARVED annotation. That outcome says nothing about the
 commit, so this re-runs the run's failed jobs and their dependents, waits for
 the new attempt and repeats up to MAX_ATTEMPTS. A job that ran and failed, a
 cancel for any other reason, a deleted branch or a newer ci run on the branch
-stops it. A newer commit alone does not: a docs-only push starts no ci run, and
-skipping the retry then would leave the last real commit unbuilt.
+stops it. A push without a desktop release cannot replace a pending release.
 """
 
 import json
@@ -49,9 +48,30 @@ def branch_exists(run):
 
 def newer_run(repo, run):
     branch = quote(run["head_branch"], safe="")
-    runs = api(f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs"
-               f"?branch={branch}&event={run['event']}&per_page=1")["workflow_runs"]
-    return runs and runs[0]["id"] != run["id"] and runs[0]["run_number"] > run["run_number"]
+    query = (f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs"
+             f"?branch={branch}&event={run['event']}&per_page=100")
+    page = 1
+    while True:
+        runs = api(f"{query}&page={page}")["workflow_runs"]
+        for candidate in runs:
+            if candidate["run_number"] <= run["run_number"]:
+                return False
+            if run["event"] != "push":
+                return True
+            jobs = api(f"repos/{repo}/actions/runs/{candidate['id']}/jobs?per_page=100")["jobs"]
+            if any(job["name"].startswith("macos-binary (") and job["conclusion"] != "skipped"
+                   for job in jobs):
+                return True
+        if len(runs) < 100:
+            return False
+        page += 1
+
+
+def reports_dependency_failure(job):
+    return (job["name"] == "rust" and job["conclusion"] == "failure"
+            and any(step["name"] == "Verify required CI results" and step["conclusion"] == "failure"
+                    for step in job["steps"]))
+
 
 
 def blocker(repo, run):
@@ -59,7 +79,8 @@ def blocker(repo, run):
     if run["conclusion"] == "success":
         return "the run passed"
     jobs = api(f"repos/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
-    failed = [job for job in jobs["jobs"] if job["conclusion"] not in PASSED]
+    failed = [job for job in jobs["jobs"] if job["conclusion"] not in PASSED
+              and not reports_dependency_failure(job)]
     if not failed:
         return "no job failed"
     real = [job["name"] for job in failed if not starved(repo, job)]

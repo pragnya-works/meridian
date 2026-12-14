@@ -3,64 +3,7 @@ name: ci
 on:
   push:
     branches: [main]
-    paths: &rust-inputs
-      - Cargo.toml
-      - Cargo.lock
-      - LICENSE
-      - 'rust-toolchain*'
-      - '.cargo/**'
-      - rustfmt.toml
-      - .rustfmt.toml
-      - clippy.toml
-      - .clippy.toml
-      - 'crates/**'
-      - scripts/package-macos.sh
-      - scripts/build-macos-binary.sh
-      - scripts/macos-binary-hash.py
-      - 'scripts/macos-dmg/**'
-      - scripts/publish-macos-preview.sh
-      - scripts/publish-macos-r2.sh
-      - tests/macos-binary-hash.py
-      - tests/macos-dmg.sh
-      - tests/publish-macos-preview.py
-      - tests/publish-macos-r2.py
-      - scripts/retry-starved-ci.py
-      - tests/retry-starved-ci.py
-      - scripts/prune-ci-caches.py
-      - .github/workflows/supply-chain.yml
-      - tests/check-architecture.py
-      - scripts/check-architecture.py
-      - scripts/supply-chain-tools.env
-      - scripts/release-tools.env
-      - scripts/test-tools.env
-      - scripts/run-core-mutants-diff.sh
-      - fuzz/**
-      - tests/check-fuzz-manifest.py
-      - scripts/check-coverage.py
-      - tests/check-coverage.py
-      - scripts/check-rustdoctor-trend.py
-      - tests/check-rustdoctor-trend.py
-      - scripts/check-duplicate-dependencies.py
-      - tests/check-duplicate-dependencies.py
-      - dependency-duplicates-baseline.json
-      - rust-doctor.toml
-      - rustdoctor-baseline.json
-      - .github/workflows/rustdoctor.yml
-      - scripts/check-binary-size.py
-      - tests/check-binary-size.py
-      - binary-size-baseline.json
-      - coverage-baseline.json
-      - .config/nextest.toml
-      - about.toml
-      - about.hbs
-      - deny.toml
-      - tests/prune-ci-caches.py
-      - .github/workflows/ci.yml
-      - .github/workflows/ci-followup.yml
-      # Every input to the DMG and the publishers belongs here, or its change ships no preview.
-      - '!**/*.md'
   pull_request:
-    paths: *rust-inputs
   workflow_dispatch:
 
 permissions:
@@ -71,11 +14,75 @@ permissions:
 # keys by what precedes them and keeps the newest of each group.
 
 jobs:
-  rust:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      workspace: ${{ steps.plan.outputs.workspace }}
+      mutants: ${{ steps.plan.outputs.mutants }}
+      web: ${{ steps.plan.outputs.web }}
+      package: ${{ steps.plan.outputs.package }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: python3 scripts/ci-plan.py >> "$GITHUB_OUTPUT"
+      - run: python3 tests/ci-plan.py
+      - run: python3 scripts/check-architecture.py
+
+  quality:
+    needs: changes
+    if: needs.changes.outputs.workspace == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: python3 tests/publish-macos-preview.py
+      - run: python3 tests/publish-macos-r2.py
+      - run: python3 tests/macos-binary-hash.py
+      - run: python3 tests/retry-starved-ci.py
+      - run: python3 tests/prune-ci-caches.py
+      - run: python3 tests/check-fuzz-manifest.py
+      - run: python3 tests/check-architecture.py
+      - run: python3 tests/check-coverage.py
+      - run: python3 tests/check-rustdoctor-trend.py
+      - run: python3 tests/check-duplicate-dependencies.py
+      - run: python3 tests/check-binary-size.py
+
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test
+
+  workspace:
+    needs: changes
+    if: needs.changes.outputs.workspace == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     concurrency:
-      group: ci-rust-${{ github.event_name }}-${{ github.ref }}
+      group: ci-rust-${{ needs.changes.outputs.publish }}-${{ github.event_name }}-${{ github.ref }}
       cancel-in-progress: true
     env:
       # Full debug info made the test build 46% larger and 21% slower; line tables keep backtraces.
@@ -109,19 +116,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --all --check
-      - run: python3 tests/publish-macos-preview.py
-      - run: python3 tests/publish-macos-r2.py
-      - run: python3 tests/macos-binary-hash.py
-      - run: python3 tests/retry-starved-ci.py
-      - run: python3 tests/prune-ci-caches.py
-      - run: python3 tests/check-fuzz-manifest.py
-      - run: python3 tests/check-architecture.py
-      - run: python3 tests/check-coverage.py
-      - run: python3 tests/check-rustdoctor-trend.py
-      - run: python3 tests/check-duplicate-dependencies.py
-      - run: python3 tests/check-binary-size.py
-      - run: python3 scripts/check-architecture.py
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run tests with nextest and measure coverage
         run: |
@@ -140,7 +134,9 @@ jobs:
           retention-days: 14
 
   core-mutants:
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: needs.changes.outputs.mutants == 'true'
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -160,19 +156,27 @@ jobs:
           source scripts/test-tools.env
           cargo install cargo-nextest --version "$CARGO_NEXTEST_VERSION" --locked --root .test-tools
           cargo install cargo-mutants --version "$CARGO_MUTANTS_VERSION" --locked --root .test-tools
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Warm the trusted Linux tool cache for pull requests
+        if: github.ref == 'refs/heads/main' && steps.mutation-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          save-if: false
+          path: .test-tools
+          key: test-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/test-tools.env', 'rust-toolchain.toml') }}
       - name: Mutate core lines changed by this pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           export PATH="$PWD/.test-tools/bin:$PATH"
-          scripts/run-core-mutants-diff.sh "origin/${{ github.base_ref }}"
+          scripts/run-core-mutants-diff.sh "$BASE_SHA"
 
   supply-chain:
+    needs: changes
+    if: needs.changes.outputs.workspace == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
-      group: ci-supply-chain-${{ github.event_name }}-${{ github.ref }}
+      group: ci-supply-chain-${{ needs.changes.outputs.publish }}-${{ github.event_name }}-${{ github.ref }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -201,7 +205,8 @@ jobs:
       - run: python3 scripts/check-duplicate-dependencies.py
 
   macos-binary:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: changes
+    if: needs.changes.outputs.package == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     concurrency:
@@ -247,7 +252,7 @@ jobs:
           source scripts/release-tools.env
           cargo install cargo-auditable --version "$CARGO_AUDITABLE_VERSION" --locked --root .release-tools
       - name: Save pinned release tools
-        if: matrix.target == 'aarch64-apple-darwin' && steps.binary-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && matrix.target == 'aarch64-apple-darwin' && steps.binary-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .release-tools
@@ -255,6 +260,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.binary-cache.outputs.cache-hit != 'true'
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: '${{ matrix.target }}'
       - name: Build the architecture binary
         if: steps.binary-cache.outputs.cache-hit != 'true'
@@ -270,7 +276,7 @@ jobs:
           cp "$binary" artifacts/macos-binary/meridian
           python3 scripts/check-binary-size.py "$binary" "${{ matrix.target }}"
       - name: Save the compiled binary
-        if: steps.binary-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.binary-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/${{ matrix.target }}/release/meridian
@@ -283,7 +289,6 @@ jobs:
 
   dmg:
     needs: macos-binary
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 20
     concurrency:
@@ -335,7 +340,7 @@ jobs:
             cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli --root .release-tools
           fi
       - name: Save pinned release tools
-        if: steps.dmg-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.dmg-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .release-tools
@@ -343,7 +348,7 @@ jobs:
       - name: Restore the DMG build tools
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         id: tools-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: artifacts/macos-tools
           key: macos-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.version }}-${{ hashFiles('scripts/macos-dmg/requirements.txt') }}
@@ -354,6 +359,12 @@ jobs:
             python3 -m venv artifacts/macos-tools
           fi
           artifacts/macos-tools/bin/python -m pip install -r scripts/macos-dmg/requirements.txt
+      - name: Save the DMG build tools
+        if: github.ref == 'refs/heads/main' && steps.tools-cache.outputs.cache-hit != 'true' && steps.dmg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: artifacts/macos-tools
+          key: macos-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.version }}-${{ hashFiles('scripts/macos-dmg/requirements.txt') }}
       # The build number is main's commit count, so main must stay append-only.
       - name: Package the DMG
         if: steps.dmg-cache.outputs.cache-hit != 'true'
@@ -373,7 +384,7 @@ jobs:
           bash tests/macos-dmg.sh "target/macos/$dmg" "${cpus[@]}"
           (cd target/macos && shasum -a 256 "$dmg" > "$dmg.sha256")
       - name: Cache the verified DMG
-        if: steps.dmg-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.dmg-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -388,10 +399,40 @@ jobs:
             target/macos/Meridian-macOS-universal.dmg.sha256
           retention-days: 2
 
+  # Keep the existing required context. A skipped dependency must never hide a failure.
+  rust:
+    if: always()
+    needs: [changes, quality, workspace, supply-chain, core-mutants, web, macos-binary, dmg]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify required CI results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            def expected($flag):
+              if $flag == "true" then "success"
+              elif $flag == "false" then "skipped"
+              else error("missing CI plan") end;
+            .changes.outputs as $plan |
+            .changes.result == "success" and
+            .quality.result == expected($plan.workspace) and
+            .workspace.result == expected($plan.workspace) and
+            .["supply-chain"].result == expected($plan.workspace) and
+            .["core-mutants"].result == expected($plan.mutants) and
+            .web.result == expected($plan.web) and
+            .["macos-binary"].result == expected($plan.package) and
+            .dmg.result == expected($plan.package)
+          ' <<< "$RESULTS"
+
   publish:
     # Never cancel a publish: two at once could move the R2 latest pointer backwards.
-    needs: [rust, supply-chain, dmg]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [changes, rust, supply-chain, dmg]
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.changes.result == 'success' && needs.changes.outputs.publish == 'true' &&
+      needs.rust.result == 'success' && needs.supply-chain.result == 'success' && needs.dmg.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:

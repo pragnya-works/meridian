@@ -65,9 +65,11 @@ if match := re.fullmatch(rf"repos/{repo}/actions/runs/7/attempts/(\\d+)/jobs\\?p
 if match := re.fullmatch(rf"repos/{repo}/check-runs/(\\d+)/annotations", path):
     job = next(job for a in state["attempts"] for job in a["jobs"] if job["id"] == int(match[1]))
     reply([{"annotation_level": "failure", "message": job["annotation"]}])
-if path == f"repos/{repo}/actions/workflows/3/runs?branch=main&event=push&per_page=1":
+if path == f"repos/{repo}/actions/workflows/3/runs?branch=main&event=push&per_page=100&page=1":
     newest = state["newest"]
     reply({"workflow_runs": [{"id": newest, "run_number": 40 + (newest != 7)}]})
+if path == f"repos/{repo}/actions/runs/8/jobs?per_page=100":
+    reply({"jobs": [{"name": "macos-binary (arm64)", "conclusion": state["binary"]}]})
 if path == f"repos/{repo}/git/ref/heads/main":
     if state["tip"] is None:
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
@@ -95,10 +97,10 @@ def starved_attempt(base):
 PASSED = {"conclusion": "success", "jobs": [job(900, "rust", "success")]}
 
 
-def check(name, attempts, expected_reruns, reason, tip=SHA, newest=7):
+def check(name, attempts, expected_reruns, reason, tip=SHA, newest=7, binary="success"):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        state = {"attempts": attempts, "current": 1, "lag": 0, "reruns": 0, "sha": SHA, "tip": tip, "newest": newest}
+        state = {"binary": binary, "attempts": attempts, "current": 1, "lag": 0, "reruns": 0, "sha": SHA, "tip": tip, "newest": newest}
         (root / "state.json").write_text(json.dumps(state))
         stub = root / "gh"
         stub.write_text(f"#!{sys.executable}\n" + GITHUB)
@@ -118,6 +120,14 @@ if __name__ == "__main__":
     check("starved slice recovers", [starved_attempt(0), PASSED], 1, "the run passed")
     check("starved twice then recovers", [starved_attempt(0), starved_attempt(10), PASSED], 2, "the run passed")
     check("starvation persists", [starved_attempt(10 * n) for n in range(4)], 3, "no runner for 4 attempts")
+    reported = starved_attempt(0)
+    reported["jobs"][0] = job(1, "rust", "failure")
+    reported["jobs"][0]["steps"].append({"name": "Verify required CI results", "conclusion": "failure"})
+    check("summary reports runner starvation", [reported, PASSED], 1, "the run passed")
+    check("newer web push leaves release eligible", [reported, PASSED], 1, "the run passed",
+          newest=8, binary="skipped")
+    reported["jobs"][1] = job(2, "workspace", "failure")
+    check("summary cannot hide a test failure", [reported, PASSED], 0, "ended otherwise: workspace")
     real = starved_attempt(0)
     real["jobs"][0] = job(1, "rust", "failure")
     check("real failure stays red", [real, PASSED], 0, "ended otherwise: rust")
