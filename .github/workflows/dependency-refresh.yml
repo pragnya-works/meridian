@@ -1,8 +1,6 @@
 name: dependency-refresh
 
 on:
-  schedule:
-    - cron: "31 6 1 * *"
   workflow_dispatch:
 
 permissions:
@@ -37,7 +35,7 @@ jobs:
         with:
           path: .outdated-tools
           key: dependency-refresh-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
-      - name: Write the monthly outdated-dependency report
+      - name: Write the outdated-dependency report
         run: |
           mkdir -p artifacts/dependency-refresh
           export PATH="$PWD/.outdated-tools/bin:$PATH"
