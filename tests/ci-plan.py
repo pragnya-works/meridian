@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,42 @@ class Routing(unittest.TestCase):
             with self.subTest(path=path):
                 result = plan({path}, "pull_request", PR)
                 self.assertEqual({key for key, enabled in result.items() if enabled}, expected)
+
+    def test_bundled_inputs_require_pr_packaging(self):
+        for asset in ["app-icon.png", "phosphor/LICENSE", "fonts/OFL.txt", "fonts/NotoSansBengali-OFL.txt"]:
+            with self.subTest(asset=asset):
+                path = f"crates/meridian-ui/assets/{asset}"
+                self.assertTrue(plan({path}, "pull_request", PR)["package"])
+                self.assertTrue(plan({path}, "push", MAIN)["publish"])
+        self.assertFalse(plan({"crates/meridian-ui/assets/fonts/Geist-Regular.ttf"},
+                              "pull_request", PR)["package"])
+
+    def test_packager_and_router_agree_on_missing_and_empty_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "scripts/package-macos.sh")
+            script.parent.mkdir()
+            shutil.copy(ROOT / "scripts/package-macos.sh", script)
+            command = ["bash", str(script)]
+            declared = subprocess.check_output([*command, "--list-inputs"])
+            paths = declared.decode().rstrip("\0").split("\0")
+            for path in paths:
+                target = Path(tmp, path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"x")
+            subprocess.run([*command, "--check-inputs"], check=True)
+            for path in paths:
+                with self.subTest(path=path):
+                    self.assertTrue(plan({path}, "pull_request", PR)["package"])
+                    target = Path(tmp, path)
+                    target.unlink()
+                    self.assertEqual(subprocess.check_output([*command, "--list-inputs"]), declared)
+                    for missing in (True, False):
+                        if not missing:
+                            target.touch()
+                        result = subprocess.run([*command, "--check-inputs"], capture_output=True)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(path.encode(), result.stderr)
+                    target.write_bytes(b"x")
 
     def test_release_boundary(self):
         for path in ["LICENSE", "about.hbs", "Cargo.toml", "Cargo.lock", ".cargo/config.toml",
@@ -77,6 +114,9 @@ class Routing(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(set(result.stdout.splitlines()), {
                 "workspace=true", "mutants=true", "web=true", "package=false", "publish=false"})
+            invalid = run("pull_request", {"pull_request": {"base": {"sha": "0" * 40}}})
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertEqual(invalid.stdout, "")
             for before in ["--stat", "f" * 40]:
                 failed = run("push", {"before": before})
                 self.assertNotEqual(failed.returncode, 0)

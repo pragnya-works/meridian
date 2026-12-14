@@ -5,8 +5,17 @@ import re
 import subprocess
 from pathlib import Path
 
-PACKAGE = {
-    "Cargo.toml", "Cargo.lock", "LICENSE", "about.toml", "about.hbs",
+
+def package_inputs():
+    script = Path(__file__).with_name("package-macos.sh")
+    raw = subprocess.check_output(["bash", script, "--list-inputs"])
+    if not raw.endswith(b"\0") or b"" in raw[:-1].split(b"\0"):
+        raise ValueError("missing macOS package inputs")
+    return {os.fsdecode(path) for path in raw[:-1].split(b"\0")}
+
+
+PACKAGE = package_inputs() | {
+    "Cargo.toml", "Cargo.lock",
     "scripts/build-macos-binary.sh", "scripts/macos-binary-hash.py",
     "scripts/package-macos.sh", "scripts/release-tools.env",
     "scripts/publish-macos-preview.sh", "scripts/publish-macos-r2.sh",
@@ -54,6 +63,8 @@ def changed_paths(event, payload):
     if not re.fullmatch("[0-9a-f]{40}", base):
         raise ValueError("invalid base commit")
     if base == "0" * 40:
+        if event != "push":
+            raise ValueError("invalid PR base commit")
         base = subprocess.check_output(["git", "hash-object", "-t", "tree", "--stdin"],
                                        input=b"").decode().strip()
     # Report both sides of moves. GitHub's path filters can truncate large diffs.

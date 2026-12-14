@@ -56,30 +56,40 @@ def fetch_revision(revision: str) -> None:
     subprocess.run(["git", "fetch", "--quiet", "--no-tags", "origin", revision], cwd=ROOT)
 
 
-def github_push_base() -> str | None:
-    if os.environ.get("GITHUB_EVENT_NAME") != "push":
+def github_event_base() -> str | None:
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if event not in ("push", "pull_request"):
         return None
     event_path = os.environ.get("GITHUB_EVENT_PATH")
     if not event_path:
-        raise ValueError("GitHub push event did not provide GITHUB_EVENT_PATH")
+        raise ValueError(f"GitHub {event} event did not provide GITHUB_EVENT_PATH")
     try:
         payload = json.loads(Path(event_path).read_text())
     except (OSError, json.JSONDecodeError) as error:
-        raise ValueError(f"GitHub push event payload is unreadable: {error}") from error
+        raise ValueError(f"GitHub {event} event payload is unreadable: {error}") from error
     if not isinstance(payload, dict):
-        raise ValueError("GitHub push event payload is not an object")
-    before = payload.get("before")
-    if before == ZERO_SHA:
-        return EMPTY_TREE
+        raise ValueError(f"GitHub {event} event payload is not an object")
+    if event == "push":
+        revision = payload.get("before")
+        if revision == ZERO_SHA:
+            return EMPTY_TREE
+        field = "before"
+    else:
+        try:
+            revision = payload["pull_request"]["base"]["sha"]
+        except (KeyError, TypeError) as error:
+            raise ValueError("GitHub pull_request event lacks a base SHA") from error
+        field = "base"
     if (
-        not isinstance(before, str)
-        or len(before) != 40
-        or any(character not in "0123456789abcdef" for character in before)
+        not isinstance(revision, str)
+        or revision == ZERO_SHA
+        or len(revision) != 40
+        or any(character not in "0123456789abcdef" for character in revision)
     ):
-        raise ValueError("GitHub push event payload has no valid before revision")
-    if resolve_treeish(before) is None:
-        fetch_revision(before)
-    return before
+        raise ValueError(f"GitHub {event} event payload has no valid {field} revision")
+    if event == "push" and resolve_treeish(revision) is None:
+        fetch_revision(revision)
+    return revision
 
 
 def base_ref(explicit: str | None = None) -> str | None:
@@ -89,20 +99,13 @@ def base_ref(explicit: str | None = None) -> str | None:
             raise ValueError(f"--base `{explicit}` does not resolve to a readable git tree")
         return resolved
 
-    candidates = []
-    push_base = github_push_base()
-    if push_base is not None:
-        candidates.append((push_base, True))
-    candidates += [("origin/main", False), ("main", False)]
-    for candidate, required in candidates:
-        resolved = resolve_treeish(candidate)
-        if resolved is not None:
-            return resolved
-        if required:
-            raise ValueError(
-                f"GitHub push base `{candidate}` is not available; fetch the preceding revision"
-            )
-    return None
+    event_base = github_event_base()
+    if event_base is None:
+        return resolve_treeish("origin/main") or resolve_treeish("main")
+    resolved = resolve_treeish(event_base)
+    if resolved is None:
+        raise ValueError(f"GitHub event base `{event_base}` is not available; fetch the preceding revision")
+    return resolved
 
 
 def line_count(data: bytes) -> int:

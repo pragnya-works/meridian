@@ -132,6 +132,33 @@ class ArchitectureGuardTests(unittest.TestCase):
         guard.check_core_purity(errors)
         self.assertEqual(errors, [])
 
+    def test_pr_uses_event_base_even_if_main_shrank_or_grew(self):
+        for current, later, expected in [(2001, 1900, 0), (2002, 2002, 1)]:
+            with self.subTest(current=current), guard_repo() as repo:
+                write_lines(repo / "large.rs", 2001)
+                base = commit_all(repo, "PR base")
+                write_lines(repo / "large.rs", later)
+                mark_origin_main(repo, commit_all(repo, "main moved"))
+                git(repo, "checkout", "-q", "--detach", base)
+                write_lines(repo / "large.rs", current)
+                (repo / "README.md").write_text("docs")
+                commit_all(repo, "PR")
+                result = run_guard(repo, {"pull_request": {"base": {"sha": base}}},
+                                   env={"GITHUB_EVENT_NAME": "pull_request"})
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertIn("grew from 2001 to 2002", result.stderr)
+
+    def test_invalid_pr_base_never_falls_back_to_main(self):
+        with guard_repo() as repo:
+            mark_origin_main(repo, commit_all(repo, "current"))
+            for base in [None, {}, {"sha": "main"}, {"sha": ZERO_SHA}, {"sha": "a" * 40}]:
+                with self.subTest(base=base):
+                    result = run_guard(repo, {"pull_request": {"base": base}},
+                                       env={"GITHUB_EVENT_NAME": "pull_request"})
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("architecture guard:", result.stderr)
+
     def test_push_compares_against_event_before_when_origin_main_is_head(self):
         with guard_repo() as repo:
             write_lines(repo / "large.rs", 2001)
