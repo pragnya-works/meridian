@@ -80,6 +80,44 @@ fn painted(harness: &Harness<'_, Shell>, wanted: &str) -> bool {
 }
 
 #[test]
+fn model_errors_wrap_at_natural_spacing_and_remain_accessible() {
+    for message in [
+        "Offline".to_owned(),
+        format!(
+            "Can’t find the project folder “/workspace/{}”. Restore it.",
+            "a".repeat(90)
+        ),
+        format!(
+            "Agent unavailable.\nCheck the configuration for {}.",
+            "Café বাংলা ".repeat(12)
+        ),
+    ] {
+        let (shell, _, thread) = shell_with_thread("Menu");
+        let mut harness = harness(shell);
+        harness.state_mut().apply(ClientUpdate::Models {
+            model: None,
+            provider_instance_id: thread.model_selection.provider_instance_id,
+            result: Err(message.clone()),
+        });
+        steps(&mut harness, 2);
+        open(&mut harness, "Replay (offline)");
+        harness.get_by_label(&message);
+        let galley = harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                egui::Shape::Text(text) if text.galley.job.text == message => Some(&text.galley),
+                _ => None,
+            })
+            .expect("the painted model error");
+        assert!(!galley.job.justify);
+        assert!(!galley.elided);
+        assert_eq!(galley.rows.len() == 1, message == "Offline");
+    }
+}
+
+#[test]
 fn each_model_says_what_it_is_for_and_picking_one_pins_it() {
     let (shell, thread) = shell_with_models(None, &["Alpha", "Beta"]);
     let agent = thread.model_selection.provider_instance_id;

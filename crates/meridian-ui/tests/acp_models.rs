@@ -129,17 +129,27 @@ impl Desktop {
         );
         self.click("Late agent");
         self.window.get_by_label(&warning);
-        self.window.key_press(egui::Key::Escape);
-        self.draw();
 
         self.window
             .get_by_role_and_label(egui::accesskit::Role::Button, "Late project")
             .hover();
         self.draw();
         self.click("New thread in Late project");
+        assert_eq!(self.model().models(AGENT), Some(&ModelCatalog::Loading));
+        assert!(self.reads("Late agent", "Loading models…"));
+        self.click("Late agent");
+        self.window.get_by_label("Loading models…");
+        assert!(self.window.query_by_label(&warning).is_none());
         self.wait_until("models in the valid project", |desktop| {
             desktop.model_ids() == ["fast", "smart"]
         });
+        for name in ["Fast", "Smart"] {
+            self.window.get_by_label(name);
+        }
+        assert!(self.window.query_by_label("Loading models…").is_none());
+        assert!(self.window.query_by_label(&warning).is_none());
+        self.window.key_press(egui::Key::Escape);
+        self.draw();
     }
 
     /// Opens the model menu, reads which of `names` it lists, and closes it.

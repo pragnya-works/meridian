@@ -566,12 +566,6 @@ fn note(ui: &mut Ui, text: &str) {
     );
     let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y + 18.0), Sense::hover());
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(INSET, 9.0))));
-    child.add(
-        egui::Label::new(
-            egui::RichText::new(text)
-                .font(theme::body(12.5))
-                .color(theme::text_muted()),
-        )
-        .wrap(),
-    );
+    // Reuse the measured lines so the menu cannot justify the text a second time.
+    child.add(egui::Label::new(galley));
 }
