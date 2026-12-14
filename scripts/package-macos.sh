@@ -12,12 +12,19 @@ licenses=(
     "$assets/fonts/NotoSansBengali-OFL.txt:NotoSansBengali-OFL.txt"
 )
 
+inputs=("$app_icon" "$background_svg" about.toml about.hbs scripts/macos-dmg/{layout.py,requirements.txt})
+for license in "${licenses[@]}"; do
+    inputs+=("${license%%:*}")
+done
+
+# CI also needs missing paths so deleting a required input still selects packaging.
+if [[ $# -eq 1 && $1 == --list-inputs ]]; then
+    printf '%s\0' "${inputs[@]}"
+    exit 0
+fi
+
 check_inputs() {
-    local license input inputs
-    inputs=("$app_icon" "$background_svg" about.toml about.hbs scripts/macos-dmg/{layout.py,requirements.txt})
-    for license in "${licenses[@]}"; do
-        inputs+=("${license%%:*}")
-    done
+    local input
     for input in "${inputs[@]}"; do
         if [[ ! -f "$input" || ! -r "$input" || ! -s "$input" ]]; then
             printf 'Missing, unreadable, or empty macOS packaging input: %s\n' "$input" >&2

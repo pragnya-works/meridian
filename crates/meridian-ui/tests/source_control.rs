@@ -2,6 +2,10 @@
 //! repositories and a bare remote: review, draft, commit, push, open a pull
 //! request, and see a rejected push as durable state.
 
+#[path = "support/sidebar.rs"]
+mod sidebar;
+mod support;
+
 #[path = "support/git.rs"]
 mod git_support;
 
@@ -175,6 +179,8 @@ fn input_value(desktop: &Desktop, prefix: &str) -> Option<String> {
         .find(|value| value.starts_with(prefix))
 }
 
+const THREAD_TITLE: &str = "Ship the feature";
+
 struct Desktop {
     window: egui_kittest::Harness<'static, Shell>,
     client: UiClient,
@@ -223,6 +229,14 @@ impl Desktop {
             .query_all_by_label_contains(text)
             .next()
             .is_some()
+    }
+
+    fn open_thread(&mut self, id: &ThreadId) {
+        self.wait_until("the thread button in the sidebar", |desktop| {
+            sidebar::has_thread(&desktop.window.state().model, id)
+                && desktop.has(Role::Button, THREAD_TITLE)
+        });
+        self.click(Role::Button, THREAD_TITLE);
     }
 
     fn click(&mut self, role: Role, label: &str) {
@@ -329,7 +343,7 @@ fn fixture_isolated(isolated: bool) -> Fixture {
             .create_thread(CreateThreadInput {
                 thread_id: thread_id.clone(),
                 project_id,
-                title: "Ship the feature".to_owned(),
+                title: THREAD_TITLE.to_owned(),
                 model_selection: ModelSelection {
                     provider_instance_id: "writer".to_owned(),
                     model: None,
@@ -368,10 +382,7 @@ fn fixture_isolated(isolated: bool) -> Fixture {
             .build_ui_state(|ui, shell| shell.ui(ui), Shell::default()),
         client: UiClient::connect(url, "git-test-token".to_owned(), Arc::new(|| {})),
     };
-    desktop.wait("the thread in the sidebar", |model| {
-        model.threads.iter().any(|thread| thread.id == thread_id)
-    });
-    desktop.click(Role::Button, "Ship the feature");
+    desktop.open_thread(&thread_id);
     desktop.wait("the agent's finished turn", |model| {
         model.thread.as_ref().is_some_and(|state| {
             state
@@ -393,6 +404,41 @@ fn fixture_isolated(isolated: bool) -> Fixture {
         host,
         desktop,
         thread_id,
+    }
+}
+
+#[test]
+fn sidebar_readiness_matches_the_rendered_row_in_both_reply_orders() {
+    use meridian_ui::client::ClientUpdate;
+
+    for threads_first in [true, false] {
+        let (_, project, thread) = support::shell_with_thread(THREAD_TITLE);
+        let mut window = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 820.0))
+            .build_ui_state(|ui, shell| shell.ui(ui), Shell::default());
+        window.state_mut().apply(ClientUpdate::Connected);
+        window
+            .state_mut()
+            .apply(ClientUpdate::Projects(vec![support::project()]));
+        let mut replies = [
+            ClientUpdate::Threads(vec![thread.clone()]),
+            ClientUpdate::Projects(vec![project]),
+        ];
+        if !threads_first {
+            replies.reverse();
+        }
+        for (index, update) in replies.into_iter().enumerate() {
+            window.state_mut().apply(update);
+            window.run_steps(3);
+            let rendered = window
+                .query_by_role_and_label(Role::Button, &thread.title)
+                .is_some();
+            assert_eq!(rendered, index == 1);
+            assert_eq!(
+                sidebar::has_thread(&window.state().model, &thread.id),
+                rendered
+            );
+        }
     }
 }
 
@@ -609,10 +655,7 @@ fn a_rejected_push_stays_on_screen_with_what_to_do_next() {
             .build_ui_state(|ui, shell| shell.ui(ui), Shell::default()),
         client: UiClient::connect(url, "git-test-token".to_owned(), Arc::new(|| {})),
     };
-    fresh.wait("the thread", |model| {
-        model.threads.iter().any(|thread| thread.id == thread_id)
-    });
-    fresh.click(Role::Button, "Ship the feature");
+    fresh.open_thread(&thread_id);
     fresh.wait("the thread state", |model| {
         model
             .thread
