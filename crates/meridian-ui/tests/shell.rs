@@ -187,7 +187,7 @@ fn an_opened_thought_renders_its_summary_as_markdown() {
     steps(&mut harness, 3);
     harness.get_by_label("Refining the description");
     harness.get_by_label("Checking project status");
-    harness.get_by_label("README.md");
+    harness.get_by_label("I should check README.md first.");
     assert!(harness.query_by_label_contains("**").is_none());
     assert!(harness.query_by_label_contains("`").is_none());
 }

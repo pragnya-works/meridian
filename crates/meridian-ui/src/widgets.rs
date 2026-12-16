@@ -1446,7 +1446,7 @@ pub(crate) fn icon_button_at(
 }
 
 /// Whether `id` was copied recently, scheduling the repaint that resets it.
-fn recently_copied(ui: &Ui, id: egui::Id) -> bool {
+pub(crate) fn recently_copied(ui: &Ui, id: egui::Id) -> bool {
     let now = ui.input(|input| input.time);
     match ui.data(|data| data.get_temp::<f64>(id)) {
         Some(until) if until > now => {

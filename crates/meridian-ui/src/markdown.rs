@@ -1,7 +1,11 @@
+mod prose;
+
+use crate::selection;
 use crate::theme;
 use crate::widgets::{self, Icon};
-use egui::{Align, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Align, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use prose::{Look, Run, Span};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -26,33 +30,36 @@ struct Table {
 
 type Cell = Vec<Span>;
 
-#[derive(Clone, Default)]
-struct Span {
-    text: String,
-    code: bool,
-    strong: bool,
-    emphasis: bool,
-    strike: bool,
-    link: Option<String>,
-}
-
-/// A table while its events stream in: the row and cell being filled, and
-/// the inline style the next text takes.
-#[derive(Default)]
+/// A table while its events stream in.
 struct TableBuilder {
     table: Table,
     row: Vec<Cell>,
-    cell: Cell,
-    style: Span,
+    cell: prose::Inline,
 }
 
 impl TableBuilder {
-    fn push(&mut self, text: &str, code: bool) {
-        self.cell.push(Span {
-            text: text.to_owned(),
-            code,
-            ..self.style.clone()
-        });
+    fn new(alignments: Vec<Alignment>) -> Self {
+        Self {
+            table: Table {
+                alignments,
+                ..Table::default()
+            },
+            row: Vec::new(),
+            cell: prose::Inline::default(),
+        }
+    }
+
+    fn event(&mut self, event: &Event<'_>) {
+        match event {
+            Event::End(TagEnd::TableHead) => self.table.header = std::mem::take(&mut self.row),
+            Event::End(TagEnd::TableRow) => self.table.rows.push(std::mem::take(&mut self.row)),
+            Event::End(TagEnd::TableCell) => {
+                self.row.push(std::mem::take(&mut self.cell.spans));
+            }
+            event => {
+                self.cell.event(event, " ");
+            }
+        }
     }
 }
 
@@ -67,6 +74,22 @@ struct Document {
 }
 
 type DocumentCache = egui::cache::FrameCache<Option<Arc<Document>>, CodeBlocks>;
+type ProseCache = egui::cache::FrameCache<Option<Arc<Vec<prose::Node>>>, Prose>;
+
+const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_DEFINITION_LIST);
+
+#[derive(Default)]
+struct Prose;
+
+impl egui::cache::ComputerMut<&str, Option<Arc<Vec<prose::Node>>>> for Prose {
+    fn compute(&mut self, source: &str) -> Option<Arc<Vec<prose::Node>>> {
+        prose::parse(source, OPTIONS).map(Arc::new)
+    }
+}
 
 impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
     fn compute(&mut self, source: &str) -> Option<Arc<Document>> {
@@ -77,11 +100,6 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
         while source.contains(&marker) {
             marker.push(':');
         }
-        let options = Options::ENABLE_TABLES
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_FOOTNOTES
-            | Options::ENABLE_DEFINITION_LIST;
         let mut markdown = String::new();
         let mut blocks = Vec::new();
         let mut code = None;
@@ -102,57 +120,24 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
             cursor = end;
             blocks.push(block);
         };
-        for (event, span) in Parser::new_ext(source, options).into_offset_iter() {
-            if let Some(builder) = &mut table {
-                match event {
-                    Event::End(TagEnd::Table) => {
-                        let builder = table.take().expect("a table is open");
-                        replace(
-                            span.start,
-                            span.end,
-                            Block::Table(builder.table),
-                            &mut blocks,
-                        );
-                    }
-                    Event::End(TagEnd::TableHead) => {
-                        builder.table.header = std::mem::take(&mut builder.row);
-                    }
-                    Event::End(TagEnd::TableRow) => {
-                        let row = std::mem::take(&mut builder.row);
-                        builder.table.rows.push(row);
-                    }
-                    Event::End(TagEnd::TableCell) => {
-                        let cell = std::mem::take(&mut builder.cell);
-                        builder.row.push(cell);
-                    }
-                    Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
-                        builder.push(&text, false);
-                    }
-                    Event::Code(text) => builder.push(&text, true),
-                    Event::SoftBreak | Event::HardBreak => builder.push(" ", false),
-                    Event::Start(Tag::Strong) => builder.style.strong = true,
-                    Event::End(TagEnd::Strong) => builder.style.strong = false,
-                    Event::Start(Tag::Emphasis) => builder.style.emphasis = true,
-                    Event::End(TagEnd::Emphasis) => builder.style.emphasis = false,
-                    Event::Start(Tag::Strikethrough) => builder.style.strike = true,
-                    Event::End(TagEnd::Strikethrough) => builder.style.strike = false,
-                    Event::Start(Tag::Link { dest_url, .. }) => {
-                        builder.style.link = Some(dest_url.to_string());
-                    }
-                    Event::End(TagEnd::Link) => builder.style.link = None,
-                    _ => {}
+        for (event, span) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
+            if let Some(mut builder) = table.take() {
+                if matches!(event, Event::End(TagEnd::Table)) {
+                    replace(
+                        span.start,
+                        span.end,
+                        Block::Table(builder.table),
+                        &mut blocks,
+                    );
+                } else {
+                    builder.event(&event);
+                    table = Some(builder);
                 }
                 continue;
             }
             match event {
                 Event::Start(Tag::Table(alignments)) => {
-                    table = Some(TableBuilder {
-                        table: Table {
-                            alignments,
-                            ..Table::default()
-                        },
-                        ..TableBuilder::default()
-                    });
+                    table = Some(TableBuilder::new(alignments));
                 }
                 Event::Start(Tag::CodeBlock(kind)) => {
                     let indented = matches!(kind, CodeBlockKind::Indented);
@@ -190,7 +175,7 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
         markdown.push_str(&source[cursor..]);
         let mut terminal = vec![false; blocks.len()];
         if let Some(last) = terminal.last_mut() {
-            *last = !has_visible_markdown(&source[cursor..], options);
+            *last = !has_visible_markdown(&source[cursor..]);
         }
         Some(Arc::new(Document {
             markdown,
@@ -202,8 +187,8 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
     }
 }
 
-fn has_visible_markdown(source: &str, options: Options) -> bool {
-    Parser::new_ext(source, options).any(|event| match event {
+fn has_visible_markdown(source: &str) -> bool {
+    Parser::new_ext(source, OPTIONS).any(|event| match event {
         Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text) => {
             !text.trim().is_empty()
         }
@@ -221,11 +206,18 @@ pub(crate) fn show(
 ) {
     // Blocks are numbered from zero in each document.
     ui.push_id(("markdown", id), |ui| {
+        let prose = ui.memory_mut(|m| m.caches.cache::<ProseCache>().get(source).clone());
+        if let Some(nodes) = prose {
+            prose::show(ui, &nodes);
+            return;
+        }
         ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
+        ui.style_mut().interaction.selectable_labels = true;
         // Inline code reads as a raised chip.
         ui.style_mut().visuals.code_bg_color = theme::surface_hover();
         let document = ui.memory_mut(|m| m.caches.cache::<DocumentCache>().get(source).clone());
         let viewer = CommonMarkViewer::new();
+        let top = ui.available_rect_before_wrap();
         if let Some(document) = document {
             let rewritten = Arc::clone(&document);
             let render_html = move |ui: &mut Ui, html: &str| {
@@ -260,6 +252,7 @@ pub(crate) fn show(
         } else {
             viewer.show(ui, cache, source);
         }
+        selection::foreign(ui, ui.min_rect().intersect(top));
     });
 }
 
@@ -295,7 +288,11 @@ fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool, terminal:
                             theme::text(),
                         );
                         job.wrap.max_width = ui.available_width();
-                        ui.add(Label::new(job).wrap().selectable(true));
+                        for section in &mut job.sections {
+                            section.format.line_height =
+                                Some((section.format.font_id.size * 1.5).round());
+                        }
+                        selection::text(ui, ui.make_persistent_id("code"), job);
                     });
             });
         block_break(ui, adjacent, terminal);
@@ -351,14 +348,36 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool, terminal: bool) {
         .header
         .len()
         .max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
-    let body = theme::body(13.5);
-    let head = theme::medium(12.5);
+    // Cells fill the row, so selected rows copy as consecutive lines.
+    let height = (ui.text_style_height(&egui::TextStyle::Body) + CELL_Y * 2.0).round();
+    let cell = |font: egui::FontId, strong, color| Look {
+        font,
+        strong,
+        code: 12.5,
+        line: height,
+        width: f32::INFINITY,
+        color,
+        strong_color: theme::text_strong(),
+    };
+    let head = cell(
+        theme::medium(12.5),
+        theme::semibold(12.5),
+        theme::text_muted(),
+    );
+    let body = cell(theme::body(13.5), theme::semibold(13.5), theme::text());
+    let runs = std::iter::once((&table.header, &head))
+        .chain(table.rows.iter().map(|row| (row, &body)))
+        .map(|(cells, look)| {
+            cells
+                .iter()
+                .map(|cell| Run::new(ui, cell, look))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
     let mut widths = vec![0.0_f32; columns];
-    for (cells, font) in
-        std::iter::once((&table.header, &head)).chain(table.rows.iter().map(|row| (row, &body)))
-    {
-        for (index, cell) in cells.iter().enumerate() {
-            widths[index] = widths[index].max(cell_width(ui, cell, font));
+    for row in &runs {
+        for (width, run) in widths.iter_mut().zip(row) {
+            *width = width.max(run.galley.size().x);
         }
     }
     let widths = widths
@@ -378,32 +397,23 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool, terminal: bool) {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                         let row_width = total.max(ui.available_width());
-                        table_row(
-                            ui,
-                            &table.header,
-                            &widths,
-                            &table.alignments,
-                            &head,
-                            theme::text_muted(),
-                            row_width,
-                            true,
-                        );
-                        for (index, row) in table.rows.iter().enumerate() {
-                            let top = ui.cursor().top();
-                            table_row(
-                                ui,
-                                row,
-                                &widths,
-                                &table.alignments,
-                                &body,
-                                theme::text(),
-                                row_width,
-                                false,
-                            );
-                            if index > 0 || !table.header.is_empty() {
+                        let cells = std::iter::once(&table.header).chain(&table.rows);
+                        for (index, (cells, runs)) in cells.zip(&runs).enumerate() {
+                            if cells.is_empty() {
+                                continue;
+                            }
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(row_width, height), Sense::hover());
+                            if index == 0 {
+                                ui.painter().rect_filled(rect, 0.0, theme::surface());
+                            }
+                            ui.push_id(index, |ui| {
+                                table_row(ui, cells, runs, &widths, &table.alignments, rect);
+                            });
+                            if index > 1 || (index == 1 && !table.header.is_empty()) {
                                 ui.painter().hline(
-                                    ui.min_rect().left()..=ui.min_rect().left() + row_width,
-                                    top,
+                                    rect.x_range(),
+                                    rect.top(),
                                     Stroke::new(1.0, theme::border()),
                                 );
                             }
@@ -418,95 +428,28 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool, terminal: bool) {
     });
 }
 
-fn cell_width(ui: &Ui, cell: &Cell, font: &egui::FontId) -> f32 {
-    cell.iter()
-        .map(|span| {
-            let font = if span.code {
-                theme::mono(12.5)
-            } else {
-                font.clone()
-            };
-            let padding = if span.code { 8.0 } else { 0.0 };
-            ui.painter()
-                .layout_no_wrap(span.text.clone(), font, theme::text())
-                .size()
-                .x
-                + padding
-        })
-        .sum()
-}
-
-#[expect(clippy::too_many_arguments, reason = "one row of a hand-laid table")]
 fn table_row(
     ui: &mut Ui,
     cells: &[Cell],
+    runs: &[Run],
     widths: &[f32],
     alignments: &[Alignment],
-    font: &egui::FontId,
-    color: egui::Color32,
-    row_width: f32,
-    header: bool,
+    rect: egui::Rect,
 ) {
-    if cells.is_empty() {
-        return;
-    }
-    let height = ui.text_style_height(&egui::TextStyle::Body) + CELL_Y * 2.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(row_width, height), Sense::hover());
-    if header {
-        ui.painter().rect_filled(rect, 0.0, theme::surface());
-    }
     let mut x = rect.left();
-    for (index, cell) in cells.iter().enumerate() {
+    for (index, (cell, run)) in cells.iter().zip(runs).enumerate() {
         let column = widths.get(index).copied().unwrap_or(0.0);
-        let content = cell_width(ui, cell, font);
+        let size = run.galley.size();
         let offset = match alignments.get(index) {
-            Some(Alignment::Right) => column - CELL_X - content,
-            Some(Alignment::Center) => (column - content) / 2.0,
+            Some(Alignment::Right) => column - CELL_X - size.x,
+            Some(Alignment::Center) => (column - size.x) / 2.0,
             _ => CELL_X,
         };
-        let cell_rect = egui::Rect::from_min_size(
-            egui::pos2(x + offset, rect.top()),
-            vec2(content + 1.0, height),
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(cell_rect)
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for span in cell {
-                    inline_span(ui, span, font, color);
-                }
-            },
-        );
+        if !cell.is_empty() {
+            let rect = egui::Rect::from_min_size(egui::pos2(x + offset, rect.top()), size);
+            run.paint(ui, cell, rect, ui.make_persistent_id(index));
+        }
         x += column;
-    }
-}
-
-fn inline_span(ui: &mut Ui, span: &Span, font: &egui::FontId, color: egui::Color32) {
-    let mut text = RichText::new(&span.text).color(color);
-    text = if span.code {
-        text.font(theme::mono(12.5))
-            .background_color(theme::surface_hover())
-    } else {
-        text.font(font.clone())
-    };
-    if span.strong {
-        text = text.color(theme::text_strong());
-    }
-    if span.emphasis {
-        text = text.italics();
-    }
-    if span.strike {
-        text = text.strikethrough();
-    }
-    match &span.link {
-        Some(url) => {
-            ui.hyperlink_to(text.color(theme::accent_strong()), url);
-        }
-        None => {
-            ui.add(Label::new(text).extend());
-        }
     }
 }
 

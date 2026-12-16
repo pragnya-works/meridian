@@ -20,6 +20,7 @@ mod pickers;
 mod plan_dock;
 pub mod preview;
 mod queue_edit;
+mod selection;
 mod settings;
 pub mod shell;
 pub mod sidebar;

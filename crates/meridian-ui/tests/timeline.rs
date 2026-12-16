@@ -1,7 +1,7 @@
 use chrono::{TimeZone, Utc};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{Checkpoint, CheckpointFile, CheckpointStatus, ThreadState};
 use meridian_core::ids::{CheckpointId, RunId, ThreadId};
 use meridian_ui::theme::Motion;
@@ -414,6 +414,9 @@ fn user_messages_anchor_to_the_right_and_keep_left_aligned_text() {
         text.pos.x,
         bubble.left()
     );
+    let lines = &text.galley.rows;
+    assert!(lines.len() > 1);
+    assert_eq!(lines[1].pos.y - lines[0].pos.y, 23.0);
     let copy = harness.get_by_role_and_label(Role::Button, "Copy message");
     assert!(
         (copy.rect().right() - bubble.right()).abs() <= 1.0,
@@ -666,21 +669,19 @@ fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
         .get_by_role_and_label(Role::Button, "Command: cargo fmt --all")
         .rect();
     assert_eq!((read.left(), read.width()), (run.left(), run.width()));
-    let rail = harness
-        .output()
-        .shapes
-        .iter()
-        .find_map(|entry| match &entry.shape {
-            egui::Shape::LineSegment { points, .. }
-                if points[0].x == points[1].x
-                    && points[0].y > read.center().y
-                    && points[1].y < run.center().y =>
-            {
-                Some(points[0].x)
-            }
-            _ => None,
-        })
-        .expect("a hairline joins the two tool icons");
+    let rail = |harness: &Harness<'_, ThreadState>| {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                egui::Shape::LineSegment { points, .. } if points[0].x == points[1].x => {
+                    Some((points[0].x, points[0].y, points[1].y))
+                }
+                _ => None,
+            })
+    };
+    assert_eq!(rail(&harness), None, "no stubs between collapsed rows");
     let glyph_centers = harness
         .output()
         .shapes
@@ -696,7 +697,19 @@ fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
         })
         .collect::<Vec<_>>();
     assert_eq!(glyph_centers.len(), 4, "two tool icons and two carets");
-    assert!(glyph_centers.contains(&rail));
+
+    // Opening a row carries the rail past its details to the next icon.
+    harness
+        .get_by_role_and_label(Role::Button, "Read files: README.md")
+        .click();
+    harness.run();
+    let run = harness
+        .get_by_role_and_label(Role::Button, "Command: cargo fmt --all")
+        .rect();
+    let (x, top, bottom) = rail(&harness).expect("the rail follows the open details");
+    assert!(glyph_centers.contains(&x));
+    assert!(read.center().y < top && bottom < run.center().y);
+    assert!(bottom - top > 32.0);
 
     harness
         .get_by_role_and_label(Role::Button, "Command: cargo fmt --all")
@@ -714,6 +727,70 @@ fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
         .expect("the command row reads as a verb and its target");
     assert_eq!(exit.left(), verb);
     assert!(exit.top() >= run.bottom() + 4.0);
+}
+
+#[test]
+fn described_reads_keep_the_file_and_range_beside_the_caret_and_expand_to_the_full_title() {
+    use egui::Shape;
+    use meridian_core::domain::{RunStatus, TurnItemKind::ToolCall, TurnItemStatus::Completed};
+
+    let title =
+        "Read lines 150-230 in ~/workspace/example/crates/meridian-ui/src/settings/usage.rs";
+    let mut harness = chain_harness(
+        RunStatus::Completed,
+        vec![
+            (1, ToolCall, Completed, Some(title), Some("selected lines")),
+            (2, ToolCall, Completed, Some("read -r input"), None),
+            (3, ToolCall, Completed, Some("Read Project notes.md"), None),
+        ],
+    );
+    harness.set_size(egui::vec2(380.0, 360.0));
+    harness.run();
+    let label = format!("Command: {title}");
+    let read = harness.get_by_role_and_label(Role::Button, &label);
+    let row = read.rect();
+    let text = |label: &str| {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Text(t) if t.galley.job.text == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing painted label {label}"))
+    };
+    assert!(row.contains_rect(text("Read")));
+    let path = text("~/…/settings/usage.rs:150-230");
+    assert!(row.contains_rect(path));
+    assert!(
+        harness.output().shapes.iter().any(|entry| {
+            matches!(&entry.shape, Shape::Rect(r)
+            if r.brush.is_some() && row.contains_rect(r.rect)
+            && (0.0..=12.0).contains(&(r.rect.left() - path.right())))
+        }),
+        "disclosure follows the complete file name"
+    );
+    let command = harness
+        .get_by_role_and_label(Role::Button, "Command: read -r input")
+        .rect();
+    assert!(command.contains_rect(text("Ran")));
+    assert!(command.contains_rect(text("read -r input")));
+    let spaced = text("Read Project notes.md");
+    assert!((spaced.left() - text("Read").left()).abs() <= 1.0);
+    read.click();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, &label);
+    harness.get_by_label(title);
+    harness.get_by_label("selected lines");
+    let heading = harness.get_by_label("Output").rect();
+    assert!(
+        harness.output().shapes.iter().any(|entry| {
+            matches!(&entry.shape, Shape::Rect(r)
+            if r.fill == meridian_ui::theme::code() && r.rect.contains_rect(heading))
+        }),
+        "the caption belongs to the output inset"
+    );
 }
 
 #[test]
@@ -799,8 +876,8 @@ fn a_running_turn_shows_the_pixel_loader_beside_a_shimmering_label_and_timer() {
         .iter()
         .fold(egui::Rect::NOTHING, |grid, cell| grid.union(*cell));
     assert!((grid.width() - 15.0).abs() <= 1.0 && (grid.height() - 15.0).abs() <= 1.0);
-    // The grid sits on the rail node, 20pt left of where the text column starts.
-    let node = egui::pos2(label.left() - 20.0, label.center().y);
+    // The grid sits on the rail node, 19pt left of where the text column starts.
+    let node = egui::pos2(label.left() - 19.0, label.center().y);
     assert!(
         (grid.center() - node).abs().max_elem() <= 1.0,
         "{grid:?} off node {node:?}"
@@ -946,7 +1023,7 @@ fn streaming_text_chains_into_the_first_tool_without_response_footer_spacing() {
         .get_by_role_and_label(Role::Button, "Command: ls ./")
         .rect();
     assert!(
-        (tool.top() - assistant.bottom() - 14.0).abs() <= 0.01,
+        (tool.top() - assistant.bottom() - 16.0).abs() <= 0.01,
         "assistant bottom {:?}, first tool {tool:?}",
         assistant.bottom()
     );
@@ -954,7 +1031,7 @@ fn streaming_text_chains_into_the_first_tool_without_response_footer_spacing() {
         .get_by_role_and_label(Role::Button, "Thought briefly")
         .rect();
     assert!(
-        (assistant.top() - reasoning.bottom() - 16.0).abs() <= 0.01,
+        (assistant.top() - reasoning.bottom() - 18.0).abs() <= 0.01,
         "reasoning row {reasoning:?}, assistant top {:?}",
         assistant.top()
     );
@@ -1133,7 +1210,7 @@ fn streaming_text_chains_into_the_working_row_like_a_tool_row() {
 
     // The working row uses the same 32px rail row as tool rows, so the visual
     // gap from streaming text to its centered label must match the equivalent
-    // text-to-tool transition exactly: 14px of layout spacing plus the row's
+    // text-to-tool transition exactly: 16px of layout spacing plus the row's
     // internal centering.
     let harness = chain_harness(
         RunStatus::Running,
@@ -1148,7 +1225,7 @@ fn streaming_text_chains_into_the_working_row_like_a_tool_row() {
     let text = text_shape_bounds(&harness, "Checking").expect("assistant text");
     let working = text_shape_bounds(&harness, "Working").expect("working label");
     assert!(
-        (working.0 - text.1 - 25.5).abs() <= 0.01,
+        (working.0 - text.1 - 27.5).abs() <= 0.01,
         "assistant bottom {:?}, working label top {:?}",
         text.1,
         working.0
@@ -1178,7 +1255,7 @@ fn streaming_text_chains_into_the_working_row_like_a_tool_row() {
     let text = text_shape_bounds(&reference, "Checking").expect("assistant text");
     let tool_label = text_shape_bounds(&reference, "Ran").expect("tool label");
     assert!(
-        (tool_label.0 - text.1 - 25.5).abs() <= 0.01,
+        (tool_label.0 - text.1 - 27.5).abs() <= 0.01,
         "assistant bottom {:?}, tool label top {:?}",
         text.1,
         tool_label.0
@@ -1217,7 +1294,7 @@ fn the_response_footer_waits_for_the_run_to_settle() {
         .get_by_role_and_label(Role::Button, "Command: ls ./")
         .rect();
     assert!(
-        (tool.top() - text.1 - 14.0).abs() <= 0.01,
+        (tool.top() - text.1 - 16.0).abs() <= 0.01,
         "assistant bottom {:?}, first tool {tool:?}",
         text.1
     );
@@ -1424,7 +1501,7 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
         );
     }
 
-    // Every hairline between abutting rows is the same length.
+    // The rail runs only past open details, never as stubs between rows.
     let hairlines = harness
         .output()
         .shapes
@@ -1436,11 +1513,8 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        hairlines.iter().filter(|length| **length == 8.0).count(),
-        6,
-        "{hairlines:?}"
-    );
+    assert_eq!(hairlines.len(), 2, "{hairlines:?}");
+    assert!(hairlines.iter().all(|length| *length > 32.0));
 
     // The row supplies the verb, so an agent's "Ran" title is not repeated,
     // and a mono target shares the verb's baseline.
@@ -1481,4 +1555,247 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
         "no empty line above the output"
     );
     assert!(output.top() - output_label.bottom() <= 8.0);
+}
+
+fn activity_chain(status: meridian_core::domain::RunStatus) -> Harness<'static, ThreadState> {
+    use meridian_core::domain::{TurnItemKind::*, TurnItemStatus::Completed};
+    chain_harness(
+        status,
+        vec![
+            (
+                1,
+                AssistantMessage,
+                Completed,
+                None,
+                Some("Checking the build."),
+            ),
+            (2, ToolCall, Completed, Some("ls"), Some("Cargo.toml")),
+            (3, Reasoning, Completed, None, Some("Read the manifest.")),
+            (4, ToolCall, Completed, Some("cargo check"), Some("ok")),
+            (5, ToolCall, Completed, Some("cargo test"), Some("ok")),
+            (
+                6,
+                AssistantMessage,
+                Completed,
+                None,
+                Some("The tests passed."),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn settled_activity_folds_in_place_and_retains_open_details() {
+    use meridian_core::domain::RunStatus;
+    let mut view = activity_chain(RunStatus::Completed);
+    let label = "Ran 3 commands";
+    let summary = view.get_by_role_and_label(Role::Button, label);
+    assert_eq!(summary.rect().height(), 32.0);
+    assert_eq!(summary.accesskit_node().data().is_expanded(), Some(false));
+    assert!(view.query_by_label("Command: ls").is_none());
+    let answer_top = view.get_by_label("The tests passed.").rect().top();
+    summary.click_accesskit();
+    view.run();
+    assert_eq!(
+        view.get_by_label("The tests passed.").rect().top() - answer_top,
+        4.0 * 32.0
+    );
+    view.get_by_label("Command: ls").click();
+    view.run();
+    view.get_by_label("Cargo.toml");
+    view.get_by_role_and_label(Role::Button, label).click();
+    view.run();
+    assert!(view.query_by_label("Cargo.toml").is_none());
+    view.get_by_role_and_label(Role::Button, label).click();
+    view.run();
+    view.get_by_label("Cargo.toml");
+    view.get_by_label("Command: ls").click();
+    view.run();
+    view.get_by_label("Command: ls");
+    assert!(view.query_by_label("Cargo.toml").is_none());
+}
+
+#[test]
+fn an_expanded_live_step_stays_open_and_narration_keeps_its_copy_action() {
+    use meridian_core::domain::RunStatus;
+    let mut view = activity_chain(RunStatus::Running);
+    let command = view.get_by_label("Command: ls");
+    let top = command.rect().top();
+    command.click();
+    view.step();
+    view.step();
+    view.get_by_label("Cargo.toml");
+    assert!(view.query_by_label("Copy response").is_none());
+    view.state_mut().runs[0].status = RunStatus::Completed;
+    view.run();
+    view.get_by_label("Cargo.toml");
+    let summary = view.get_by_label("Ran 3 commands");
+    assert_eq!(summary.accesskit_node().data().is_expanded(), Some(true));
+    assert_eq!(top, summary.rect().top());
+    let copies = view
+        .get_all_by_role_and_label(Role::Button, "Copy response")
+        .collect::<Vec<_>>();
+    assert_eq!(copies.len(), 2);
+    let text = view.get_by_label("Checking the build.").rect();
+    assert!(copies[0].rect().left() > text.right());
+    assert!((copies[0].rect().center().y - text.center().y).abs() <= 1.0);
+    assert!(copies[1].rect().top() > view.get_by_label("The tests passed.").rect().bottom());
+    copies[0].click();
+    view.step();
+    assert!(
+        view.output()
+            .platform_output
+            .commands
+            .contains(&egui::OutputCommand::CopyText(
+                "Checking the build.".to_owned()
+            ))
+    );
+}
+
+#[test]
+fn only_uninterrupted_successful_activity_before_an_answer_folds() {
+    use meridian_core::domain::{RunStatus, TurnItemKind, TurnItemStatus};
+    use serde_json::json;
+    let mut view = activity_chain(RunStatus::Completed);
+    let original = view.state().clone();
+    let visible = |view: &mut Harness<'_, ThreadState>| {
+        view.run();
+        view.get_by_label("Command: ls");
+        assert!(view.query_by_label("Ran 3 commands").is_none());
+        *view.state_mut() = original.clone();
+    };
+    view.state_mut().turn_items.remove(3);
+    visible(&mut view);
+    view.state_mut().turn_items[2].run_id = Some(RunId::new());
+    visible(&mut view);
+    view.state_mut().turn_items[5].text = Some("  ".to_owned());
+    visible(&mut view);
+    view.state_mut().turn_items[5].status = TurnItemStatus::Streaming;
+    visible(&mut view);
+    view.state_mut().runs[0].status = RunStatus::Failed;
+    visible(&mut view);
+    for status in [
+        TurnItemStatus::Failed,
+        TurnItemStatus::Streaming,
+        TurnItemStatus::Cancelled,
+    ] {
+        view.state_mut().turn_items[3].status = status;
+        visible(&mut view);
+    }
+    for kind in [TurnItemKind::CommandOutput, TurnItemKind::Notification] {
+        view.state_mut().turn_items[3].kind = kind;
+        visible(&mut view);
+    }
+    for payload in [
+        json!({"exitCode":1}),
+        json!({"success":false}),
+        json!({"kind":"edit"}),
+        json!({"changes":[{"path":"main.rs"}]}),
+    ] {
+        view.state_mut().turn_items[3].payload = Some(payload);
+        visible(&mut view);
+    }
+    let mut extra = original.turn_items[4].clone();
+    extra.id = meridian_core::ids::TurnItemId::new();
+    view.state_mut().turn_items.insert(5, extra);
+    view.run();
+    view.get_by_label("Ran 4 commands");
+}
+
+#[test]
+fn reply_type_separates_headings_prose_and_inline_code_from_the_rail() {
+    use meridian_core::domain::{RunStatus, TurnItemKind, TurnItemStatus};
+    let view = chain_harness(
+        RunStatus::Completed,
+        vec![
+            (
+                1,
+                TurnItemKind::ToolCall,
+                TurnItemStatus::Completed,
+                Some("cargo test"),
+                None,
+            ),
+            (
+                2,
+                TurnItemKind::AssistantMessage,
+                TurnItemStatus::Completed,
+                None,
+                Some("# Verification\n\nRun the suite with `cargo check`."),
+            ),
+        ],
+    );
+    let font = |content: &str| {
+        view.output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                egui::Shape::Text(text) => {
+                    let job = &text.galley.job;
+                    job.sections.iter().find_map(|section| {
+                        let range = section.byte_range.start.0..section.byte_range.end.0;
+                        job.text[range]
+                            .starts_with(content)
+                            .then_some(&section.format.font_id)
+                    })
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {content}"))
+    };
+    let body = font("Run the suite").size;
+    assert!(font("Verification").size > body);
+    assert!(body > font("Ran").size);
+    let code = font("cargo check");
+    assert_eq!(code.family, egui::FontFamily::Monospace);
+    assert!(code.size < body);
+}
+
+#[test]
+fn narration_copy_reveals_on_hover_focus_and_feedback_without_moving_text() {
+    use meridian_core::domain::{RunStatus, TurnItemKind::*, TurnItemStatus::Completed};
+    let mut view = chain_harness(
+        RunStatus::Completed,
+        vec![
+            (
+                1,
+                AssistantMessage,
+                Completed,
+                None,
+                Some("Inspecting dependencies."),
+            ),
+            (2, ToolCall, Completed, Some("cargo tree"), None),
+        ],
+    );
+    let button = view.get_by_label("Copy response").rect();
+    let message = view.get_by_label("Inspecting dependencies.").rect();
+    let visible = |view: &Harness<'_, ThreadState>| {
+        let copy = view
+            .query_by_label("Copy response")
+            .unwrap_or_else(|| view.get_by_label("Copied"));
+        assert_eq!(copy.rect(), button);
+        assert_eq!(
+            view.get_by_label("Inspecting dependencies.").rect(),
+            message
+        );
+        view.output().shapes.iter().any(|entry| {
+            matches!(&entry.shape, egui::Shape::Rect(rect)
+            if rect.brush.is_some() && button.contains_rect(rect.rect))
+        })
+    };
+    assert!(!visible(&view));
+    view.get_by_label("Inspecting dependencies.").hover();
+    view.step();
+    assert!(visible(&view));
+    view.hover_at(egui::pos2(80.0, 300.0));
+    view.step();
+    assert!(!visible(&view));
+    view.get_by_label("Copy response").focus();
+    view.step();
+    assert!(visible(&view));
+    view.get_by_label("Copy response").click_accesskit();
+    view.step();
+    view.get_by_label("Command: cargo tree").focus();
+    view.step();
+    view.get_by_label("Copied");
+    assert!(visible(&view));
 }

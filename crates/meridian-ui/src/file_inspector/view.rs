@@ -224,7 +224,15 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected, markdown: &mut CommonMa
                         .inner_margin(Margin::same(INSET as i8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            crate::markdown::show(ui, markdown, ("inspector", &file.path), text);
+                            let id = egui::Id::unique("inspector-text");
+                            crate::selection::area(ui, id, |ui| {
+                                crate::markdown::show(
+                                    ui,
+                                    markdown,
+                                    ("inspector", &file.path),
+                                    text,
+                                );
+                            });
                         });
                 });
         }

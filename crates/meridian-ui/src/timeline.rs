@@ -1,6 +1,9 @@
 //! Thread timeline: messages, reasoning, tool activity, plans, approvals, and
 //! run outcomes, ordered as they happened.
 
+mod activity;
+mod tool_label;
+
 use crate::client::ClientCommand;
 use crate::diff::{
     DiffLine, DiffLineKind, FileDiff, diff_stats, file_diffs, has_file_diffs, parse_unified,
@@ -8,12 +11,13 @@ use crate::diff::{
 use crate::file_inspector::{FileSelection, tool_paths};
 use crate::plan_dock;
 use crate::preview::{Preview, PreviewJobs};
+use crate::selection;
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon, PixelLoader};
 use chrono::{DateTime, Utc};
 use egui::{
-    Align, CornerRadius, Frame, Label, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2,
-    pos2, vec2,
+    Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2,
+    vec2,
 };
 use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{
@@ -68,6 +72,10 @@ impl Entry<'_> {
             Self::Outcome(run) => Some(&run.id),
             Self::Checkpoint(checkpoint) => Some(&checkpoint.run_id),
         }
+    }
+
+    fn is_reply(&self) -> bool {
+        matches!(self, Self::Item(item) if item.kind == TurnItemKind::AssistantMessage)
     }
 
     fn on_rail(&self) -> bool {
@@ -146,15 +154,20 @@ fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
 
 /// Tool calls, reasoning and live status share one vertical rail: their
 /// icons sit in a single column joined by a hairline, the meridian of a run.
-const RAIL_X: f32 = 12.0;
-const RAIL_TEXT: f32 = 32.0;
+/// Half an icon in, so icons share their left edge with the prose.
+const RAIL_X: f32 = widgets::ICON_INLINE / 2.0;
+const RAIL_TEXT: f32 = 26.0;
+/// How far a row's hover fill reaches past its content.
+const HOVER_BLEED: f32 = 8.0;
 const RAIL_ROW: f32 = 32.0;
 /// Visible gaps between entries. Rail rows abut: each 32pt row already
 /// carries its own padding around its 14pt icon and one line of text.
 const RAIL_GAP: f32 = 0.0;
 /// Between assistant text and the activity it narrates.
 const CONTINUATION_GAP: f32 = 12.0;
-const BLOCK_GAP: f32 = 26.0;
+const BLOCK_GAP: f32 = 24.0;
+/// From a copy button's edge to its glyph.
+const COPY_INSET: f32 = 5.0;
 /// Space above and below an expanded row's details.
 const DETAILS_PAD: f32 = 4.0;
 
@@ -164,36 +177,57 @@ fn gap(ui: &mut Ui, gap: f32) {
     ui.add_space(gap - ui.spacing().item_spacing.y);
 }
 
+fn entry_gap(previous: &Entry<'_>, rail: bool, reply: bool) -> f32 {
+    if matches!(previous, Entry::Item(item) if item.kind == TurnItemKind::UserMessage
+        && item.text.as_deref().is_some_and(|text| !text.is_empty()))
+    {
+        // The hidden copy button's row already sets the answer apart.
+        4.0
+    } else if previous.on_rail() && rail {
+        RAIL_GAP
+    } else if (previous.is_reply() && rail) || (previous.on_rail() && reply) {
+        CONTINUATION_GAP
+    } else {
+        BLOCK_GAP
+    }
+}
+
 pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
+    selection::area(ui, Id::unique("timeline-text"), |ui| {
+        show_entries(ui, state, cx);
+    });
+}
+
+fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
     let pinned = plan_dock::visible_plan_id(state, cx.now);
     let entries = entries(state)
         .into_iter()
         .filter(|entry| !matches!(entry, Entry::Item(item) if pinned.as_ref() == Some(&item.id)))
         .collect::<Vec<_>>();
     let mut rail = None;
-    for (index, entry) in entries.iter().enumerate() {
+    let mut index = 0;
+    while let Some(entry) = entries.get(index) {
         if index > 0 {
-            let text_before = matches!(
-                entries.get(index - 1),
-                Some(Entry::Item(item)) if item.kind == TurnItemKind::AssistantMessage
+            gap(
+                ui,
+                entry_gap(&entries[index - 1], entry.on_rail(), entry.is_reply()),
             );
-            let text_after = matches!(
-                entry,
-                Entry::Item(item) if item.kind == TurnItemKind::AssistantMessage
-            );
-            let continues_response =
-                (text_before && entry.on_rail()) || (rail.is_some() && text_after);
-            let space = if rail.is_some() && entry.on_rail() {
-                RAIL_GAP
-            } else if continues_response {
-                CONTINUATION_GAP
-            } else {
-                BLOCK_GAP
-            };
-            gap(ui, space);
         }
+        if rail.is_none() && entry.on_rail() {
+            let count = entries[index..]
+                .iter()
+                .take_while(|row| row.on_rail())
+                .count();
+            let (group, rest) = entries[index..].split_at(count);
+            if let Some(node) = activity::show(ui, group, rest.first(), state, cx) {
+                rail = Some(node);
+                index += count;
+                continue;
+            }
+        }
+        index += 1;
         let node = match entry {
-            Entry::Item(item) => show_item(ui, item, state, cx),
+            Entry::Item(item) => show_item(ui, item, entries.get(index), state, cx),
             Entry::Request(request) => {
                 show_request(ui, request, cx);
                 None
@@ -216,19 +250,8 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
                 .as_ref()
                 .is_some_and(|thread| thread.queue_paused)
     }) {
-        if !entries.is_empty() {
-            let text_before = matches!(
-                entries.last(),
-                Some(Entry::Item(item)) if item.kind == TurnItemKind::AssistantMessage
-            );
-            let space = if rail.is_some() {
-                RAIL_GAP
-            } else if text_before {
-                CONTINUATION_GAP
-            } else {
-                BLOCK_GAP
-            };
-            gap(ui, space);
+        if let Some(last) = entries.last() {
+            gap(ui, entry_gap(last, true, false));
         }
         let waiting = state
             .runtime_requests
@@ -246,9 +269,12 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
     }
 }
 
-/// Joins two consecutive rail nodes with a hairline.
+/// Carries the rail past an expanded row's details to the next row. Icons of
+/// abutting rows already read as one column; a stub between them is noise.
 fn connect(ui: &Ui, previous: Option<Rect>, node: Option<Rect>) -> Option<Rect> {
-    if let (Some(previous), Some(node)) = (previous, node) {
+    if let (Some(previous), Some(node)) = (previous, node)
+        && node.top() - previous.bottom() > RAIL_ROW
+    {
         ui.painter().vline(
             node.center().x,
             (previous.bottom() + 5.0)..=(node.top() - 5.0),
@@ -291,6 +317,7 @@ fn rail_hover(ui: &Ui, rect: Rect, response: &egui::Response, active: bool) {
         response.id.with("hover"),
         active && (response.hovered() || response.has_focus()),
     );
+    let rect = rect.expand2(vec2(HOVER_BLEED, 0.0));
     ui.painter().rect_filled(
         rect,
         theme::RADIUS,
@@ -410,62 +437,12 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     node
 }
 
-struct ToolSummary {
-    verb: Option<&'static str>,
-    target: String,
-    mono: bool,
-}
-
-/// Phrases a tool call as a verb and its target: "Ran cargo test".
-fn tool_summary(item: &TurnItem, kind: &str, title: &str) -> ToolSummary {
-    let live = matches!(item.status, TurnItemStatus::Streaming);
-    let verb = |done, running| Some(if live { running } else { done });
-    let pathlike = !title.contains(char::is_whitespace) && title.contains(['.', '/']);
-    let first = title
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
-    let phrased = matches!(
-        first.as_str(),
-        "read"
-            | "reading"
-            | "edit"
-            | "editing"
-            | "write"
-            | "writing"
-            | "search"
-            | "searching"
-            | "grep"
-            | "find"
-            | "fetch"
-            | "fetching"
-            | "delete"
-            | "move"
-            | "list"
-            | "view"
-            | "open"
-            | "create"
-            | "update"
-            | "apply"
-            | "glob"
+fn rail_caret(ui: &Ui, open: bool, text_right: f32, center_y: f32) {
+    let rect = Rect::from_center_size(
+        pos2(text_right + 12.0, center_y),
+        Vec2::splat(widgets::ICON_INDICATOR),
     );
-    let verb = match kind {
-        "execute" => verb("Ran", "Running"),
-        _ if phrased => None,
-        "read" => verb("Read", "Reading"),
-        "edit" => verb("Edited", "Editing"),
-        "delete" => verb("Deleted", "Deleting"),
-        "move" => verb("Moved", "Moving"),
-        "search" => verb("Searched", "Searching"),
-        "fetch" => verb("Fetched", "Fetching"),
-        _ => None,
-    };
-    ToolSummary {
-        verb,
-        target: title.to_owned(),
-        mono: kind == "execute" || item.kind == TurnItemKind::CommandOutput || pathlike,
-    }
+    widgets::paint_icon(ui, rect, caret(open), theme::text_faint());
 }
 
 fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect {
@@ -498,7 +475,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     // to expand inline that the file view does not show better.
     let read_target = (kind == "read")
         .then(|| tool_paths(payload))
-        .and_then(|paths| (paths.len() == 1).then(|| paths.into_iter().next().unwrap()));
+        .and_then(|mut paths| if paths.len() == 1 { paths.pop() } else { None });
     let clickable = can_expand || read_target.is_some();
     let (rect, node, response) = rail_row(
         ui,
@@ -525,75 +502,28 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
             )
         });
     }
-    rail_hover(ui, rect, &response, can_expand);
-    match item.status {
-        TurnItemStatus::Streaming => widgets::paint_spinner(ui, node.shrink(0.5), theme::accent()),
-        TurnItemStatus::Failed => widgets::paint_icon(ui, node, tool_icon(kind), theme::danger()),
-        _ => widgets::paint_icon(ui, node, tool_icon(kind), theme::text_faint()),
+    rail_hover(ui, rect, &response, clickable);
+    let disclosure = (can_expand && read_target.is_none()).then_some(open);
+    if let Some(expanded) = disclosure {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_expanded(expanded));
     }
-    let meta = row_content(
-        ui,
-        rect.shrink2(vec2(10.0, 0.0)),
-        Layout::right_to_left(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if can_expand {
-                widgets::icon(
-                    ui,
-                    caret(open),
-                    widgets::ICON_INDICATOR,
-                    theme::text_faint(),
-                );
-            }
-            if let Some((label, color)) = status {
-                ui.label(RichText::new(label).font(theme::medium(12.0)).color(color));
-            }
-            if let Some(millis) = payload["durationMs"].as_i64() {
-                ui.label(
-                    RichText::new(widgets::duration_label(millis))
-                        .font(theme::mono(11.5))
-                        .color(theme::text_faint()),
-                );
-            }
-        },
-    );
-    let summary = tool_summary(item, kind, &title);
-    let mut x = rect.left() + RAIL_TEXT;
-    let right = meta.left() - 12.0;
-    let painter = ui.painter().with_clip_rect(rect);
-    // A mono target sits on the verb's baseline, not centered in its own box.
-    let mut baseline = None;
-    if let Some(verb) = summary.verb {
-        let galley = widgets::single_line(
-            ui,
-            verb,
-            theme::medium(13.0),
-            theme::text_muted(),
-            (right - x).max(0.0),
-        );
-        let width = galley.size().x;
-        let top = rect.center().y - galley.size().y / 2.0;
-        baseline = Some(top + first_baseline(&galley));
-        painter.galley(pos2(x, top), galley, theme::text_muted());
-        x += width + 6.0;
-    }
-    let font = if summary.mono {
-        theme::mono(12.5)
-    } else {
-        theme::body(13.0)
-    };
-    let galley = widgets::single_line(
-        ui,
-        &summary.target,
-        font,
-        theme::text(),
-        (right - x).max(0.0),
-    );
-    let top = baseline.map_or(rect.center().y - galley.size().y / 2.0, |baseline| {
-        baseline - first_baseline(&galley)
+    let meta = row_content(ui, rect, Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if let Some((label, color)) = status {
+            ui.label(RichText::new(label).font(theme::medium(12.0)).color(color));
+        }
+        if let Some(millis) = payload["durationMs"].as_i64() {
+            ui.label(
+                RichText::new(widgets::duration_label(millis))
+                    .font(theme::mono(11.5))
+                    .color(theme::text_faint()),
+            );
+        }
     });
-    let elided = galley.elided;
-    painter.galley(pos2(x, top), galley, theme::text());
+    let mut label = rect;
+    label.set_right(meta.left() - 8.0);
+    let elided = tool_label::paint(ui, label, node, item, kind, &title, disclosure);
     let response = response.on_hover_text(&title);
     if response.clicked() {
         if let Some((path, line)) = read_target {
@@ -639,23 +569,19 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
                 });
             }
             if let Some(command) = command {
-                code_block(ui, &format!("{id}:command"), command, 100.0, false);
+                code_block(ui, &format!("{id}:command"), None, command, 100.0, false);
             }
             if has_diffs {
-                for diff in file_diffs(payload) {
-                    diff_view(ui, &diff, MAX_DIFF_LINES, Some(&id), cx.file_selection);
+                for (index, diff) in file_diffs(payload).iter().enumerate() {
+                    let key = Id::unique((&id, "diff", index));
+                    diff_view(ui, key, diff, MAX_DIFF_LINES, Some(&id), cx.file_selection);
                 }
             }
             if let Some(output) = output {
-                ui.label(
-                    RichText::new("Output")
-                        .font(theme::medium(12.0))
-                        .color(theme::text_faint()),
-                );
-                gap(ui, 4.0);
                 code_block(
                     ui,
                     &id,
+                    Some("Output"),
                     output,
                     220.0,
                     item.status == TurnItemStatus::Streaming,
@@ -669,6 +595,7 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
 fn show_item(
     ui: &mut Ui,
     item: &TurnItem,
+    next: Option<&Entry<'_>>,
     state: &ThreadState,
     cx: &mut TimelineContext<'_>,
 ) -> Option<Rect> {
@@ -692,35 +619,30 @@ fn show_item(
                 });
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
-                if let Some(preview) = user_message(ui, text, message, cx.preview_jobs) {
+                if let Some(preview) = user_message(ui, item, text, message, cx.preview_jobs) {
                     *cx.preview = Some(preview);
                 }
                 if !text.is_empty() {
+                    let area = ui.min_rect().expand2(vec2(0.0, 28.0));
+                    reveal(ui, area, item, false);
                     copy_message(ui, item, text, "Copy message");
                 }
             });
         }
         TurnItemKind::AssistantMessage => {
-            if text.is_empty() && item.status == TurnItemStatus::Streaming {
-                ui.label(RichText::new("…").color(theme::text_muted()));
+            let narrates =
+                next.is_some_and(|row| row.on_rail() && row.run_id() == item.run_id.as_ref());
+            // The newest reply keeps its copy button in view; older ones
+            // show theirs on hover.
+            let newest = next.is_none_or(|entry| matches!(entry, Entry::Checkpoint(_)));
+            let place = if narrates {
+                ReplyPlace::Narration
+            } else if newest {
+                ReplyPlace::Newest
             } else {
-                crate::markdown::show(ui, cx.markdown, &item.id, text);
-            }
-            let run_settled = item.run_id.as_ref().is_none_or(|run_id| {
-                state
-                    .runs
-                    .iter()
-                    .find(|run| &run.id == run_id)
-                    .is_none_or(|run| !run.status.is_active())
-            });
-            if !text.is_empty() && item.status != TurnItemStatus::Streaming && run_settled {
-                ui.horizontal(|ui| {
-                    let copy = copy_message(ui, item, text, "Copy response");
-                    if item.status == TurnItemStatus::Completed && ui.is_rect_visible(copy.rect) {
-                        show_response_rate(ui, state, item, text);
-                    }
-                });
-            }
+                ReplyPlace::Earlier
+            };
+            assistant_message(ui, item, text, place, state, cx);
         }
         TurnItemKind::Plan => plan(ui, item),
         TurnItemKind::ProposedPlan => card(ui, theme::border(), |ui| {
@@ -735,13 +657,12 @@ fn show_item(
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 widgets::icon(ui, Icon::Alert, widgets::ICON_LABEL, theme::danger());
-                ui.add(
-                    Label::new(
-                        RichText::new(text)
-                            .font(theme::body(13.5))
-                            .color(theme::text()),
-                    )
-                    .wrap(),
+                selection::text(
+                    ui,
+                    Id::unique((&item.id, "error")),
+                    RichText::new(text)
+                        .font(theme::body(13.5))
+                        .color(theme::text()),
                 );
             });
         }),
@@ -752,6 +673,99 @@ fn show_item(
         }
     }
     None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplyPlace {
+    /// Introduces the tool calls right below it.
+    Narration,
+    Earlier,
+    Newest,
+}
+
+/// Hides what `ui` draws next until the pointer is over `area`, the copy
+/// button has focus, or it was just used. It stays reachable for keyboards
+/// and screen readers.
+fn reveal(ui: &mut Ui, area: Rect, item: &TurnItem, always: bool) {
+    let id = ui.make_persistent_id((&item.id, "copied"));
+    if !always
+        && !ui.rect_contains_pointer(area)
+        && !ui.memory(|memory| memory.has_focus(ui.next_auto_id()))
+        && !widgets::recently_copied(ui, id)
+    {
+        ui.set_opacity(0.0);
+    }
+}
+
+fn assistant_message(
+    ui: &mut Ui,
+    item: &TurnItem,
+    text: &str,
+    place: ReplyPlace,
+    state: &ThreadState,
+    cx: &mut TimelineContext<'_>,
+) {
+    if text.is_empty() {
+        if item.status == TurnItemStatus::Streaming {
+            ui.label(RichText::new("…").color(theme::text_muted()));
+        }
+        return;
+    }
+
+    // Keep narration joined to its actions. Reserve the copy slot even
+    // while live so the lines don't rewrap when the run settles.
+    let narrates = place == ReplyPlace::Narration;
+    let rect = ui.available_rect_before_wrap();
+    let message = ui.scope(|ui| {
+        if narrates {
+            ui.set_max_width((rect.width() - 32.0).max(0.0));
+        }
+        let styles = &mut ui.style_mut().text_styles;
+        styles.insert(egui::TextStyle::Body, theme::body(15.0));
+        styles.insert(egui::TextStyle::Heading, theme::semibold(20.0));
+        styles.insert(egui::TextStyle::Monospace, theme::mono(13.0));
+        crate::markdown::show(ui, cx.markdown, &item.id, text);
+    });
+    if item.status == TurnItemStatus::Streaming
+        || state
+            .runs
+            .iter()
+            .any(|run| Some(&run.id) == item.run_id.as_ref() && run.status.is_active())
+    {
+        return;
+    }
+    if narrates {
+        let slot = Rect::from_center_size(
+            pos2(rect.right() - 12.0, rect.top() + 11.5),
+            Vec2::splat(24.0),
+        );
+        row_content(ui, slot, Layout::top_down(Align::Min), |ui| {
+            reveal(ui, message.response.rect.union(slot), item, false);
+            let copy = copy_message(ui, item, text, "Copy response");
+            if item.status == TurnItemStatus::Completed {
+                copy.on_hover_ui(|ui| show_response_rate(ui, state, item, text));
+            }
+        });
+    } else {
+        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+        let area = message.response.rect.union(slot);
+        // The glyph, not its button, lines up with the prose.
+        let slot = slot.translate(vec2(-COPY_INSET, 0.0));
+        row_content(ui, slot, Layout::left_to_right(Align::Center), |ui| {
+            let copy = ui
+                .scope(|ui| {
+                    reveal(ui, area, item, place == ReplyPlace::Newest);
+                    copy_message(ui, item, text, "Copy response")
+                })
+                .inner;
+            if !copy.has_focus() && !ui.rect_contains_pointer(area) {
+                ui.set_opacity(0.0);
+            }
+            if item.status == TurnItemStatus::Completed && ui.is_rect_visible(copy.rect) {
+                show_response_rate(ui, state, item, text);
+            }
+        });
+    }
 }
 
 fn copy_message(ui: &mut Ui, item: &TurnItem, text: &str, label: &str) -> egui::Response {
@@ -823,6 +837,7 @@ fn turn_average(state: &ThreadState, item: &TurnItem, text: &str) -> Option<f64>
 
 fn user_message(
     ui: &mut Ui,
+    item: &TurnItem,
     text: &str,
     message: Option<&Message>,
     jobs: &PreviewJobs,
@@ -830,12 +845,11 @@ fn user_message(
     let max_width = ((ui.available_width() * 0.78).min(620.0) - 30.0).max(0.0);
     let message = message.filter(|message| !message.attachments.is_empty());
     let galley = (!text.is_empty()).then(|| {
-        ui.painter().layout(
-            text.to_owned(),
-            theme::body(14.0),
-            theme::text_strong(),
-            max_width,
-        )
+        let mut format = egui::TextFormat::simple(theme::body(15.0), theme::text_strong());
+        format.line_height = Some(23.0);
+        let mut job = egui::text::LayoutJob::simple_format(text.to_owned(), format);
+        job.wrap.max_width = max_width;
+        ui.painter().layout_job(job)
     });
     let tiles = message.map(|message| jobs.sent_row_width(ui, message, max_width));
     if galley.is_none() && tiles.is_none() {
@@ -848,10 +862,10 @@ fn user_message(
     let frame = Frame::new()
         .fill(theme::surface_hover())
         .corner_radius(CornerRadius {
-            nw: 16,
-            ne: 16,
-            sw: 16,
-            se: 6,
+            nw: theme::RADIUS_XL,
+            ne: theme::RADIUS_XL,
+            sw: theme::RADIUS_XL,
+            se: theme::RADIUS_SM,
         })
         .inner_margin(Margin::symmetric(14, 10));
     ui.allocate_ui_with_layout(
@@ -862,7 +876,7 @@ fn user_message(
                 .show(ui, |ui| {
                     ui.set_width(width);
                     if let Some(galley) = galley {
-                        ui.add(Label::new(galley));
+                        selection::text(ui, Id::unique((&item.id, "message")), galley);
                     }
                     let mut preview = None;
                     if let Some(message) = message {
@@ -885,18 +899,27 @@ fn user_message(
     .inner
 }
 
+/// The command or description a tool row stands for. Some agents title
+/// commands "Ran gh" and keep the command itself in the tool's input; the row
+/// supplies its own verb and shows what ran.
 fn tool_title(item: &TurnItem, kind: &str) -> String {
     let title = item.title.as_deref().unwrap_or("Tool call");
-    if kind == "execute" {
-        // Some agents title commands "Ran gh"; the row supplies its own verb.
-        let command = display_command(title);
-        ["Ran ", "Running "]
-            .iter()
-            .find_map(|verb| command.strip_prefix(verb))
-            .map_or(command.clone(), |rest| rest.trim_start().to_owned())
-    } else {
-        title.to_owned()
+    if kind != "execute" {
+        return title.to_owned();
     }
+    let shown = display_command(title);
+    let Some(programs) = ["Ran ", "Running "]
+        .iter()
+        .find_map(|verb| shown.strip_prefix(verb))
+    else {
+        return shown;
+    };
+    item.payload
+        .as_ref()
+        .and_then(|payload| payload.pointer("/rawInput/command"))
+        .and_then(Value::as_str)
+        .filter(|command| !command.trim().is_empty())
+        .map_or_else(|| programs.trim_start().to_owned(), display_command)
 }
 
 /// Distance from a galley's top to its first line's baseline.
@@ -908,38 +931,50 @@ fn first_baseline(galley: &egui::Galley) -> f32 {
         .unwrap_or(galley.size().y / 2.0)
 }
 
-fn tool_icon(kind: &str) -> Icon {
-    match kind {
-        "execute" => Icon::Terminal,
-        "edit" | "delete" | "move" => Icon::Pencil,
-        "read" => Icon::File,
-        "search" => Icon::Search,
-        "fetch" => Icon::Globe,
-        _ => Icon::Wrench,
+fn code_block(
+    ui: &mut Ui,
+    id: &str,
+    heading: Option<&str>,
+    text: &str,
+    max_height: f32,
+    follow_tail: bool,
+) {
+    let mut padding = Margin::symmetric(12, 10);
+    let mut outer = Margin::ZERO;
+    if heading.is_some() {
+        // The output frame includes the leading space above its caption.
+        padding.top = 4;
+        outer.top = -padding.top;
     }
-}
-
-fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32, follow_tail: bool) {
     Frame::new()
         .fill(theme::code())
         .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS))
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(padding)
+        .outer_margin(outer)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if let Some(label) = heading {
+                ui.label(
+                    RichText::new(label)
+                        .font(theme::medium(12.0))
+                        .color(theme::text_muted()),
+                );
+                gap(ui, 4.0);
+            }
             egui::ScrollArea::vertical()
                 .id_salt(("code", id))
                 .auto_shrink([false, true])
                 .max_height(max_height)
                 .stick_to_bottom(follow_tail)
                 .show(ui, |ui| {
-                    ui.add(
-                        Label::new(
-                            RichText::new(text)
-                                .font(theme::mono(12.0))
-                                .color(theme::text_muted()),
-                        )
-                        .wrap(),
+                    selection::text(
+                        ui,
+                        Id::unique((id, "code")),
+                        RichText::new(text)
+                            .font(theme::mono(12.0))
+                            .line_height(Some(18.0))
+                            .color(theme::text_muted()),
                     );
                 });
         });
@@ -947,6 +982,7 @@ fn code_block(ui: &mut Ui, id: &str, text: &str, max_height: f32, follow_tail: b
 
 fn diff_view(
     ui: &mut Ui,
+    id: Id,
     diff: &FileDiff,
     max_lines: usize,
     source: Option<&str>,
@@ -1001,6 +1037,7 @@ fn diff_view(
         );
         diff_lines(
             ui,
+            id,
             &diff.lines,
             max_lines,
             widgets::code_language(&diff.path),
@@ -1069,11 +1106,11 @@ fn file_heading(ui: &Ui, rect: Rect, path: &str, added: usize, removed: usize) {
     );
 }
 
-fn diff_lines(ui: &mut Ui, lines: &[DiffLine], max_lines: usize, language: Option<&str>) {
+fn diff_lines(ui: &mut Ui, id: Id, lines: &[DiffLine], max_lines: usize, language: Option<&str>) {
     ui.add_space(6.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.spacing_mut().interact_size.y = 0.0;
-    for line in lines.iter().take(max_lines) {
+    for (index, line) in lines.iter().take(max_lines).enumerate() {
         let (fg, bg, sign, language) = match line.kind {
             DiffLineKind::Add => (theme::diff_add(), theme::diff_add_bg(), "+", language),
             DiffLineKind::Remove => (theme::diff_del(), theme::diff_del_bg(), "−", language),
@@ -1093,12 +1130,12 @@ fn diff_lines(ui: &mut Ui, lines: &[DiffLine], max_lines: usize, language: Optio
             let range = section.byte_range.start.0..section.byte_range.end.0;
             job.append(&code.text[range], section.leading_space, section.format);
         }
-        // Reserve the background slot so the label can stay selectable text.
+        // Reserve the background slot, which sits behind the text.
         let background = ui.painter().add(egui::Shape::Noop);
         let row = ui
             .horizontal(|ui| {
                 ui.add_space(12.0);
-                ui.add(Label::new(job).wrap());
+                selection::text(ui, id.with(index), job);
             })
             .response
             .rect;
@@ -1152,21 +1189,24 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
             }
         });
         if let Some(explanation) = payload.get("explanation").and_then(Value::as_str) {
-            ui.add(
-                Label::new(
-                    RichText::new(explanation)
-                        .font(theme::body(13.0))
-                        .color(theme::text_muted()),
-                )
-                .wrap(),
+            selection::text(
+                ui,
+                Id::unique((&item.id, "explanation")),
+                RichText::new(explanation)
+                    .font(theme::body(13.0))
+                    .color(theme::text_muted()),
             );
         }
         ui.add_space(4.0);
         if entries.is_empty() {
-            ui.label(item.text.as_deref().unwrap_or(""));
+            selection::text(
+                ui,
+                Id::unique((&item.id, "plan")),
+                item.text.as_deref().unwrap_or(""),
+            );
         }
         ui.spacing_mut().item_spacing.y = 6.0;
-        for entry in &entries {
+        for (index, entry) in entries.iter().enumerate() {
             let content = entry.get("content").and_then(Value::as_str).unwrap_or("");
             let status = entry
                 .get("status")
@@ -1208,7 +1248,7 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
                     "in_progress" => text.color(theme::text_strong()),
                     _ => text.color(theme::text_muted()),
                 };
-                ui.add(Label::new(text).wrap());
+                selection::text(ui, Id::unique((&item.id, "step", index)), text);
             });
         }
     });
@@ -1303,15 +1343,16 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
             Frame::new()
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
-                    ui.add(
-                        Label::new(
-                            RichText::new(checkpoint.error.as_deref().unwrap_or(
+                    selection::text(
+                        ui,
+                        Id::unique((&checkpoint.id, "error")),
+                        RichText::new(
+                            checkpoint.error.as_deref().unwrap_or(
                                 "Meridian could not capture file changes for this turn.",
-                            ))
-                            .font(theme::body(13.0))
-                            .color(theme::danger()),
+                            ),
                         )
-                        .wrap(),
+                        .font(theme::body(13.0))
+                        .color(theme::danger()),
                     );
                 });
             return;
@@ -1350,7 +1391,8 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
                 Stroke::new(1.0, theme::border()),
             );
             // Every file in a Git diff yields at least a note line.
-            diff_lines(ui, &parse_unified(diff), MAX_DIFF_LINES, None);
+            let key = Id::unique((&checkpoint.id, "diff"));
+            diff_lines(ui, key, &parse_unified(diff), MAX_DIFF_LINES, None);
         }
     });
 }
@@ -1409,24 +1451,25 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
             code_block(
                 ui,
                 &request.id.to_string(),
+                None,
                 &display_command(&request.prompt),
                 160.0,
                 false,
             );
         } else {
-            ui.add(
-                Label::new(
-                    RichText::new(&request.prompt)
-                        .font(theme::body(14.0))
-                        .color(theme::text_strong()),
-                )
-                .wrap(),
+            selection::text(
+                ui,
+                Id::unique((&request.id, "prompt")),
+                RichText::new(&request.prompt)
+                    .font(theme::body(14.0))
+                    .color(theme::text_strong()),
             );
         }
         let diffs = file_diffs(payload);
-        for diff in &diffs {
+        for (index, diff) in diffs.iter().enumerate() {
             ui.add_space(8.0);
-            diff_view(ui, diff, APPROVAL_DIFF_LINES, None, cx.file_selection);
+            let key = Id::unique((&request.id, "diff", index));
+            diff_view(ui, key, diff, APPROVAL_DIFF_LINES, None, cx.file_selection);
         }
         ui.add_space(14.0);
         ui.horizontal_wrapped(|ui| {
@@ -1526,7 +1569,11 @@ fn show_outcome(ui: &mut Ui, run: &Run) {
             Icon::Stop
         };
         widgets::icon(ui, icon, widgets::ICON_INLINE, color);
-        ui.add(Label::new(RichText::new(text).font(theme::body(12.5)).color(color)).wrap());
+        selection::text(
+            ui,
+            Id::unique((&run.id, "outcome")),
+            RichText::new(text).font(theme::body(12.5)).color(color),
+        );
     });
 }
 
@@ -1716,7 +1763,14 @@ mod tests {
         egui_extras::install_image_loaders(&ctx);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             crate::theme::install(ui.ctx());
-            diff_view(ui, &diff, MAX_DIFF_LINES, None, &mut None);
+            diff_view(
+                ui,
+                Id::unique("diff"),
+                &diff,
+                MAX_DIFF_LINES,
+                None,
+                &mut None,
+            );
         });
         output.textures_delta.clear();
         let rows = output
