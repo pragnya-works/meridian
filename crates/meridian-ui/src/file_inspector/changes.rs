@@ -283,22 +283,18 @@ impl Change<'_> {
 
 fn changes(revision: &Revision) -> Vec<Change<'_>> {
     let mut found: Vec<Change<'_>> = Vec::new();
-    let mut open = false;
+    let mut open: Option<Change<'_>> = None;
     for row in &revision.rows {
         let added = match row.line.kind {
             DiffLineKind::Add => true,
             DiffLineKind::Remove => false,
             DiffLineKind::Context | DiffLineKind::Hunk => {
-                open = false;
+                found.extend(open.take());
                 continue;
             }
             DiffLineKind::Note => continue,
         };
-        if !open {
-            found.push(Change::default());
-            open = true;
-        }
-        let change = found.last_mut().expect("just pushed");
+        let change = open.get_or_insert_default();
         if added {
             change.new_at = change.new_at.or(row.new);
             change.added.push(&row.line.text);
@@ -307,6 +303,7 @@ fn changes(revision: &Revision) -> Vec<Change<'_>> {
             change.removed.push(&row.line.text);
         }
     }
+    found.extend(open);
     found
 }
 

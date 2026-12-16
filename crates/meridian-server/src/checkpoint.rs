@@ -8,22 +8,21 @@
 //! A snapshot covers the thread's folder and the Git repositories elsewhere
 //! that its agent worked in, each compared with how the turn found it.
 
-use meridian_core::domain::CheckpointFile;
 use meridian_core::ids::{ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::CheckpointCapture;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 mod elsewhere;
 pub mod evidence;
+mod snapshot;
 mod staging;
 
-use elsewhere::{Inside, Origin, Repository, Start, Surroundings, origin, real};
+use elsewhere::{Inside, Repository, Start, Surroundings, origin};
 use evidence::Evidence;
-use staging::{Base, LIMITS, Limits, UNTRACKED_FOLDERS, Unstaged, fit_patch};
+use staging::{Base, LIMITS, Limits, fit_patch};
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// Inline, so no detached process outlives the call; cheap until loose
@@ -80,11 +79,8 @@ impl CheckpointStore {
     /// visible checkpoint state rather than only a worker log line.
     pub fn capture(&self, turn: &Turn<'_>) -> CheckpointCapture {
         let lock = self.project_lock(turn.project_id);
-        let _guard = lock.lock().expect("checkpoint lock poisoned");
-        let start = self
-            .starts
-            .lock()
-            .expect("checkpoint start map poisoned")
+        let _guard = locked(&lock);
+        let start = locked(&self.starts)
             .remove(turn.thread_id)
             .filter(|(run, _)| run == turn.run_id)
             .map(|(_, start)| start);
@@ -108,7 +104,7 @@ impl CheckpointStore {
     /// user-facing patch to compute against the previous turn at this point.
     pub fn capture_baseline(&self, turn: &Turn<'_>) -> CheckpointCapture {
         let lock = self.project_lock(turn.project_id);
-        let _guard = lock.lock().expect("checkpoint lock poisoned");
+        let _guard = locked(&lock);
         let mut start = Start {
             at: SystemTime::now(),
             error: None,
@@ -135,10 +131,7 @@ impl CheckpointStore {
                 .recorded
                 .insert(repository.path, (repository.key, error));
         }
-        self.starts
-            .lock()
-            .expect("checkpoint start map poisoned")
-            .insert(turn.thread_id.clone(), (turn.run_id.clone(), start));
+        locked(&self.starts).insert(turn.thread_id.clone(), (turn.run_id.clone(), start));
         capture
     }
 
@@ -304,11 +297,8 @@ impl CheckpointStore {
         worktree_path: Option<&str>,
     ) -> Result<(), String> {
         let lock = self.project_lock(project_id);
-        let _guard = lock.lock().expect("checkpoint lock poisoned");
-        self.starts
-            .lock()
-            .expect("checkpoint start map poisoned")
-            .remove(thread_id);
+        let _guard = locked(&lock);
+        locked(&self.starts).remove(thread_id);
         let project = self.root.join(project_id.as_str());
         let mut failures = vec![];
         for repo in self.repositories(project_id)? {
@@ -353,9 +343,7 @@ impl CheckpointStore {
     }
 
     fn project_lock(&self, project_id: &ProjectId) -> Arc<Mutex<()>> {
-        self.project_locks
-            .lock()
-            .expect("checkpoint lock map poisoned")
+        locked(&self.project_locks)
             .entry(project_id.clone())
             .or_default()
             .clone()
@@ -379,197 +367,6 @@ impl CheckpointStore {
         Ok(repositories)
     }
 
-    /// Capture one workspace. Independent nested Git repositories are captured
-    /// recursively into their own shadow repositories and excluded from the
-    /// parent index; otherwise Git would represent them as unusable gitlinks or
-    /// fail with `unpopulated submodule` errors. `key` names the shadow
-    /// repository, and `inside` collects each repository captured.
-    fn capture_level(
-        &self,
-        checkout: &Checkout<'_>,
-        workspace: &Path,
-        key: &str,
-        depth: usize,
-        inside: &mut Vec<Inside>,
-    ) -> Result<CheckpointCapture, String> {
-        if depth > 8 {
-            return Err("nested repository depth exceeds checkpoint limit".to_owned());
-        }
-        private_folder(&self.root)
-            .map_err(|error| format!("cannot protect the snapshot folder: {error}"))?;
-        inside.push(Inside {
-            key: key.to_owned(),
-            path: real(workspace),
-        });
-
-        let nested = find_nested_repositories(workspace)?;
-        let mut nested_files = Vec::new();
-        let mut nested_diffs = Vec::new();
-        let mut nested_state = Vec::new();
-        let mut nested_changed = false;
-        for nested_path in &nested {
-            let nested_relative = &display_path(nested_path);
-            let child_key = join_relative(key, nested_relative);
-            let path = workspace.join(nested_path);
-            let child = self.capture_level(checkout, &path, &child_key, depth + 1, inside)?;
-            nested_changed |= child.commit_id != child.parent_commit_id;
-            nested_state.push(format!(
-                "{} {} {}",
-                child_key,
-                child.commit_id.as_deref().unwrap_or("none"),
-                child.parent_commit_id.as_deref().unwrap_or("none")
-            ));
-            if let Some(diff) = child.diff.as_deref() {
-                nested_diffs.push(prefix_diff(diff, nested_relative));
-            }
-            nested_files.extend(child.files.into_iter().map(|mut file| {
-                file.path = join_relative(nested_relative, &file.path);
-                file
-            }));
-        }
-
-        let repo = self.repository(checkout.project_id, key);
-        if let Some(parent) = repo.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        if !repo.join("HEAD").exists() {
-            let mut init = Command::new("git");
-            // Without the user's template, which may install hooks.
-            init.args(["init", "--bare", "--template="]).arg(&repo);
-            for key in crate::git::SCRUBBED_ENV {
-                init.env_remove(key);
-            }
-            run(&mut init)?;
-        }
-        // Snapshots once rebuilt one shared index from scratch every time.
-        let _ = std::fs::remove_file(repo.join("index"));
-        let base = Base {
-            index: index_path(&repo, checkout.root),
-            repo: repo.clone(),
-            workspace: workspace.to_owned(),
-            objects: None,
-        };
-        base.isolate()?;
-        let untracked_folders = !workspace.join(".git").exists();
-        let write_tree = || {
-            base.stage(&nested, untracked_folders, self.limits)?;
-            Ok(base.git_stdout(&["write-tree"], true)?)
-        };
-        let tree = match write_tree() {
-            // Git killed midway leaves a lock, a crash can damage the file,
-            // and garbage collection drops objects only this index names.
-            // Each would fail every later snapshot, so start the index over.
-            Err(Unstaged::Git(error)) => {
-                tracing::warn!(%error, "rebuilding a snapshot index");
-                base.discard_index();
-                write_tree()
-            }
-            result => result,
-        }?;
-        let reference = &checkout.reference;
-        let parent = base.git_optional_stdout(&["rev-parse", "--verify", reference], false)?;
-        let same_tree = if let Some(parent) = parent.as_deref() {
-            base.git_optional_stdout(&["rev-parse", &format!("{parent}^{{tree}}")], false)?
-                .as_deref()
-                == Some(tree.as_str())
-        } else {
-            false
-        };
-        let unchanged = same_tree && !nested_changed;
-        let commit = if unchanged {
-            parent.clone().expect("unchanged implies parent")
-        } else {
-            let mut message = format!("Meridian checkpoint {}", checkout.run_id.as_str());
-            if !nested_state.is_empty() {
-                message.push_str("\n\nNested checkpoint refs:\n");
-                message.push_str(&nested_state.join("\n"));
-            }
-            let mut args = vec!["commit-tree".to_owned(), tree.clone()];
-            if let Some(parent) = parent.as_deref() {
-                args.push("-p".to_owned());
-                args.push(parent.to_owned());
-            }
-            args.push("-m".to_owned());
-            args.push(message);
-            let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-            let commit = base.git_stdout(&refs, false)?;
-            // As with the index: only a Git that was killed leaves this.
-            let _ = std::fs::remove_file(repo.join(format!("{reference}.lock")));
-            base.git(&["update-ref", reference, &commit], false)?;
-            commit
-        };
-        if !checkout.summarize || unchanged {
-            return Ok(CheckpointCapture {
-                commit_id: Some(commit),
-                parent_commit_id: parent,
-                files: vec![],
-                diff: None,
-                error: None,
-                folders: vec![],
-            });
-        }
-        let (before, base) = match parent.as_deref() {
-            Some(parent) => (
-                base.tree_without_ignored(parent, &tree, untracked_folders)?,
-                base,
-            ),
-            // New since the turn began. A worktree or clone brought files the
-            // turn did not write.
-            None => match checkout.since.and_then(|since| origin(workspace, since)) {
-                Some(Origin::Commit(commit)) => base.before_turn(&tree, &commit, self.limits)?,
-                Some(Origin::Empty) | None => (EMPTY_TREE.to_owned(), base),
-            },
-        };
-        // `diff-tree` ignores the user's diff settings, such as `noprefix`,
-        // and a rename reads as one file gone and one new.
-        let stat_output = base.git_bytes(
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--numstat",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-                &before,
-                &commit,
-            ],
-            None,
-            false,
-        )?;
-        let mut files = parse_numstat(&String::from_utf8_lossy(&stat_output));
-        files.extend(nested_files);
-        files.sort_by(|left, right| left.path.cmp(&right.path));
-        let own_diff = base.git_patch(
-            &[
-                "diff-tree",
-                "-r",
-                "-p",
-                "--no-color",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-                &before,
-                &commit,
-            ],
-            self.limits.diff_bytes,
-        )?;
-        let diff = join_patches(std::iter::once(own_diff).chain(nested_diffs));
-        let diff = fit_patch(&diff, self.limits.diff_bytes);
-        if let Err(error) = base.git(&GC, false) {
-            tracing::warn!(%error, "checkpoint repository maintenance failed");
-        }
-        drop_unused_indexes(&repo);
-        Ok(CheckpointCapture {
-            commit_id: Some(commit),
-            parent_commit_id: parent,
-            files,
-            diff: Some(diff),
-            error: None,
-            folders: vec![],
-        })
-    }
-
     fn repository(&self, project_id: &ProjectId, relative_workspace: &str) -> PathBuf {
         if relative_workspace.is_empty() {
             return self.root.join(project_id.as_str()).join("git");
@@ -580,6 +377,11 @@ impl CheckpointStore {
             .join(stable_key(relative_workspace))
             .join("git")
     }
+}
+
+/// A poisoned lock means a capture panicked; nothing behind it can be trusted.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().expect("checkpoint lock poisoned")
 }
 
 fn failed(error: String) -> CheckpointCapture {
@@ -608,21 +410,6 @@ fn join_patches(patches: impl IntoIterator<Item = String>) -> String {
         .map(|patch| patch.trim_end_matches('\n').to_owned())
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn drop_unused_indexes(repo: &Path) {
-    let Ok(entries) = std::fs::read_dir(repo) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let unused = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > UNUSED_INDEX));
-        if unused && entry.file_name().to_string_lossy().starts_with("index-") {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
 }
 
 /// Git stores objects readable by everyone, whatever the source file allowed,
@@ -726,92 +513,12 @@ fn display_path(path: &Path) -> String {
         .join("/")
 }
 
-fn find_nested_repositories(workspace: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut nested = Vec::new();
-    scan_nested(workspace, workspace, 0, &mut nested)?;
-    nested.sort();
-    Ok(nested)
-}
-
-fn scan_nested(
-    root: &Path,
-    directory: &Path,
-    depth: usize,
-    output: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    if depth > 8 {
-        return Ok(());
-    }
-    if directory.join(".git").exists() && directory != root {
-        let relative = directory.strip_prefix(root).map_err(|e| e.to_string())?;
-        output.push(relative.to_owned());
-        return Ok(());
-    }
-    let entries = match std::fs::read_dir(directory) {
-        Ok(entries) => entries,
-        // Git cannot read it either, or it went away during the scan.
-        Err(error)
-            if directory != root
-                && matches!(
-                    error.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
-                ) =>
-        {
-            return Ok(());
-        }
-        Err(error) => return Err(format!("cannot scan {}: {error}", directory.display())),
-    };
-    for entry in entries {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() || file_type.is_symlink() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == ".git" || UNTRACKED_FOLDERS.contains(&name.as_str()) {
-            continue;
-        }
-        scan_nested(root, &entry.path(), depth + 1, output)?;
-    }
-    Ok(())
-}
-
-fn run(command: &mut Command) -> Result<(), String> {
-    let output = command
-        .output()
-        .map_err(|e| format!("failed to run git: {e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-    }
-}
-
-/// Reads `git diff --numstat -z`: `added TAB removed TAB path NUL`, with
-/// `-` counts for binary files.
-fn parse_numstat(output: &str) -> Vec<CheckpointFile> {
-    output
-        .split('\0')
-        .filter_map(|record| {
-            let mut parts = record.splitn(3, '\t');
-            let added = parts.next()?.trim().parse::<u32>().unwrap_or(0);
-            let removed = parts.next()?.parse::<u32>().unwrap_or(0);
-            let path = parts.next()?.to_owned();
-            (!path.is_empty()).then_some(CheckpointFile {
-                path,
-                added_lines: added,
-                removed_lines: removed,
-            })
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
+    use super::snapshot::run;
     use super::*;
     use meridian_core::ids::{ProjectId, RunId, ThreadId};
+    use std::process::Command;
     use tempfile::tempdir;
 
     /// A turn whose agent stayed in its folder.

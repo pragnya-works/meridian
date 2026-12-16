@@ -127,7 +127,12 @@ pub(crate) fn popover(
             ui.add_space(10.0);
             ends(ui);
             ui.add_space(6.0);
-            if let Some(index) = slider(ui, id, levels, shown, explicit.is_some(), motion) {
+            let scale = Scale {
+                levels,
+                shown,
+                explicit: explicit.is_some(),
+            };
+            if let Some(index) = slider(ui, id, scale, motion) {
                 change = Some(Some(levels[index].id.to_owned()));
             }
             ui.add_space(12.0);
@@ -349,14 +354,21 @@ fn held_level(ui: &Ui, id: egui::Id, count: usize) -> Option<usize> {
         .then(|| nearest_step(0.0, thumb.width, count, thumb.x))
 }
 
-fn slider(
-    ui: &mut Ui,
-    id: egui::Id,
-    levels: &[Level<'_>],
+/// The levels on the slider and the one it shows.
+#[derive(Clone, Copy)]
+struct Scale<'a> {
+    levels: &'a [Level<'a>],
     shown: usize,
+    /// The thread chose it, rather than inheriting the model's default.
     explicit: bool,
-    motion: theme::Motion,
-) -> Option<usize> {
+}
+
+fn slider(ui: &mut Ui, id: egui::Id, scale: Scale<'_>, motion: theme::Motion) -> Option<usize> {
+    let Scale {
+        levels,
+        shown,
+        explicit,
+    } = scale;
     let count = levels.len();
     let (rect, response) = ui.allocate_exact_size(
         vec2(ui.available_width(), TRACK_HEIGHT),
@@ -376,62 +388,14 @@ fn slider(
             ..Thumb::default()
         };
     }
-    let mut commit = None;
-    let pointer = response.interact_pointer_pos();
-    if response.drag_started() {
-        thumb.dragging = true;
-    }
-    if thumb.dragging
-        && let Some(pointer) = pointer
-    {
-        let inset = TRACK_HEIGHT / 2.0;
-        thumb.x = (pointer.x - left).clamp(inset, rect.width() - inset);
-    }
-    if response.drag_stopped() {
-        thumb.dragging = false;
-        commit = Some(nearest_step(left, right, count, left + thumb.x));
-    } else if response.clicked()
-        && let Some(pointer) = pointer
-    {
-        commit = Some(nearest_step(left, right, count, pointer.x));
-    }
+    let mut commit = follow_pointer(&mut thumb, &response, rect, count);
     if response.has_focus() {
-        let step = ui.input_mut(|input| {
-            if input.consume_key(Modifiers::NONE, Key::ArrowLeft)
-                || input.consume_key(Modifiers::NONE, Key::ArrowDown)
-            {
-                Some(shown.saturating_sub(1))
-            } else if input.consume_key(Modifiers::NONE, Key::ArrowRight)
-                || input.consume_key(Modifiers::NONE, Key::ArrowUp)
-            {
-                Some((shown + 1).min(count - 1))
-            } else if input.consume_key(Modifiers::NONE, Key::Home) {
-                Some(0)
-            } else if input.consume_key(Modifiers::NONE, Key::End) {
-                Some(count - 1)
-            } else {
-                None
-            }
-        });
+        let step = key_step(ui, shown, count);
         commit = commit.or(step.filter(|step| *step != shown || !explicit));
     }
     let settle_to = commit.map_or(target, |index| step_x(left, right, index, count) - left);
     let still = motion.is_reduced();
-    if thumb.dragging {
-        thumb.speed = 0.0;
-    } else {
-        // A stiff, nearly critical spring: quick to leave, a hint of give on
-        // landing.
-        let dt = ui.input(|input| input.stable_dt).min(1.0 / 30.0);
-        thumb.speed += ((settle_to - thumb.x) * 520.0 - thumb.speed * 38.0) * dt;
-        thumb.x += thumb.speed * dt;
-        if still || ((settle_to - thumb.x).abs() < 0.25 && thumb.speed.abs() < 8.0) {
-            thumb.x = settle_to;
-            thumb.speed = 0.0;
-        } else {
-            ui.ctx().request_repaint();
-        }
-    }
+    settle(ui, &mut thumb, settle_to, still);
     thumb.width = rect.width();
     ui.data_mut(|data| data.insert_temp(thumb_id, thumb));
 
@@ -489,7 +453,7 @@ fn slider(
             },
         );
     }
-    let mut picked = step_dots(ui, id, rect, centre, levels, shown, explicit, glow);
+    let mut picked = step_dots(ui, id, rect, centre, scale, glow);
     paint_thumb(ui, pos2(centre, rect.center().y), press, glow);
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -503,6 +467,76 @@ fn slider(
         picked = Some(index);
     }
     picked
+}
+
+/// Moves the thumb with a drag, and returns the level a drag or click chose.
+fn follow_pointer(
+    thumb: &mut Thumb,
+    response: &egui::Response,
+    rect: Rect,
+    count: usize,
+) -> Option<usize> {
+    let (left, right) = (rect.left(), rect.right());
+    let pointer = response.interact_pointer_pos();
+    if response.drag_started() {
+        thumb.dragging = true;
+    }
+    if thumb.dragging
+        && let Some(pointer) = pointer
+    {
+        let inset = TRACK_HEIGHT / 2.0;
+        thumb.x = (pointer.x - left).clamp(inset, rect.width() - inset);
+    }
+    if response.drag_stopped() {
+        thumb.dragging = false;
+        Some(nearest_step(left, right, count, left + thumb.x))
+    } else if response.clicked()
+        && let Some(pointer) = pointer
+    {
+        Some(nearest_step(left, right, count, pointer.x))
+    } else {
+        None
+    }
+}
+
+/// The level an arrow, Home or End key moves to.
+fn key_step(ui: &Ui, shown: usize, count: usize) -> Option<usize> {
+    ui.input_mut(|input| {
+        if input.consume_key(Modifiers::NONE, Key::ArrowLeft)
+            || input.consume_key(Modifiers::NONE, Key::ArrowDown)
+        {
+            Some(shown.saturating_sub(1))
+        } else if input.consume_key(Modifiers::NONE, Key::ArrowRight)
+            || input.consume_key(Modifiers::NONE, Key::ArrowUp)
+        {
+            Some((shown + 1).min(count - 1))
+        } else if input.consume_key(Modifiers::NONE, Key::Home) {
+            Some(0)
+        } else if input.consume_key(Modifiers::NONE, Key::End) {
+            Some(count - 1)
+        } else {
+            None
+        }
+    })
+}
+
+/// Springs a thumb that is not held towards `target`.
+fn settle(ui: &Ui, thumb: &mut Thumb, target: f32, still: bool) {
+    if thumb.dragging {
+        thumb.speed = 0.0;
+        return;
+    }
+    // A stiff, nearly critical spring: quick to leave, a hint of give on
+    // landing.
+    let dt = ui.input(|input| input.stable_dt).min(1.0 / 30.0);
+    thumb.speed += ((target - thumb.x) * 520.0 - thumb.speed * 38.0) * dt;
+    thumb.x += thumb.speed * dt;
+    if still || ((target - thumb.x).abs() < 0.25 && thumb.speed.abs() < 8.0) {
+        thumb.x = target;
+        thumb.speed = 0.0;
+    } else {
+        ui.ctx().request_repaint();
+    }
 }
 
 fn paint_rail(ui: &Ui, rect: Rect, thumb_x: f32, explicit: bool) {
@@ -531,17 +565,19 @@ fn paint_rail(ui: &Ui, rect: Rect, thumb_x: f32, explicit: bool) {
 }
 
 /// One dot per level, each a button for it. The dots give way to the light.
-#[allow(clippy::too_many_arguments)]
 fn step_dots(
     ui: &mut Ui,
     id: egui::Id,
     track: Rect,
     thumb_x: f32,
-    levels: &[Level<'_>],
-    shown: usize,
-    explicit: bool,
+    scale: Scale<'_>,
     glow: f32,
 ) -> Option<usize> {
+    let Scale {
+        levels,
+        shown,
+        explicit,
+    } = scale;
     let count = levels.len();
     let spacing = if count > 1 {
         (track.width() - TRACK_HEIGHT) / (count - 1) as f32

@@ -298,7 +298,12 @@ fn custom_model_inputs_use_the_model_search_bar_style_and_submit() {
 fn the_editor_opens_with_every_saved_setting_and_saves_only_after_a_change() {
     let mut harness = harness(connected_shell());
     open_editor(&mut harness, vec![saved_model()]);
+    assert_shows_saved_model(&harness);
+    change_and_test(&mut harness);
+    save_after_a_refusal(&mut harness);
+}
 
+fn assert_shows_saved_model(harness: &Harness<'_, Shell>) {
     for (label, expected) in [
         ("Display name", "Team Coder"),
         ("Custom ID", "team-coder"),
@@ -310,7 +315,7 @@ fn the_editor_opens_with_every_saved_setting_and_saves_only_after_a_change() {
         ("Reasoning effort IDs", "low, high"),
     ] {
         assert_eq!(
-            value(&harness, label).unwrap_or_default(),
+            value(harness, label).unwrap_or_default(),
             expected,
             "{label}"
         );
@@ -330,40 +335,40 @@ fn the_editor_opens_with_every_saved_setting_and_saves_only_after_a_change() {
     );
     harness.get_by_label("Threads use this ID, so it can't change.");
     // The saved key is never shown; the field starts empty and keeps it.
-    assert_eq!(key_length(&harness, "API key"), 0);
+    assert_eq!(key_length(harness, "API key"), 0);
     harness.get_by_label("Remove the saved key");
     assert!(
         harness
             .query_by_label("Send key as a bearer token")
             .is_none()
     );
+}
 
+/// Changes the model's settings and tests them with the saved key, then
+/// enters a new key.
+fn change_and_test(harness: &mut Harness<'_, Shell>) {
     // Nothing changed yet, so there is nothing to save; testing still works.
-    assert!(is_disabled(&harness, "Save changes"));
-    assert!(!is_disabled(&harness, "Test connection"));
+    assert!(is_disabled(harness, "Save changes"));
+    assert!(!is_disabled(harness, "Test connection"));
 
-    replace(&mut harness, "Endpoint URL", "https://models.example/v2");
-    assert!(!is_disabled(&harness, "Save changes"));
+    replace(harness, "Endpoint URL", "https://models.example/v2");
+    assert!(!is_disabled(harness, "Save changes"));
     // Typing the old value back leaves nothing to save again.
-    replace(&mut harness, "Endpoint URL", "https://models.example/v1/");
-    assert!(is_disabled(&harness, "Save changes"));
-    replace(&mut harness, "Reasoning effort IDs", "low,high");
+    replace(harness, "Endpoint URL", "https://models.example/v1/");
+    assert!(is_disabled(harness, "Save changes"));
+    replace(harness, "Reasoning effort IDs", "low,high");
     assert!(
-        is_disabled(&harness, "Save changes"),
+        is_disabled(harness, "Save changes"),
         "the same reasoning written differently is not a change"
     );
-    replace(&mut harness, "Display name", "  ");
-    assert!(is_disabled(&harness, "Save changes"));
-    replace(&mut harness, "Display name", "Team Coder");
+    replace(harness, "Display name", "  ");
+    assert!(is_disabled(harness, "Save changes"));
+    replace(harness, "Display name", "Team Coder");
 
-    replace(
-        &mut harness,
-        "Endpoint URL",
-        "https://api.vendor.example/v2",
-    );
-    replace(&mut harness, "Upstream model ID", "vendor/model-2");
-    replace(&mut harness, "Max output tokens", "8192");
-    replace(&mut harness, "Reasoning effort IDs", "high, max");
+    replace(harness, "Endpoint URL", "https://api.vendor.example/v2");
+    replace(harness, "Upstream model ID", "vendor/model-2");
+    replace(harness, "Max output tokens", "8192");
+    replace(harness, "Reasoning effort IDs", "high, max");
 
     // A test uses the edited endpoint and model with the saved key.
     harness.get_by_label("Test connection").click_accesskit();
@@ -392,7 +397,10 @@ fn the_editor_opens_with_every_saved_setting_and_saves_only_after_a_change() {
         .type_text("sk-new");
     harness.run();
     assert!(harness.query_by_label(success).is_none());
+}
 
+/// Saves the edits, keeps them through a refusal, and saves them again.
+fn save_after_a_refusal(harness: &mut Harness<'_, Shell>) {
     harness.get_by_label("Save changes").click_accesskit();
     harness.run();
     let commands = harness.state_mut().take_commands();
@@ -416,7 +424,7 @@ fn the_editor_opens_with_every_saved_setting_and_saves_only_after_a_change() {
     assert!(edit.api_key == ApiKey::Entered("sk-new".into()));
 
     // While saving, the form is locked and cannot be sent twice.
-    assert!(is_disabled(&harness, "Saving…"));
+    assert!(is_disabled(harness, "Saving…"));
     harness.key_press(egui::Key::Escape);
     harness.run();
     harness.get_by_label("Edit custom model");
@@ -431,7 +439,7 @@ fn the_editor_opens_with_every_saved_setting_and_saves_only_after_a_change() {
     harness.run();
     harness.get_by_label("Use HTTPS or a loopback HTTP address.");
     assert_eq!(
-        value(&harness, "Endpoint URL").as_deref(),
+        value(harness, "Endpoint URL").as_deref(),
         Some("https://api.vendor.example/v2")
     );
     harness.get_by_label("Save changes").click_accesskit();
@@ -744,7 +752,7 @@ fn the_desktop_edits_a_saved_model_over_the_real_connection() {
         let upstream = listener.local_addr().unwrap();
         tokio::spawn(completion_endpoint(listener, seen));
         let settings = data.path().join("custom-models.json");
-        std::fs::write(
+        tokio::fs::write(
             &settings,
             serde_json::json!([{
                 "id": "team-coder", "name": "Team Coder", "model": "vendor/old",
@@ -753,8 +761,11 @@ fn the_desktop_edits_a_saved_model_over_the_real_connection() {
             }])
             .to_string(),
         )
+        .await
         .unwrap();
-        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        tokio::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600))
+            .await
+            .unwrap();
         let orchestration = Runtime::with_workspace(
             Store::open_in_memory().await.unwrap(),
             ProviderRegistry::default(),

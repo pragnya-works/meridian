@@ -416,10 +416,10 @@ impl CustomModels {
         {
             return Err("This custom ID is already in use.".into());
         }
-        let (driver, storage, route) =
-            OpenCode::find()
-                .await?
-                .prepare_unregistered(&input, base, self.address, None)?;
+        let (driver, storage, route) = OpenCode::find()
+            .await?
+            .prepare_unregistered(&input, base, self.address, None)
+            .await?;
         let id = input.id.clone();
         let mut saved = models.configs.clone();
         saved.push(input);
@@ -464,12 +464,12 @@ impl CustomModels {
             return Ok(input.id);
         }
         let replacement = match models.active.get(&input.id) {
-            Some(active) => Some(OpenCode::find().await?.prepare_unregistered(
-                &input,
-                base,
-                self.address,
-                Some(active.storage.clone()),
-            )?),
+            Some(active) => Some(
+                OpenCode::find()
+                    .await?
+                    .prepare_unregistered(&input, base, self.address, Some(active.storage.clone()))
+                    .await?,
+            ),
             None => None,
         };
         let id = input.id.clone();
@@ -589,7 +589,9 @@ impl OpenCode {
         relay: &Relay,
         address: std::net::SocketAddr,
     ) -> Result<ActiveModel, String> {
-        let (driver, storage, route) = self.prepare_unregistered(input, base, address, None)?;
+        let (driver, storage, route) = self
+            .prepare_unregistered(input, base, address, None)
+            .await?;
         relay.insert(route).await;
         Ok(ActiveModel {
             driver: Arc::new(driver),
@@ -601,7 +603,7 @@ impl OpenCode {
     /// the route, so a session still running on an older profile keeps its
     /// own route until that session is replaced. `storage` carries the agent
     /// sessions over from the driver being replaced.
-    fn prepare_unregistered(
+    async fn prepare_unregistered(
         &self,
         input: &CustomModelInput,
         base: Url,
@@ -615,11 +617,13 @@ impl OpenCode {
             ),
         };
         let route = Arc::new(Route::new(input, base)?);
-        let driver = self.prepare_driver(input, address, route.clone(), storage.clone())?;
+        let driver = self
+            .prepare_driver(input, address, route.clone(), storage.clone())
+            .await?;
         Ok((driver, storage, route))
     }
 
-    fn prepare_driver(
+    async fn prepare_driver(
         &self,
         input: &CustomModelInput,
         address: std::net::SocketAddr,
@@ -630,7 +634,8 @@ impl OpenCode {
         let config =
             tempfile::tempdir().map_err(|_| "Could not isolate the custom agent configuration.")?;
         let config_path = config.path().join("config").join("opencode");
-        std::fs::create_dir_all(&config_path)
+        tokio::fs::create_dir_all(&config_path)
+            .await
             .map_err(|_| "Could not initialize the custom agent configuration.")?;
         let package = match settings.protocol {
             ModelProtocol::OpenAi => "@opencode/ai/providers/openai-compatible",
@@ -663,7 +668,8 @@ impl OpenCode {
             profile["providers"]["meridian-gateway"]["models"]["model"]["variants"] =
                 json!(settings.reasoning.variants(settings.protocol));
         }
-        std::fs::write(config_path.join("opencode.json"), profile.to_string())
+        tokio::fs::write(config_path.join("opencode.json"), profile.to_string())
+            .await
             .map_err(|_| "Could not write the custom agent configuration.")?;
         let mut env = vec![
             ("PATH".into(), self.path.clone()),

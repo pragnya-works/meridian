@@ -10,16 +10,10 @@ use meridian_ui::client::{ClientCommand, ClientUpdate};
 use meridian_ui::shell::Shell;
 
 mod support;
+#[path = "support/window.rs"]
+mod window;
 use support::{provider, shell_with_thread};
-
-fn harness(shell: Shell) -> Harness<'static, Shell> {
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(1280.0, 820.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(|ui, shell| shell.ui(ui), shell);
-    steps(&mut harness, 6);
-    harness
-}
+use window::harness;
 
 fn steps(harness: &mut Harness<'_, Shell>, count: usize) {
     for _ in 0..count {

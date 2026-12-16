@@ -1,34 +1,39 @@
 #![cfg(unix)]
 
 use axum::extract::{OriginalUri, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{
     InteractionMode, MessageRole, ModelSelection, PermissionDecision, ProviderRequestKind,
-    RunStatus, RuntimeMode,
+    RunStatus, RuntimeMode, RuntimeRequest,
 };
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
 use meridian_core::user_input::{Answer, AnswerText, InputStatus, TextAnswer};
 use meridian_provider::ProviderRegistry;
 use meridian_server::custom_models::{
-    ApiKey, CustomModelEdit, CustomModelInput, CustomModelSettings, CustomReasoning, ModelProtocol,
-    SavedCustomModel,
+    CustomModelInput, CustomModelSettings, CustomReasoning, ModelProtocol,
 };
-use meridian_server::transport::{ServerEnvelope, TransportConfig, serve};
+use meridian_server::transport::{ServerEnvelope, TransportConfig, TransportHandle, serve};
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, UpdateThreadInput,
 };
-use meridian_store::Store;
+use meridian_store::{Store, StoredEvent};
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::net::TcpListener;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 use uuid::Uuid;
+
+#[path = "support/model_api.rs"]
+mod model_api;
+use model_api::{text_response, tool_response};
 
 const MODEL: &str = "vendor/upstream-model";
 const EDITED_MODEL: &str = "vendor/renamed-model";
@@ -53,35 +58,7 @@ async fn endpoint(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let operation = match state.protocol {
-        ModelProtocol::OpenAi => "chat/completions",
-        ModelProtocol::Anthropic => "messages",
-    };
-    let edited = match uri.path().strip_suffix(operation) {
-        Some("/gateway/v1/") => false,
-        Some("/edited/v1/") => true,
-        _ => panic!("unexpected upstream path {}", uri.path()),
-    };
-    let (model, key) = if edited {
-        (EDITED_MODEL, &state.edited_key)
-    } else {
-        (MODEL, &state.key)
-    };
-    let (auth_name, auth_value) = match state.protocol {
-        ModelProtocol::OpenAi => ("authorization", format!("Bearer {key}")),
-        ModelProtocol::Anthropic => ("x-api-key", key.clone()),
-    };
-    assert_eq!(body["model"], model);
-    assert_eq!(body["stream"], true);
-    assert!(!body.to_string().contains(&state.key));
-    assert!(!body.to_string().contains(&state.edited_key));
-    assert!(
-        headers.get(auth_name).and_then(|value| value.to_str().ok()) == Some(&auth_value),
-        "incorrect upstream authentication"
-    );
-    if state.protocol == ModelProtocol::Anthropic {
-        assert_eq!(headers["anthropic-version"], "2023-06-01");
-    }
+    let edited = assert_request(&state, &uri, &headers, &body);
     let Some(tools) = body["tools"].as_array() else {
         // OpenCode can use the same model to title the session in parallel.
         return text_response(state.protocol, "Workspace file");
@@ -102,35 +79,7 @@ async fn endpoint(
         step >= 3,
         "model call {step} used the wrong settings"
     );
-    match (state.protocol, step) {
-        (ModelProtocol::OpenAi, 0..=2) => assert_eq!(body["reasoning_effort"], "vendor_deep"),
-        (ModelProtocol::Anthropic, 0..=2) => {
-            assert_eq!(body["thinking"], json!({"type": "adaptive"}));
-            assert_eq!(body["output_config"]["effort"], "high");
-        }
-        (ModelProtocol::OpenAi, 4) => assert_eq!(body["reasoning_effort"], "vendor_fast"),
-        (ModelProtocol::Anthropic, 4) => {
-            assert_eq!(
-                body["thinking"],
-                json!({"type": "enabled", "budget_tokens": 2048})
-            );
-            assert!(
-                !body["output_config"]
-                    .as_object()
-                    .is_some_and(|config| config.contains_key("effort"))
-            );
-        }
-        (_, 3 | 5) => {
-            assert!(body.get("reasoning_effort").is_none());
-            assert!(body.get("thinking").is_none());
-            assert!(
-                !body["output_config"]
-                    .as_object()
-                    .is_some_and(|config| config.contains_key("effort"))
-            );
-        }
-        _ => {}
-    }
+    assert_reasoning(state.protocol, step, &body);
     match step {
         0 => {
             assert!(
@@ -161,7 +110,10 @@ async fn endpoint(
             )
         }
         2 => {
-            assert_eq!(std::fs::read_to_string(&state.output).unwrap(), WRITTEN);
+            assert_eq!(
+                tokio::fs::read_to_string(&state.output).await.unwrap(),
+                WRITTEN
+            );
             text_response(state.protocol, REPLY)
         }
         3..=5 => {
@@ -175,74 +127,72 @@ async fn endpoint(
     }
 }
 
-fn tool_response(protocol: ModelProtocol, id: &str, name: &str, args: Value) -> Response {
-    match protocol {
-        ModelProtocol::OpenAi => openai([
-            (
-                json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}]}),
-                Value::Null,
-            ),
-            (json!({}), json!("tool_calls")),
-        ]),
-        ModelProtocol::Anthropic => anthropic(
-            json!({"type":"tool_use","id":id,"name":name,"input":{}}),
-            json!({"type":"input_json_delta","partial_json":args.to_string()}),
-            "tool_use",
-        ),
+/// Checks where a model call went and how it authenticated, and returns
+/// whether it used the edited settings.
+fn assert_request(state: &Endpoint, uri: &Uri, headers: &HeaderMap, body: &Value) -> bool {
+    let operation = match state.protocol {
+        ModelProtocol::OpenAi => "chat/completions",
+        ModelProtocol::Anthropic => "messages",
+    };
+    let edited = match uri.path().strip_suffix(operation) {
+        Some("/gateway/v1/") => false,
+        Some("/edited/v1/") => true,
+        _ => panic!("unexpected upstream path {}", uri.path()),
+    };
+    let (model, key) = if edited {
+        (EDITED_MODEL, &state.edited_key)
+    } else {
+        (MODEL, &state.key)
+    };
+    let (auth_name, auth_value) = match state.protocol {
+        ModelProtocol::OpenAi => ("authorization", format!("Bearer {key}")),
+        ModelProtocol::Anthropic => ("x-api-key", key.clone()),
+    };
+    assert_eq!(body["model"], model);
+    assert_eq!(body["stream"], true);
+    assert!(!body.to_string().contains(&state.key));
+    assert!(!body.to_string().contains(&state.edited_key));
+    assert!(
+        headers.get(auth_name).and_then(|value| value.to_str().ok()) == Some(&auth_value),
+        "incorrect upstream authentication"
+    );
+    if state.protocol == ModelProtocol::Anthropic {
+        assert_eq!(headers["anthropic-version"], "2023-06-01");
     }
+    edited
 }
 
-fn text_response(protocol: ModelProtocol, text: &str) -> Response {
-    match protocol {
-        ModelProtocol::OpenAi => openai([
-            (json!({"role":"assistant","content":text}), Value::Null),
-            (json!({}), json!("stop")),
-        ]),
-        ModelProtocol::Anthropic => anthropic(
-            json!({"type":"text","text":""}),
-            json!({"type":"text_delta","text":text}),
-            "end_turn",
-        ),
+/// Each model call carries the reasoning settings chosen for its turn.
+fn assert_reasoning(protocol: ModelProtocol, step: usize, body: &Value) {
+    match (protocol, step) {
+        (ModelProtocol::OpenAi, 0..=2) => assert_eq!(body["reasoning_effort"], "vendor_deep"),
+        (ModelProtocol::Anthropic, 0..=2) => {
+            assert_eq!(body["thinking"], json!({"type": "adaptive"}));
+            assert_eq!(body["output_config"]["effort"], "high");
+        }
+        (ModelProtocol::OpenAi, 4) => assert_eq!(body["reasoning_effort"], "vendor_fast"),
+        (ModelProtocol::Anthropic, 4) => {
+            assert_eq!(
+                body["thinking"],
+                json!({"type": "enabled", "budget_tokens": 2048})
+            );
+            assert!(
+                !body["output_config"]
+                    .as_object()
+                    .is_some_and(|config| config.contains_key("effort"))
+            );
+        }
+        (_, 3 | 5) => {
+            assert!(body.get("reasoning_effort").is_none());
+            assert!(body.get("thinking").is_none());
+            assert!(
+                !body["output_config"]
+                    .as_object()
+                    .is_some_and(|config| config.contains_key("effort"))
+            );
+        }
+        _ => {}
     }
-}
-
-fn openai(chunks: [(Value, Value); 2]) -> Response {
-    let mut data = String::new();
-    for (delta, finish) in chunks {
-        data += &format!(
-            "data: {}\n\n",
-            json!({
-                "id": "chatcmpl-meridian",
-                "object": "chat.completion.chunk",
-                "created": 1700000000,
-                "model": MODEL,
-                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
-            })
-        );
-    }
-    data += "data: [DONE]\n\n";
-    ([(header::CONTENT_TYPE, "text/event-stream")], data).into_response()
-}
-
-fn anthropic(block: Value, delta: Value, stop: &str) -> Response {
-    let frames = [
-        json!({"type":"message_start","message":{"id":"msg_meridian","type":"message","role":"assistant","content":[],"model":MODEL,"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":32,"output_tokens":0}}}),
-        json!({"type":"content_block_start","index":0,"content_block":block}),
-        json!({"type":"content_block_delta","index":0,"delta":delta}),
-        json!({"type":"content_block_stop","index":0}),
-        json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":null},"usage":{"output_tokens":15}}),
-        json!({"type":"message_stop"}),
-    ];
-    let data = frames
-        .iter()
-        .map(|frame| {
-            format!(
-                "event: {}\ndata: {frame}\n\n",
-                frame["type"].as_str().unwrap()
-            )
-        })
-        .collect::<String>();
-    ([(header::CONTENT_TYPE, "text/event-stream")], data).into_response()
 }
 
 // The real coding-agent executable is deliberately not downloaded by tests.
@@ -259,203 +209,287 @@ async fn anthropic_compatible_runs_workspace_tool_through_opencode() {
     exercise(ModelProtocol::Anthropic).await;
 }
 
+const DATABASE: &str = "Which database?";
+const FEATURES: &str = "Which features?";
+const CUSTOM_DATABASE: &str = "DuckDB";
+const CUSTOM_FEATURE: &str = "Point-in-time recovery";
+const DONE: &str = "The model received both answers.";
+
+/// Asks two questions, then checks that the tool result carries the answers.
+async fn question_endpoint(Json(body): Json<Value>) -> Response {
+    let Some(tools) = body["tools"].as_array() else {
+        return text_response(ModelProtocol::OpenAi, "Database choices");
+    };
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "question")
+    );
+    if let Some(result) = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "tool")
+    {
+        let result = result.to_string();
+        assert!(result.contains(CUSTOM_DATABASE));
+        assert!(result.contains("Backups"));
+        assert!(result.contains(CUSTOM_FEATURE));
+        assert!(!result.contains("SQLite"));
+        return text_response(ModelProtocol::OpenAi, DONE);
+    }
+    tool_response(
+        ModelProtocol::OpenAi,
+        "call_question",
+        "question",
+        json!({"questions": [
+            {"header": "Database", "question": DATABASE, "options": [
+                {"label": "SQLite", "description": "Embedded"},
+                {"label": "Postgres", "description": "Server"}
+            ]},
+            {"header": "Features", "question": FEATURES, "multiple": true, "options": [
+                {"label": "Backups", "description": "Daily snapshots"},
+                {"label": "Metrics", "description": "Monitoring"}
+            ]}
+        ]}),
+    )
+}
+
 #[tokio::test]
 #[ignore = "requires OpenCode 2.x; use cargo test -p meridian-server --test custom_models -- --ignored"]
 async fn custom_model_answers_opencode_questions() {
-    const DATABASE: &str = "Which database?";
-    const FEATURES: &str = "Which features?";
-    const CUSTOM_DATABASE: &str = "DuckDB";
-    const CUSTOM_FEATURE: &str = "Point-in-time recovery";
-    const DONE: &str = "The model received both answers.";
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let upstream = tokio::spawn(
         axum::serve(
             listener,
-            Router::new().route(
-                "/v1/chat/completions",
-                post(|Json(body): Json<Value>| async move {
-                    let Some(tools) = body["tools"].as_array() else {
-                        return text_response(ModelProtocol::OpenAi, "Database choices");
-                    };
-                    assert!(tools.iter().any(|tool| tool["function"]["name"] == "question"));
-                    if let Some(result) = body["messages"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .find(|message| message["role"] == "tool")
-                    {
-                        let result = result.to_string();
-                        assert!(result.contains(CUSTOM_DATABASE));
-                        assert!(result.contains("Backups"));
-                        assert!(result.contains(CUSTOM_FEATURE));
-                        assert!(!result.contains("SQLite"));
-                        return text_response(ModelProtocol::OpenAi, DONE);
-                    }
-                    tool_response(
-                        ModelProtocol::OpenAi,
-                        "call_question",
-                        "question",
-                        json!({"questions": [
-                            {"header": "Database", "question": DATABASE, "options": [
-                                {"label": "SQLite", "description": "Embedded"},
-                                {"label": "Postgres", "description": "Server"}
-                            ]},
-                            {"header": "Features", "question": FEATURES, "multiple": true, "options": [
-                                {"label": "Backups", "description": "Daily snapshots"},
-                                {"label": "Metrics", "description": "Monitoring"}
-                            ]}
-                        ]}),
-                    )
-                }),
-            ),
+            Router::new().route("/v1/chat/completions", post(question_endpoint)),
         )
         .into_future(),
     );
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let data = tempfile::tempdir().unwrap();
-        let workspace = data.path().join("workspace");
-        std::fs::create_dir(&workspace).unwrap();
-        let runtime = Runtime::with_workspace(
-            Store::open_in_memory().await.unwrap(),
-            ProviderRegistry::default(),
-            data.path().into(),
-            false,
-        )
+    tokio::time::timeout(Duration::from_secs(30), answer_questions(address))
         .await
-        .unwrap();
-        let provider = runtime
-            .add_custom_model(CustomModelInput {
-                id: "question-model".into(),
-                settings: CustomModelSettings {
-                    name: "Question model".into(),
-                    model: MODEL.into(),
-                    anthropic_bearer: false,
-                    protocol: ModelProtocol::OpenAi,
-                    context_tokens: 32768,
-                    output_tokens: 4096,
-                    endpoint: format!("http://{address}/v1"),
-                    reasoning: CustomReasoning::default(),
-                },
-                api_key: Uuid::new_v4().to_string(),
-            })
-            .await
-            .unwrap();
-        let project_id = ProjectId::new();
-        runtime
-            .create_project(CreateProjectInput {
-                project_id: project_id.clone(),
-                title: "Local question test".into(),
-                workspace_root: workspace.to_string_lossy().into_owned(),
-            })
-            .await
-            .unwrap();
-        let thread_id = ThreadId::new();
-        let mut events = runtime.subscribe_events();
-        runtime
-            .create_thread(CreateThreadInput {
-                thread_id: thread_id.clone(),
-                project_id,
-                title: "Custom model questions".into(),
-                model_selection: ModelSelection {
-                    provider_instance_id: provider,
-                    model: None,
-                    options: Default::default(),
-                },
-                runtime_mode: RuntimeMode::FullAccess,
-                interaction_mode: InteractionMode::Default,
-                branch: None,
-                worktree_path: None,
-                worktree_isolation: false,
-                initial_message: Some(MessageInput {
-                    message_id: MessageId::new(),
-                    text: "Before doing any work, ask which database to use and wait for my reply.".into(),
-                    attachments: vec![],
-                    output_schema: None,
-                }),
-            })
-            .await
-            .unwrap();
-        let mut answered = false;
-        let mut tool_output = None;
-        'turn: loop {
-            for event in events.recv().await.unwrap() {
-                match event.event.kind {
-                    DomainEventKind::TurnItemUpdated { item } if item.title.as_deref() == Some("question") => {
-                        tool_output = item.text.or(tool_output);
-                    }
-                    DomainEventKind::RuntimeRequestUpdated { request }
-                        if request.resolved_at.is_none() =>
-                    {
-                        assert!(!answered);
-                        assert_eq!(request.kind, ProviderRequestKind::UserInput);
-                        let form = request.question_form().unwrap();
-                        let [database, features] = form.questions.as_slice() else {
-                            panic!("expected two questions, got {:?}", form.questions);
-                        };
-                        assert_eq!(database.prompt, DATABASE);
-                        assert_eq!(features.prompt, FEATURES);
-                        assert_eq!(database.text, TextAnswer::Instead);
-                        assert_eq!(features.text, TextAnswer::Alongside);
-                        assert!(features.multiple);
-                        runtime
-                            .resolve_user_input(
-                                thread_id.clone(),
-                                request.id,
-                                Some([
-                                    (database.id.clone(), Answer {
-                                        choices: vec![],
-                                        text: Some(AnswerText(CUSTOM_DATABASE.into())),
-                                    }),
-                                    (features.id.clone(), Answer {
-                                        choices: vec![0],
-                                        text: Some(AnswerText(CUSTOM_FEATURE.into())),
-                                    }),
-                                ].into()),
-                            )
-                            .await
-                            .unwrap();
-                        answered = true;
-                    }
-                    DomainEventKind::RunUpdated { run } if !run.status.is_active() => {
-                        assert!(
-                            answered,
-                            "OpenCode ended with {:?} before showing a question: {:?}; tool output: {tool_output:?}",
-                            run.status, run.error
-                        );
-                        assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
-                        break 'turn;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let state = runtime.load_thread(thread_id).await.unwrap();
-        assert_eq!(state.runtime_requests.len(), 1);
-        assert_eq!(state.runtime_requests[0].input_status, Some(InputStatus::Sent));
-        assert!(state.messages.iter().any(|message| message.text.contains(DONE)));
-        let events = serde_json::to_string(&runtime.events_after(0, 500).await.unwrap()).unwrap();
-        assert!(!events.contains(CUSTOM_DATABASE));
-        assert!(!events.contains(CUSTOM_FEATURE));
-        assert!(
-            !state.turn_items.iter().any(|item| item.title.as_deref() == Some("question")),
-            "the question card should replace the linked tool card"
-        );
-    })
-    .await
-    .expect("real custom-model question did not settle");
+        .expect("real custom-model question did not settle");
     upstream.abort();
 }
 
-async fn exercise(protocol: ModelProtocol) {
-    tokio::time::timeout(Duration::from_secs(55), async {
+async fn answer_questions(address: std::net::SocketAddr) {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = data.path().join("workspace");
+    tokio::fs::create_dir(&workspace).await.unwrap();
+    let runtime = open(Store::open_in_memory().await.unwrap(), data.path()).await;
+    let provider = runtime
+        .add_custom_model(CustomModelInput {
+            id: "question-model".into(),
+            settings: CustomModelSettings {
+                name: "Question model".into(),
+                model: MODEL.into(),
+                anthropic_bearer: false,
+                protocol: ModelProtocol::OpenAi,
+                context_tokens: 32768,
+                output_tokens: 4096,
+                endpoint: format!("http://{address}/v1"),
+                reasoning: CustomReasoning::default(),
+            },
+            api_key: Uuid::new_v4().to_string(),
+        })
+        .await
+        .unwrap();
+    let project_id = create_project(&runtime, &workspace, "Local question test").await;
+    let thread_id = ThreadId::new();
+    let events = runtime.subscribe_events();
+    runtime
+        .create_thread(CreateThreadInput {
+            thread_id: thread_id.clone(),
+            project_id,
+            title: "Custom model questions".into(),
+            model_selection: ModelSelection {
+                provider_instance_id: provider,
+                model: None,
+                options: Default::default(),
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            worktree_isolation: false,
+            initial_message: Some(MessageInput {
+                message_id: MessageId::new(),
+                text: "Before doing any work, ask which database to use and wait for my reply."
+                    .into(),
+                attachments: vec![],
+                output_schema: None,
+            }),
+        })
+        .await
+        .unwrap();
+    answer_until_done(&runtime, &thread_id, events).await;
+    let state = runtime.load_thread(thread_id).await.unwrap();
+    assert_eq!(state.runtime_requests.len(), 1);
+    assert_eq!(
+        state.runtime_requests[0].input_status,
+        Some(InputStatus::Sent)
+    );
+    assert!(
+        state
+            .messages
+            .iter()
+            .any(|message| message.text.contains(DONE))
+    );
+    let events = serde_json::to_string(&runtime.events_after(0, 500).await.unwrap()).unwrap();
+    assert!(!events.contains(CUSTOM_DATABASE));
+    assert!(!events.contains(CUSTOM_FEATURE));
+    assert!(
+        !state
+            .turn_items
+            .iter()
+            .any(|item| item.title.as_deref() == Some("question")),
+        "the question card should replace the linked tool card"
+    );
+}
+
+/// Answers the one question form, and waits for the turn to complete.
+async fn answer_until_done(runtime: &Runtime, thread_id: &ThreadId, mut events: Events) {
+    let mut answered = false;
+    let mut tool_output = None;
+    loop {
+        for event in events.recv().await.unwrap() {
+            match event.event.kind {
+                DomainEventKind::TurnItemUpdated { item }
+                    if item.title.as_deref() == Some("question") =>
+                {
+                    tool_output = item.text.or(tool_output);
+                }
+                DomainEventKind::RuntimeRequestUpdated { request }
+                    if request.resolved_at.is_none() =>
+                {
+                    assert!(!answered);
+                    answer(runtime, thread_id, request).await;
+                    answered = true;
+                }
+                DomainEventKind::RunUpdated { run } if !run.status.is_active() => {
+                    assert!(
+                        answered,
+                        "OpenCode ended with {:?} before showing a question: {:?}; tool output: {tool_output:?}",
+                        run.status, run.error
+                    );
+                    assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+async fn answer(runtime: &Runtime, thread_id: &ThreadId, request: RuntimeRequest) {
+    assert_eq!(request.kind, ProviderRequestKind::UserInput);
+    let form = request.question_form().unwrap();
+    let [database, features] = form.questions.as_slice() else {
+        panic!("expected two questions, got {:?}", form.questions);
+    };
+    assert_eq!(database.prompt, DATABASE);
+    assert_eq!(features.prompt, FEATURES);
+    assert_eq!(database.text, TextAnswer::Instead);
+    assert_eq!(features.text, TextAnswer::Alongside);
+    assert!(features.multiple);
+    runtime
+        .resolve_user_input(
+            thread_id.clone(),
+            request.id,
+            Some(
+                [
+                    (
+                        database.id.clone(),
+                        Answer {
+                            choices: vec![],
+                            text: Some(AnswerText(CUSTOM_DATABASE.into())),
+                        },
+                    ),
+                    (
+                        features.id.clone(),
+                        Answer {
+                            choices: vec![0],
+                            text: Some(AnswerText(CUSTOM_FEATURE.into())),
+                        },
+                    ),
+                ]
+                .into(),
+            ),
+        )
+        .await
+        .unwrap();
+}
+
+type Events = tokio::sync::broadcast::Receiver<Vec<StoredEvent>>;
+
+async fn open(store: Store, data: &Path) -> Runtime {
+    Runtime::with_workspace(store, ProviderRegistry::default(), data.into(), false)
+        .await
+        .unwrap()
+}
+
+async fn create_project(runtime: &Runtime, workspace: &Path, title: &str) -> ProjectId {
+    let project_id = ProjectId::new();
+    runtime
+        .create_project(CreateProjectInput {
+            project_id: project_id.clone(),
+            title: title.into(),
+            workspace_root: workspace.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap();
+    project_id
+}
+
+/// The reasoning effort each protocol starts with and is edited to.
+struct Efforts {
+    first: &'static str,
+    budgets: Vec<u32>,
+    next: &'static str,
+    new_reasoning: Value,
+}
+
+impl Efforts {
+    fn of(protocol: ModelProtocol) -> Self {
+        match protocol {
+            ModelProtocol::OpenAi => Self {
+                first: "vendor_deep",
+                budgets: vec![],
+                next: "vendor_fast",
+                new_reasoning: json!({"effort": ["vendor_fast"]}),
+            },
+            ModelProtocol::Anthropic => Self {
+                first: "high",
+                budgets: vec![2048],
+                next: "budget-2048",
+                new_reasoning: json!({"budgets": [2048]}),
+            },
+        }
+    }
+}
+
+/// One custom model taking turns against the local endpoint.
+struct Session {
+    data: tempfile::TempDir,
+    workspace: PathBuf,
+    output: PathBuf,
+    state: Arc<Endpoint>,
+    upstream_address: std::net::SocketAddr,
+    upstream: JoinHandle<std::io::Result<()>>,
+    custom: CustomModelInput,
+    efforts: Efforts,
+}
+
+impl Session {
+    async fn start(protocol: ModelProtocol) -> Self {
         let data = tempfile::tempdir().unwrap();
         let workspace = data.path().join("workspace");
-        std::fs::create_dir(&workspace).unwrap();
+        tokio::fs::create_dir(&workspace).await.unwrap();
         let file = workspace.join("example.txt");
         let output = workspace.join("written.txt");
-        std::fs::write(&file, FILE_CONTENTS).unwrap();
-        let endpoint_state = Arc::new(Endpoint {
+        tokio::fs::write(&file, FILE_CONTENTS).await.unwrap();
+        let state = Arc::new(Endpoint {
             protocol,
             key: Uuid::new_v4().to_string(),
             edited_key: Uuid::new_v4().to_string(),
@@ -470,15 +504,11 @@ async fn exercise(protocol: ModelProtocol) {
                 listener,
                 Router::new()
                     .route("/{*operation}", post(endpoint))
-                    .with_state(endpoint_state.clone()),
+                    .with_state(state.clone()),
             )
             .into_future(),
         );
-        let store = Store::open_in_memory().await.unwrap();
-        let (effort, budgets) = match protocol {
-            ModelProtocol::OpenAi => ("vendor_deep", vec![]),
-            ModelProtocol::Anthropic => ("high", vec![2048]),
-        };
+        let efforts = Efforts::of(protocol);
         let custom = CustomModelInput {
             id: "private-coder".into(),
             settings: CustomModelSettings {
@@ -490,49 +520,71 @@ async fn exercise(protocol: ModelProtocol) {
                 output_tokens: 4096,
                 endpoint: format!("http://{upstream_address}/gateway/v1"),
                 reasoning: CustomReasoning {
-                    effort: vec![effort.into()],
-                    budgets,
+                    effort: vec![efforts.first.into()],
+                    budgets: efforts.budgets.clone(),
                 },
             },
-            api_key: endpoint_state.key.clone(),
+            api_key: state.key.clone(),
         };
-        let runtime = Runtime::with_workspace(
-            store.clone(),
-            ProviderRegistry::default(),
-            data.path().into(),
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            runtime.add_custom_model(custom.clone()).await.unwrap(),
-            custom.id
-        );
-        assert!(runtime.add_custom_model(custom.clone()).await.is_err());
-        drop(runtime);
+        Self {
+            data,
+            workspace,
+            output,
+            state,
+            upstream_address,
+            upstream,
+            custom,
+            efforts,
+        }
+    }
 
-        let runtime = Runtime::with_workspace(
-            store,
-            ProviderRegistry::default(),
-            data.path().into(),
-            false,
-        )
-        .await
-        .unwrap();
+    fn calls(&self) -> usize {
+        self.state.calls.load(Ordering::SeqCst)
+    }
+
+    fn edited_endpoint(&self) -> String {
+        format!("http://{}/edited/v1", self.upstream_address)
+    }
+
+    /// The `provider.updateCustomModel` params for the edit.
+    fn edit(&self, reasoning: Value, api_key: Value) -> Value {
+        json!({
+            "id": self.custom.id, "name": EDITED_NAME, "model": EDITED_MODEL,
+            "endpoint": self.edited_endpoint(), "protocol": self.state.protocol,
+            "context_tokens": 32768, "output_tokens": 4096,
+            "reasoning": reasoning, "api_key": api_key,
+        })
+    }
+
+    /// Adds the model, then restarts so the turns run on the saved copy.
+    async fn add_and_restart(&self) -> Runtime {
+        let store = Store::open_in_memory().await.unwrap();
+        let runtime = open(store.clone(), self.data.path()).await;
+        assert_eq!(
+            runtime.add_custom_model(self.custom.clone()).await.unwrap(),
+            self.custom.id
+        );
+        assert!(runtime.add_custom_model(self.custom.clone()).await.is_err());
+        drop(runtime);
+        open(store, self.data.path()).await
+    }
+
+    /// Checks the model offers its reasoning choices, and returns its ID.
+    async fn assert_offered(&self, runtime: &Runtime) -> String {
         let provider = runtime
             .providers()
             .into_iter()
-            .find(|provider| provider.instance_id == custom.id)
+            .find(|provider| provider.instance_id == self.custom.id)
             .unwrap();
         assert!(provider.capabilities.approvals);
         let models = runtime
-            .provider_models(&custom.id, workspace.to_str().unwrap(), None)
+            .provider_models(&self.custom.id, self.workspace.to_str().unwrap(), None)
             .await
             .unwrap();
         assert_eq!(models.len(), 1);
-        assert_eq!(models[0].name, custom.settings.name);
-        let mut expected_choices = vec![effort, "default"];
-        if protocol == ModelProtocol::Anthropic {
+        assert_eq!(models[0].name, self.custom.settings.name);
+        let mut expected_choices = vec![self.efforts.first, "default"];
+        if self.state.protocol == ModelProtocol::Anthropic {
             expected_choices.push("budget-2048");
         }
         let mut choices: Vec<_> = models[0]
@@ -547,29 +599,21 @@ async fn exercise(protocol: ModelProtocol) {
             models[0].default_reasoning_effort.as_deref(),
             Some("default")
         );
-        assert_eq!(endpoint_state.calls.load(Ordering::SeqCst), 0);
-        let project_id = ProjectId::new();
-        runtime
-            .create_project(CreateProjectInput {
-                project_id: project_id.clone(),
-                title: "Endpoint test".into(),
-                workspace_root: workspace.to_string_lossy().into_owned(),
-            })
-            .await
-            .unwrap();
+        assert_eq!(self.calls(), 0);
+        models[0].id.clone()
+    }
+
+    /// Starts the first turn, which asks approval before it writes.
+    async fn start_turn(&self, runtime: &Runtime, selection: ModelSelection) -> (ThreadId, Events) {
+        let project_id = create_project(runtime, &self.workspace, "Endpoint test").await;
         let thread_id = ThreadId::new();
-        let mut events = runtime.subscribe_events();
-        let mut selection = ModelSelection {
-            provider_instance_id: custom.id.clone(),
-            model: Some(models[0].id.clone()),
-            options: [("effort".into(), json!(effort))].into(),
-        };
+        let events = runtime.subscribe_events();
         runtime
             .create_thread(CreateThreadInput {
                 thread_id: thread_id.clone(),
                 project_id,
                 title: "Custom endpoint turn".into(),
-                model_selection: selection.clone(),
+                model_selection: selection,
                 runtime_mode: RuntimeMode::ApprovalRequired,
                 interaction_mode: InteractionMode::Default,
                 branch: None,
@@ -584,9 +628,257 @@ async fn exercise(protocol: ModelProtocol) {
             })
             .await
             .unwrap();
+        (thread_id, events)
+    }
+
+    /// Edits the model while the turn waits for approval, approves it, and
+    /// waits for the turn to complete.
+    async fn edit_during_approval(
+        &self,
+        runtime: &Runtime,
+        settings: &mut Settings,
+        thread_id: &ThreadId,
+        mut events: Events,
+    ) {
+        let mut approved = false;
+        'terminal: loop {
+            for event in events.recv().await.unwrap() {
+                if let DomainEventKind::RuntimeRequestUpdated { request } = &event.event.kind
+                    && request.thread_id == *thread_id
+                    && request.resolved_at.is_none()
+                {
+                    assert!(
+                        !tokio::fs::try_exists(&self.output).await.unwrap(),
+                        "write happened before approval"
+                    );
+                    self.edit_model(runtime, settings).await;
+                    runtime
+                        .resolve_permission(
+                            thread_id.clone(),
+                            request.id.clone(),
+                            PermissionDecision::Accept,
+                        )
+                        .await
+                        .unwrap();
+                    approved = true;
+                }
+                if let DomainEventKind::RunUpdated { run } = event.event.kind
+                    && run.thread_id == *thread_id
+                    && !run.status.is_active()
+                {
+                    assert_eq!(
+                        run.status,
+                        RunStatus::Completed,
+                        "{:?}; upstream calls: {}",
+                        run.error,
+                        self.calls()
+                    );
+                    break 'terminal;
+                }
+            }
+        }
+        let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+        assert!(
+            state
+                .messages
+                .iter()
+                .any(|message| message.role == MessageRole::Assistant
+                    && message.text.contains(REPLY))
+        );
+        assert!(approved, "the edit never requested approval");
+        assert_eq!(self.calls(), 3);
+    }
+
+    /// A reserved effort is refused; the real edit then takes effect.
+    async fn edit_model(&self, runtime: &Runtime, settings: &mut Settings) {
+        let (before, error) = settings.list().await;
+        assert!(error.is_none());
+        let before = before.unwrap();
+        assert_eq!(before[0]["id"], self.custom.id);
+        assert_eq!(
+            before[0]["reasoning"]["effort"],
+            json!([self.efforts.first])
+        );
+        assert_eq!(
+            before[0]["endpoint"],
+            format!("http://{}/gateway/v1/", self.upstream_address)
+        );
+        assert_eq!(before[0]["model"], MODEL);
+        assert_eq!(before[0]["has_api_key"], true);
+        assert!(before[0].get("api_key").is_none());
+        let entered = json!({"entered": self.state.edited_key});
+        let (_, error) = settings
+            .update(self.edit(json!({"effort": ["default"]}), entered.clone()))
+            .await;
+        let error = error.unwrap().message;
+        assert!(error.contains("reserved"), "{error}");
+        assert!(!error.contains(&self.state.edited_key));
+        let (unchanged, _) = settings.list().await;
+        assert_eq!(unchanged, Some(before));
+        let (result, error) = settings
+            .update(self.edit(self.efforts.new_reasoning.clone(), entered))
+            .await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(result, Some(json!(self.custom.id)));
+        let (listed, _) = settings.list().await;
+        let listed = listed.unwrap();
+        assert_eq!(listed[0]["name"], EDITED_NAME);
+        assert_eq!(listed[0]["model"], EDITED_MODEL);
+        assert_eq!(
+            listed[0]["endpoint"],
+            format!("{}/", self.edited_endpoint())
+        );
+        assert!(!listed.to_string().contains(&self.state.edited_key));
+        self.assert_edit_applied(runtime).await;
+    }
+
+    async fn assert_edit_applied(&self, runtime: &Runtime) {
+        assert_eq!(
+            runtime
+                .providers()
+                .into_iter()
+                .find(|provider| provider.instance_id == self.custom.id)
+                .unwrap()
+                .display_name,
+            EDITED_NAME
+        );
+        let refreshed = runtime
+            .provider_models(&self.custom.id, self.workspace.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let offers = |id: &str| {
+            refreshed[0]
+                .reasoning_efforts
+                .iter()
+                .any(|choice| choice.id == id)
+        };
+        assert!(offers(self.efforts.next));
+        assert!(!offers(self.efforts.first));
+        assert_eq!(refreshed[0].name, EDITED_NAME);
+        assert_eq!(self.calls(), 2);
+    }
+
+    /// Three later turns: on the edit, on its new effort, and after an edit
+    /// that keeps the saved key.
+    async fn follow_up_turns(
+        &self,
+        runtime: &Runtime,
+        settings: &mut Settings,
+        thread_id: &ThreadId,
+        mut selection: ModelSelection,
+    ) {
+        for (index, next) in [None, Some(self.efforts.next), None]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(next) = next {
+                selection.options.insert("effort".into(), json!(next));
+                runtime
+                    .update_thread(UpdateThreadInput {
+                        thread_id: thread_id.clone(),
+                        model_selection: Some(selection.clone()),
+                        title: None,
+                        interaction_mode: None,
+                        runtime_mode: None,
+                        worktree_isolation: None,
+                    })
+                    .await
+                    .unwrap();
+            }
+            if index == 2 {
+                self.drop_reasoning(runtime, settings).await;
+            }
+            acknowledge(runtime, thread_id).await;
+        }
+        assert_eq!(self.calls(), 6);
+        let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+        assert_eq!(
+            state
+                .messages
+                .iter()
+                .filter(|message| message.role == MessageRole::Assistant
+                    && message.text.contains(REPLY))
+                .count(),
+            1,
+            "ACP history replay duplicated messages in Meridian"
+        );
+    }
+
+    /// Keeping the saved key: the last turn still authenticates with the key
+    /// entered in the first edit.
+    async fn drop_reasoning(&self, runtime: &Runtime, settings: &mut Settings) {
+        let (result, error) = settings.update(self.edit(json!({}), json!("saved"))).await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(result, Some(json!(self.custom.id)));
+        let models = runtime
+            .provider_models(&self.custom.id, self.workspace.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        assert!(models[0].reasoning_efforts.is_empty());
+    }
+
+    async fn assert_saved_edit(&self) {
+        let path = self.data.path().join("custom-models.json");
+        let edited: Vec<CustomModelInput> =
+            serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
+        assert!(edited[0].api_key == self.state.edited_key);
+        assert_eq!(edited[0].id, self.custom.id);
+        assert_eq!(
+            edited[0].settings,
+            CustomModelSettings {
+                name: EDITED_NAME.into(),
+                model: EDITED_MODEL.into(),
+                endpoint: format!("{}/", self.edited_endpoint()),
+                reasoning: CustomReasoning::default(),
+                ..self.custom.settings.clone()
+            }
+        );
+        use std::os::unix::fs::PermissionsExt;
+        let mode = tokio::fs::metadata(&path)
+            .await
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+async fn acknowledge(runtime: &Runtime, thread_id: &ThreadId) {
+    let mut events = runtime.subscribe_events();
+    runtime
+        .dispatch_message(DispatchMessageInput {
+            thread_id: thread_id.clone(),
+            message_id: MessageId::new(),
+            text: "Please acknowledge.".into(),
+        })
+        .await
+        .unwrap();
+    loop {
+        for event in events.recv().await.unwrap() {
+            if let DomainEventKind::RunUpdated { run } = event.event.kind
+                && run.thread_id == *thread_id
+                && !run.status.is_active()
+            {
+                assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+                return;
+            }
+        }
+    }
+}
+
+type Reply = (Option<Value>, Option<meridian_server::transport::WireError>);
+
+/// The settings calls, made over an authenticated websocket.
+struct Settings {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    transport: TransportHandle,
+}
+
+impl Settings {
+    async fn connect(runtime: Runtime) -> Self {
         let token = Uuid::new_v4().to_string();
         let transport = serve(
-            runtime.clone(),
+            runtime,
             TransportConfig {
                 bind_addr: "127.0.0.1:0".parse().unwrap(),
                 auth_token: Some(token.clone()),
@@ -606,536 +898,68 @@ async fn exercise(protocol: ModelProtocol) {
             .json()
             .await
             .unwrap();
-        let (mut socket, _) = connect_async(format!(
+        let (socket, _) = connect_async(format!(
             "ws://{address}/ws?ticket={}",
             ticket["ticket"].as_str().unwrap()
         ))
         .await
         .unwrap();
-        macro_rules! call {
-            ($method:literal, $params:expr) => {{
-                socket.send(Message::Text(json!({
-                    "id": "settings", "method": $method, "params": $params
-                }).to_string().into())).await.unwrap();
-                loop {
-                    let message = socket.next().await.unwrap().unwrap();
-                    if let Message::Text(text) = message
-                        && let ServerEnvelope::Response { result, error, .. } =
-                            serde_json::from_str(&text).unwrap()
-                    {
-                        break (result, error);
-                    }
-                }
-            }};
-        }
-        let new_reasoning = match protocol {
-            ModelProtocol::OpenAi => json!({"effort": ["vendor_fast"]}),
-            ModelProtocol::Anthropic => json!({"budgets": [2048]}),
-        };
-        let next_effort = match protocol {
-            ModelProtocol::OpenAi => "vendor_fast",
-            ModelProtocol::Anthropic => "budget-2048",
-        };
-        let edited_endpoint = format!("http://{upstream_address}/edited/v1");
-        let edit = |reasoning: Value, api_key: Value| {
-            json!({
-                "id": custom.id, "name": EDITED_NAME, "model": EDITED_MODEL,
-                "endpoint": edited_endpoint, "protocol": protocol,
-                "context_tokens": 32768, "output_tokens": 4096,
-                "reasoning": reasoning, "api_key": api_key,
-            })
-        };
-        let mut approved = false;
-        'terminal: loop {
-            let batch = events.recv().await.unwrap();
-            for event in batch {
-                if let DomainEventKind::RuntimeRequestUpdated { request } = &event.event.kind
-                    && request.thread_id == thread_id
-                    && request.resolved_at.is_none()
-                {
-                    assert!(!output.exists(), "write happened before approval");
-                    let (before, error) = call!("provider.listCustomModels", json!({}));
-                    assert!(error.is_none());
-                    let before = before.unwrap();
-                    assert_eq!(before[0]["id"], custom.id);
-                    assert_eq!(before[0]["reasoning"]["effort"], json!([effort]));
-                    assert_eq!(
-                        before[0]["endpoint"],
-                        format!("http://{upstream_address}/gateway/v1/")
-                    );
-                    assert_eq!(before[0]["model"], MODEL);
-                    assert_eq!(before[0]["has_api_key"], true);
-                    assert!(before[0].get("api_key").is_none());
-                    let (_, error) = call!(
-                        "provider.updateCustomModel",
-                        edit(
-                            json!({"effort": ["default"]}),
-                            json!({"entered": endpoint_state.edited_key})
-                        )
-                    );
-                    let error = error.unwrap().message;
-                    assert!(error.contains("reserved"), "{error}");
-                    assert!(!error.contains(&endpoint_state.edited_key));
-                    let (unchanged, _) = call!("provider.listCustomModels", json!({}));
-                    assert_eq!(unchanged, Some(before));
-                    let (result, error) = call!(
-                        "provider.updateCustomModel",
-                        edit(
-                            new_reasoning.clone(),
-                            json!({"entered": endpoint_state.edited_key})
-                        )
-                    );
-                    assert!(error.is_none(), "{error:?}");
-                    assert_eq!(result, Some(json!(custom.id)));
-                    let (listed, _) = call!("provider.listCustomModels", json!({}));
-                    let listed = listed.unwrap();
-                    assert_eq!(listed[0]["name"], EDITED_NAME);
-                    assert_eq!(listed[0]["model"], EDITED_MODEL);
-                    assert_eq!(listed[0]["endpoint"], format!("{edited_endpoint}/"));
-                    assert!(!listed.to_string().contains(&endpoint_state.edited_key));
-                    assert_eq!(
-                        runtime
-                            .providers()
-                            .into_iter()
-                            .find(|provider| provider.instance_id == custom.id)
-                            .unwrap()
-                            .display_name,
-                        EDITED_NAME
-                    );
-                    let refreshed = runtime
-                        .provider_models(&custom.id, workspace.to_str().unwrap(), None)
-                        .await
-                        .unwrap();
-                    assert!(
-                        refreshed[0]
-                            .reasoning_efforts
-                            .iter()
-                            .any(|choice| choice.id == next_effort)
-                    );
-                    assert!(
-                        !refreshed[0]
-                            .reasoning_efforts
-                            .iter()
-                            .any(|choice| choice.id == effort)
-                    );
-                    assert_eq!(refreshed[0].name, EDITED_NAME);
-                    assert_eq!(endpoint_state.calls.load(Ordering::SeqCst), 2);
-                    runtime
-                        .resolve_permission(
-                            thread_id.clone(),
-                            request.id.clone(),
-                            PermissionDecision::Accept,
-                        )
-                        .await
-                        .unwrap();
-                    approved = true;
-                }
-                if let DomainEventKind::RunUpdated { run } = event.event.kind
-                    && run.thread_id == thread_id
-                    && !run.status.is_active()
-                {
-                    assert_eq!(
-                        run.status,
-                        RunStatus::Completed,
-                        "{:?}; upstream calls: {}",
-                        run.error,
-                        endpoint_state.calls.load(Ordering::SeqCst)
-                    );
-                    break 'terminal;
-                }
+        Self { socket, transport }
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Reply {
+        let request = json!({"id": "settings", "method": method, "params": params});
+        self.socket
+            .send(Message::Text(request.to_string().into()))
+            .await
+            .unwrap();
+        loop {
+            let message = self.socket.next().await.unwrap().unwrap();
+            if let Message::Text(text) = message
+                && let ServerEnvelope::Response { result, error, .. } =
+                    serde_json::from_str(&text).unwrap()
+            {
+                return (result, error);
             }
         }
-        let state = runtime.load_thread(thread_id.clone()).await.unwrap();
-        assert!(
-            state
-                .messages
-                .iter()
-                .any(|message| message.role == MessageRole::Assistant
-                    && message.text.contains(REPLY))
-        );
-        assert!(approved, "the edit never requested approval");
-        assert_eq!(endpoint_state.calls.load(Ordering::SeqCst), 3);
-        for (index, next) in [None, Some(next_effort), None].into_iter().enumerate() {
-            if let Some(next) = next {
-                selection.options.insert("effort".into(), json!(next));
-                runtime
-                    .update_thread(UpdateThreadInput {
-                        thread_id: thread_id.clone(),
-                        model_selection: Some(selection.clone()),
-                        title: None,
-                        interaction_mode: None,
-                        runtime_mode: None,
-                        worktree_isolation: None,
-                    })
-                    .await
-                    .unwrap();
-            }
-            if index == 2 {
-                // Keeping the saved key: the last turn still authenticates
-                // with the key entered in the first edit.
-                let (result, error) = call!(
-                    "provider.updateCustomModel",
-                    edit(json!({}), json!("saved"))
-                );
-                assert!(error.is_none(), "{error:?}");
-                assert_eq!(result, Some(json!(custom.id)));
-                let models = runtime
-                    .provider_models(&custom.id, workspace.to_str().unwrap(), None)
-                    .await
-                    .unwrap();
-                assert!(models[0].reasoning_efforts.is_empty());
-            }
-            let mut events = runtime.subscribe_events();
-            runtime
-                .dispatch_message(DispatchMessageInput {
-                    thread_id: thread_id.clone(),
-                    message_id: MessageId::new(),
-                    text: "Please acknowledge.".into(),
-                })
-                .await
-                .unwrap();
-            'followup: loop {
-                for event in events.recv().await.unwrap() {
-                    if let DomainEventKind::RunUpdated { run } = event.event.kind
-                        && run.thread_id == thread_id
-                        && !run.status.is_active()
-                    {
-                        assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
-                        break 'followup;
-                    }
-                }
-            }
-        }
-        assert_eq!(endpoint_state.calls.load(Ordering::SeqCst), 6);
-        let state = runtime.load_thread(thread_id).await.unwrap();
-        assert_eq!(
-            state
-                .messages
-                .iter()
-                .filter(|message| message.role == MessageRole::Assistant
-                    && message.text.contains(REPLY))
-                .count(),
-            1,
-            "ACP history replay duplicated messages in Meridian"
-        );
-        let edited: Vec<CustomModelInput> =
-            serde_json::from_slice(&std::fs::read(data.path().join("custom-models.json")).unwrap())
-                .unwrap();
-        assert!(edited[0].api_key == endpoint_state.edited_key);
-        assert_eq!(edited[0].id, custom.id);
-        assert_eq!(
-            edited[0].settings,
-            CustomModelSettings {
-                name: EDITED_NAME.into(),
-                model: EDITED_MODEL.into(),
-                endpoint: format!("{edited_endpoint}/"),
-                reasoning: CustomReasoning::default(),
-                ..custom.settings.clone()
-            }
-        );
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(data.path().join("custom-models.json"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-        socket.close(None).await.unwrap();
-        transport.shutdown().await.unwrap();
-        upstream.abort();
+    }
+
+    async fn list(&mut self) -> Reply {
+        self.call("provider.listCustomModels", json!({})).await
+    }
+
+    async fn update(&mut self, params: Value) -> Reply {
+        self.call("provider.updateCustomModel", params).await
+    }
+
+    async fn close(mut self) {
+        self.socket.close(None).await.unwrap();
+        self.transport.shutdown().await.unwrap();
+    }
+}
+
+async fn exercise(protocol: ModelProtocol) {
+    tokio::time::timeout(Duration::from_secs(55), async {
+        let session = Session::start(protocol).await;
+        let runtime = session.add_and_restart().await;
+        let model = session.assert_offered(&runtime).await;
+        let selection = ModelSelection {
+            provider_instance_id: session.custom.id.clone(),
+            model: Some(model),
+            options: [("effort".into(), json!(session.efforts.first))].into(),
+        };
+        let (thread_id, events) = session.start_turn(&runtime, selection.clone()).await;
+        let mut settings = Settings::connect(runtime.clone()).await;
+        session
+            .edit_during_approval(&runtime, &mut settings, &thread_id, events)
+            .await;
+        session
+            .follow_up_turns(&runtime, &mut settings, &thread_id, selection)
+            .await;
+        session.assert_saved_edit().await;
+        settings.close().await;
+        session.upstream.abort();
     })
     .await
     .expect("real custom coding-agent turn did not settle");
-}
-
-/// What the endpoint saw for one connection test.
-#[derive(Debug, PartialEq)]
-struct Probe {
-    path: String,
-    authorization: Option<String>,
-    model: String,
-}
-
-/// Edits a saved model through the runtime and checks what each one tests
-/// against, saves, and keeps across a restart. Runs without OpenCode: the
-/// edit is saved whether or not the model has a running driver.
-#[tokio::test]
-async fn editing_a_saved_model_keeps_replaces_or_removes_its_key() {
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let probes = Arc::new(std::sync::Mutex::new(Vec::<Probe>::new()));
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let upstream = tokio::spawn(
-            axum::serve(
-                listener,
-                Router::new()
-                    .route(
-                        "/{*operation}",
-                        post(
-                            |State(probes): State<Arc<std::sync::Mutex<Vec<Probe>>>>,
-                             OriginalUri(uri): OriginalUri,
-                             headers: HeaderMap,
-                             Json(body): Json<Value>| async move {
-                                probes.lock().unwrap().push(Probe {
-                                    path: uri.path().to_owned(),
-                                    authorization: headers
-                                        .get(header::AUTHORIZATION)
-                                        .map(|value| value.to_str().unwrap().to_owned()),
-                                    model: body["model"].as_str().unwrap().to_owned(),
-                                });
-                                Json(json!({"choices": [{"message": {
-                                    "role": "assistant", "content": "OK"
-                                }}]}))
-                            },
-                        ),
-                    )
-                    .with_state(probes.clone()),
-            )
-            .into_future(),
-        );
-        let last_probe = || probes.lock().unwrap().pop().unwrap();
-
-        let data = tempfile::tempdir().unwrap();
-        let settings_path = data.path().join("custom-models.json");
-        let saved_key = Uuid::new_v4().to_string();
-        std::fs::write(
-            &settings_path,
-            json!([{
-                "id": "team-coder", "name": "Team Coder", "model": "vendor/old",
-                "endpoint": format!("http://{address}/old/v1"), "protocol": "open_ai",
-                "api_key": saved_key, "context_tokens": 32768, "output_tokens": 4096,
-            }])
-            .to_string(),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&settings_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let open = || async {
-            Runtime::with_workspace(
-                Store::open_in_memory().await.unwrap(),
-                ProviderRegistry::default(),
-                data.path().into(),
-                false,
-            )
-            .await
-            .unwrap()
-        };
-        let saved_file = || -> Vec<CustomModelInput> {
-            serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap()
-        };
-
-        let runtime = open().await;
-        let original = SavedCustomModel {
-            id: "team-coder".into(),
-            settings: CustomModelSettings {
-                name: "Team Coder".into(),
-                model: "vendor/old".into(),
-                endpoint: format!("http://{address}/old/v1/"),
-                protocol: ModelProtocol::OpenAi,
-                anthropic_bearer: false,
-                context_tokens: 32768,
-                output_tokens: 4096,
-                reasoning: CustomReasoning::default(),
-            },
-            has_api_key: true,
-        };
-        let listed = runtime.list_custom_models().await.unwrap();
-        assert_eq!(listed, std::slice::from_ref(&original));
-        let wire = serde_json::to_value(&listed).unwrap();
-        assert!(wire[0].get("api_key").is_none());
-        assert!(wire[0].get("settings").is_none());
-        assert!(!wire.to_string().contains(&saved_key));
-
-        let edit = |api_key: ApiKey| CustomModelEdit {
-            id: "team-coder".into(),
-            settings: CustomModelSettings {
-                name: "Team Coder 2".into(),
-                model: "vendor/new".into(),
-                endpoint: format!("http://{address}/new/v1/chat/completions"),
-                context_tokens: 65536,
-                output_tokens: 8192,
-                reasoning: CustomReasoning {
-                    effort: vec!["high".into()],
-                    budgets: vec![],
-                },
-                ..original.settings.clone()
-            },
-            api_key,
-        };
-        let edited = CustomModelSettings {
-            endpoint: format!("http://{address}/new/v1/"),
-            ..edit(ApiKey::Saved).settings
-        };
-        let probe = |authorization: Option<&str>| Probe {
-            path: "/new/v1/chat/completions".into(),
-            authorization: authorization.map(str::to_owned),
-            model: "vendor/new".into(),
-        };
-
-        // Testing an edit sends the saved key to the new endpoint and model,
-        // and saves nothing.
-        runtime
-            .test_custom_model(edit(ApiKey::Saved))
-            .await
-            .unwrap();
-        assert_eq!(last_probe(), probe(Some(&format!("Bearer {saved_key}"))));
-        runtime
-            .test_custom_model(edit(ApiKey::Keyless))
-            .await
-            .unwrap();
-        assert_eq!(last_probe(), probe(None));
-        let entered = Uuid::new_v4().to_string();
-        runtime
-            .test_custom_model(edit(ApiKey::Entered(entered.clone())))
-            .await
-            .unwrap();
-        assert_eq!(last_probe(), probe(Some(&format!("Bearer {entered}"))));
-        assert_eq!(
-            runtime.list_custom_models().await.unwrap(),
-            std::slice::from_ref(&original)
-        );
-
-        // A draft for a model that is not saved has no saved key to test with.
-        let mut unsaved = edit(ApiKey::Saved);
-        unsaved.id = "other-coder".into();
-        let error = runtime
-            .test_custom_model(unsaved.clone())
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("not saved"), "{error}");
-        // Nor can it be edited, with or without a key.
-        for api_key in [ApiKey::Saved, ApiKey::Keyless] {
-            unsaved.api_key = api_key;
-            let error = runtime
-                .update_custom_model(unsaved.clone())
-                .await
-                .unwrap_err();
-            assert!(error.to_string().contains("not saved"), "{error}");
-        }
-
-        // Rejected edits leave the saved file alone.
-        let before = std::fs::read(&settings_path).unwrap();
-        for invalid in [
-            CustomModelSettings {
-                endpoint: "http://models.example/v1".into(),
-                ..edited.clone()
-            },
-            CustomModelSettings {
-                model: "vendor model".into(),
-                ..edited.clone()
-            },
-            CustomModelSettings {
-                name: " ".into(),
-                ..edited.clone()
-            },
-            CustomModelSettings {
-                output_tokens: 65536,
-                ..edited.clone()
-            },
-            CustomModelSettings {
-                reasoning: CustomReasoning {
-                    effort: vec![],
-                    budgets: vec![2048],
-                },
-                ..edited.clone()
-            },
-        ] {
-            let mut change = edit(ApiKey::Keyless);
-            change.settings = invalid;
-            assert!(runtime.update_custom_model(change).await.is_err());
-        }
-        let mut bad_key = edit(ApiKey::Entered(format!("{entered} ")));
-        let error = runtime
-            .update_custom_model(bad_key.clone())
-            .await
-            .unwrap_err();
-        assert!(!error.to_string().contains(&entered));
-        bad_key.api_key = ApiKey::Entered("x".repeat(8193));
-        assert!(runtime.update_custom_model(bad_key).await.is_err());
-        assert_eq!(std::fs::read(&settings_path).unwrap(), before);
-
-        // Keep the saved key while changing everything else.
-        assert_eq!(
-            runtime
-                .update_custom_model(edit(ApiKey::Saved))
-                .await
-                .unwrap(),
-            "team-coder"
-        );
-        let file = saved_file();
-        assert_eq!(file.len(), 1);
-        assert!(file[0].api_key == saved_key);
-        assert_eq!(file[0].settings, edited);
-        // The saved file keeps its flat format.
-        let raw: Value = serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
-        assert_eq!(raw[0]["model"], "vendor/new");
-        assert!(raw[0].get("settings").is_none());
-        assert_eq!(
-            std::fs::metadata(&settings_path)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-
-        // Replace the key; it survives a restart.
-        let replaced = Uuid::new_v4().to_string();
-        runtime
-            .update_custom_model(edit(ApiKey::Entered(replaced.clone())))
-            .await
-            .unwrap();
-        assert!(saved_file()[0].api_key == replaced);
-        drop(runtime);
-        let runtime = open().await;
-        let restarted = SavedCustomModel {
-            id: "team-coder".into(),
-            settings: edited.clone(),
-            has_api_key: true,
-        };
-        assert_eq!(
-            runtime.list_custom_models().await.unwrap(),
-            std::slice::from_ref(&restarted)
-        );
-        runtime
-            .test_custom_model(edit(ApiKey::Saved))
-            .await
-            .unwrap();
-        assert_eq!(last_probe(), probe(Some(&format!("Bearer {replaced}"))));
-        // Saving the same settings again changes nothing.
-        runtime
-            .update_custom_model(edit(ApiKey::Saved))
-            .await
-            .unwrap();
-        assert_eq!(
-            runtime.list_custom_models().await.unwrap(),
-            std::slice::from_ref(&restarted)
-        );
-
-        // Remove the key; the endpoint is then called without one.
-        runtime
-            .update_custom_model(edit(ApiKey::Keyless))
-            .await
-            .unwrap();
-        assert!(saved_file()[0].api_key.is_empty());
-        let raw: Value = serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
-        assert!(raw[0].get("api_key").is_none());
-        drop(runtime);
-        let runtime = open().await;
-        assert_eq!(
-            runtime.list_custom_models().await.unwrap(),
-            [SavedCustomModel {
-                has_api_key: false,
-                ..restarted
-            }]
-        );
-        runtime
-            .test_custom_model(edit(ApiKey::Saved))
-            .await
-            .unwrap();
-        assert_eq!(last_probe(), probe(None));
-        assert!(probes.lock().unwrap().is_empty());
-        upstream.abort();
-    })
-    .await
-    .expect("custom model edits did not settle");
 }
