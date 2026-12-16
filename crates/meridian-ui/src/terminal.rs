@@ -5,6 +5,8 @@
 //! here lets the websocket carry raw PTY bytes without serializing screen
 //! state through the durable event log.
 
+mod cells;
+
 use crate::theme;
 use crate::widgets::{self, Icon};
 use base64::Engine as _;
@@ -644,12 +646,14 @@ impl Terminal {
                 self.cols - 1
             };
             let mut line = String::new();
-            for col in first..=last {
-                if let Some(cell) = screen.cell(row, col)
-                    && !cell.is_wide_continuation()
-                {
-                    line.push_str(cell.contents());
+            let mut col = 0;
+            while col <= last {
+                let (contents, next) = cells::cluster_at(screen, row, col, self.cols);
+                // A selection that reaches part of an emoji takes all of it.
+                if next > first {
+                    line.push_str(&contents);
                 }
+                col = next;
             }
             out.push_str(line.trim_end());
             if row != end.row {
@@ -679,6 +683,8 @@ impl Terminal {
         let cursor_visible = cursor_position.is_some();
 
         for row in 0..self.rows {
+            // Columns before this one were drawn as part of an emoji.
+            let mut drawn = 0;
             for col in 0..self.cols {
                 let Some(terminal_cell) = screen.cell(row, col) else {
                     continue;
@@ -715,47 +721,29 @@ impl Terminal {
                 if bg != theme::code() || selected {
                     ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
                 }
-                if terminal_cell.has_contents() {
+                if terminal_cell.has_contents() && col >= drawn {
                     let mut paint = fg;
                     if terminal_cell.dim() {
                         paint = paint.gamma_multiply(0.56);
                     }
-                    // Pty output is arbitrary Unicode. Missing glyphs must become
-                    // replacement characters; they must never panic the desktop UI.
-                    let mut contents = terminal_cell.contents().to_owned();
-                    ui.fonts_mut(|fonts| {
-                        if !fonts.has_glyphs(font, &contents) {
-                            let replacement = if fonts.has_glyph(font, '�') {
-                                '�'
-                            } else {
-                                '?'
-                            };
-                            contents = contents
-                                .chars()
-                                .map(|c| {
-                                    if c.is_control() || fonts.has_glyph(font, c) {
-                                        c
-                                    } else {
-                                        replacement
-                                    }
-                                })
-                                .collect();
-                        }
-                    });
+                    let (contents, next) = cells::cluster_at(screen, row, col, self.cols);
+                    drawn = next;
+                    let shown = cells::shown(ui, contents, font, f32::from(next - col) * cell.x);
                     ui.painter().text(
                         rect.left_center(),
                         egui::Align2::LEFT_CENTER,
-                        &contents,
-                        font.clone(),
+                        &shown.text,
+                        shown.font.clone(),
                         paint,
                     );
-                    if terminal_cell.bold() {
+                    // A second pass would only blur a color picture.
+                    if terminal_cell.bold() && !shown.picture {
                         // A cheap synthetic weight keeps bitmap fallback fonts legible.
                         ui.painter().text(
                             rect.left_center() + vec2(0.35, 0.0),
                             egui::Align2::LEFT_CENTER,
-                            &contents,
-                            font.clone(),
+                            &shown.text,
+                            shown.font,
                             paint.gamma_multiply(0.38),
                         );
                     }

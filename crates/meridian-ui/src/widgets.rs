@@ -2,52 +2,14 @@
 
 use crate::theme;
 use egui::emath::GuiRounding;
-use egui::text::LayoutJob;
 use egui::{
     Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Response, RichText, Role, Sense,
     Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetText, pos2, vec2,
 };
-use egui_extras::syntax_highlighting::highlight;
 use std::time::Duration;
 
-/// The highlighter language for a file path, from its extension.
-pub fn code_language(path: &str) -> Option<&str> {
-    std::path::Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-}
-
-/// Code in the Meridian syntax palette, or in `color` when the language is
-/// unknown. Highlighting only contributes color; the caller picks the font.
-pub fn code_job(
-    ui: &Ui,
-    text: &str,
-    language: Option<&str>,
-    font: egui::FontId,
-    color: Color32,
-) -> LayoutJob {
-    let Some(language) = language.filter(|_| !text.trim().is_empty()) else {
-        return LayoutJob::simple(text.to_owned(), font, color, f32::INFINITY);
-    };
-    let mut job = highlight(
-        ui.ctx(),
-        ui.style(),
-        &theme::code_theme(font.clone()),
-        text,
-        language,
-    );
-    for section in &mut job.sections {
-        section.format.font_id = font.clone();
-        // egui renders languages it cannot parse as one gray run.
-        if matches!(
-            section.format.color,
-            Color32::LIGHT_GRAY | Color32::DARK_GRAY
-        ) {
-            section.format.color = color;
-        }
-    }
-    job
-}
+mod code;
+pub use code::{code_job, code_language};
 
 /// Consumes plain Enter presses, reporting whether any were consumed.
 ///
@@ -81,7 +43,7 @@ pub fn input_bar() -> Frame {
         .inner_margin(Margin::symmetric(10, 4))
 }
 
-pub fn bar_text<'a>(value: &'a mut String, hint: &str) -> TextEdit<'a> {
+pub fn bar_text<'a>(value: &'a mut dyn egui::TextBuffer, hint: &str) -> TextEdit<'a> {
     TextEdit::singleline(value)
         .frame(Frame::NONE)
         .margin(Margin::ZERO)
@@ -1615,7 +1577,7 @@ pub(crate) fn compact_path(path: &str, max_chars: usize) -> String {
     let count = suffix.chars().count();
     if count > available {
         let keep = available.saturating_sub(1).max(1);
-        suffix = format!("…{}", suffix.chars().skip(count - keep).collect::<String>());
+        suffix = format!("…{}", meridian_core::text::suffix(&suffix, keep));
     }
     format!("{prefix}{suffix}")
 }

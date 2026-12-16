@@ -6,6 +6,7 @@ mod turn_menu;
 pub(crate) use turn_menu::show as agent_and_model;
 
 use crate::composer::{ComposerOutput, SettingChange, TurnSettings};
+use crate::emoji::cluster::{self, Editable, Field};
 use crate::model::AppModel;
 use crate::theme;
 use crate::widgets::{self, Icon};
@@ -552,6 +553,7 @@ fn title_galley(
     job.append(&title[..start], 0.0, plain.clone());
     job.append(&title[start..end], 0.0, matched);
     job.append(&title[end..], 0.0, plain);
+    cluster::keep_sections_whole(&mut job);
     job.wrap.max_width = width;
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
@@ -616,11 +618,11 @@ fn model_search(ui: &mut Ui, query: &mut String, autofocus: bool) -> bool {
                 } else {
                     CLEAR_SIZE + ui.spacing().item_spacing.x
                 };
-                let search = ui.add(
-                    widgets::bar_text(query, "Search models")
+                let search = ui.add(Field(
+                    widgets::bar_text(&mut Editable(query), "Search models")
                         .id(id)
                         .desired_width((ui.available_width() - clear_space).max(0.0)),
-                );
+                ));
                 let cleared = clear_space > 0.0
                     && widgets::icon_button(ui, Icon::Cross, CLEAR_SIZE, "Clear search").clicked();
                 if cleared {

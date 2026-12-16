@@ -1,4 +1,5 @@
 use crate::client::ClientCommand;
+use crate::emoji::cluster::{Editable, Field};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
@@ -910,12 +911,12 @@ fn field(ui: &mut Ui, title: &str, value: &mut String, hint: &str, secret: bool)
     let label = label(ui, title);
     let response = widgets::input_bar()
         .show(ui, |ui| {
-            ui.add(
-                widgets::bar_text(value, hint)
+            ui.add(Field(
+                widgets::bar_text(&mut Editable(value), hint)
                     .id(label.id.with("value"))
                     .desired_width(f32::INFINITY)
                     .password(secret),
-            )
+            ))
             .labelled_by(label.id)
         })
         .inner;

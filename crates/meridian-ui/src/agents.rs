@@ -4,6 +4,7 @@
 //! here asks the user to type them.
 
 use crate::client::{ClientCommand, ClientUpdate};
+use crate::emoji::cluster::{Editable, Field};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
@@ -243,11 +244,11 @@ fn search(ui: &mut Ui, query: &mut String) {
             } else {
                 CLEAR + ui.spacing().item_spacing.x
             };
-            ui.add(
-                widgets::bar_text(query, "Search")
+            ui.add(Field(
+                widgets::bar_text(&mut Editable(query), "Search")
                     .id(id)
                     .desired_width((ui.available_width() - clear_space).max(0.0)),
-            );
+            ));
             if clear_space > 0.0
                 && widgets::icon_button(ui, Icon::Cross, CLEAR, "Clear search").clicked()
             {

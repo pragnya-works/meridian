@@ -5,6 +5,7 @@
 //! it, and trailing text and actions that end on the same right edge.
 
 use crate::client::ClientCommand;
+use crate::emoji::cluster::{Editable, Field};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::pickers;
 use crate::shell::ViewState;
@@ -632,13 +633,15 @@ fn project_form(
             let path = ui
                 .add_enabled(
                     !pending,
-                    egui::TextEdit::singleline(&mut form.path)
-                        .hint_text(RichText::new("/path/to/project").color(theme::text_faint()))
-                        .font(theme::mono(12.0))
-                        .background_color(theme::code())
-                        .margin(Margin::symmetric(10, 8))
-                        .desired_width(f32::INFINITY)
-                        .return_key(None),
+                    Field(
+                        egui::TextEdit::singleline(&mut Editable(&mut form.path))
+                            .hint_text(RichText::new("/path/to/project").color(theme::text_faint()))
+                            .font(theme::mono(12.0))
+                            .background_color(theme::code())
+                            .margin(Margin::symmetric(10, 8))
+                            .desired_width(f32::INFINITY)
+                            .return_key(None),
+                    ),
                 )
                 .labelled_by(label.id);
             if std::mem::take(&mut form.focus) {

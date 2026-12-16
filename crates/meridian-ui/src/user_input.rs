@@ -1,4 +1,5 @@
 use crate::client::{ClientCommand, ClientUpdate};
+use crate::emoji::cluster::{Editable, Field};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
@@ -701,10 +702,11 @@ fn answer_field(
     } else {
         "Write here…"
     };
+    let mut buffer = Editable(text);
     let editor = if question.secret {
-        TextEdit::singleline(text).password(true)
+        TextEdit::singleline(&mut buffer).password(true)
     } else {
-        TextEdit::multiline(text).desired_rows(rows)
+        TextEdit::multiline(&mut buffer).desired_rows(rows)
     };
     let singleline = rows == 1;
     let editor = editor
@@ -744,11 +746,11 @@ fn answer_field(
                     ui.spacing_mut().item_spacing.x = 9.0;
                     widgets::icon(ui, Icon::LockKeyhole, 15.0, theme::text_muted());
                 }
-                ui.add(editor)
+                ui.add(Field(editor))
             })
             .inner
     } else {
-        prepared.content_ui.add(editor)
+        prepared.content_ui.add(Field(editor))
     }
     .labelled_by(label_id);
     if response.has_focus() {

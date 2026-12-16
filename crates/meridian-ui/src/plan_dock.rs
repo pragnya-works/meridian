@@ -297,7 +297,7 @@ fn ellipsized_line(
         return full;
     }
     let measure = |len: usize| {
-        let mut candidate = text.chars().take(len).collect::<String>();
+        let mut candidate = meridian_core::text::prefix(text, len).to_owned();
         candidate.push('…');
         widgets::single_line(ui, &candidate, font.clone(), color, 10_000.0)
     };

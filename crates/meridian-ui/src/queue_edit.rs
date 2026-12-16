@@ -5,6 +5,7 @@
 //! put it in the composer instead of dropping it.
 
 use crate::client::{ClientCommand, ClientUpdate};
+use crate::emoji::cluster::{self, Editable};
 use crate::theme;
 use crate::widgets::{self, ButtonKind};
 use egui::text::{CCursor, CCursorRange};
@@ -158,7 +159,8 @@ impl QueueEditor {
                     .id_salt("queued-message-editor-scroll")
                     .max_height(132.0)
                     .show(ui, |ui| {
-                        let mut output = egui::TextEdit::multiline(&mut edit.text)
+                        let mut buffer = Editable(&mut edit.text);
+                        let field = egui::TextEdit::multiline(&mut buffer)
                             .id(id)
                             .frame(Frame::NONE.inner_margin(Margin::symmetric(4, 2)))
                             .font(theme::body(13.0))
@@ -169,8 +171,8 @@ impl QueueEditor {
                             .desired_rows(1)
                             .desired_width(f32::INFINITY)
                             .interactive(!edit.saving)
-                            .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
-                            .show(ui);
+                            .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter));
+                        let mut output = cluster::show(ui, field);
                         let response = &output.response.response;
                         if std::mem::take(&mut edit.focus) {
                             response.request_focus();

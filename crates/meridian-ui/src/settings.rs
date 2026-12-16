@@ -6,6 +6,7 @@
 use crate::agents::AgentsUi;
 use crate::appearance::{Appearance, CustomTheme, Mode, ThemeChoice};
 use crate::client::{ClientCommand, ClientUpdate};
+use crate::emoji::cluster::{Editable, Field};
 use crate::theme::{self, Palette, Seed};
 use crate::update::{self, Updates};
 use crate::widgets::{self, ButtonKind, Icon};
@@ -1237,11 +1238,11 @@ fn editor_fields(ui: &mut Ui, editor: &mut Editor) {
     caption(ui, "Name");
     let name = widgets::input_bar()
         .show(ui, |ui| {
-            ui.add(
-                widgets::bar_text(&mut editor.name, "Theme name")
+            ui.add(Field(
+                widgets::bar_text(&mut Editable(&mut editor.name), "Theme name")
                     .char_limit(NAME_LIMIT)
                     .desired_width(f32::INFINITY),
-            )
+            ))
         })
         .inner;
     if std::mem::take(&mut editor.focus_name) {
@@ -1349,8 +1350,8 @@ fn hex_field(ui: &mut Ui, color: &mut Color32) -> Response {
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::symmetric(8, 0))
         .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut text)
+            ui.add(Field(
+                egui::TextEdit::singleline(&mut Editable(&mut text))
                     .id(id.with("edit"))
                     .frame(Frame::NONE)
                     .margin(Margin::ZERO)
@@ -1359,7 +1360,7 @@ fn hex_field(ui: &mut Ui, color: &mut Color32) -> Response {
                     .desired_width(64.0)
                     .min_size(vec2(64.0, 28.0))
                     .align(Align2::LEFT_CENTER),
-            )
+            ))
         })
         .inner;
     if response.changed()

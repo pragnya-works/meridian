@@ -5,10 +5,14 @@ mod support;
 #[path = "support/chat.rs"]
 mod chat;
 
+#[path = "support/clipboard.rs"]
+mod clipboard;
+
 #[path = "selection/isolation.rs"]
 mod isolation;
 
 use chat::chat;
+use clipboard::copied;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Shape, pos2, vec2};
 use egui_kittest::Harness;
@@ -75,21 +79,6 @@ fn drag(view: &mut View, from: Pos2, end: Pos2) {
     to(view, end);
     view.step();
     release(view, end);
-}
-
-/// What the copy shortcut puts on the clipboard.
-fn copied(view: &mut View) -> Vec<String> {
-    view.event(Event::Copy);
-    view.step();
-    view.output()
-        .platform_output
-        .commands
-        .iter()
-        .filter_map(|command| match command {
-            OutputCommand::CopyText(text) => Some(text.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]

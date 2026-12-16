@@ -6,6 +6,7 @@
 //! blocks. An `area` fixes both: its text stays part of the selection while
 //! hidden, and a drag follows the text nearest the pointer.
 
+use crate::emoji::cluster;
 use egui::text::CCursor;
 use egui::text_selection::LabelSelectionState;
 use egui::{Event, Galley, Id, Key, Rect, Response, Sense, TextWrapMode, Ui, WidgetText, vec2};
@@ -213,6 +214,12 @@ pub(crate) fn paint(ui: &mut Ui, id: Id, rect: Rect, galley: &Arc<Galley>) -> Re
     let pressed = response.hovered()
         && ui.input(|input| input.pointer.any_pressed() && !input.modifiers.shift);
     let word_or_line = response.double_clicked() || response.triple_clicked();
+    // Only a pointer or a selection can put a cursor in this text.
+    let galley = if response.hovered() || has_selection(ui) {
+        cluster::unsplittable(galley)
+    } else {
+        Arc::clone(galley)
+    };
     let cursor = ui
         .ctx()
         .pointer_interact_pos()
@@ -248,7 +255,7 @@ pub(crate) fn paint(ui: &mut Ui, id: Id, rect: Rect, galley: &Arc<Galley>) -> Re
         ui,
         &response,
         rect.min,
-        Arc::clone(galley),
+        galley,
         color,
         egui::Stroke::NONE,
     );

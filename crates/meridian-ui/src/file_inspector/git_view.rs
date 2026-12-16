@@ -7,6 +7,7 @@ use super::view::{
     INSET, META, ROW, TABS, TEXT_COLUMN, band, changes_label, path_parts, quiet, status,
 };
 use crate::client::ClientCommand;
+use crate::emoji::cluster::{self, Editable, Field};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 use egui::{
@@ -587,7 +588,8 @@ fn composer(
                     } else {
                         "Commit message"
                     };
-                    let output = TextEdit::multiline(&mut git.message)
+                    let mut buffer = Editable(&mut git.message);
+                    let field = TextEdit::multiline(&mut buffer)
                         .id(id)
                         .frame(Frame::NONE)
                         .margin(Margin::ZERO)
@@ -596,8 +598,8 @@ fn composer(
                         .hint_text(RichText::new(hint).color(theme::text_faint()))
                         .desired_rows(2)
                         .desired_width(f32::INFINITY)
-                        .interactive(!drafting)
-                        .show(ui);
+                        .interactive(!drafting);
+                    let output = cluster::show(ui, field);
                     output.response.widget_info(|| {
                         WidgetInfo::labeled(Role::MultilineTextInput, true, "Commit message")
                     });
@@ -1411,16 +1413,18 @@ pub(super) fn pull_request_dialog(
         widgets::input_bar().show(ui, |ui| {
             let response = ui.add_enabled(
                 !drafting,
-                widgets::bar_text(
-                    &mut form.title,
-                    if drafting {
-                        "The agent is writing a title…"
-                    } else {
-                        "A short summary of the change"
-                    },
-                )
-                .id(title_id)
-                .desired_width(f32::INFINITY),
+                Field(
+                    widgets::bar_text(
+                        &mut Editable(&mut form.title),
+                        if drafting {
+                            "The agent is writing a title…"
+                        } else {
+                            "A short summary of the change"
+                        },
+                    )
+                    .id(title_id)
+                    .desired_width(f32::INFINITY),
+                ),
             );
             if response.changed() {
                 form.edited = true;
@@ -1442,21 +1446,23 @@ pub(super) fn pull_request_dialog(
                     .show(ui, |ui| {
                         let response = ui.add_enabled(
                             !drafting,
-                            TextEdit::multiline(&mut form.body)
-                                .frame(Frame::NONE)
-                                .margin(Margin::ZERO)
-                                .font(theme::body(13.0))
-                                .text_color(theme::text_strong())
-                                .hint_text(
-                                    RichText::new(if drafting {
-                                        "The agent is reading the branch…"
-                                    } else {
-                                        "What changed and why. Markdown works."
-                                    })
-                                    .color(theme::text_faint()),
-                                )
-                                .desired_rows(4)
-                                .desired_width(f32::INFINITY),
+                            Field(
+                                TextEdit::multiline(&mut Editable(&mut form.body))
+                                    .frame(Frame::NONE)
+                                    .margin(Margin::ZERO)
+                                    .font(theme::body(13.0))
+                                    .text_color(theme::text_strong())
+                                    .hint_text(
+                                        RichText::new(if drafting {
+                                            "The agent is reading the branch…"
+                                        } else {
+                                            "What changed and why. Markdown works."
+                                        })
+                                        .color(theme::text_faint()),
+                                    )
+                                    .desired_rows(4)
+                                    .desired_width(f32::INFINITY),
+                            ),
                         );
                         if response.changed() {
                             form.edited = true;

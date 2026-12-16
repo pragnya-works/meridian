@@ -195,6 +195,7 @@ pub fn code_theme(font: FontId) -> CodeTheme {
 
 pub fn install(context: &Context) {
     context.set_fonts(fonts());
+    crate::emoji::install(context);
     context.all_styles_mut(|style| {
         style.text_styles = [
             (TextStyle::Small, body(12.0)),
@@ -259,7 +260,8 @@ fn fonts() -> FontDefinitions {
             .font_data
             .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     }
-    // egui's bundled fonts stay as fallbacks for emoji and symbols.
+    // egui's bundled fonts stay as fallbacks for symbols, and for emoji on
+    // a system without an emoji font (see [`crate::emoji`]).
     let fallback = fonts
         .families
         .get(&FontFamily::Proportional)

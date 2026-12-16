@@ -6,6 +6,7 @@
 use crate::attachments::{ImageJobs, ImageResult, ImageSource, SelectedAttachment};
 use crate::client::ClientCommand;
 use crate::context_usage;
+use crate::emoji::cluster::{Editable, Field};
 use crate::model::{AppModel, ModelCatalog};
 use crate::pickers;
 use crate::preview::{Preview, PreviewJobs};
@@ -349,8 +350,8 @@ pub fn show(
                 } else {
                     input.hint
                 };
-                let response = ui.add(
-                    egui::TextEdit::multiline(&mut input.draft.text)
+                let response = ui.add(Field(
+                    egui::TextEdit::multiline(&mut Editable(&mut input.draft.text))
                         .id(id)
                         .frame(Frame::NONE.inner_margin(Margin::symmetric(8, 0)))
                         .hint_text(RichText::new(hint).color(theme::text_faint()))
@@ -359,7 +360,7 @@ pub fn show(
                         .desired_rows(if input.compact { 1 } else { 2 })
                         .desired_width(f32::INFINITY)
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
-                );
+                ));
                 if input.request_focus {
                     response.request_focus();
                 }
@@ -758,7 +759,7 @@ fn queued_row(
     } else {
         format!("{first_line} · {names}")
     };
-    let accessible_preview = preview.chars().take(60).collect::<String>();
+    let accessible_preview = meridian_core::text::prefix(&preview, 60);
     let mut action = None;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     ui.scope_builder(

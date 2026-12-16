@@ -12,6 +12,7 @@ mod deletion;
 mod diff;
 mod effort;
 mod effort_field;
+mod emoji;
 pub mod file_inspector;
 mod local_open;
 mod markdown;

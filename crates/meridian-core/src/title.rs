@@ -34,7 +34,7 @@ pub fn derive_title(text: &str) -> String {
         title.push_str(word);
     }
     if title.is_empty() {
-        title = words.chars().take(THREAD_TITLE_LIMIT - 1).collect();
+        title = crate::text::prefix(&words, THREAD_TITLE_LIMIT - 1).to_owned();
     }
     title.push('…');
     title
@@ -189,7 +189,7 @@ fn truncate_words(text: &str, limit: usize) -> String {
         title.push_str(word);
     }
     if title.is_empty() {
-        title = text.chars().take(limit).collect();
+        title = crate::text::prefix(text, limit).to_owned();
     }
     title
 }
@@ -403,7 +403,7 @@ fn truncate_chars(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
     }
-    let mut truncated: String = text.chars().take(limit.saturating_sub(1)).collect();
+    let mut truncated = crate::text::prefix(text, limit.saturating_sub(1)).to_owned();
     truncated.push('…');
     truncated
 }

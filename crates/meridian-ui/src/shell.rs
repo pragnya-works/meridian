@@ -9,6 +9,7 @@ use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::{self, ComposerInput, Draft, SettingChange, TurnSettings};
 use crate::custom_models::{self, CustomModelForm, ListAction, SavedModels};
 use crate::deletion::{self, ProjectDelete};
+use crate::emoji::cluster::{Editable, Field};
 use crate::file_inspector::{self, Inspector};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::pickers;
@@ -1411,11 +1412,11 @@ impl Shell {
             .as_mut()
             .filter(|rename| rename.thread_id == thread.id)
         {
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut rename.title)
+            let response = ui.add(Field(
+                egui::TextEdit::singleline(&mut Editable(&mut rename.title))
                     .font(theme::medium(14.0))
                     .desired_width(ui.available_width().min(340.0)),
-            );
+            ));
             if rename.focus {
                 response.request_focus();
                 rename.focus = false;
