@@ -296,11 +296,47 @@ fn paint_code(
     language: Option<&str>,
 ) {
     let text: Cow<'_, str> = if text.len() > MAX_LINE_BYTES {
-        Cow::Owned(format!("{}…", &text[..MAX_LINE_BYTES]))
+        Cow::Owned(format!(
+            "{}…",
+            &text[..text.floor_char_boundary(MAX_LINE_BYTES)]
+        ))
     } else {
         Cow::Borrowed(text)
     };
     let job = widgets::code_job(ui, &text, language, theme::mono(CODE_SIZE), color);
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     painter.galley(pos2(pos.x, pos.y - galley.size().y / 2.0), galley, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_line_is_cut_between_characters() {
+        let ascii = "a".repeat(MAX_LINE_BYTES);
+        for (text, kept) in [
+            (ascii.clone(), None),
+            (format!("{ascii}b"), Some(MAX_LINE_BYTES)),
+            // The limit falls one, two and three bytes into a character.
+            (format!("{}é", &ascii[1..]), Some(MAX_LINE_BYTES - 1)),
+            (format!("{}語", &ascii[2..]), Some(MAX_LINE_BYTES - 2)),
+            (format!("{}🚀", &ascii[3..]), Some(MAX_LINE_BYTES - 3)),
+        ] {
+            let mut drawn = Vec::new();
+            let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                let columns = columns(&text);
+                let line = 0..text.len();
+                source(ui, "data.txt", &text, &[line], columns, None, false);
+            });
+            output.textures_delta.clear();
+            for shape in output.shapes.drain(..) {
+                if let egui::Shape::Text(shape) = shape.shape {
+                    drawn.push(shape.galley.job.text.clone());
+                }
+            }
+            let expected = kept.map_or(text.clone(), |kept| format!("{}…", &text[..kept]));
+            assert!(drawn.contains(&expected), "{kept:?}");
+        }
+    }
 }

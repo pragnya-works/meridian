@@ -275,7 +275,9 @@ pub(super) fn origin(checkout: &Path, since: SystemTime) -> Option<Origin> {
     let mut ids = head.split(' ');
     let (before, commit) = (ids.next()?, ids.next()?);
     let seconds = head.rsplit(' ').nth(1)?.parse::<u64>().ok()?;
-    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds + 1);
+    let at = SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(seconds))?
+        .checked_add(Duration::from_secs(1))?;
     (before.bytes().all(|byte| byte == b'0') && at >= since)
         .then(|| Origin::Commit(commit.to_owned()))
 }
@@ -905,5 +907,23 @@ mod tests {
         write(&case.app, "plain.local", "secret\n");
         write(&case.app, "line\nname.local", "secret\n");
         assert!(case.after(&run).files.is_empty());
+    }
+
+    /// A reflog is a file anyone can write, so its time may be any number.
+    #[test]
+    fn a_checkout_with_an_impossible_reflog_time_has_no_known_origin() {
+        let case = Case::new();
+        let since = SystemTime::UNIX_EPOCH;
+        assert!(matches!(
+            origin(&case.app, since),
+            Some(Origin::Empty | Origin::Commit(_))
+        ));
+        let log = case.app.join(".git/logs/HEAD");
+        let zero = "0".repeat(40);
+        for seconds in [i64::MAX as u64, u64::MAX] {
+            let line = format!("{zero} {zero} Dev <dev@example.com> {seconds} +0000\tclone: x\n");
+            std::fs::write(&log, line).unwrap();
+            assert_eq!(origin(&case.app, since), None, "{seconds}");
+        }
     }
 }

@@ -62,7 +62,8 @@ impl Updater {
     }
 
     /// Starts the worker thread. `None` when the app has no update identity:
-    /// a development build, or a binary outside an app bundle.
+    /// a development build, or a binary outside an app bundle. Also `None`
+    /// when the thread cannot start: the app runs without updating itself.
     pub fn spawn(identity: &Identity, config: UpdateConfig, waker: Waker) -> Option<Self> {
         if identity.build == 0 {
             return None;
@@ -70,7 +71,7 @@ impl Updater {
         let (commands, command_rx) = tokio_mpsc::unbounded_channel();
         let (states_tx, states) = std_mpsc::channel();
         let identity = identity.clone();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("meridian-updater".to_owned())
             .spawn(move || {
                 let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -92,8 +93,11 @@ impl Updater {
                         waker,
                     },
                 ));
-            })
-            .expect("failed to spawn the updater thread");
+            });
+        if let Err(error) = worker {
+            tracing::warn!(%error, "updater thread unavailable");
+            return None;
+        }
         Some(Self { commands, states })
     }
 }
@@ -269,10 +273,8 @@ async fn download_verify_stage(
     notifier: &Notifier,
 ) -> Result<(), (Stage, String)> {
     let scratch = config.cache_root.join(format!("update-{}", release.build));
-    if scratch.exists() {
-        let _ = std::fs::remove_dir_all(&scratch);
-    }
-    std::fs::create_dir_all(&scratch).map_err(|error| {
+    let _ = tokio::fs::remove_dir_all(&scratch).await;
+    tokio::fs::create_dir_all(&scratch).await.map_err(|error| {
         (
             Stage::Download,
             format!("the update cache is unavailable: {error}"),
@@ -280,11 +282,25 @@ async fn download_verify_stage(
     })?;
 
     let outcome = match download(config, client, release, &scratch, notifier).await {
-        Ok(dmg) => verify_and_stage(config, identity, release, &dmg, &scratch),
+        Ok(dmg) => {
+            // Hashes, mounts and copies the whole image, which takes seconds.
+            let (key, identity, release) = (config.public_key, identity.clone(), release.clone());
+            let scratch = scratch.clone();
+            tokio::task::spawn_blocking(move || {
+                verify_and_stage(&key, &identity, &release, &dmg, &scratch)
+            })
+            .await
+            .unwrap_or_else(|error| {
+                Err((
+                    Stage::Verify,
+                    format!("the download could not be checked: {error}"),
+                ))
+            })
+        }
         Err(failure) => Err(failure),
     };
     if outcome.is_err() {
-        let _ = std::fs::remove_dir_all(&scratch);
+        let _ = tokio::fs::remove_dir_all(&scratch).await;
     }
     outcome
 }
@@ -386,7 +402,7 @@ async fn download(
     };
     match write.await {
         Ok(()) => {
-            std::fs::rename(&partial, &dmg).map_err(|error| {
+            tokio::fs::rename(&partial, &dmg).await.map_err(|error| {
                 (
                     Stage::Download,
                     format!("the download could not be finalized: {error}"),
@@ -395,14 +411,14 @@ async fn download(
             Ok(dmg)
         }
         Err(failure) => {
-            let _ = std::fs::remove_file(&partial);
+            let _ = tokio::fs::remove_file(&partial).await;
             Err(failure)
         }
     }
 }
 
 fn verify_and_stage(
-    config: &UpdateConfig,
+    public_key: &sign::PublicKey,
     identity: &Identity,
     release: &Release,
     dmg: &Path,
@@ -414,7 +430,7 @@ fn verify_and_stage(
             format!("the download could not be read back: {error}"),
         )
     })?;
-    if !sign::verify(&config.public_key, &release.signature, &bytes) {
+    if !sign::verify(public_key, &release.signature, &bytes) {
         return Err((
             Stage::Verify,
             "the update is not signed by the Meridian release key".to_owned(),

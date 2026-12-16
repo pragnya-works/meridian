@@ -136,8 +136,12 @@ pub fn clean_generated_title(raw: &str) -> Option<String> {
         .trim()
         .to_owned();
     for prefix in ["title:", "chat title:", "conversation title:"] {
-        if line.len() > prefix.len() && line[..prefix.len()].eq_ignore_ascii_case(prefix) {
-            line = line[prefix.len()..].trim().to_owned();
+        // The length can fall inside a character, which then is no label.
+        if let Some((label, rest)) = line.split_at_checked(prefix.len())
+            && !rest.is_empty()
+            && label.eq_ignore_ascii_case(prefix)
+        {
+            line = rest.trim().to_owned();
             break;
         }
     }
@@ -432,6 +436,28 @@ mod tests {
         assert_eq!(clean_generated_title(" \n"), None);
         // rust-doctor: allow(rust_doctor::repo::hardcoded_credential) -- documented fake input proving generated titles never retain credential-shaped text.
         assert_eq!(clean_generated_title("sk-1234567890abcdefghijklmnop"), None);
+    }
+
+    /// A label is matched by bytes, and its length falls inside a character
+    /// of most titles that are not English.
+    #[test]
+    fn generated_titles_in_any_script_are_kept_whole() {
+        for title in [
+            "日本語のタイトルを付ける",
+            "Исправить вход через OAuth",
+            "Corrigé la régression",
+            "abcde🚀 launch the rocket",
+            "abcdefghij🚀 launch the rocket",
+            "abcdefghijklmnopqr🚀 launch",
+        ] {
+            assert_eq!(clean_generated_title(title).as_deref(), Some(title));
+            for label in ["Title:", "CHAT TITLE: ", "conversation title:"] {
+                assert_eq!(
+                    clean_generated_title(&format!("{label}{title}")).as_deref(),
+                    Some(title)
+                );
+            }
+        }
     }
 
     fn thread(title: &str) -> crate::domain::Thread {

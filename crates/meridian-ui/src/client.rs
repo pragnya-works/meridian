@@ -322,7 +322,8 @@ impl UiClient {
             updates: updates_tx,
             waker,
         };
-        std::thread::Builder::new()
+        let unstarted = notifier.clone();
+        let worker = std::thread::Builder::new()
             .name("meridian-ui-client".to_owned())
             .spawn(move || {
                 let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -344,8 +345,14 @@ impl UiClient {
                     command_rx,
                     notifier,
                 ));
-            })
-            .expect("failed to spawn UI client thread");
+            });
+        // The window still opens, saying why nothing in it can load.
+        if let Err(error) = worker {
+            unstarted.send(ClientUpdate::Error(format!(
+                "failed to start the client thread: {error}"
+            )));
+            unstarted.send(ClientUpdate::Disconnected);
+        }
         Self { commands, updates }
     }
 
