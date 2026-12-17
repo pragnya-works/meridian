@@ -7,7 +7,7 @@
 
 use crate::{Runtime, RuntimeError, RuntimeResult};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -113,10 +113,11 @@ pub fn list(query: &str, home: Option<&Path>, roots: &HashSet<PathBuf>) -> Folde
     if query.len() > MAX_QUERY_BYTES || query.contains('\0') {
         return FolderListing::Missing { nearest: None };
     }
+    let projects = projects(roots);
     let query = query.trim();
     if query.is_empty() {
         return FolderListing::Recent {
-            folders: recent(home, roots, Instant::now() + RECENT_BUDGET),
+            folders: recent(home, roots, &projects, Instant::now() + RECENT_BUDGET),
         };
     }
     let Some(path) = resolve(query, home) else {
@@ -134,7 +135,7 @@ pub fn list(query: &str, home: Option<&Path>, roots: &HashSet<PathBuf>) -> Folde
             _ => (path.clone(), String::new()),
         }
     };
-    let exact = path.is_dir().then(|| folder(&path, roots));
+    let exact = path.is_dir().then(|| folder(&path, &projects));
     let entries = match read_folders(&parent) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -154,7 +155,7 @@ pub fn list(query: &str, home: Option<&Path>, roots: &HashSet<PathBuf>) -> Folde
     matches.truncate(MAX_MATCHES);
     let folders = matches
         .into_iter()
-        .map(|name| folder(&parent.join(name), roots))
+        .map(|name| folder(&parent.join(name), &projects))
         .collect::<Vec<_>>();
     if exact.is_some() || !folders.is_empty() {
         return FolderListing::Matches { exact, folders };
@@ -166,7 +167,7 @@ pub fn list(query: &str, home: Option<&Path>, roots: &HashSet<PathBuf>) -> Folde
         &prefix,
         entries.iter().filter(|name| !name.starts_with('.')),
     )
-    .map(|name| folder(&parent.join(name), roots));
+    .map(|name| folder(&parent.join(name), &projects));
     FolderListing::Missing { nearest }
 }
 
@@ -209,17 +210,51 @@ fn is_folder(entry: &fs::DirEntry) -> bool {
     }
 }
 
-fn folder(path: &Path, roots: &HashSet<PathBuf>) -> Folder {
+/// What makes two paths the same folder. A case-insensitive volume, such as
+/// the default macOS one, and symbolic links give one folder many spellings,
+/// so folders are told apart by the directory itself, never by the path.
+#[cfg(unix)]
+type FolderId = (u64, u64);
+
+/// The device and inode of the directory `path` leads to, links followed.
+#[cfg(unix)]
+fn folder_id(path: &Path) -> Option<FolderId> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+type FolderId = PathBuf;
+
+#[cfg(not(unix))]
+fn folder_id(path: &Path) -> Option<FolderId> {
+    fs::canonicalize(path).ok()
+}
+
+/// The project roots that exist, by folder, each with the path its project
+/// stores.
+fn projects(roots: &HashSet<PathBuf>) -> HashMap<FolderId, &Path> {
+    roots
+        .iter()
+        .filter_map(|root| Some((folder_id(root)?, root.as_path())))
+        .collect()
+}
+
+/// The folder at `path`. A folder a project opens is reported at the path
+/// the project stores, however `path` spells it.
+fn folder(path: &Path, projects: &HashMap<FolderId, &Path>) -> Folder {
     let repository = git_dir(path);
+    let root = folder_id(path).and_then(|id| projects.get(&id).copied());
     Folder {
         name: path.file_name().map_or_else(
             || path.to_string_lossy().into_owned(),
             |name| name.to_string_lossy().into_owned(),
         ),
-        path: path.to_string_lossy().into_owned(),
+        path: root.unwrap_or(path).to_string_lossy().into_owned(),
         branch: repository.as_deref().and_then(branch),
         repository: repository.is_some(),
-        project: roots.contains(path),
+        project: root.is_some(),
     }
 }
 
@@ -259,8 +294,14 @@ fn read_short(path: &Path) -> Option<String> {
 }
 
 /// Repositories next to the user's projects and in the usual places under
-/// the home directory, most recently active first.
-fn recent(home: Option<&Path>, roots: &HashSet<PathBuf>, deadline: Instant) -> Vec<Folder> {
+/// the home directory, most recently active first. Each folder is searched
+/// and listed once however many of those paths lead to it.
+fn recent(
+    home: Option<&Path>,
+    roots: &HashSet<PathBuf>,
+    projects: &HashMap<FolderId, &Path>,
+    deadline: Instant,
+) -> Vec<Folder> {
     let mut parents = Vec::new();
     let mut seen = HashSet::new();
     let mut sorted_roots = roots.iter().collect::<Vec<_>>();
@@ -276,7 +317,10 @@ fn recent(home: Option<&Path>, roots: &HashSet<PathBuf>, deadline: Instant) -> V
         if parents.len() == MAX_PARENTS {
             break;
         }
-        if seen.insert(parent.clone()) {
+        let Some(id) = folder_id(&parent) else {
+            continue;
+        };
+        if seen.insert(id) {
             parents.push(parent);
         }
     }
@@ -296,7 +340,10 @@ fn recent(home: Option<&Path>, roots: &HashSet<PathBuf>, deadline: Instant) -> V
                 continue;
             }
             let path = entry.path();
-            if roots.contains(&path) || !listed.insert(path.clone()) {
+            let Some(id) = folder_id(&path) else {
+                continue;
+            };
+            if projects.contains_key(&id) || !listed.insert(id) {
                 continue;
             }
             if let Some(git) = git_dir(&path) {
@@ -308,7 +355,7 @@ fn recent(home: Option<&Path>, roots: &HashSet<PathBuf>, deadline: Instant) -> V
     found
         .into_iter()
         .take(MAX_RECENT)
-        .map(|(_, path)| folder(&path, roots))
+        .map(|(_, path)| folder(&path, projects))
         .collect()
 }
 
@@ -527,7 +574,7 @@ mod tests {
         repository(&detached, "main");
         fs::write(detached.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
 
-        let roots = HashSet::new();
+        let roots = HashMap::new();
         let linked = folder(&linked, &roots);
         assert!(linked.repository);
         assert_eq!(linked.branch.as_deref(), Some("feature"));
@@ -564,6 +611,56 @@ mod tests {
         assert_eq!(names(&folders), ["new", "old"]);
         assert_eq!(folders[0].branch.as_deref(), Some("feat/sync"));
         assert!(folders.iter().all(|folder| !folder.project));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_path_to_a_folder_names_the_same_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let code = home.path().join("Code");
+        repository(&code.join("meridian"), "main");
+        repository(&code.join("atlas"), "main");
+        // `~/projects` is searched too, and here it leads to `~/Code`.
+        std::os::unix::fs::symlink(&code, home.path().join("projects")).unwrap();
+        let root = home.path().join("projects/meridian");
+        let roots = HashSet::from([root.clone()]);
+        let stored = root.to_string_lossy().into_owned();
+
+        let FolderListing::Recent { folders } = list("", Some(home.path()), &roots) else {
+            panic!("expected recent folders");
+        };
+        assert_eq!(names(&folders), ["atlas"], "each folder once, projects out");
+
+        let FolderListing::Matches { exact, folders } =
+            list("~/Code/meridian", Some(home.path()), &roots)
+        else {
+            panic!("expected matches");
+        };
+        let exact = exact.unwrap();
+        assert!(exact.project, "another path to a project is the project");
+        assert_eq!(exact.path, stored, "reported where the project stores it");
+        assert!(folders.is_empty());
+
+        let FolderListing::Matches { folders, .. } = list("~/Code/", Some(home.path()), &roots)
+        else {
+            panic!("expected matches");
+        };
+        assert_eq!(names(&folders), ["atlas", "meridian"]);
+        assert!(!folders[0].project);
+        assert!(folders[1].project);
+        assert_eq!(folders[1].path, stored);
+
+        // On a case-insensitive volume, the macOS default, `~/code` is `~/Code`.
+        if home.path().join("cODE").is_dir() {
+            let FolderListing::Matches { exact, .. } =
+                list("~/code/MERIDIAN", Some(home.path()), &roots)
+            else {
+                panic!("expected matches");
+            };
+            let exact = exact.unwrap();
+            assert!(exact.project);
+            assert_eq!(exact.path, stored);
+        }
     }
 
     #[test]
