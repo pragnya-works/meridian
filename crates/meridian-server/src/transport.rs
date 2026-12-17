@@ -3,6 +3,7 @@
 use crate::attachments::AttachmentUpload;
 use crate::git::DiffScope;
 use crate::workspace_files::WorkspaceFileInput;
+use crate::workspace_files::folders::FolderQuery;
 use crate::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, RuntimeError,
     UpdateThreadInput,
@@ -671,6 +672,11 @@ async fn dispatch_request(
                     .await
                     .map_err(WireError::internal)?,
             )
+        }
+        "workspace.folders" => {
+            let input: FolderQuery =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(runtime.folders(input).await.map_err(WireError::internal)?)
         }
         "workspace.file" => {
             let input: WorkspaceFileInput =

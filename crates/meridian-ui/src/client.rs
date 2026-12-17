@@ -24,6 +24,7 @@ use meridian_server::transport::{
     ServerEnvelope, SteerMessageInput, UserInputResolveInput, WithAttachments,
 };
 use meridian_server::workspace_files::WorkspaceFile;
+use meridian_server::workspace_files::folders::{FolderListing, FolderQuery};
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, UpdateThreadInput, WorkspaceBranch,
 };
@@ -115,6 +116,11 @@ pub enum ClientUpdate {
     WorkspaceBranch {
         cwd: String,
         branch: Option<String>,
+    },
+    /// The server's answer to a [`ClientCommand::ListFolders`] query.
+    Folders {
+        query: String,
+        result: Result<FolderListing, String>,
     },
     WorkspaceFile {
         thread_id: ThreadId,
@@ -234,6 +240,10 @@ pub enum ClientCommand {
     LoadWorkspaceFile {
         thread_id: ThreadId,
         path: String,
+    },
+    /// What a typed path names or completes to, for adding a project.
+    ListFolders {
+        query: String,
     },
     Git {
         thread_id: ThreadId,
@@ -409,6 +419,7 @@ enum Pending {
     Models(String, Option<String>),
     Thread(ThreadId, u64),
     WorkspaceBranch(String),
+    Folders(String),
     WorkspaceFile(ThreadId, String),
     ProjectCreated(ProjectId),
     ProjectDeleted(ProjectId),
@@ -671,6 +682,13 @@ where
                     Pending::WorkspaceFile(thread_id, path),
                 )
                 .await?;
+            }
+            ClientCommand::ListFolders { query } => {
+                let input = FolderQuery {
+                    query: query.clone(),
+                };
+                self.call("workspace.folders", encode(input)?, Pending::Folders(query))
+                    .await?;
             }
             ClientCommand::Git { thread_id, request } => {
                 let (method, params, pending) = git_call(thread_id.clone(), request)?;
@@ -956,6 +974,10 @@ where
                     .map(|workspace| workspace.branch);
                 notifier.send(ClientUpdate::WorkspaceBranch { cwd, branch });
             }
+            (Pending::Folders(query), result) => {
+                let result = result.and_then(decode);
+                notifier.send(ClientUpdate::Folders { query, result });
+            }
             (
                 Pending::ProjectCreated(project_id) | Pending::Projects(Some(project_id)),
                 Err(message),
@@ -1070,6 +1092,7 @@ impl Pending {
             Self::Models(..) => "provider.models",
             Self::Thread(..) => "thread.get",
             Self::WorkspaceBranch(_) => "workspace.branch",
+            Self::Folders(_) => "workspace.folders",
             Self::WorkspaceFile(..) => "workspace.file",
             Self::Git(..) => "git",
             Self::ProjectCreated(_) => "project.create",

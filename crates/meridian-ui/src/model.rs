@@ -172,6 +172,7 @@ impl AppModel {
             | ClientUpdate::UserInputResolved { .. }
             | ClientUpdate::QueuedRunEdited { .. }
             | ClientUpdate::WorkspaceBranch { .. }
+            | ClientUpdate::Folders { .. }
             | ClientUpdate::WorkspaceFile { .. }
             | ClientUpdate::Git { .. } => {}
             ClientUpdate::Projects(mut projects) => {

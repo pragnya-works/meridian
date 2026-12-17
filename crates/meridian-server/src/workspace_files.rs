@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+pub mod folders;
+
 /// Text files larger than this are not sent to the UI at all.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// Images larger than this are not sent to the UI at all.
