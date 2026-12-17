@@ -5,16 +5,15 @@
 //! it, and trailing text and actions that end on the same right edge.
 
 use crate::client::ClientCommand;
-use crate::emoji::cluster::{Editable, Field};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::pickers;
 use crate::shell::ViewState;
 use crate::theme;
-use crate::widgets::{self, ButtonKind, Icon, ROW_INSET};
+use crate::widgets::{self, Icon, ROW_INSET};
 use chrono::{DateTime, Utc};
 use egui::{
-    Align, Align2, CornerRadius, Frame, Key, Layout, Margin, Modifiers, Rect, RichText, Sense,
-    Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
+    Align, Align2, CornerRadius, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2, pos2,
+    vec2,
 };
 use meridian_core::domain::Thread;
 use meridian_core::ids::ProjectId;
@@ -50,28 +49,10 @@ pub enum SidebarAction {
     NewThread(Option<ProjectId>),
     /// Asks to confirm deleting the project and every thread in it.
     DeleteProject(ProjectId),
+    /// Opens or closes the add-project popover.
     AddProject,
-    BrowseForProject,
     CustomModels,
     Settings,
-}
-
-pub(crate) struct ProjectForm {
-    pub path: String,
-    pub focus: bool,
-    pub pending: Option<ProjectId>,
-    pub error: Option<String>,
-}
-
-impl Default for ProjectForm {
-    fn default() -> Self {
-        Self {
-            path: String::new(),
-            focus: true,
-            pending: None,
-            error: None,
-        }
-    }
 }
 
 const ROW: f32 = 32.0;
@@ -127,14 +108,16 @@ pub fn show(
         edge,
         header.center().y,
         0,
-        view.add_project.is_none(),
+        true,
         Icon::Plus,
-        false,
+        view.adds.is_open_from_sidebar(),
         "Add",
         "Add a project folder",
     );
+    view.adds.anchor = Some(add.rect);
+    view.adds.sidebar = Some(ui.clip_rect());
     if add.clicked() {
-        view.add_project = Some(ProjectForm::default());
+        action = Some(SidebarAction::AddProject);
     }
     let archived = model
         .threads
@@ -167,17 +150,6 @@ pub fn show(
     }
     ui.add_space(4.0);
 
-    if let Some(form) = &mut view.add_project {
-        let (close, form_action) = project_form(ui, form, &model.connection);
-        if close {
-            view.add_project = None;
-            add.request_focus();
-        } else if form_action.is_some() {
-            action = form_action;
-        }
-        ui.add_space(8.0);
-    }
-
     let connected = model.connection == ConnectionState::Connected;
     let footer = FOOTER_GAP + ROW * if connected { 2.0 } else { 3.0 };
     // The list reaches into the panel's right margin so its floating
@@ -196,7 +168,7 @@ pub fn show(
         .show(&mut list_ui, |ui| {
             ui.set_max_width(content.width());
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            if model.projects.is_empty() && view.add_project.is_none() && connected {
+            if model.projects.is_empty() && !view.adds.has_pending() && connected {
                 note(ui, ROW_INSET, "No projects yet");
             }
             let projects = model.projects.clone();
@@ -380,6 +352,7 @@ pub fn show(
                 }
                 ui.add_space(GROUP_GAP);
             }
+            view.adds.pending_rows(ui);
         });
     // Hairlines appear only when the list actually runs under its neighbours.
     let viewport = list.inner_rect;
@@ -578,131 +551,6 @@ fn new_thread_button(ui: &mut Ui) -> egui::Response {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
-}
-
-fn project_form(
-    ui: &mut Ui,
-    form: &mut ProjectForm,
-    connection: &ConnectionState,
-) -> (bool, Option<SidebarAction>) {
-    let pending = form.pending.is_some();
-    let connected = *connection == ConnectionState::Connected;
-    let escape = !pending
-        && !egui::Popup::is_any_open(ui.ctx())
-        && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
-    if escape {
-        return (true, None);
-    }
-
-    Frame::new()
-        .fill(theme::surface())
-        .stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let (title, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), ACTION), Sense::hover());
-            ui.painter().text(
-                pos2(title.left(), title.center().y),
-                Align2::LEFT_CENTER,
-                "Add a project",
-                theme::medium(13.0),
-                theme::text_strong(),
-            );
-            let close = trailing_button(
-                ui,
-                title.right(),
-                title.center().y,
-                0,
-                !pending,
-                Icon::Cross,
-                false,
-                "Close add project",
-                "Close",
-            )
-            .clicked();
-            ui.add_space(12.0);
-            let label = ui.label(
-                RichText::new("Folder path")
-                    .font(theme::medium(12.0))
-                    .color(theme::text_muted()),
-            );
-            ui.add_space(6.0);
-            let path = ui
-                .add_enabled(
-                    !pending,
-                    Field(
-                        egui::TextEdit::singleline(&mut Editable(&mut form.path))
-                            .hint_text(RichText::new("/path/to/project").color(theme::text_faint()))
-                            .font(theme::mono(12.0))
-                            .background_color(theme::code())
-                            .margin(Margin::symmetric(10, 8))
-                            .desired_width(f32::INFINITY)
-                            .return_key(None),
-                    ),
-                )
-                .labelled_by(label.id);
-            if std::mem::take(&mut form.focus) {
-                path.request_focus();
-            }
-            if path.changed() {
-                form.error = None;
-            }
-
-            let (message, color) = if pending {
-                ("Adding project…", theme::text_muted())
-            } else if let Some(error) = &form.error {
-                (error.as_str(), theme::danger())
-            } else if !connected {
-                ("Connect to Meridian to add a project.", theme::text_muted())
-            } else {
-                (
-                    "Browse for a folder or paste its path.",
-                    theme::text_faint(),
-                )
-            };
-            ui.add_space(8.0);
-            ui.add(
-                egui::Label::new(RichText::new(message).font(theme::body(12.0)).color(color))
-                    .wrap(),
-            );
-            ui.add_space(12.0);
-            let can_submit = connected && !pending && !form.path.trim().is_empty();
-            let enter = can_submit
-                && path.has_focus()
-                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
-            let (submit, browse) = ui
-                .allocate_ui_with_layout(
-                    vec2(ui.available_width(), widgets::BUTTON_HEIGHT),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
-                        let submit = ui
-                            .add_enabled_ui(can_submit, |ui| {
-                                widgets::button(ui, ButtonKind::Primary, None, "Add project")
-                            })
-                            .inner;
-                        ui.add_space(8.0);
-                        let browse = ui
-                            .add_enabled_ui(!pending, |ui| {
-                                widgets::button(ui, ButtonKind::Secondary, None, "Browse…")
-                            })
-                            .inner;
-                        (submit, browse)
-                    },
-                )
-                .inner;
-            let action = if submit.clicked() || enter {
-                Some(SidebarAction::AddProject)
-            } else if browse.clicked() {
-                Some(SidebarAction::BrowseForProject)
-            } else {
-                None
-            };
-            (close, action)
-        })
-        .inner
 }
 
 fn shortcut_label() -> &'static str {

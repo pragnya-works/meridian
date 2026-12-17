@@ -2,6 +2,7 @@
 //! turns user intent into client commands. It never talks to the network
 //! itself, so tests can drive it with a model and inspect the commands.
 
+use crate::add_project::{self, Added, Origin, Pick, ProjectAdds};
 use crate::appearance::{Appearance, Mode};
 use crate::attachments::{ImageJobs, SelectedAttachment};
 use crate::chrome::{self, SidebarSlide, drag_area};
@@ -17,7 +18,7 @@ use crate::plan_dock;
 use crate::preview::{Preview, PreviewJobs};
 use crate::queue_edit::QueueEditor;
 use crate::settings::Settings;
-use crate::sidebar::{self, ProjectForm, SidebarAction};
+use crate::sidebar::{self, SidebarAction};
 use crate::terminal::{Terminal, TerminalAction};
 use crate::theme;
 use crate::timeline::{self, TimelineContext};
@@ -88,7 +89,7 @@ pub struct ViewState {
     delete: Option<ThreadId>,
     delete_project: Option<ProjectDelete>,
     focus_composer: bool,
-    pub(crate) add_project: Option<ProjectForm>,
+    pub(crate) adds: ProjectAdds,
     custom_model: Option<CustomModelDialog>,
     settings: Option<Settings>,
     pub(crate) show_archived: bool,
@@ -384,38 +385,16 @@ impl Shell {
                 _ => {}
             }
         }
-        if let Some(form) = &mut self.view.add_project
-            && let Some(pending) = &form.pending
+        if self
+            .view
+            .adds
+            .observe(&update, &mut self.model, self.motion, &mut self.outbox)
         {
-            match &update {
-                ClientUpdate::ProjectCreationFailed {
-                    project_id,
-                    message,
-                } if pending == project_id => {
-                    form.pending = None;
-                    form.error = Some(format!("Couldn’t add project: {message}"));
-                    form.focus = true;
-                    return;
-                }
-                ClientUpdate::Disconnected => {
-                    form.pending = None;
-                    form.error =
-                        Some("Connection lost before the project could be confirmed.".into());
-                }
-                _ => {}
-            }
+            return;
         }
         let commands = self.model.apply(update);
         self.outbox.extend(commands);
-        if let Some(id) = self
-            .view
-            .add_project
-            .as_ref()
-            .and_then(|form| form.pending.as_ref())
-            && self.model.project(id).is_some()
-        {
-            let id = id.clone();
-            self.view.add_project = None;
+        if let Some(id) = self.view.adds.confirm(&self.model) {
             self.start_draft(Some(id));
         }
     }
@@ -508,12 +487,7 @@ impl Shell {
     }
 
     fn accepts_file_drop(&self) -> bool {
-        self.view.custom_model.is_none()
-            && self.view.settings.is_none()
-            && self.view.add_project.is_none()
-            && self.view.preview.is_none()
-            && self.view.delete.is_none()
-            && self.view.delete_project.is_none()
+        self.accepts_project_drop() && !self.view.adds.is_open()
     }
 
     pub fn take_commands(&mut self) -> Vec<ClientCommand> {
@@ -569,6 +543,7 @@ impl Shell {
         if context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.open_settings();
         }
+        self.project_input(&context);
 
         let open = !self.appearance.sidebar_collapsed;
         let openness = self.sidebar_slide.openness(&context, self.top_inset, open);
@@ -633,6 +608,9 @@ impl Shell {
             self.view.delete_project = None;
         }
         self.toasts(&context);
+        if let Some(pick) = self.view.adds.show(&context, &self.model, &mut self.outbox) {
+            self.pick_project(pick);
+        }
 
         // File links in replies open in the inspector instead of a browser;
         // web links pass through untouched.
@@ -752,7 +730,7 @@ impl Shell {
         if self.view.settings.is_none() && self.view.preview.is_none() {
             self.view.settings = Some(settings);
             self.view.custom_model = None;
-            self.view.add_project = None;
+            self.view.adds.close();
         }
     }
 
@@ -763,7 +741,11 @@ impl Shell {
             SidebarAction::DeleteProject(id) => {
                 self.view.delete_project = Some(ProjectDelete::new(id));
             }
-            SidebarAction::AddProject => self.add_project(),
+            SidebarAction::AddProject => {
+                self.view
+                    .adds
+                    .toggle(Origin::Sidebar, &self.model, self.motion, &mut self.outbox)
+            }
             SidebarAction::CustomModels => {
                 if self.view.custom_model.is_none() {
                     let connected = self.model.connection == ConnectionState::Connected;
@@ -775,22 +757,58 @@ impl Shell {
                         self.outbox.push(ClientCommand::ListCustomModels);
                     }
                 }
-                self.view.add_project = None;
+                self.view.adds.close();
                 self.view.settings = None;
             }
-            SidebarAction::BrowseForProject => {
-                if let Some(form) = &mut self.view.add_project {
-                    if let Some(path) = (self.pick_folder)() {
-                        if let Some(path) = path.to_str() {
-                            form.path = path.to_owned();
-                            form.error = None;
-                        } else {
-                            form.error =
-                                Some("This folder path contains unsupported characters.".into());
-                        }
-                    }
-                    form.focus = true;
-                }
+        }
+    }
+
+    /// Nothing modal covers the window, so a folder may be added.
+    fn accepts_project_drop(&self) -> bool {
+        self.view.custom_model.is_none()
+            && self.view.settings.is_none()
+            && self.view.preview.is_none()
+            && self.view.delete.is_none()
+            && self.view.delete_project.is_none()
+    }
+
+    /// Folders dropped on the window and the folder-panel shortcut, read
+    /// before the sidebar and composer draw so neither takes them first.
+    fn project_input(&mut self, context: &Context) {
+        let accept = self.accepts_project_drop();
+        let dropped = self.view.adds.take_drop(context, accept);
+        self.add_folders(dropped);
+        if accept && context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::O)) {
+            self.browse_for_project();
+        }
+        // The sidebar records itself again if it draws this frame.
+        self.view.adds.sidebar = None;
+    }
+
+    fn pick_project(&mut self, pick: Pick) {
+        match pick {
+            Pick::Browse => self.browse_for_project(),
+            Pick::Folder(path) => self.add_folders(vec![path.into()]),
+        }
+    }
+
+    /// The native folder panel; the folder picked there is added at once.
+    fn browse_for_project(&mut self) {
+        self.view.adds.close();
+        if self.model.connection != ConnectionState::Connected {
+            self.model
+                .push_error("Connect to Meridian to add a project.".into());
+        } else if let Some(path) = (self.pick_folder)() {
+            self.add_folders(vec![path]);
+        }
+    }
+
+    fn add_folders(&mut self, paths: Vec<PathBuf>) {
+        for path in paths {
+            match self.view.adds.add(&path, &self.model, &mut self.outbox) {
+                Ok(Added::Sent) => {}
+                Ok(Added::Existing(id)) => self.start_draft(Some(id)),
+                Err(error) => self.model.push_error(error),
             }
         }
     }
@@ -801,32 +819,6 @@ impl Shell {
             self.model.select_project(project);
         }
         self.view.focus_composer = true;
-    }
-
-    fn add_project(&mut self) {
-        let Some(form) = &mut self.view.add_project else {
-            return;
-        };
-        let path = form.path.trim();
-        if path.is_empty()
-            || form.pending.is_some()
-            || self.model.connection != ConnectionState::Connected
-        {
-            return;
-        }
-        let path = expand_home(path);
-        let title = std::path::Path::new(&path)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| path.clone());
-        let project_id = ProjectId::new();
-        form.pending = Some(project_id.clone());
-        self.outbox.push(ClientCommand::CreateProject {
-            project_id,
-            title,
-            workspace_root: path,
-        });
     }
 
     fn composer_key(&self) -> Option<ComposerKey> {
@@ -1665,18 +1657,27 @@ impl Shell {
                 .wrap(),
             );
             ui.add_space(24.0);
-            if self.view.add_project.is_none()
-                && widgets::button(
-                    ui,
-                    ButtonKind::Primary,
-                    Some(Icon::Folder),
-                    "Add your first project",
-                )
-                .clicked()
-            {
-                self.view.add_project = Some(ProjectForm::default());
-                ui.ctx().request_repaint();
-            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let keys = add_project::open_shortcut();
+                if add_project::shortcut_button(ui, "Open folder…", keys).clicked() {
+                    self.browse_for_project();
+                }
+                let paste = widgets::button(ui, ButtonKind::Secondary, None, "Paste a path");
+                if paste.clicked() {
+                    let origin = Origin::Below(paste.rect);
+                    let (model, motion) = (&self.model, self.motion);
+                    self.view
+                        .adds
+                        .toggle(origin, model, motion, &mut self.outbox);
+                }
+            });
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new("or drag a folder onto this window")
+                    .font(theme::body(12.0))
+                    .color(theme::text_faint()),
+            );
             let agents = self
                 .model
                 .providers
@@ -1886,15 +1887,6 @@ fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
     })
     .inner
-}
-
-fn expand_home(path: &str) -> String {
-    match (path.strip_prefix('~'), std::env::var("HOME")) {
-        (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with('/') => {
-            format!("{home}{rest}")
-        }
-        _ => path.to_owned(),
-    }
 }
 
 #[cfg(test)]
