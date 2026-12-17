@@ -12,6 +12,7 @@ PUBLISHER = Path(__file__).resolve().parents[1] / "scripts/publish-macos-preview
 DMG = "Meridian-macOS-universal.dmg"
 COMMIT = "753cb1c916dc397dcf4c66d97d60afdfc44130e4"
 TAG = "v0.1.0-preview.42"
+REPOSITORY = "example-org/meridian"
 
 GITHUB = """\
 import hashlib
@@ -24,10 +25,12 @@ args = sys.argv[1:]
 with open("calls", "a") as log:
     print(" ".join(args), file=log)
 assert os.environ["GH_TOKEN"] == "fixture"
+assert os.environ["GH_REPO"] == "example-org/meridian"
 mode = os.environ["TEST_MODE"]
 sha = os.environ["GITHUB_SHA"]
 if args[0] == "api":
     route = args[1]
+    assert route.startswith("repos/example-org/meridian/"), route
     if "/commits/" in route:
         sys.exit(1)
     elif "--jq" in args:
@@ -104,6 +107,12 @@ def check(mode, expected_writes, publishes, succeeds):
                    GITHUB_EVENT_NAME="workflow_dispatch" if mode == "manual" else "push",
                    GITHUB_REF="refs/heads/main",
                    GITHUB_SHA=COMMIT, GH_TOKEN="fixture", TEST_MODE=mode)
+        if mode == "malformed_repository":
+            env["GITHUB_REPOSITORY"] = "example-org/meridian/extra"
+        elif mode != "missing_repository":
+            env["GITHUB_REPOSITORY"] = REPOSITORY
+        else:
+            env.pop("GITHUB_REPOSITORY", None)
         if mode != "missing_r2_account":
             env["CLOUDFLARE_ACCOUNT_ID"] = "fixture"
         if mode != "missing_r2_token":
@@ -125,6 +134,8 @@ def check(mode, expected_writes, publishes, succeeds):
 
 if __name__ == "__main__":
     check("manual", [], False, True)
+    check("missing_repository", [], False, False)
+    check("malformed_repository", [], False, False)
     check("missing_r2_account", [], False, False)
     check("missing_r2_token", [], False, False)
     check("missing_signing_key", [], False, False)

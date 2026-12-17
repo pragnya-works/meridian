@@ -20,6 +20,11 @@ tag="v$version-preview.$build"
 
 # Check every credential before the first side effect so a misconfigured
 # workflow fails before anything is published.
+# The repository comes from Actions, never a fixed name: after a transfer or
+# rename the old name only redirects, and release writes through it fail.
+: "${GITHUB_REPOSITORY:?Missing the GitHub Actions repository}"
+[[ "$GITHUB_REPOSITORY" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] ||
+    { echo "GITHUB_REPOSITORY is not owner/name." >&2; exit 1; }
 : "${GH_TOKEN:?Pass the workflow GitHub token as GH_TOKEN}"
 : "${CLOUDFLARE_ACCOUNT_ID:?Pass the Cloudflare account id as CLOUDFLARE_ACCOUNT_ID}"
 : "${CLOUDFLARE_API_TOKEN:?Pass the R2 API token as CLOUDFLARE_API_TOKEN}"
@@ -31,7 +36,7 @@ shasum -a 256 -c "$dmg.sha256"
 digest="sha256:$(shasum -a 256 "$dmg" | cut -d ' ' -f 1)"
 checksum_digest="sha256:$(shasum -a 256 "$dmg.sha256" | cut -d ' ' -f 1)"
 
-export GH_REPO=shubho0908/meridian
+export GH_REPO="$GITHUB_REPOSITORY"
 export GH_PROMPT_DISABLED=1
 repo="repos/$GH_REPO"
 
