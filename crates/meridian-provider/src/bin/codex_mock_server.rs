@@ -7,9 +7,12 @@
 //! `crash` exits mid-turn, and `script:` plays messages the test wrote (see
 //! `mock_script`), where `$ROOT` and `$TURN` name the thread and turn. During
 //! one, the threads `gone` and `stuck` cannot be interrupted, the messages
-//! `too late` and `refused` cannot be delivered, and sub-agents whose threads
-//! start with `kept-` take input from their agent alone. Replies echo the policy, model, and thread so
-//! tests can see what the client sent.
+//! listed in `steer_refusal` cannot be delivered, `another turn` is taken by a
+//! turn nobody meant, and sub-agents whose threads start with `kept-` take
+//! input from their agent alone, which for `kept-refused` starts no turn to
+//! pass it on. Like Codex, it says when the agent reads what it is sent: at
+//! once, or for `kept-slow` only when the script waits again. Replies echo the policy, model, and thread so tests
+//! can see what the client sent.
 
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -30,6 +33,34 @@ fn write(value: Value) {
 fn keeps_to_agent(params: &Value) -> bool {
     let thread = params["threadId"].as_str();
     thread.is_some_and(|thread| thread.starts_with("kept-"))
+}
+
+/// How Codex turns down the message `text`, as error code and message.
+fn steer_refusal(text: &str, params: &Value) -> Option<(i32, &'static str)> {
+    match text {
+        _ if keeps_to_agent(params) => Some((
+            -32600,
+            "direct app-server input is not allowed for multi-agent v2 sub-agents",
+        )),
+        "too late" => Some((-32600, "no active turn to steer")),
+        "next turn" => Some((-32600, "expected active turn id a but found b")),
+        "review" => Some((-32600, "a review turn does not accept steering")),
+        "too long" => Some((-32600, "input is too long")),
+        "refused" => Some((-32603, "internal error")),
+        _ => None,
+    }
+}
+
+/// The agent of a thread reads what the client sent it.
+fn reads(thread: &Value, turn: &Value, client_id: &Value) {
+    let item = json!({ "type": "userMessage", "id": format!("read-{client_id}"),
+        "clientId": client_id, "content": [] });
+    for method in ["item/started", "item/completed"] {
+        notify(
+            method,
+            json!({ "threadId": thread, "turnId": turn, "item": item }),
+        );
+    }
 }
 
 fn notify(method: &str, params: Value) {
@@ -98,6 +129,20 @@ impl Turn {
                 "exitCode": if status == "completed" { json!(0) } else { Value::Null },
             }})),
         );
+    }
+
+    /// An agent that was done passes a message on in a turn of its own.
+    fn pass_on(&self, to: &str, client_id: &Value) {
+        self.started();
+        reads(&json!(self.thread), &json!(self.id), client_id);
+        notify(
+            "item/completed",
+            self.params(json!({ "item": {
+                "type": "subAgentActivity", "id": "pass", "kind": "interacted",
+                "agentThreadId": to, "agentPath": format!("/root/{to}"),
+            }})),
+        );
+        self.completed("completed", Value::Null);
     }
 
     fn completion(&self, prompt: &str) {
@@ -249,6 +294,17 @@ impl Server {
                 json!({ "id": id, "result": { "turn": { "id": turn.id, "status": "inProgress", "items": [] } } }),
             );
         };
+        if let Some((_, to)) = prompt.split_once("Pass it on to /root/") {
+            let to = to.split_whitespace().next().unwrap_or_default();
+            if to == "kept-refused" {
+                write(json!({ "id": id, "error": { "code": -32600, "message": "busy" } }));
+            } else {
+                respond(&turn);
+                turn.pass_on(to, &params["clientUserMessageId"]);
+            }
+            self.tell_script(json!({ "resumed": prompt }));
+            return;
+        }
         let names = [("$ROOT", turn.thread.as_str()), ("$TURN", turn.id.as_str())];
         if let Some(script) = Script::parse(&prompt, &names, self.script.take()) {
             respond(&turn);
@@ -452,18 +508,29 @@ impl Server {
             "turn/start" => self.on_turn_start(id, params),
             "turn/steer" if self.script.is_some() && self.waiting.is_none() => {
                 let text = params["input"][0]["text"].as_str().unwrap_or_default();
-                write(match text {
-                    _ if keeps_to_agent(&params) => json!({ "id": id, "error": {
-                        "code": -32600, "message":
-                        "direct app-server input is not allowed for multi-agent v2 sub-agents" } }),
-                    "too late" => json!({ "id": id, "error": {
-                        "code": -32600, "message": "no active turn to steer" } }),
-                    "refused" => json!({ "id": id, "error": {
-                        "code": -32603, "message": "internal error" } }),
-                    _ => json!({ "id": id, "result": { "turnId": params["expectedTurnId"] } }),
+                let refusal = steer_refusal(text, params);
+                let turn = &params["expectedTurnId"];
+                write(match refusal {
+                    Some((code, message)) => {
+                        json!({ "id": id, "error": { "code": code, "message": message } })
+                    }
+                    None if text == "another turn" => {
+                        json!({ "id": id, "result": { "turnId": text } })
+                    }
+                    None => json!({ "id": id, "result": { "turnId": turn } }),
                 });
-                self.tell_script(json!({ "steer": params["threadId"],
-                    "turn": params["expectedTurnId"], "text": text }));
+                let read = || reads(&params["threadId"], turn, &params["clientUserMessageId"]);
+                let slow = text.contains("kept-slow");
+                if refusal.is_none() && !slow {
+                    read();
+                }
+                self.tell_script(
+                    json!({ "steer": params["threadId"], "turn": turn, "text": text }),
+                );
+                if refusal.is_none() && slow {
+                    read();
+                    self.tell_script(json!("read"));
+                }
             }
             "turn/steer" => {
                 let text = params["input"][0]["text"].as_str().unwrap_or_default();
@@ -501,7 +568,7 @@ impl Server {
                         "code": -32601, "message": "method not found" } }),
                     _ => json!({ "id": id, "result": { "thread": {
                         "id": thread,
-                        "canAcceptDirectInput": !keeps_to_agent(&params),
+                        "canAcceptDirectInput": !keeps_to_agent(params),
                         "source": { "subAgent": { "thread_spawn": {
                             "agent_path": format!("/root/{thread}") } } },
                     } } }),

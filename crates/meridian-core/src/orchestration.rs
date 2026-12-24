@@ -56,6 +56,17 @@ pub enum SteerOutcome {
     Failed(String),
 }
 
+/// What became of a message to a sub-agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubAgentMessageOutcome {
+    Delivered,
+    /// It did not arrive, so sending it again is safe.
+    Refused(String),
+    /// Nobody can tell. Sent again, it may arrive twice.
+    Unconfirmed(String),
+}
+
 impl From<TerminalRunStatus> for RunStatus {
     fn from(value: TerminalRunStatus) -> Self {
         match value {
@@ -264,6 +275,8 @@ pub enum CommandRejection {
     SubAgentMissing,
     #[error("this sub-agent is no longer working")]
     SubAgentNotWorking,
+    #[error("another message was already sent under this id")]
+    MessageIdTaken,
     #[error("the turn’s file snapshot does not exist")]
     CheckpointMissing,
     #[error("no file changes were recorded for this turn")]
@@ -1192,9 +1205,9 @@ impl Orchestrator {
             OrchestrationCommand::SubAgentMessageSettled {
                 thread_id,
                 item_id,
-                error,
+                outcome,
                 ..
-            } => sub_agents::message_settled(sub_agent(thread_id, item_id), error.as_deref()),
+            } => sub_agents::message_settled(sub_agent(thread_id, item_id), outcome),
             OrchestrationCommand::GitOperationRequest {
                 thread_id,
                 operation_id,

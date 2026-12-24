@@ -463,11 +463,15 @@ async fn what_does_not_arrive_says_why() {
     let text = error.text.as_deref().unwrap();
     assert!(text.starts_with("Couldn’t stop this sub-agent."), "{text}");
     assert!(!item(&state, &stuck).stop_requested());
-    for (id, reason) in [(&late, "was not working"), (&refused, "did not confirm")] {
+    for (id, status, reason) in [
+        (&late, TurnItemStatus::Failed, "This sub-agent was not"),
+        // It may have arrived, so it does not count as undelivered.
+        (&refused, TurnItemStatus::Cancelled, "Codex did not confirm"),
+    ] {
         let message = item(&state, id);
-        assert_eq!(message.status, TurnItemStatus::Failed);
+        assert_eq!(message.status, status);
         let error = message.payload.as_ref().unwrap()["error"].as_str().unwrap();
-        assert!(error.contains(reason), "{error}");
+        assert!(error.starts_with(reason), "{error}");
     }
     // It works on and still takes messages.
     app.tell(&stuck, &TurnItemId::new(), "go on").await.unwrap();

@@ -1,7 +1,7 @@
 //! Everything that can be asked of a thread, by a user or by the workers that
 //! report what an agent, a snapshot or a Git operation did.
 
-use super::{MessageInput, SteerOutcome, TerminalRunStatus};
+use super::{MessageInput, SteerOutcome, SubAgentMessageOutcome, TerminalRunStatus};
 use crate::domain::{
     AgentSession, AssistantStreamTiming, Attachment, CheckpointCapture, ContextUsage,
     InteractionMode, ModelSelection, PermissionDecision, ProviderRequestKind, RuntimeMode,
@@ -311,8 +311,7 @@ pub enum OrchestrationCommand {
         command_id: CommandId,
         thread_id: ThreadId,
         item_id: TurnItemId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
+        outcome: SubAgentMessageOutcome,
     },
     /// A user asks for a commit, push or pull request on the thread's
     /// checkout. `operation_id` is chosen by the client so a retried request

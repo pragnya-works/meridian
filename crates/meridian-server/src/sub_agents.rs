@@ -6,8 +6,12 @@ use crate::{
 };
 use meridian_core::domain::TurnItemStatus;
 use meridian_core::ids::{CommandId, RunId, ThreadId, TurnItemId};
-use meridian_core::orchestration::{CommandRejection, OrchestrationCommand};
-use meridian_provider::{ProviderCapabilities, ProviderRegistry, SteerDelivery, SubAgentMessage};
+use meridian_core::orchestration::{
+    CommandRejection, OrchestrationCommand, SubAgentMessageOutcome,
+};
+use meridian_provider::{
+    ProviderCapabilities, ProviderError, ProviderRegistry, SteerDelivery, SubAgentMessage,
+};
 use meridian_store::Store;
 use tokio::sync::mpsc;
 
@@ -147,12 +151,14 @@ pub(crate) async fn message(
     let sent = driver
         .message_sub_agent(&target.thread_id, &target.run_id, &target.launch, message)
         .await;
-    let error = match sent {
-        Ok(SteerDelivery::Accepted) => None,
-        Ok(SteerDelivery::Unavailable) => {
-            Some("This sub-agent was not working when the message arrived.".to_owned())
-        }
-        Err(error) => Some(error.to_string()),
+    let outcome = match sent {
+        Ok(SteerDelivery::Accepted) => SubAgentMessageOutcome::Delivered,
+        Ok(SteerDelivery::Unavailable) => SubAgentMessageOutcome::Refused(
+            "This sub-agent was not working when the message arrived.".to_owned(),
+        ),
+        Err(ProviderError::Unconfirmed(reason)) => SubAgentMessageOutcome::Unconfirmed(reason),
+        Err(ProviderError::Runtime(reason)) => SubAgentMessageOutcome::Refused(reason),
+        Err(error) => SubAgentMessageOutcome::Refused(error.to_string()),
     };
     submit_command(
         tx,
@@ -160,7 +166,7 @@ pub(crate) async fn message(
             command_id: CommandId::new(),
             thread_id: target.thread_id,
             item_id: message_id,
-            error,
+            outcome,
         },
     )
     .await

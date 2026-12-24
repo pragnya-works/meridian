@@ -64,6 +64,19 @@ To use a custom model, install OpenCode 2.x on the host and open **Custom models
 
 Meridian stores custom model settings in `custom-models.json`. Saved keys are not encrypted at rest. The configured provider receives conversation data and any workspace content the agent sends.
 
+## Sub-agents
+
+**Agents** beside the chat lists every sub-agent of the thread and shows what each one does. With Codex you can also step in while one works:
+
+- **Stop** ends one sub-agent and those it launched. The others and the turn go on, and the agent that launched it is told, so that it does not wait. One that has not begun yet is stopped as soon as it does.
+- Write to a sub-agent in the box below its steps. Return sends and Shift Return adds a line.
+
+Current Codex models take messages for a sub-agent only from their own agent. Meridian then asks that agent to pass yours on word for word. That costs it a step, and Meridian cannot check that it repeated the message exactly.
+
+A message shows **Not delivered** when the sub-agent did not get it, and **Not confirmed** when nobody can tell. Sent again, one that was not confirmed may arrive twice. A message still on its way when Meridian quits is not sent later.
+
+Other agents show their sub-agents without these controls.
+
 ## Git
 
 Meridian records the files every turn changes, whichever tool the agent changed them with. Before and after each turn it snapshots the thread's folder into a separate Git repository under the data directory; your workspace's own index, branches and refs are left alone. **Changed files** lists these snapshots in its Turns tab together with the edits agents report.

@@ -1,7 +1,9 @@
 //! What a provider reports while a turn runs: messages, timeline items and
 //! requests for the user.
 
-use super::{CommandDecision, CommandRejection, DomainEvent, DomainEventKind, find_run};
+use super::{
+    CommandDecision, CommandRejection, DomainEvent, DomainEventKind, find_run, sub_agents,
+};
 use crate::domain::{
     AssistantStreamTiming, Message, MessageRole, MessageStatus, PermissionDecision,
     ProviderRequestKind, RunStatus, RuntimeRequest, ThreadState, TurnItem, TurnItemKind,
@@ -200,15 +202,19 @@ pub(super) fn turn_item(
     };
     // The provider knows nothing of what the user asked. It holds until the
     // sub-agent ends, so one that is launched again starts afresh.
-    let works = |status| {
-        matches!(
-            status,
-            &TurnItemStatus::Pending | &TurnItemStatus::Streaming
-        )
+    let works = |status: &TurnItemStatus| {
+        matches!(status, TurnItemStatus::Pending | TurnItemStatus::Streaming)
     };
     let stopping = existing.is_some_and(|item| item.stop_requested() && works(&item.status));
-    item.set_stop_requested(stopping && works(&item.status));
-    Ok(report.decision([DomainEventKind::TurnItemUpdated { item }]))
+    let ended = !works(&item.status);
+    item.set_stop_requested(stopping && !ended);
+    let stopped = if ended {
+        sub_agents::completed_stops(state, &item, now).collect()
+    } else {
+        vec![]
+    };
+    let items = std::iter::once(item).chain(stopped);
+    Ok(report.decision(items.map(|item| DomainEventKind::TurnItemUpdated { item })))
 }
 
 /// A request the agent waits on, before the thread's state decides whether

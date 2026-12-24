@@ -34,6 +34,9 @@ pub enum ProviderError {
     Runtime(String),
     #[error("{0}")]
     Workspace(String),
+    /// Nobody can tell whether the agent got what it was sent.
+    #[error("{0}")]
+    Unconfirmed(String),
     #[error("provider event consumer stopped")]
     EventConsumerStopped,
 }

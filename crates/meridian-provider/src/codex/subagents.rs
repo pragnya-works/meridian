@@ -6,11 +6,12 @@ mod control;
 use super::router::codex_thread_id;
 use super::stream::ItemStream;
 use super::{CodexTurn, turn_outcome};
-use crate::{ProviderError, SteerDelivery};
+use crate::ProviderError;
 use meridian_core::domain::{TurnItemKind, TurnItemStatus};
 use meridian_core::ids::TurnItemId;
 use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::{Value, json};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use tokio::sync::oneshot;
@@ -45,8 +46,18 @@ pub(super) struct Workers {
     /// The launches whose sub-agents the user stopped. One of them can still
     /// begin after that: a launch is shown before its sub-agent starts.
     stopped: HashSet<TurnItemId>,
-    /// Who waits for the agent to pass a message on, by the thread it is for.
-    relays: HashMap<String, oneshot::Sender<SteerDelivery>>,
+    /// Messages the agent is asked to pass on, by the thread they are for.
+    relays: HashMap<String, Relay>,
+}
+
+/// A message on its way through the agent of the conversation.
+struct Relay {
+    message_id: String,
+    /// The agent has read what it is asked. Whatever it wrote to the
+    /// sub-agent before that was something else.
+    read: bool,
+    /// Told whether the sub-agent was at work when the agent wrote to it.
+    passed_on: oneshot::Sender<bool>,
 }
 
 impl Workers {
@@ -92,16 +103,23 @@ impl Workers {
         stopped.any(|launch| self.is_below(thread, launch))
     }
 
+    /// Notes that the agent read the message `id`.
+    fn read(&mut self, id: &str) {
+        let mut relays = self.relays.values_mut();
+        if let Some(relay) = relays.find(|relay| relay.message_id == id) {
+            relay.read = true;
+        }
+    }
+
     /// Notes that the agent wrote to `thread`.
     fn passed_on(&mut self, thread: &str) {
-        let Some(relay) = self.relays.remove(thread) else {
-            return;
-        };
         let worker = self.threads.get(thread);
-        let _ = relay.send(match worker.and_then(|worker| worker.turn_id.as_ref()) {
-            Some(_) => SteerDelivery::Accepted,
-            None => SteerDelivery::Unavailable,
-        });
+        let works = worker.is_some_and(|worker| worker.turn_id.is_some());
+        if let Entry::Occupied(relay) = self.relays.entry(thread.to_owned())
+            && relay.get().read
+        {
+            let _ = relay.remove().passed_on.send(works);
+        }
     }
 
     fn end(&mut self, thread: &str) {
@@ -184,6 +202,24 @@ impl CodexTurn {
         }
     }
 
+    /// Follows a message the agent is asked to pass on: the agent reads it,
+    /// and then writes to the sub-agent.
+    pub(super) fn on_relayed(&self, item: &Value) {
+        match item["type"].as_str() {
+            Some("userMessage") => {
+                if let Some(id) = item["clientId"].as_str() {
+                    self.workers(|workers| workers.read(id));
+                }
+            }
+            Some("subAgentActivity") if item["kind"] == "interacted" => {
+                if let Some(thread) = item["agentThreadId"].as_str() {
+                    self.workers(|workers| workers.passed_on(thread));
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Gives the threads that `item` launches a place under it. `from` is the
     /// thread the item is in.
     pub(super) fn place_launched(&mut self, from: Option<&str>, item: &Value) {
@@ -197,12 +233,6 @@ impl CodexTurn {
                 true => workers.launching.insert(launch),
                 false => workers.launching.remove(&launch),
             });
-        }
-        if from.is_none()
-            && item["kind"] == "interacted"
-            && let Some(thread) = item["agentThreadId"].as_str()
-        {
-            self.workers(|workers| workers.passed_on(thread));
         }
         for thread in launched_threads(item) {
             // A sub-agent may also message the thread that launched it.

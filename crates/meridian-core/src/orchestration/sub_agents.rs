@@ -2,8 +2,10 @@
 //! the tool call that launched it; messages to it are items below that call,
 //! never part of the conversation.
 
-use super::{CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent};
-use super::{existing_thread, find_run};
+use super::{
+    CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent,
+    SubAgentMessageOutcome, existing_thread, find_run,
+};
 use crate::domain::{RunStatus, ThreadState, TurnItem, TurnItemKind, TurnItemStatus};
 use crate::ids::{RunId, ThreadId, TurnItemId};
 use chrono::{DateTime, Utc};
@@ -42,30 +44,6 @@ impl<'a> Target<'a> {
         Ok((launch, run_id))
     }
 
-    /// Whether the sub-agent, or one below it, is at work.
-    fn works(&self, launch: &TurnItem) -> bool {
-        // A plan stays open for as long as it can still change, and a message
-        // on its way is the user's doing.
-        let open = |item: &&TurnItem| {
-            item.status == TurnItemStatus::Streaming
-                && !matches!(item.kind, TurnItemKind::Plan | TurnItemKind::UserMessage)
-        };
-        self.state.turn_items.iter().filter(open).any(|item| {
-            // An item's launch always came before it, so this walk ends.
-            let mut next = Some(item);
-            while let Some(item) = next {
-                if item.id == launch.id {
-                    return true;
-                }
-                next = item.parent_item_id.as_ref().and_then(|parent| {
-                    let mut items = self.state.turn_items.iter();
-                    items.find(|item| item.id == *parent)
-                });
-            }
-            false
-        })
-    }
-
     fn updated(&self, item: TurnItem) -> DomainEvent {
         DomainEvent::new(
             self.thread_id.clone(),
@@ -101,10 +79,51 @@ impl<'a> Target<'a> {
     }
 }
 
+/// `item` and the launches above it, the nearest first.
+fn upwards<'a>(state: &'a ThreadState, item: &'a TurnItem) -> impl Iterator<Item = &'a TurnItem> {
+    // An item's launch always came before it, so this walk ends.
+    std::iter::successors(Some(item), |item| {
+        let parent = item.parent_item_id.as_ref()?;
+        state.turn_items.iter().find(|item| item.id == *parent)
+    })
+}
+
+/// Whether the sub-agent that `launch` started, or one below it, is at work,
+/// without regard to an item that has `ended`.
+fn works(state: &ThreadState, launch: &TurnItem, ended: Option<&TurnItemId>) -> bool {
+    // A plan stays open for as long as it can still change, and a message on
+    // its way is the user's doing.
+    let open = |item: &&TurnItem| {
+        item.status == TurnItemStatus::Streaming
+            && !matches!(item.kind, TurnItemKind::Plan | TurnItemKind::UserMessage)
+            && Some(&item.id) != ended
+    };
+    let mut open = state.turn_items.iter().filter(open);
+    open.any(|item| upwards(state, item).any(|above| above.id == launch.id))
+}
+
+/// The launches above `ended` whose stop is complete with it, no longer marked
+/// as stopping. A launch that is done itself gets no report that would do so.
+pub(super) fn completed_stops<'a>(
+    state: &'a ThreadState,
+    ended: &'a TurnItem,
+    now: DateTime<Utc>,
+) -> impl Iterator<Item = TurnItem> {
+    let complete =
+        move |launch: &&TurnItem| launch.stop_requested() && !works(state, launch, Some(&ended.id));
+    let launches = upwards(state, ended).skip(1).filter(complete);
+    launches.map(move |launch| {
+        let mut launch = launch.clone();
+        launch.set_stop_requested(false);
+        launch.updated_at = now;
+        launch
+    })
+}
+
 /// Asks a sub-agent and those below it to stop. Asking twice is asking once.
 pub(super) fn stop(target: Target<'_>) -> Result<CommandDecision, CommandRejection> {
     let (launch, run_id) = target.launch()?;
-    if !target.works(launch) {
+    if !works(target.state, launch, None) {
         return Err(CommandRejection::SubAgentNotWorking);
     }
     if launch.stop_requested() {
@@ -134,7 +153,7 @@ pub(super) fn stop_failed(
     let mut item = launch.clone();
     item.set_stop_requested(false);
     let mut events = vec![target.updated(item)];
-    if target.works(launch) {
+    if works(target.state, launch, None) {
         events.push(target.below(
             launch,
             TurnItemId::new(),
@@ -157,8 +176,16 @@ pub(super) fn message(
     text: &str,
 ) -> Result<CommandDecision, CommandRejection> {
     let mut items = target.state.turn_items.iter();
-    if items.any(|item| item.id == *message_id) {
-        return Ok(CommandDecision::default());
+    if let Some(sent) = items.find(|item| item.id == *message_id) {
+        // Taking anything else for a retry would lose it without a word.
+        let retried = sent.is_sub_agent_message()
+            && sent.parent_item_id.as_ref() == Some(target.item_id)
+            && sent.text.as_deref() == Some(text);
+        return if retried {
+            Ok(CommandDecision::default())
+        } else {
+            Err(CommandRejection::MessageIdTaken)
+        };
     }
     if text.trim().is_empty() {
         return Err(CommandRejection::EmptyMessage);
@@ -188,17 +215,19 @@ pub(super) fn message(
 /// meanwhile, which does not change what the sub-agent got.
 pub(super) fn message_settled(
     target: Target<'_>,
-    error: Option<&str>,
+    outcome: &SubAgentMessageOutcome,
 ) -> Result<CommandDecision, CommandRejection> {
     let mut item = target.item()?.clone();
-    if item.kind != TurnItemKind::UserMessage || item.parent_item_id.is_none() {
+    if !item.is_sub_agent_message() {
         return Err(CommandRejection::SubAgentMissing);
     }
-    item.status = match error {
-        Some(_) => TurnItemStatus::Failed,
-        None => TurnItemStatus::Completed,
+    let (status, reason) = match outcome {
+        SubAgentMessageOutcome::Delivered => (TurnItemStatus::Completed, None),
+        SubAgentMessageOutcome::Refused(reason) => (TurnItemStatus::Failed, Some(reason)),
+        SubAgentMessageOutcome::Unconfirmed(reason) => (TurnItemStatus::Cancelled, Some(reason)),
     };
-    item.payload = error.map(|error| serde_json::json!({ "error": error }));
+    item.status = status;
+    item.payload = reason.map(|reason| serde_json::json!({ "error": reason }));
     item.updated_at = target.now;
     Ok(CommandDecision {
         events: vec![target.updated(item)],

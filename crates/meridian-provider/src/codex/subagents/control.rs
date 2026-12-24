@@ -5,7 +5,7 @@
 //! to its sub-agents, so the agent is asked to pass the message on.
 
 use super::super::{CodexProvider, CodexThread, HANDSHAKE_TIMEOUT, text_input};
-use super::Workers;
+use super::{Relay, Workers};
 use crate::{ProviderError, SteerDelivery, SubAgentMessage};
 use meridian_acp::AcpError;
 use meridian_core::ids::{MessageId, RunId, ThreadId, TurnItemId};
@@ -110,7 +110,12 @@ impl CodexThread {
     ) -> Result<SteerDelivery, ProviderError> {
         let (passed_on, relayed) = oneshot::channel();
         let working = self.pick(run_id, |workers| {
-            workers.relays.insert(sub_agent.to_owned(), passed_on);
+            let relay = Relay {
+                message_id: message.id.to_string(),
+                read: false,
+                passed_on,
+            };
+            workers.relays.insert(sub_agent.to_owned(), relay);
             Some(())
         });
         if working.is_none() {
@@ -124,10 +129,18 @@ impl CodexThread {
         );
         let told = self.tell(run_id, message.id.as_str(), vec![text_input(&text)]);
         match told.await? {
-            SteerDelivery::Accepted => relayed.await.map_err(|_| {
-                ProviderError::Runtime("The agent did not pass this message on.".into())
-            }),
-            SteerDelivery::Unavailable => Ok(SteerDelivery::Unavailable),
+            SteerDelivery::Accepted => {}
+            SteerDelivery::Unavailable => return Ok(SteerDelivery::Unavailable),
+        }
+        match relayed.await {
+            Ok(true) => Ok(SteerDelivery::Accepted),
+            // Codex keeps it for the sub-agent, and may put that to work again.
+            Ok(false) => Err(ProviderError::Unconfirmed(
+                "The sub-agent was done when the agent passed this message on.".into(),
+            )),
+            Err(_) => Err(ProviderError::Runtime(
+                "The agent did not pass this message on.".into(),
+            )),
         }
     }
 }

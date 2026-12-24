@@ -18,6 +18,9 @@ use meridian_core::ids::{ThreadId, TurnItemId};
 use meridian_core::orchestration::DomainEventKind;
 use std::collections::HashMap;
 
+/// Keeps a message that came back apart from what was typed since.
+const BETWEEN: &str = "\n\n";
+
 /// What the user can do with the sub-agents of the thread now.
 pub struct Control<'a> {
     pub(crate) drafts: &'a mut Drafts,
@@ -84,13 +87,12 @@ impl Draft {
     }
 
     fn arrived(&mut self) {
-        // It was given back to the user, who has not touched it since.
-        if self
-            .unconfirmed
-            .take()
-            .is_some_and(|sent| sent == self.text)
+        // It was given back to the user. What they wrote after it stays.
+        if let Some(sent) = self.unconfirmed.take()
+            && let Some(rest) = self.text.strip_prefix(&sent)
+            && (rest.is_empty() || rest.starts_with(BETWEEN))
         {
-            self.text.clear();
+            self.text = rest.trim_start().to_owned();
         }
         self.sending = None;
         self.error = None;
@@ -105,7 +107,7 @@ impl Draft {
         if self.text.trim().is_empty() {
             self.text = sent;
         } else {
-            self.text = format!("{sent}\n\n{}", self.text);
+            self.text = format!("{sent}{BETWEEN}{}", self.text);
         }
         self.error = Some(error);
         self.returned = true;
@@ -145,13 +147,16 @@ impl Drafts {
             }
             ClientUpdate::Disconnected => {
                 for draft in self.0.values_mut() {
-                    let sent = draft.sending.clone();
+                    // An earlier one may still be unconfirmed, and stays so.
+                    let Some(sent) = draft.sending.clone() else {
+                        continue;
+                    };
                     draft.give_back(
                         "Connection lost before the message was confirmed. Send it again after \
                          Meridian reconnects."
                             .into(),
                     );
-                    draft.unconfirmed = sent;
+                    draft.unconfirmed = Some(sent);
                 }
             }
             _ => {}

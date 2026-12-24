@@ -1,5 +1,6 @@
 //! Stopping one sub-agent and writing to it while its turn runs.
 
+use SubAgentMessageOutcome::{Delivered, Refused, Unconfirmed};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use meridian_core::domain::{
     InteractionMode, ModelSelection, RuntimeMode, ThreadState, TurnItem, TurnItemKind,
@@ -9,7 +10,7 @@ use meridian_core::handoff::{MessageFiles, conversation};
 use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::{
     CommandDecision, CommandRejection, EffectIntent, OrchestrationCommand, Orchestrator,
-    TerminalRunStatus,
+    SubAgentMessageOutcome, TerminalRunStatus,
 };
 use serde_json::json;
 
@@ -146,12 +147,12 @@ impl Turn {
         })
     }
 
-    fn settle(&mut self, message: &TurnItemId, error: Option<&str>) -> Decided {
+    fn settle(&mut self, message: &TurnItemId, outcome: SubAgentMessageOutcome) -> Decided {
         self.decide(OrchestrationCommand::SubAgentMessageSettled {
             command_id: CommandId::new(),
             thread_id: self.thread_id.clone(),
             item_id: message.clone(),
-            error: error.map(str::to_owned),
+            outcome,
         })
     }
 
@@ -231,6 +232,9 @@ fn a_provider_cannot_claim_that_the_user_asked_for_a_stop() {
     })
     .unwrap();
     assert!(!turn.item(&launch).stop_requested());
+    // Nor does word that it goes on working amount to one.
+    turn.update(&launch, LIVE);
+    assert!(!turn.item(&launch).stop_requested());
 }
 
 #[test]
@@ -244,6 +248,24 @@ fn a_finished_sub_agent_can_be_stopped_while_one_below_it_works() {
     assert_eq!(turn.stop(&other), Err(CommandRejection::SubAgentNotWorking));
     turn.update(&inner, DONE);
     assert_eq!(turn.stop(&inner), Err(CommandRejection::SubAgentNotWorking));
+}
+
+#[test]
+fn a_stop_is_over_once_nothing_below_works_any_more() {
+    let mut turn = Turn::new();
+    let outer = turn.call(None, LIVE);
+    let one = turn.call(Some(&outer), LIVE);
+    let two = turn.call(Some(&outer), LIVE);
+    turn.update(&outer, DONE);
+    turn.stop(&outer).unwrap();
+    turn.update(&one, TurnItemStatus::Cancelled);
+    assert!(turn.item(&outer).stop_requested(), "the other one works on");
+    turn.update(&two, TurnItemStatus::Cancelled);
+    assert!(!turn.item(&outer).stop_requested());
+
+    // Its agent puts one to work again, which can be stopped like before.
+    turn.update(&two, LIVE);
+    assert_eq!(turn.stop(&outer).unwrap().effects.len(), 1);
 }
 
 #[test]
@@ -328,7 +350,19 @@ fn only_a_tool_call_of_a_running_turn_can_be_stopped_or_messaged() {
 
 #[test]
 fn a_message_is_recorded_below_its_sub_agent_and_settles() {
-    for (error, status) in [(None, DONE), (Some("Too late."), TurnItemStatus::Failed)] {
+    for (outcome, status, reason) in [
+        (Delivered, DONE, None),
+        (
+            Refused("Late.".into()),
+            TurnItemStatus::Failed,
+            Some("Late."),
+        ),
+        (
+            Unconfirmed("No answer.".into()),
+            TurnItemStatus::Cancelled,
+            Some("No answer."),
+        ),
+    ] {
         let mut turn = Turn::new();
         let launch = turn.call(None, LIVE);
         let note = TurnItemId::new();
@@ -352,12 +386,12 @@ fn a_message_is_recorded_below_its_sub_agent_and_settles() {
         assert_eq!(item.text.as_deref(), Some(" look at the lexer \n"));
         assert_eq!(turn.state.messages.len(), 1);
 
-        turn.settle(&note, error).unwrap();
+        turn.settle(&note, outcome).unwrap();
         assert_eq!(turn.item(&note).status, status);
-        let reason = turn.item(&note).payload.as_ref();
+        let shown = turn.item(&note).payload.as_ref();
         assert_eq!(
-            reason.map(|payload| &payload["error"]),
-            error.map(|error| json!(error)).as_ref()
+            shown.map(|payload| payload["error"].as_str().unwrap()),
+            reason
         );
     }
 }
@@ -374,13 +408,32 @@ fn a_message_sent_again_is_one_message() {
         CommandDecision::default()
     );
     // Even once the sub-agent is done, the retry is not an error.
-    turn.settle(&note, None).unwrap();
+    turn.settle(&note, Delivered).unwrap();
     turn.update(&launch, DONE);
     assert_eq!(
         turn.message(&launch, &note, "hello").unwrap(),
         CommandDecision::default()
     );
     assert_eq!(turn.state.turn_items.len(), before.turn_items.len());
+}
+
+#[test]
+fn an_id_that_is_taken_is_no_retry() {
+    let mut turn = Turn::new();
+    let (launch, other) = (turn.call(None, LIVE), turn.call(None, LIVE));
+    let note = TurnItemId::new();
+    turn.message(&launch, &note, "hello").unwrap();
+    let before = turn.state.clone();
+    // Taken for a retry, each of these would be lost without a word.
+    for (to, id, text) in [
+        (&launch, &note, "hello there"),
+        (&other, &note, "hello"),
+        (&launch, &other, "hello"),
+    ] {
+        let refused = turn.message(to, id, text);
+        assert_eq!(refused, Err(CommandRejection::MessageIdTaken));
+    }
+    assert_eq!(turn.state, before);
 }
 
 #[test]
@@ -422,7 +475,7 @@ fn a_turn_that_ends_leaves_no_message_on_its_way() {
         assert_eq!(turn.item(&unsent).status, TurnItemStatus::Cancelled);
         assert!(!turn.item(&launch).stop_requested());
         // The worker had one of them in hand and knows better.
-        turn.settle(&sent, None).unwrap();
+        turn.settle(&sent, Delivered).unwrap();
         assert_eq!(turn.item(&sent).status, DONE);
     }
 }
@@ -440,7 +493,7 @@ fn only_a_message_to_a_sub_agent_settles_as_one() {
         .clone();
     for item in [&own, &launch, &TurnItemId::new()] {
         assert_eq!(
-            turn.settle(item, None),
+            turn.settle(item, Delivered),
             Err(CommandRejection::SubAgentMissing)
         );
     }
@@ -452,9 +505,9 @@ fn the_conversation_never_mistakes_a_sub_agents_message_for_its_own() {
     let launch = turn.call(None, LIVE);
     let (sent, lost) = (TurnItemId::new(), TurnItemId::new());
     turn.message(&launch, &sent, "check the lexer").unwrap();
-    turn.settle(&sent, None).unwrap();
+    turn.settle(&sent, Delivered).unwrap();
     turn.message(&launch, &lost, "check the parser").unwrap();
-    turn.settle(&lost, Some("Too late.")).unwrap();
+    turn.settle(&lost, Refused("Too late.".into())).unwrap();
     turn.update(&launch, DONE);
 
     // A follow-up that joins the running turn moves behind what came first;

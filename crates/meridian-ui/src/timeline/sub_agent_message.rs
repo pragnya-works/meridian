@@ -98,7 +98,8 @@ fn undelivered(
         let reason = reason.unwrap_or("The agent did not take it.");
         ("Not delivered", theme::danger(), reason)
     } else {
-        let reason = "The turn ended before the sub-agent confirmed this message.";
+        let ended = "The turn ended before the sub-agent confirmed this message.";
+        let reason = reason.unwrap_or(ended);
         ("Not confirmed", theme::text_faint(), reason)
     };
     let mut items = state.turn_items.iter();

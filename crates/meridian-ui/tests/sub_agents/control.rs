@@ -108,7 +108,11 @@ fn record(window: &mut Window, launch: &TurnItemId, id: &TurnItemId, status: Tur
     item.ordinal = 90;
     item.title = None;
     item.text = Some("recorded".into());
-    item.payload = (status == TurnItemStatus::Failed).then(|| json!({"error": "Too late."}));
+    item.payload = match status {
+        TurnItemStatus::Failed => Some(json!({"error": "Too late."})),
+        TurnItemStatus::Cancelled => Some(json!({"error": "No answer."})),
+        _ => None,
+    };
     item.status = status;
     let event = DomainEvent {
         id: EventId::new(),
@@ -238,12 +242,38 @@ fn a_lost_connection_cannot_send_a_message_twice() {
     assert_ne!(other, &id);
     assert_eq!(text, "hello there");
 
+    // Nor does a connection that is lost once more make it the same one.
+    let (mut window, _) = working(true, true);
+    let id = lose(&mut window);
+    window.state_mut().apply(ClientUpdate::Disconnected);
+    window.state_mut().apply(ClientUpdate::Connected);
+    window.run_steps(4);
+    write(&mut window, " there");
+    window.get_all_by_label("Send").last().unwrap().click();
+    window.run_steps(4);
+    let commands = sent(&mut window);
+    assert_ne!(message(&commands[0]).1, &id);
+
     // It did arrive, which the thread tells once it loads again.
     let (mut window, launch) = working(true, true);
     let id = lose(&mut window);
     record(&mut window, &launch, &id, TurnItemStatus::Completed);
     assert_eq!(written(&window), "");
     assert!(!shows(&window, "Connection lost"));
+
+    // What was typed after it stays, and does not go out with it again.
+    let (mut window, launch) = working(true, true);
+    write(&mut window, "first");
+    window.key_press(egui::Key::Enter);
+    window.run_steps(4);
+    let id = message(&sent(&mut window)[0]).1.clone();
+    write(&mut window, "second");
+    window.state_mut().apply(ClientUpdate::Disconnected);
+    window.state_mut().apply(ClientUpdate::Connected);
+    window.run_steps(4);
+    assert_eq!(written(&window), "first\n\nsecond");
+    record(&mut window, &launch, &id, TurnItemStatus::Completed);
+    assert_eq!(written(&window), "second");
 }
 
 #[test]
@@ -271,7 +301,9 @@ fn messages_stand_among_the_steps_and_in_the_panel_only() {
     assert!(window.query_by_label("Send again").is_none());
 
     record(&mut window, &launch, &id, TurnItemStatus::Cancelled);
-    assert!(shows(&window, "Not confirmed"));
+    window.get_by_label("Not confirmed").hover();
+    window.run_steps(60);
+    assert!(shows(&window, "No answer."));
 }
 
 #[test]

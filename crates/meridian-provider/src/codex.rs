@@ -108,9 +108,11 @@ impl AppServer {
             {
                 Ok(SteerDelivery::Unavailable)
             }
-            _ => Err(ProviderError::Runtime(
-                "Codex did not confirm whether it received the steering message.".into(),
-            )),
+            // An invalid request is turned down before it does anything.
+            Ok(Err(AcpError::JsonRpc(-32600, message))) => Err(ProviderError::Runtime(format!(
+                "Codex refused the message: {message}"
+            ))),
+            _ => Err(unconfirmed()),
         }
     }
 
@@ -127,6 +129,10 @@ impl AppServer {
         };
         ProviderError::Runtime(format!("{}: {context}: {error}{detail}", self.name))
     }
+}
+
+fn unconfirmed() -> ProviderError {
+    ProviderError::Unconfirmed("Codex did not confirm whether it received the message.".into())
 }
 
 struct CodexThread {
@@ -162,7 +168,12 @@ impl CodexThread {
         };
         if let Some(resume) = resume {
             let (reply, delivery) = oneshot::channel();
-            let _ = resume.send(Resume { input, reply });
+            let message_id = message_id.to_owned();
+            let _ = resume.send(Resume {
+                message_id,
+                input,
+                reply,
+            });
             // A run that ends before it takes the message drops it unanswered.
             return delivery.await.unwrap_or(Ok(SteerDelivery::Unavailable));
         }
@@ -195,6 +206,7 @@ struct ActiveTurn {
 /// A message for an agent that is done while its sub-agents still work. It
 /// starts another Codex turn in the same run.
 struct Resume {
+    message_id: String,
     input: Vec<Value>,
     reply: oneshot::Sender<Result<SteerDelivery, ProviderError>>,
 }
@@ -1127,6 +1139,7 @@ impl CodexTurn {
     async fn resume(&mut self, resume: Resume, params: &Value) {
         let mut params = params.clone();
         params["input"] = json!(resume.input);
+        params["clientUserMessageId"] = json!(resume.message_id);
         let start = self.thread.server.client.request("turn/start", params);
         let delivery = match tokio::time::timeout(HANDSHAKE_TIMEOUT, start).await {
             Ok(Ok(started)) => {
@@ -1149,9 +1162,7 @@ impl CodexTurn {
                 Ok(SteerDelivery::Accepted)
             }
             Ok(Err(AcpError::JsonRpc(..))) => Ok(SteerDelivery::Unavailable),
-            _ => Err(ProviderError::Runtime(
-                "Codex did not confirm whether it received the message.".into(),
-            )),
+            _ => Err(unconfirmed()),
         };
         let _ = resume.reply.send(delivery);
     }
@@ -1250,6 +1261,7 @@ impl CodexTurn {
                 self.stream
                     .on_notification(method, &params, received_at)
                     .await?;
+                self.on_relayed(&params["item"]);
                 self.place_launched(None, &params["item"]);
             }
         }

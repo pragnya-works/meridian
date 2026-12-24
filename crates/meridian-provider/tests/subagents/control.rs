@@ -197,41 +197,85 @@ async fn stopping_a_sub_agent_stops_those_below_it_and_no_other() {
 }
 
 #[tokio::test]
-async fn a_sub_agent_stopped_before_it_begins_never_gets_to_work() {
-    // The call is announced before Codex names the thread it starts.
+async fn one_launched_below_a_stopped_sub_agent_goes_without_a_word() {
     let script = json!([
-        cx::collab(false, "s1", "spawnAgent", &[]),
-        cx::command("$ROOT", "$TURN", "wait", "inProgress"),
-        {"await": 1},
-        cx::collab(true, "s1", "spawnAgent", &["late"]),
-        cx::started("late", "l1"),
-        {"await": 3},
-        cx::ended("late", "l1", "interrupted"),
+        cx::spawned("$ROOT", "$TURN", "other", "other"),
+        cx::started("other", "x"),
+        cx::spawned("$ROOT", "$TURN", "outer", "outer"),
+        cx::started("outer", "o"),
+        cx::command("outer", "o", "make", "inProgress"),
+        {"await": 2},
+        cx::spawned("outer", "o", "inner", "inner"),
+        cx::started("inner", "i"),
+        {"await": 5},
+        cx::ended("inner", "i", "interrupted"),
+        cx::ended("outer", "o", "interrupted"),
+        cx::ended("other", "x", "completed"),
         received(),
         finished(),
     ]);
     let session = Session::new(codex());
-    let (report, stopped) = during(&session, script, "run wait", |aim| async move {
-        let launch = aim.launches.keys().find(|title| *title != "run wait");
-        let launch = launch.unwrap().clone();
-        let stopped = aim.stop(&launch).await.unwrap();
-        // Lets the script go on now that the stop is known.
-        aim.provider
-            .steer_turn(&aim.thread_id, &aim.run_id, &session_note(), &[])
-            .await
-            .unwrap();
-        stopped
+    let (report, _) = during(&session, script, "run make", |aim| async move {
+        aim.stop("Delegate to outer").await.unwrap();
+        // Any further word of a stop would come ahead of the last of these.
+        for text in ["one", "two"] {
+            aim.tell("Delegate to other", text).await.unwrap();
+        }
     })
     .await;
-    assert_eq!(stopped, SteerDelivery::Accepted);
     let said = report.said().concat();
-    assert!(said.contains(r#"{"interrupt":"late"}"#), "{said}");
-    assert!(
-        said.contains("stopped the sub-agent /root/late in"),
-        "{said}"
-    );
-    assert!(report.outline()[0].ends_with("(cancelled)"));
-    assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
+    assert!(said.contains(r#"{"interrupt":"inner"}"#), "{said}");
+    assert_eq!(said.matches("The user stopped").count(), 1, "{said}");
+}
+
+#[tokio::test]
+async fn a_sub_agent_stopped_before_it_begins_never_gets_to_work() {
+    let calls = [
+        // Announced before Codex names the thread the call starts.
+        (
+            cx::collab(false, "s1", "spawnAgent", &[]),
+            Some(cx::collab(true, "s1", "spawnAgent", &["late"])),
+        ),
+        // Named at once, a moment before the thread begins.
+        (cx::spawned("$ROOT", "$TURN", "late", "late"), None),
+    ];
+    for (call, named) in calls {
+        let mut script = vec![
+            call,
+            cx::command("$ROOT", "$TURN", "wait", "inProgress"),
+            json!({"await": 1}),
+        ];
+        script.extend(named);
+        script.extend([
+            cx::started("late", "l1"),
+            json!({"await": 3}),
+            cx::ended("late", "l1", "interrupted"),
+            received(),
+            finished(),
+        ]);
+        let session = Session::new(codex());
+        let (report, stopped) = during(&session, script.into(), "run wait", |aim| async move {
+            let launch = aim.launches.keys().find(|title| *title != "run wait");
+            let launch = launch.unwrap().clone();
+            let stopped = aim.stop(&launch).await.unwrap();
+            // Lets the script go on now that the stop is known.
+            aim.provider
+                .steer_turn(&aim.thread_id, &aim.run_id, &session_note(), &[])
+                .await
+                .unwrap();
+            stopped
+        })
+        .await;
+        assert_eq!(stopped, SteerDelivery::Accepted);
+        let said = report.said().concat();
+        assert!(said.contains(r#"{"interrupt":"late"}"#), "{said}");
+        assert!(
+            said.contains("stopped the sub-agent /root/late in"),
+            "{said}"
+        );
+        assert!(report.outline()[0].ends_with("(cancelled)"));
+        assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
+    }
 }
 
 /// A message to the agent of the conversation itself.
@@ -273,6 +317,11 @@ async fn only_a_working_sub_agent_can_be_stopped_or_told_anything() {
         cx::spawned("$ROOT", "$TURN", "child", "helper"),
         cx::started("child", "c1"),
         cx::ended("child", "c1", "completed"),
+        cx::collab(false, "s1", "spawnAgent", &[]),
+        cx::collab(true, "s1", "spawnAgent", &["older"]),
+        cx::started("older", "o1"),
+        cx::ended("older", "o1", "completed"),
+        cx::collab(false, "w1", "wait", &["older"]),
         cx::command("$ROOT", "$TURN", "own", "inProgress"),
         {"await": 1},
         received(),
@@ -281,7 +330,9 @@ async fn only_a_working_sub_agent_can_be_stopped_or_told_anything() {
     let session = Session::new(codex());
     let (report, outcomes) = during(&session, script, "run own", |mut aim| async move {
         let mut outcomes = vec![];
-        for title in ["Delegate to helper", "run own"] {
+        // Those that are done, and calls that started none.
+        assert_eq!(aim.launches.len(), 4);
+        for title in aim.launches.keys() {
             outcomes.push(aim.stop(title).await.unwrap());
             outcomes.push(aim.tell(title, "hello").await.unwrap());
         }
@@ -299,7 +350,7 @@ async fn only_a_working_sub_agent_can_be_stopped_or_told_anything() {
         outcomes
     })
     .await;
-    assert_eq!(outcomes, [SteerDelivery::Unavailable; 6]);
+    assert_eq!(outcomes, [SteerDelivery::Unavailable; 10]);
     let said = report.said().concat();
     assert!(
         !said.contains("child") && !said.contains("interrupt"),
@@ -428,15 +479,14 @@ async fn the_agent_passes_on_what_codex_takes_from_nobody_else() {
 async fn a_message_counts_as_passed_on_only_if_it_was() {
     let passing = cx::activity("$ROOT", "$TURN", "a", "interacted", "kept-child");
     let ending = cx::ended("kept-child", "c1", "completed");
+    // Codex tells the agent of the end by itself.
+    let told = cx::activity("$ROOT", "$TURN", "end", "completed", "kept-child");
     let cases = [
-        // The sub-agent was done when the agent got to it.
-        (
-            vec![ending.clone(), passing],
-            Ok(SteerDelivery::Unavailable),
-        ),
-        (vec![ending], Err("The agent did not pass this message on.")),
+        // Codex keeps it for a sub-agent that is done, which may yet read it.
+        (vec![ending.clone(), passing], true),
+        (vec![ending, told], false),
     ];
-    for (events, expected) in cases {
+    for (events, passed_on) in cases {
         let mut script = vec![
             cx::spawned("$ROOT", "$TURN", "kept-child", "helper"),
             cx::started("kept-child", "c1"),
@@ -450,10 +500,78 @@ async fn a_message_counts_as_passed_on_only_if_it_was() {
             aim.tell("Delegate to helper", "hello").await
         })
         .await;
-        match expected {
-            Ok(delivery) => assert_eq!(sent.unwrap(), delivery),
-            Err(reason) => assert!(sent.unwrap_err().to_string().contains(reason)),
+        match sent.unwrap_err() {
+            ProviderError::Unconfirmed(reason) => {
+                assert!(passed_on);
+                assert!(reason.contains("was done"), "{reason}");
+            }
+            ProviderError::Runtime(reason) => {
+                assert!(!passed_on);
+                assert_eq!(reason, "The agent did not pass this message on.");
+            }
+            error => panic!("{error}"),
         }
+        assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
+    }
+}
+
+#[tokio::test]
+async fn what_the_agent_wrote_before_it_read_the_message_is_not_the_message() {
+    for passed_on in [true, false] {
+        let mut script = vec![
+            cx::spawned("$ROOT", "$TURN", "kept-slow", "helper"),
+            cx::started("kept-slow", "c1"),
+            cx::command("kept-slow", "c1", "make", "inProgress"),
+            json!({"await": 1}),
+            // It was already writing this when the user's message came in.
+            cx::activity("$ROOT", "$TURN", "own", "interacted", "kept-slow"),
+            json!({"await": 2}),
+        ];
+        if passed_on {
+            let pass = cx::activity("$ROOT", "$TURN", "pass", "interacted", "kept-slow");
+            script.push(pass);
+        }
+        script.push(cx::ended("kept-slow", "c1", "completed"));
+        script.push(finished());
+        let session = Session::new(codex());
+        let (_, sent) = during(&session, script.into(), "run make", |aim| async move {
+            aim.tell("Delegate to helper", "hello").await
+        })
+        .await;
+        match sent {
+            Ok(delivery) => {
+                assert!(passed_on, "it took the agent's own message for the user's");
+                assert_eq!(delivery, SteerDelivery::Accepted);
+            }
+            Err(error) => {
+                assert!(!passed_on, "{error}");
+                assert!(error.to_string().contains("did not pass"), "{error}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_is_done_still_passes_messages_on() {
+    for (child, delivery) in [
+        ("kept-child", SteerDelivery::Accepted),
+        ("kept-refused", SteerDelivery::Unavailable),
+    ] {
+        let script = json!([
+            cx::spawned("$ROOT", "$TURN", child, "helper"),
+            cx::started(child, "c1"),
+            cx::said("$ROOT", "$TURN", "m", "done"),
+            finished(),
+            cx::command(child, "c1", "make", "inProgress"),
+            {"await": 1},
+            cx::ended(child, "c1", "completed"),
+        ]);
+        let session = Session::new(codex());
+        let (report, sent) = during(&session, script, "run make", |aim| async move {
+            aim.tell("Delegate to helper", "hello").await
+        })
+        .await;
+        assert_eq!(sent.unwrap(), delivery);
         assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
     }
 }
@@ -536,7 +654,21 @@ async fn a_codex_that_cannot_describe_its_sub_agents_is_written_to_directly() {
 
 #[tokio::test]
 async fn a_message_that_does_not_arrive_says_why() {
-    for (text, unavailable) in [("too late", true), ("refused", false)] {
+    #[derive(Debug, PartialEq)]
+    enum Fate {
+        NotWorking,
+        Refused,
+        Unconfirmed,
+    }
+    for (text, expected) in [
+        ("too late", Fate::NotWorking),
+        ("next turn", Fate::NotWorking),
+        ("review", Fate::NotWorking),
+        ("too long", Fate::Refused),
+        // It may have arrived for all anyone knows.
+        ("refused", Fate::Unconfirmed),
+        ("another turn", Fate::Unconfirmed),
+    ] {
         let script = json!([
             cx::spawned("$ROOT", "$TURN", "child", "helper"),
             cx::started("child", "c1"),
@@ -550,16 +682,16 @@ async fn a_message_that_does_not_arrive_says_why() {
             aim.tell("Delegate to helper", text).await
         })
         .await;
-        match sent {
-            Ok(delivery) => {
-                assert!(unavailable);
-                assert_eq!(delivery, SteerDelivery::Unavailable);
+        let fate = match sent {
+            Ok(SteerDelivery::Unavailable) => Fate::NotWorking,
+            Err(ProviderError::Runtime(reason)) => {
+                assert_eq!(reason, "Codex refused the message: input is too long");
+                Fate::Refused
             }
-            Err(error) => {
-                assert!(!unavailable);
-                assert!(error.to_string().contains("did not confirm"), "{error}");
-            }
-        }
+            Err(ProviderError::Unconfirmed(_)) => Fate::Unconfirmed,
+            sent => panic!("{text}: {sent:?}"),
+        };
+        assert_eq!(fate, expected, "{text}");
         assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
     }
 }
