@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FILE_LIMIT = 2000
+FILE_LIMIT = 500
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 ZERO_SHA = "0" * 40
 CORE_FORBIDDEN = {
@@ -157,7 +157,8 @@ def check_file_ratchet(errors: list[str], explicit_base: str | None = None) -> N
     files = [
         os.fsdecode(part)
         for part in run_bytes(
-            "git", "ls-files", "-z", "--", "*.rs", "*.ts", "*.tsx", "*.js", "*.py", "*.sh"
+            "git", "ls-files", "-z", "--",
+            "*.rs", "*.ts", "*.tsx", "*.js", "*.mjs", "*.css", "*.py", "*.sh",
         ).split(b"\0")
         if part
     ]

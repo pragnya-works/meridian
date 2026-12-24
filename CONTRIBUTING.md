@@ -59,7 +59,7 @@ Each exception is narrow, dated and reviewed. `deny.toml` records its own reason
 - `meridian-core` stays pure: command decisions do no I/O. Side effects go through outbox intents and workers.
 - Provider-specific behavior belongs behind adapters. Orchestration reads capabilities, not provider names.
 - Transport handlers decode input, call one service and map errors. They contain no domain logic.
-- Do not add to a file over 2,000 lines. Split it first.
+- Keep every code file at 500 lines or fewer. The architecture guard refuses a longer one.
 - Write no comments. Names, types and structure carry the meaning; only shebangs, lint directives and `// SAFETY:` notes stay.
 - Tests that cross a process, network, persistence or UI boundary should drive the real boundary. Do not use sleeps or polling loops in tests.
 

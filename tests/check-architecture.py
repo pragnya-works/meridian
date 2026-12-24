@@ -112,7 +112,7 @@ def force_pushed_clone(replacement_lines):
         git(work, "remote", "add", "origin", str(remote))
         base = commit_all(work, "base")
         git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
-        write_lines(work / "large.rs", 2001)
+        write_lines(work / "large.rs", 501)
         replaced = commit_all(work, "replaced")
         git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
         git(work, "reset", "-q", "--hard", base)
@@ -130,9 +130,9 @@ class ArchitectureGuardTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
     def test_pr_uses_event_base_even_if_main_shrank_or_grew(self):
-        for current, later, expected in [(2001, 1900, 0), (2002, 2002, 1)]:
+        for current, later, expected in [(501, 400, 0), (502, 502, 1)]:
             with self.subTest(current=current), guard_repo() as repo:
-                write_lines(repo / "large.rs", 2001)
+                write_lines(repo / "large.rs", 501)
                 base = commit_all(repo, "PR base")
                 write_lines(repo / "large.rs", later)
                 mark_origin_main(repo, commit_all(repo, "main moved"))
@@ -144,7 +144,7 @@ class ArchitectureGuardTests(unittest.TestCase):
                                    env={"GITHUB_EVENT_NAME": "pull_request"})
                 self.assertEqual(result.returncode, expected, result.stderr)
                 if expected:
-                    self.assertIn("grew from 2001 to 2002", result.stderr)
+                    self.assertIn("grew from 501 to 502", result.stderr)
 
     def test_invalid_pr_base_never_falls_back_to_main(self):
         with guard_repo() as repo:
@@ -158,16 +158,16 @@ class ArchitectureGuardTests(unittest.TestCase):
 
     def test_push_compares_against_event_before_when_origin_main_is_head(self):
         with guard_repo() as repo:
-            write_lines(repo / "large.rs", 2001)
+            write_lines(repo / "large.rs", 501)
             before = commit_all(repo, "base")
-            write_lines(repo / "large.rs", 2002)
+            write_lines(repo / "large.rs", 502)
             head = commit_all(repo, "growth")
             mark_origin_main(repo, head)
 
             result = run_guard(repo, {"before": before})
 
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("grew from 2001 to 2002", result.stderr)
+            self.assertIn("grew from 501 to 502", result.stderr)
 
     def test_real_git_push_leaves_origin_main_at_head_and_still_uses_before(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -177,10 +177,10 @@ class ArchitectureGuardTests(unittest.TestCase):
             subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
             prepare_guard_repo(repo)
             git(repo, "remote", "add", "origin", str(remote))
-            write_lines(repo / "large.rs", 2001)
+            write_lines(repo / "large.rs", 501)
             before = commit_all(repo, "base")
             git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
-            write_lines(repo / "large.rs", 2002)
+            write_lines(repo / "large.rs", 502)
             head = commit_all(repo, "growth")
             git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
             self.assertEqual(
@@ -191,13 +191,13 @@ class ArchitectureGuardTests(unittest.TestCase):
             result = run_guard(repo, {"before": before})
 
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("grew from 2001 to 2002", result.stderr)
+            self.assertIn("grew from 501 to 502", result.stderr)
 
     def test_multi_commit_push_uses_event_before_not_head_parent(self):
         with guard_repo() as repo:
-            write_lines(repo / "large.rs", 2000)
+            write_lines(repo / "large.rs", 500)
             before = commit_all(repo, "push start")
-            write_lines(repo / "large.rs", 2001)
+            write_lines(repo / "large.rs", 501)
             commit_all(repo, "first pushed commit crosses the limit")
             (repo / "small.rs").write_text("// small\n")
             head = commit_all(repo, "second pushed commit keeps the size")
@@ -206,24 +206,24 @@ class ArchitectureGuardTests(unittest.TestCase):
             result = run_guard(repo, {"before": before})
 
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("grew from 2000 to 2001", result.stderr)
+            self.assertIn("grew from 500 to 501", result.stderr)
 
     def test_branch_creation_zero_before_uses_the_empty_tree(self):
         with guard_repo() as repo:
-            write_lines(repo / "large.rs", 2001)
+            write_lines(repo / "large.rs", 501)
             head = commit_all(repo, "initial branch content")
             mark_origin_main(repo, head)
 
             result = run_guard(repo, {"before": ZERO_SHA})
 
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("grew from 0 to 2001", result.stderr)
+            self.assertIn("grew from 0 to 501", result.stderr)
 
     def test_growth_to_exactly_the_limit_passes(self):
         with guard_repo() as repo:
-            write_lines(repo / "large.rs", 1999)
+            write_lines(repo / "large.rs", 499)
             before = commit_all(repo, "base")
-            write_lines(repo / "large.rs", 2000)
+            write_lines(repo / "large.rs", 500)
             head = commit_all(repo, "at the limit")
             mark_origin_main(repo, head)
 
@@ -234,7 +234,7 @@ class ArchitectureGuardTests(unittest.TestCase):
     def test_new_oversized_file_fails_when_it_did_not_exist_in_the_base(self):
         with guard_repo() as repo:
             before = commit_all(repo, "base without the file")
-            write_lines(repo / "new-large.rs", 2001)
+            write_lines(repo / "new-large.rs", 501)
             head = commit_all(repo, "add oversized file")
             mark_origin_main(repo, head)
 
@@ -242,13 +242,13 @@ class ArchitectureGuardTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("new-large.rs", result.stderr)
-            self.assertIn("grew from 0 to 2001", result.stderr)
+            self.assertIn("grew from 0 to 501", result.stderr)
 
     def test_shrinking_an_oversized_file_passes(self):
         with guard_repo() as repo:
-            write_lines(repo / "large.rs", 2002)
+            write_lines(repo / "large.rs", 502)
             before = commit_all(repo, "oversized base")
-            write_lines(repo / "large.rs", 2001)
+            write_lines(repo / "large.rs", 501)
             head = commit_all(repo, "smaller but still oversized")
             mark_origin_main(repo, head)
 
@@ -257,7 +257,7 @@ class ArchitectureGuardTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_force_pushed_before_is_fetched_from_origin(self):
-        with force_pushed_clone(2001) as (clone, replaced):
+        with force_pushed_clone(501) as (clone, replaced):
             self.assertIsNone(lookup(clone, replaced))
 
             result = run_guard(clone, {"before": replaced})
@@ -265,14 +265,14 @@ class ArchitectureGuardTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_force_push_is_still_ratcheted_against_the_fetched_before(self):
-        with force_pushed_clone(2002) as (clone, replaced):
+        with force_pushed_clone(502) as (clone, replaced):
             result = run_guard(clone, {"before": replaced})
 
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("grew from 2001 to 2002", result.stderr)
+            self.assertIn("grew from 501 to 502", result.stderr)
 
     def test_before_that_origin_does_not_have_fails_closed(self):
-        with force_pushed_clone(2001) as (clone, _):
+        with force_pushed_clone(501) as (clone, _):
             result = run_guard(clone, {"before": "a" * 40})
 
             self.assertEqual(result.returncode, 1, result.stderr)
@@ -371,47 +371,47 @@ class ArchitectureGuardTests(unittest.TestCase):
 
     def test_explicit_base_overrides_a_head_aligned_origin_main(self):
         with guard_repo() as repo:
-            write_lines(repo / "large.rs", 2000)
+            write_lines(repo / "large.rs", 500)
             before = commit_all(repo, "base")
-            write_lines(repo / "large.rs", 2001)
+            write_lines(repo / "large.rs", 501)
             head = commit_all(repo, "growth")
             mark_origin_main(repo, head)
 
             result = run_guard(repo, args=("--base", before))
 
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("grew from 2000 to 2001", result.stderr)
+            self.assertIn("grew from 500 to 501", result.stderr)
 
     def test_pull_request_fallback_still_compares_origin_main(self):
         with guard_repo() as repo:
-            write_lines(repo / "large.rs", 2000)
+            write_lines(repo / "large.rs", 500)
             before = commit_all(repo, "base")
             mark_origin_main(repo, before)
-            write_lines(repo / "large.rs", 2001)
+            write_lines(repo / "large.rs", 501)
             commit_all(repo, "pull request growth")
 
             result = run_guard(repo)
 
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("grew from 2000 to 2001", result.stderr)
+            self.assertIn("grew from 500 to 501", result.stderr)
 
     def test_uncommitted_growth_is_checked_when_origin_main_is_head(self):
         with guard_repo() as repo:
-            write_lines(repo / "large.rs", 2000)
+            write_lines(repo / "large.rs", 500)
             head = commit_all(repo, "base")
             mark_origin_main(repo, head)
-            write_lines(repo / "large.rs", 2001)
+            write_lines(repo / "large.rs", 501)
 
             result = run_guard(repo)
 
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("grew from 2000 to 2001", result.stderr)
+            self.assertIn("grew from 500 to 501", result.stderr)
 
     def test_unicode_and_space_paths_are_not_skipped(self):
         with guard_repo() as repo:
             before = commit_all(repo, "base")
             mark_origin_main(repo, before)
-            write_lines(repo / "large file-ü.rs", 2001)
+            write_lines(repo / "large file-ü.rs", 501)
             commit_all(repo, "unicode oversized file")
 
             result = run_guard(repo)
@@ -423,7 +423,7 @@ class ArchitectureGuardTests(unittest.TestCase):
         with guard_repo() as repo:
             before = commit_all(repo, "base")
             mark_origin_main(repo, before)
-            write_lines(repo / "newline\nfile.rs", 2001)
+            write_lines(repo / "newline\nfile.rs", 501)
             commit_all(repo, "newline oversized file")
 
             result = run_guard(repo)
@@ -434,7 +434,7 @@ class ArchitectureGuardTests(unittest.TestCase):
         with guard_repo() as repo:
             before = commit_all(repo, "base")
             mark_origin_main(repo, before)
-            (repo / "binaryish.rs").write_bytes(b"\xff\xfe\n" * 2001)
+            (repo / "binaryish.rs").write_bytes(b"\xff\xfe\n" * 501)
             commit_all(repo, "invalid utf8 oversized file")
 
             result = run_guard(repo)
@@ -442,31 +442,45 @@ class ArchitectureGuardTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("binaryish.rs", result.stderr)
 
+    def test_every_kind_of_source_is_limited(self):
+        with guard_repo() as repo:
+            mark_origin_main(repo, commit_all(repo, "base"))
+            names = [f"large.{kind}" for kind in ("rs", "ts", "tsx", "js", "mjs", "css", "py", "sh")]
+            for name in names:
+                write_lines(repo / name, 501)
+            commit_all(repo, "one oversized file of each kind")
+
+            result = run_guard(repo)
+
+            self.assertEqual(result.returncode, 1, result.stderr)
+            for name in names:
+                self.assertIn(f"{name} is already over 500 lines", result.stderr)
+
     def test_no_trailing_newline_still_counts_the_final_line(self):
         with guard_repo() as repo:
             before = commit_all(repo, "base")
             mark_origin_main(repo, before)
-            (repo / "unterminated.rs").write_text("// line\n" * 2000 + "// last")
+            (repo / "unterminated.rs").write_text("// line\n" * 500 + "// last")
             commit_all(repo, "unterminated oversized file")
 
             result = run_guard(repo)
 
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("grew from 0 to 2001", result.stderr)
+            self.assertIn("grew from 0 to 501", result.stderr)
 
     def test_nested_oversized_paths_are_read_from_the_base_tree(self):
         with guard_repo() as repo:
-            write_lines(repo / "crates/example/nested.rs", 2000)
+            write_lines(repo / "crates/example/nested.rs", 500)
             before = commit_all(repo, "nested base")
             mark_origin_main(repo, before)
-            write_lines(repo / "crates/example/nested.rs", 2001)
+            write_lines(repo / "crates/example/nested.rs", 501)
             commit_all(repo, "nested growth")
 
             result = run_guard(repo)
 
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("crates/example/nested.rs", result.stderr)
-            self.assertIn("grew from 2000 to 2001", result.stderr)
+            self.assertIn("grew from 500 to 501", result.stderr)
 
     def test_missing_base_fails_closed(self):
         with guard_repo() as repo:

@@ -47,7 +47,7 @@ Do not game metrics. Do not move code to hide it from a checker, delete assertio
 - Transport handlers decode input, call one service, and map errors. No domain logic in handlers.
 - Raw command output streams through a bounded live channel, not the event log.
 - Keep I/O at the edges. Do not leak provider names, transport details, storage details, or UI concerns across architectural boundaries.
-- Do not add to a file that is already too large. The architecture guard forbids growth in files over 2,000 lines. Split the file first.
+- Keep every code file at 500 lines or fewer. The architecture guard refuses a longer one. Split by responsibility before a file gets there.
 - Write no comments, doc comments included. Names, types and structure carry the meaning. Only what tooling needs stays: shebangs, lint directives, and the `// SAFETY:` notes that Clippy requires.
 - Do not create god objects, grab-bag modules, or copy-pasted near-duplicates. Reuse an existing service or abstraction when one exists, but do not invent an abstraction for one caller.
 - Put invariants at the seam that owns them. Search real callers before preserving compatibility. Delete dead compatibility paths instead of maintaining parallel meanings.
@@ -172,4 +172,4 @@ Work is tracked in the Meridian Linear project (team prefix `PRA`). Every pull r
 - Icons are white SVGs so `tint` works: Phosphor bold in `crates/meridian-ui/assets/phosphor`, Lucide in `assets/lucide` for agents, and original 1.75-stroke outlines on a 24px grid in `assets/meridian` for the composer access, plan and worktree glyphs. Add new ones to `widgets::Icon`; the raster test checks every icon.
 - Spacing sits on a 4px grid. Rows are 32px, and tool calls, reasoning and live status share the timeline rail in `timeline.rs`.
 - Looping animations repaint through `request_repaint_after`, never every frame.
-- Scroll bars are hidden everywhere: `theme::install` sets an invisible scroll style, and `clippy.toml` forbids `ScrollArea::scroll_bar_visibility` and the stock `ScrollStyle` presets. Areas still scroll by wheel, drag and keyboard. The website hides them with a global rule in `web/styles.css`. `tests/shell.rs` and `web/tests/scrollbars.spec.ts` guard both.
+- Scroll bars are hidden everywhere: `theme::install` sets an invisible scroll style, and `clippy.toml` forbids `ScrollArea::scroll_bar_visibility` and the stock `ScrollStyle` presets. Areas still scroll by wheel, drag and keyboard. The website hides them with a global rule in `web/styles/base.css`. `tests/shell/transcript.rs` and `web/tests/scrollbars.spec.ts` guard both.
