@@ -24,7 +24,7 @@ impl Runtime {
         item_id: TurnItemId,
     ) -> RuntimeResult<AcceptedCommand> {
         let (can, launch) = self.sub_agent(&thread_id, &item_id).await?;
-        if !can.stop_sub_agents && !launch.stoppable() {
+        if !ended(&launch) && !can.stop_sub_agents && !launch.stoppable() {
             return Err(RuntimeError::Agent(
                 "This agent cannot stop one of its sub-agents. Stop the turn instead.".into(),
             ));
@@ -46,8 +46,8 @@ impl Runtime {
         message_id: TurnItemId,
         text: String,
     ) -> RuntimeResult<AcceptedCommand> {
-        let (can, _) = self.sub_agent(&thread_id, &item_id).await?;
-        if !can.message_sub_agents {
+        let (can, launch) = self.sub_agent(&thread_id, &item_id).await?;
+        if !ended(&launch) && !can.message_sub_agents && !launch.messageable() {
             return Err(RuntimeError::Agent(
                 "This agent does not take messages for its sub-agents.".into(),
             ));
@@ -80,6 +80,13 @@ impl Runtime {
         let driver = driver.ok_or(CommandRejection::SubAgentNotWorking)?;
         Ok((driver.descriptor().capabilities, launch))
     }
+}
+
+/// Whether `launch` started a sub-agent that is over. One that is offers
+/// nothing, whatever its agent can do, so the command is left to say that it
+/// is no longer working.
+fn ended(launch: &TurnItem) -> bool {
+    launch.launches_agent() && !launch.status.is_open()
 }
 
 /// The sub-agent an effect is about.

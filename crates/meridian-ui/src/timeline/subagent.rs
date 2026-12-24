@@ -199,7 +199,7 @@ impl<'a> SubAgents<'a> {
 /// Whether the call says itself that it launches a sub-agent. Of others only
 /// what they are followed by tells.
 pub(super) fn is_launch(item: &TurnItem) -> bool {
-    flag(item, "launchesAgent")
+    item.launches_agent()
 }
 
 fn flag(item: &TurnItem, name: &str) -> bool {

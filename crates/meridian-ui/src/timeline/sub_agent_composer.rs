@@ -29,7 +29,8 @@ pub struct Control<'a> {
     pub(crate) working: bool,
     /// Its agent can stop any sub-agent.
     pub(crate) stops_any: bool,
-    pub(crate) message: bool,
+    /// Its agent takes messages for any sub-agent.
+    pub(crate) messages_any: bool,
 }
 
 impl<'a> Control<'a> {
@@ -40,13 +41,18 @@ impl<'a> Control<'a> {
             connected: false,
             working: false,
             stops_any: false,
-            message: false,
+            messages_any: false,
         }
     }
 
     /// Whether the agent can stop the sub-agent that `launch` started.
     pub(super) fn can_stop(&self, launch: &TurnItem) -> bool {
         self.working && (self.stops_any || launch.stoppable())
+    }
+
+    /// Whether the sub-agent that `launch` started takes messages.
+    pub(super) fn takes_messages(&self, launch: &TurnItem) -> bool {
+        self.messages_any || launch.messageable()
     }
 }
 
@@ -199,7 +205,7 @@ fn sentence(error: &str) -> String {
 
 /// Whether a message to the sub-agent could be delivered now.
 pub(super) fn can_message(launch: &TurnItem, control: &Control<'_>) -> bool {
-    control.message
+    control.takes_messages(launch)
         && control.connected
         && launch.status == TurnItemStatus::Streaming
         && !launch.stop_requested()
@@ -235,7 +241,7 @@ pub(super) fn show(ui: &mut Ui, launch: &TurnItem, phase: Phase, cx: &mut Timeli
     let draft = cx.control.drafts.0.get(&launch.id);
     let open = draft.is_some_and(Draft::is_open);
     let works = phase.is_live() && phase != Phase::Stopping;
-    let offered = works && (cx.control.can_stop(launch) || cx.control.message);
+    let offered = works && (cx.control.can_stop(launch) || cx.control.takes_messages(launch));
     if !offered && !open {
         return;
     }
@@ -256,6 +262,7 @@ fn composer(ui: &mut Ui, launch: &TurnItem, phase: Phase, cx: &mut TimelineConte
     let focused = ui.memory(|memory| memory.has_focus(id));
     let reachable = can_message(launch, &cx.control);
     let can_stop = cx.control.can_stop(launch);
+    let takes = cx.control.takes_messages(launch);
     let draft = cx.control.drafts.of(launch);
     let ready = reachable && draft.sending.is_none() && !draft.text.trim().is_empty();
     let mut submit = focused && ui.input_mut(widgets::consume_plain_enter) && ready;
@@ -276,20 +283,20 @@ fn composer(ui: &mut Ui, launch: &TurnItem, phase: Phase, cx: &mut TimelineConte
     let mut stop_clicked = false;
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let note = note(launch, phase, reachable, cx.control.message, draft);
-        if cx.control.message {
+        let note = note(launch, phase, reachable, takes, draft);
+        if takes {
             field(ui, id, launch, draft);
         }
         Frame::new()
             .inner_margin(Margin::symmetric(8, 0))
             .show(ui, |ui| show_draft_error(ui, draft.error.as_deref()));
-        if cx.control.message {
+        if takes {
             ui.add_space(8.0);
         }
         let row = vec2(ui.available_width(), 32.0);
         ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if cx.control.message {
+            if takes {
                 submit |= round_button(ui, RoundGlyph::Icon(Icon::ArrowUp), true, ready, "Send")
                     .on_hover_ui(|ui| {
                         widgets::shortcut_tooltip(ui, "Send to this sub-agent", &["↵"]);

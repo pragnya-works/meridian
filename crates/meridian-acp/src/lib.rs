@@ -88,6 +88,9 @@ pub struct ClientCapabilities {
     /// in draft.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<SubagentCapabilities>,
+    /// What the client says it follows of agents' own extensions.
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

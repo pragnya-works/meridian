@@ -43,6 +43,10 @@ pub struct App {
 impl App {
     /// A thread of `provider` in a runtime with its database on disk.
     pub async fn new(provider: Arc<dyn ProviderDriver>) -> Self {
+        Self::in_mode(provider, RuntimeMode::FullAccess).await
+    }
+
+    pub async fn in_mode(provider: Arc<dyn ProviderDriver>, mode: RuntimeMode) -> Self {
         let data = tempfile::tempdir().unwrap();
         let instance = provider.instance_id().to_owned();
         let runtime = launch(data.path(), provider).await;
@@ -66,7 +70,7 @@ impl App {
                     model: None,
                     options: Default::default(),
                 },
-                runtime_mode: RuntimeMode::FullAccess,
+                runtime_mode: mode,
                 interaction_mode: InteractionMode::Default,
                 branch: None,
                 worktree_path: None,

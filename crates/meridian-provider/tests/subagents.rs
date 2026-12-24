@@ -26,6 +26,8 @@ use tokio::time::{Duration, timeout};
 mod children;
 #[path = "subagents/control.rs"]
 mod control;
+#[path = "subagents/opencode.rs"]
+mod opencode;
 
 const DEADLINE: Duration = Duration::from_secs(20);
 

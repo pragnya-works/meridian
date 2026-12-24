@@ -349,10 +349,17 @@ pub struct TurnItem {
 
 const STOP_REQUESTED: &str = "stopRequested";
 const STOPPABLE: &str = "stoppable";
+const MESSAGEABLE: &str = "messageable";
 
 impl TurnItem {
     pub fn assistant_stream_timing(&self) -> Option<AssistantStreamTiming> {
         AssistantStreamTiming::deserialize(self.payload.as_ref()?.get("stream_timing")?).ok()
+    }
+
+    /// Whether this call launched a sub-agent.
+    pub fn launches_agent(&self) -> bool {
+        let payload = self.payload.as_ref();
+        payload.is_some_and(|payload| payload["launchesAgent"] == true)
     }
 
     /// Whether the sub-agent that this call launched can be stopped. An agent
@@ -360,6 +367,13 @@ impl TurnItem {
     pub fn stoppable(&self) -> bool {
         let payload = self.payload.as_ref();
         payload.is_some_and(|payload| payload[STOPPABLE] == true)
+    }
+
+    /// Whether the sub-agent that this call launched takes messages. An agent
+    /// that takes them for any of its sub-agents says so as a whole instead.
+    pub fn messageable(&self) -> bool {
+        let payload = self.payload.as_ref();
+        payload.is_some_and(|payload| payload[MESSAGEABLE] == true)
     }
 
     /// Whether the user asked for the sub-agent that this call launched to
@@ -374,6 +388,7 @@ impl TurnItem {
         if let Some(Value::Object(fields)) = &mut self.payload {
             fields.remove(STOP_REQUESTED);
             fields.remove(STOPPABLE);
+            fields.remove(MESSAGEABLE);
         }
     }
 

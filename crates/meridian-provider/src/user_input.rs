@@ -15,6 +15,8 @@ use tokio::task::{AbortHandle, JoinSet};
 
 struct Pending {
     request_id: RuntimeRequestId,
+    /// The launch of the sub-agent that asks.
+    parent_item_id: Option<TurnItemId>,
     task: AbortHandle,
     form: QuestionForm,
     reply: Reply,
@@ -112,6 +114,7 @@ impl InputRequests {
             key,
             Pending {
                 request_id: request_id.clone(),
+                parent_item_id: parent_item_id.clone(),
                 task,
                 form: form.clone(),
                 reply,
@@ -193,8 +196,30 @@ impl InputRequests {
         Ok(())
     }
 
+    /// Takes back what the sub-agent behind `launch` asked, for an agent that
+    /// ends it without saying so.
+    pub async fn withdraw_below(&mut self, launch: &TurnItemId) -> Result<(), ProviderError> {
+        let asked = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.parent_item_id.as_ref() == Some(launch))
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in asked {
+            if let Some(pending) = self.take(&key) {
+                pending.task.abort();
+                self.closed(pending.request_id, InputStatus::Closed).await?;
+            }
+        }
+        Ok(())
+    }
+
     fn remove(&mut self, id: &Value) -> Option<Pending> {
-        let pending = self.pending.remove(&id.to_string())?;
+        self.take(&id.to_string())
+    }
+
+    fn take(&mut self, key: &str) -> Option<Pending> {
+        let pending = self.pending.remove(key)?;
         self.handler.abandon_user_input(&pending.request_id);
         Some(pending)
     }

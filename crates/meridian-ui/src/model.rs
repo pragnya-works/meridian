@@ -349,7 +349,7 @@ impl AppModel {
             connected: self.connection == ConnectionState::Connected,
             working: agent.is_some(),
             stops_any: can.is_some_and(|can| can.stop_sub_agents),
-            message: can.is_some_and(|can| can.message_sub_agents),
+            messages_any: can.is_some_and(|can| can.message_sub_agents),
         }
     }
 

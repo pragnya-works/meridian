@@ -50,6 +50,8 @@ impl TurnState {
                 }
             }
         }
+        // A launch that returned names the sub-agent it started.
+        self.link_child(external_id).await?;
         let status = self.tool_status(external_id);
         let open = status.is_open();
         let asks = |tool: &ToolCall| tool.payload.get("name") == Some(&Value::from("question"));

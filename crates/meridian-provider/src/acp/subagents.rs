@@ -205,7 +205,7 @@ impl TurnState {
         &mut self,
         call: &Value,
     ) -> Result<Option<TurnItemId>, ProviderError> {
-        let session = call["sessionId"].as_str().unwrap_or_default();
+        let session = self.asking_session(call);
         let launch = if self.children.knows(session) {
             Some(self.child_launch(session).await?)
         } else {

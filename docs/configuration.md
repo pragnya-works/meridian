@@ -82,14 +82,18 @@ Meridian stores custom model settings in `custom-models.json`. Saved keys are no
 
 **Agents** beside the chat lists every sub-agent of the thread and shows what each one does. You can also step in while one works, as far as its agent allows:
 
-- **Stop** ends one sub-agent and those it launched. The others and the turn go on, and the agent that launched it is told, so that it does not wait. Codex stops any of its sub-agents, one that has not begun yet as soon as it does. Claude Code, and other ACP agents that run sub-agents in sessions of their own, say which ones can be stopped.
-- With Codex, write to a sub-agent in the box below its steps. Return sends and Shift Return adds a line.
+- **Stop** ends one sub-agent and those it launched. The others and the turn go on, and the agent that launched it is told, so that it does not wait. Codex stops any of its sub-agents, one that has not begun yet as soon as it does. So does OpenCode 2.x. Claude Code, and other ACP agents that run sub-agents in sessions of their own, say which ones can be stopped.
+- With Codex and OpenCode 2.2.7 or newer, write to a sub-agent in the box below its steps. Return sends and Shift Return adds a line.
+
+Stopping the turn stops its sub-agents too.
 
 Current Codex models take messages for a sub-agent only from their own agent. Meridian then asks that agent to pass yours on word for word. That costs it a step, and Meridian cannot check that it repeated the message exactly.
 
 A message shows **Not delivered** when the sub-agent did not get it, and **Not confirmed** when nobody can tell. Sent again, one that was not confirmed may arrive twice. A message still on its way when Meridian quits is not sent later.
 
-Other agents show their sub-agents without these controls. A turn lasts until its sub-agents are done, also once the agent has replied.
+OpenCode runs its sub-agents in the background. A turn lasts until they are done and OpenCode has replied to what they reported. It asks for one approval at a time, so the next shows once you answer. It does not say when its own reply to a report is over, so Meridian asks it until it is idle, which needs 2.2.7 or newer. With an older 2.x, a reply that comes after the last sub-agent ends is lost.
+
+A turn lasts until its sub-agents are done, also once the agent has replied. An agent that does not report its sub-agents to Meridian, such as OpenCode 1.x, shows the call that launched each one and nothing more.
 
 ## Git
 

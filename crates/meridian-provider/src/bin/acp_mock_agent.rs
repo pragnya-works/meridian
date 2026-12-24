@@ -27,6 +27,8 @@
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
+#[path = "mock_opencode/mod.rs"]
+mod mock_opencode;
 #[path = "mock_script/mod.rs"]
 mod mock_script;
 use mock_script::Script;
@@ -417,6 +419,7 @@ pub fn main() {
         steering: std::env::var_os("MOCK_STEERING").is_some(),
         ..Agent::default()
     };
+    let mut as_opencode = mock_opencode::OpenCode::from_env();
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
@@ -438,12 +441,17 @@ pub fn main() {
         {
             std::fs::write(store, "").ok();
         }
+        if let Some(opencode) = &mut as_opencode
+            && opencode.handle(method, id.as_ref(), &params, agent.script.as_mut(), write)
+        {
+            continue;
+        }
         match method {
             "session/load" => load_session(id.unwrap_or(Value::Null)),
             "initialize" => {
                 agent.forms = params["clientCapabilities"]["elicitation"]["form"].is_object();
                 agent.follows_sub_agents = params["clientCapabilities"]["subagents"].is_object();
-                let name = if agent.opencode {
+                let name = if agent.opencode || as_opencode.is_some() {
                     "OpenCode"
                 } else {
                     "meridian-acp-mock"

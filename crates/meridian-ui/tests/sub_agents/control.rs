@@ -372,6 +372,28 @@ fn a_sub_agent_its_agent_can_stop_is_offered_a_stop_of_its_own() {
 }
 
 #[test]
+fn a_sub_agent_that_takes_messages_is_offered_the_box_while_it_does() {
+    // Its agent takes messages for some sub-agents and not others.
+    let (mut window, launch) = working(false, false);
+    assert_eq!(fields(&window), 1, "only the chat's own");
+    let say = |window: &mut Window, payload: serde_json::Value| {
+        let state = window.state_mut().model.thread.as_mut().unwrap();
+        item(state, &launch).payload = Some(payload);
+        window.run_steps(4);
+    };
+    say(&mut window, json!({"kind": "other", "messageable": true}));
+    assert_eq!(fields(&window), 2);
+    write(&mut window, "Check the tests too");
+    window.key_press(egui::Key::Enter);
+    window.run_steps(4);
+    let commands = sent(&mut window);
+    let (to, _, text) = message(&commands[0]);
+    assert_eq!((to, text), (&launch, "Check the tests too"));
+    say(&mut window, json!({"kind": "other"}));
+    assert_eq!(fields(&window), 1);
+}
+
+#[test]
 fn only_what_the_agent_can_do_is_offered() {
     let (window, _) = working(false, false);
     assert_eq!(fields(&window), 1);

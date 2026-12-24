@@ -30,6 +30,7 @@ fn capabilities() -> ClientCapabilities {
         },
         terminal: false,
         subagents: None,
+        meta: None,
         elicitation: None,
     }
 }

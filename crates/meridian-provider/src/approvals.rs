@@ -23,7 +23,13 @@ pub(crate) struct Approval {
 /// The requests whose answer has not reached the agent, by the id the agent
 /// gave them. One that already has its answer can no longer be withdrawn, so
 /// it holds `None`.
-type Open = HashMap<String, Option<RuntimeRequestId>>;
+type Open = HashMap<String, Option<Asked>>;
+
+struct Asked {
+    request_id: RuntimeRequestId,
+    /// The launch of the sub-agent that asks.
+    parent_item_id: Option<TurnItemId>,
+}
 
 pub(crate) struct Approvals {
     thread_id: ThreadId,
@@ -72,7 +78,11 @@ impl Approvals {
         } = approval;
         let request_id = RuntimeRequestId::new();
         let key = id.to_string();
-        lock(&self.open).insert(key.clone(), Some(request_id.clone()));
+        let asked = Asked {
+            request_id: request_id.clone(),
+            parent_item_id: parent_item_id.clone(),
+        };
+        lock(&self.open).insert(key.clone(), Some(asked));
         self.emit(ProviderEvent::PermissionRequested {
             thread_id: self.thread_id.clone(),
             run_id: self.run_id.clone(),
@@ -119,12 +129,29 @@ impl Approvals {
         let withdrawn = lock(&self.open)
             .get_mut(&id.to_string())
             .and_then(Option::take);
-        let Some(request_id) = withdrawn else {
-            return Ok(());
-        };
+        match withdrawn {
+            Some(asked) => self.withdrawn(asked).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Takes back what the sub-agent behind `launch` asked, for an agent that
+    /// ends it without saying so.
+    pub async fn withdraw_below(&self, launch: &TurnItemId) -> Result<(), ProviderError> {
+        let asked = lock(&self.open)
+            .values_mut()
+            .filter_map(|asked| asked.take_if(|a| a.parent_item_id.as_ref() == Some(launch)))
+            .collect::<Vec<_>>();
+        for asked in asked {
+            self.withdrawn(asked).await?;
+        }
+        Ok(())
+    }
+
+    async fn withdrawn(&self, asked: Asked) -> Result<(), ProviderError> {
         self.emit(ProviderEvent::PermissionWithdrawn {
             thread_id: self.thread_id.clone(),
-            request_id,
+            request_id: asked.request_id,
         })
         .await
     }

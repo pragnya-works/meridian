@@ -15,13 +15,16 @@ use meridian_acp::{
     JsonRpcError, StderrTail, spawn_process,
 };
 
+mod child_control;
 mod children;
 mod config;
 mod files;
+mod opencode;
 mod settings;
 mod subagents;
 mod tool_calls;
 mod wire;
+use child_control::{ChildRequest, Ending};
 use children::{Announced, Children, STATE_METHOD, session_meta};
 use config::{Catalog, Discovery, LiveConfig, Setting};
 use meridian_core::domain::{
@@ -51,7 +54,7 @@ use crate::user_input::{InputAdmission, InputRequests, Reply as InputReply, acp_
 use crate::{
     AssistantStream, IsolatedPrompt, ModelOption, ProviderAttachment, ProviderCapabilities,
     ProviderChanges, ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent,
-    ProviderTurnRequest, SteerDelivery, auto_approves, turn_cwd,
+    ProviderTurnRequest, SteerDelivery, SubAgentMessage, auto_approves, turn_cwd,
 };
 
 /// How long an agent may take to reload a session before a new one replaces it.
@@ -149,13 +152,7 @@ struct ActiveTurn {
     run_id: RunId,
     cancel: watch::Sender<bool>,
     steer: mpsc::UnboundedSender<Steer>,
-    stop: mpsc::UnboundedSender<Stop>,
-}
-
-/// The user stops the sub-agent that the item `launch` shows.
-struct Stop {
-    launch: TurnItemId,
-    reply: oneshot::Sender<Result<SteerDelivery, ProviderError>>,
+    children: mpsc::UnboundedSender<ChildRequest>,
 }
 
 struct Steer {
@@ -631,6 +628,7 @@ fn client_capabilities() -> ClientCapabilities {
         terminal: false,
         elicitation: Some(Default::default()),
         subagents: Some(Default::default()),
+        meta: Some(json!({ (opencode::CAPABILITY): true })),
     }
 }
 
@@ -808,12 +806,12 @@ impl ProviderDriver for AcpProvider {
         *session.sink.lock().expect("ACP sink mutex poisoned") = Some(turn_tx);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (steer_tx, mut steer_rx) = mpsc::unbounded_channel();
-        let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<Stop>();
+        let (children_tx, mut child_requests) = mpsc::unbounded_channel();
         *session.active.lock().expect("ACP turn mutex poisoned") = Some(ActiveTurn {
             run_id: request.run.id.clone(),
             cancel: cancel_tx,
             steer: steer_tx,
-            stop: stop_tx,
+            children: children_tx,
         });
         let _guard = TurnGuard(session.clone());
 
@@ -839,6 +837,7 @@ impl ProviderDriver for AcpProvider {
             approvals: Approvals::new(&request, events.clone(), cancel_rx.clone()),
             cancel: cancel_rx,
             message: None,
+            message_source: None,
             reasoning: None,
             plan: None,
             tools: HashMap::new(),
@@ -879,12 +878,11 @@ impl ProviderDriver for AcpProvider {
         // How the last prompt ended, once it has. Sub-agents can outlast it.
         let mut outcome = None;
         let mut cancelled = turn.cancel.clone();
-        let mut children_cancelled = false;
+        let mut ending = Ending::default();
         let mut steered = false;
         let result = loop {
             if let Some(result) = outcome.take() {
-                let done: &Result<Value, AcpError> = &result;
-                if done.is_err() || children_cancelled || !turn.children.busy() {
+                if turn.ends(&mut ending, &result).await {
                     // What has already arrived still belongs to the turn.
                     while let Some(event) = inbox.try_recv() {
                         turn.handle(event).await?;
@@ -897,6 +895,8 @@ impl ProviderDriver for AcpProvider {
                 .resend
                 .as_ref()
                 .map_or_else(tokio::time::Instant::now, |(_, deadline)| *deadline);
+            let wake = turn.children.wake.due();
+            let ask_parent = outcome.is_some() && wake.is_some() && !turn.children.any_running();
             let result = tokio::select! {
                 biased;
                 Some(event) = inbox.recv() => {
@@ -905,6 +905,7 @@ impl ProviderDriver for AcpProvider {
                 }
                 result = &mut prompt_future, if outcome.is_none() => result,
                 Some(steer) = steer_rx.recv() => {
+                    turn.forget_stops();
                     if outcome.is_none() {
                         turn.steer(steer).await?;
                     } else {
@@ -921,16 +922,21 @@ impl ProviderDriver for AcpProvider {
                     }
                     continue;
                 }
-                Some(stop) = stop_rx.recv() => {
-                    let stopped = turn.stop_child(&stop.launch).await;
-                    let _ = stop.reply.send(stopped);
+                Some(request) = child_requests.recv() => {
+                    turn.on_child_request(request).await;
                     continue;
                 }
-                () = stopped(&mut cancelled), if !children_cancelled => {
-                    children_cancelled = true;
-                    turn.cancel_children().await?;
+                () = stopped(&mut cancelled), if !ending.cancelled => {
+                    turn.end_children(&mut ending, outcome.is_some()).await;
                     continue;
                 }
+                () = tokio::time::sleep_until(wake.unwrap_or_else(tokio::time::Instant::now)),
+                    if ask_parent =>
+                {
+                    turn.probe_wake().await;
+                    continue;
+                }
+                () = ending.given_up(), if outcome.is_some() => continue,
                 answer = turn.input.next() => {
                     turn.input.finish(&session.client, answer).await?;
                     continue;
@@ -988,7 +994,9 @@ impl ProviderDriver for AcpProvider {
         let interrupted = *turn.cancel.borrow();
         let (status, error) = match result {
             // Stopped while the agent only waited for its sub-agents.
-            Ok(_) if interrupted && turn.children.busy() => (TerminalRunStatus::Interrupted, None),
+            Ok(_) if interrupted && (ending.stopped_waiting || turn.children.busy()) => {
+                (TerminalRunStatus::Interrupted, None)
+            }
             // Only a steer that gave up cancelled this prompt; the run is done.
             Ok(result)
                 if turn.cancelled_for_steer
@@ -1248,26 +1256,31 @@ impl ProviderDriver for AcpProvider {
         run_id: &RunId,
         launch: &TurnItemId,
     ) -> Result<SteerDelivery, ProviderError> {
-        let Some(session) = self.sessions.lock().await.get(thread_id).cloned() else {
-            return Ok(SteerDelivery::Unavailable);
-        };
-        let Some(stops) = session
-            .active
-            .lock()
-            .expect("ACP turn mutex poisoned")
-            .as_ref()
-            .filter(|active| active.run_id == *run_id && !*active.cancel.borrow())
-            .map(|active| active.stop.clone())
-        else {
-            return Ok(SteerDelivery::Unavailable);
-        };
-        let (reply, stopped) = oneshot::channel();
         let launch = launch.clone();
-        if stops.send(Stop { launch, reply }).is_err() {
-            return Ok(SteerDelivery::Unavailable);
-        }
-        // A turn that ends first drops it unanswered.
-        stopped.await.unwrap_or(Ok(SteerDelivery::Unavailable))
+        self.ask_of_child(thread_id, run_id, |_, reply| {
+            std::future::ready(Ok(ChildRequest::Stop { launch, reply }))
+        })
+        .await
+    }
+
+    async fn message_sub_agent(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        launch: &TurnItemId,
+        message: SubAgentMessage<'_>,
+    ) -> Result<SteerDelivery, ProviderError> {
+        let launch = launch.clone();
+        let text = message.text.to_owned();
+        self.ask_of_child(thread_id, run_id, |session, reply| async move {
+            let (prompt, _) = prompt_blocks(&session, &text, &[]).await?;
+            Ok(ChildRequest::Message {
+                launch,
+                prompt,
+                reply,
+            })
+        })
+        .await
     }
 
     async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
@@ -1331,6 +1344,9 @@ struct TurnState {
     /// Assistant text after a tool call or thought starts a new message so
     /// the timeline keeps text and activity interleaved as the agent sent it.
     message: Option<(MessageId, AssistantStream)>,
+    /// The agent's own id of the message being received, from one that runs
+    /// sub-agents beside its replies.
+    message_source: Option<String>,
     reasoning: Option<TurnItemId>,
     plan: Option<TurnItemId>,
     tools: HashMap<String, ToolCall>,
@@ -1445,7 +1461,8 @@ impl TurnState {
             } if method == "session/update" => {
                 let session = params["sessionId"].as_str().unwrap_or_default();
                 let own = session == self.session.session_id;
-                if !own && !self.children.knows(session) {
+                // OpenCode reports its sub-agents' work as child updates.
+                if !own && (!self.children.knows(session) || self.children.is_opencode(session)) {
                     return Ok(());
                 }
                 let update = params.get("update").cloned().unwrap_or(Value::Null);
@@ -1467,6 +1484,9 @@ impl TurnState {
                             | "plan"
                     )
                 ) && launch_tag(&update).is_none();
+                if answered {
+                    self.children.wake.heard();
+                }
                 self.binding
                     .report(
                         answered,
@@ -1489,6 +1509,11 @@ impl TurnState {
                     )
                     .await?;
                 self.on_request(id, &method, params).await
+            }
+            AcpClientEvent::Notification { method, params, .. }
+                if method == opencode::UPDATE_METHOD =>
+            {
+                self.on_opencode_child(&params).await
             }
             AcpClientEvent::Notification { method, params, .. } if method == STATE_METHOD => {
                 if params["sessionId"].as_str() == Some(&self.session.session_id) {
@@ -1541,6 +1566,7 @@ impl TurnState {
                     return Ok(());
                 };
                 self.settle_reasoning().await?;
+                self.follow_message(&update);
                 let (message_id, stream) = self.message.get_or_insert_with(Default::default);
                 let message_id = message_id.clone();
                 let stream_timing = Some(stream.record(received_at, text.len()));
