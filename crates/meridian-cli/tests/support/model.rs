@@ -13,6 +13,7 @@ pub const ANSWER: &str = "the scout found it";
 #[derive(Clone, Debug)]
 pub struct Ask {
     pub users: String,
+    pub results: String,
 }
 
 #[derive(Default)]
@@ -91,49 +92,82 @@ fn find(tools: &Value, wanted: &str, namespace: Option<&str>) -> Option<(String,
     None
 }
 
-fn calls_delegate(call: &str) -> bool {
-    call.contains("delegate_task")
+struct Turn {
+    users: String,
+    called: String,
+    results: String,
 }
 
-fn decide(script: &Script, users: String, tools: &Value, delegated: bool) -> Reply {
+struct Order {
+    server: String,
+    tool: String,
+    arguments: Value,
+}
+
+fn order(users: &str) -> Option<Order> {
+    let after = |keyword: &str| {
+        let mut words = users.rsplit_once(keyword)?.1.split_whitespace();
+        Some((words.next()?.to_owned(), words.next()?.to_owned()))
+    };
+    let delegates = users.rfind("DELEGATE ") > users.rfind("USE ");
+    if let Some((title, mode)) = after("DELEGATE ").filter(|_| delegates) {
+        return Some(Order {
+            server: "meridian-agents".to_owned(),
+            tool: "delegate_task".to_owned(),
+            arguments: json!({"title": title, "task": format!("CHILD {mode}")}),
+        });
+    }
+    let (server, tool) = after("USE ")?;
+    Some(Order {
+        server,
+        tool,
+        arguments: json!({"title": "Notes", "workspaceRoot": std::env::temp_dir()}),
+    })
+}
+
+fn decide(script: &Script, turn: Turn, tools: &Value) -> Reply {
+    let Turn {
+        users,
+        called,
+        results,
+    } = turn;
     script.asks.send_modify(|asks| {
         asks.push(Ask {
             users: users.clone(),
+            results,
         });
     });
-    let delegate = find(tools, "delegate_task", None);
-    if users.contains("Another agent gave you this task") {
+    let latest = |marker: &str| users.rfind(marker);
+    let ordered = latest("DELEGATE ").max(latest("USE "));
+    if latest("Another agent gave you this task") > ordered {
         return if users.contains("CHILD hold") {
             Reply::Never
         } else {
             Reply::Say(ANSWER.to_owned())
         };
     }
-    if users.contains("sub-agents of yours have finished") {
+    if latest("sub-agents of yours have finished") > ordered {
         return Reply::Say("I have read the report.".to_owned());
     }
-    let order = users.rsplit_once("DELEGATE ").map(|(_, order)| {
-        let mut words = order.split_whitespace();
-        (
-            words.next().unwrap_or_default().to_owned(),
-            words.next().unwrap_or_default().to_owned(),
-        )
-    });
-    let Some((title, mode)) = order else {
+    let Some(Order {
+        server,
+        tool,
+        arguments,
+    }) = order(&users)
+    else {
         return Reply::Say("A title".to_owned());
     };
-    if delegated {
+    if called.contains(&tool) {
         return Reply::Say("Started.".to_owned());
     }
-    let arguments = json!({"title": title, "task": format!("CHILD {mode}")});
-    if let Some((name, namespace)) = delegate {
+    if let Some((name, namespace)) = find(tools, &tool, None) {
         Reply::Call {
             name,
             namespace,
             arguments,
         }
     } else if let Some((name, namespace)) = find(tools, "execute", None) {
-        let code = format!("return await tools[\"meridian-agents\"].delegate_task({arguments})");
+        let code = format!("return await tools[\"{server}\"].{tool}({arguments})");
         Reply::Call {
             name,
             namespace,
@@ -143,7 +177,7 @@ fn decide(script: &Script, users: String, tools: &Value, delegated: bool) -> Rep
         Reply::Call {
             name,
             namespace,
-            arguments: json!({"query": "select:mcp__meridian-agents__delegate_task"}),
+            arguments: json!({"query": format!("select:mcp__{server}__{tool}")}),
         }
     } else {
         Reply::Say("I have no tool for that.".to_owned())
@@ -162,11 +196,20 @@ async fn responses(State(script): State<Arc<Script>>, Json(body): Json<Value>) -
         .map(|item| text_of(&item["content"]))
         .collect::<Vec<_>>()
         .join("\n");
-    let delegated = input
-        .iter()
-        .any(|item| item["type"] == "function_call" && calls_delegate(&item["name"].to_string()));
+    let kind = |kind: &'static str, field: &'static str| {
+        input
+            .iter()
+            .filter(move |item| item["type"] == kind)
+            .map(move |item| item[field].to_string())
+            .collect::<String>()
+    };
+    let turn = Turn {
+        users,
+        called: kind("function_call", "name"),
+        results: kind("function_call_output", "output"),
+    };
     let id = script.calls.fetch_add(1, Ordering::SeqCst);
-    let item = match decide(&script, users, &body["tools"], delegated) {
+    let item = match decide(&script, turn, &body["tools"]) {
         Reply::Never => return std::future::pending().await,
         Reply::Say(text) => json!({"type": "message", "role": "assistant", "id": format!("m{id}"),
                                    "content": [{"type": "output_text", "text": text}]}),
@@ -210,12 +253,22 @@ async fn completions(State(script): State<Arc<Script>>, Json(body): Json<Value>)
         .map(|message| text_of(&message["content"]))
         .collect::<Vec<_>>()
         .join("\n");
-    let delegated = messages.iter().any(|message| {
-        let mut calls = message["tool_calls"].as_array().into_iter().flatten();
-        calls.any(|call| calls_delegate(&call["function"].to_string()))
-    });
+    let turn = Turn {
+        users,
+        called: messages
+            .iter()
+            .filter_map(|message| message["tool_calls"].as_array())
+            .flatten()
+            .map(|call| call["function"].to_string())
+            .collect(),
+        results: messages
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .map(|message| message["content"].to_string())
+            .collect(),
+    };
     let id = script.calls.fetch_add(1, Ordering::SeqCst);
-    let (delta, finish) = match decide(&script, users, &body["tools"], delegated) {
+    let (delta, finish) = match decide(&script, turn, &body["tools"]) {
         Reply::Never => return std::future::pending().await,
         Reply::Say(text) => (json!({"role": "assistant", "content": text}), "stop"),
         Reply::Call {
@@ -244,13 +297,22 @@ async fn messages(State(script): State<Arc<Script>>, Json(body): Json<Value>) ->
         .map(|message| text_of(&message["content"]))
         .collect::<Vec<_>>()
         .join("\n");
-    let delegated = messages.iter().any(|message| {
-        let mut blocks = message["content"].as_array().into_iter().flatten();
-        blocks
-            .any(|block| block["type"] == "tool_use" && calls_delegate(&block["name"].to_string()))
-    });
+    let kind = |kind: &'static str, field: &'static str| {
+        messages
+            .iter()
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .filter(move |block| block["type"] == kind)
+            .map(move |block| block[field].to_string())
+            .collect::<String>()
+    };
+    let turn = Turn {
+        users,
+        called: kind("tool_use", "name"),
+        results: kind("tool_result", "content"),
+    };
     let id = script.calls.fetch_add(1, Ordering::SeqCst);
-    let (block, delta, stop) = match decide(&script, users, &body["tools"], delegated) {
+    let (block, delta, stop) = match decide(&script, turn, &body["tools"]) {
         Reply::Never => return std::future::pending().await,
         Reply::Say(text) => (
             json!({"type": "text", "text": ""}),

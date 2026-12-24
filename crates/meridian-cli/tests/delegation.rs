@@ -2,31 +2,21 @@
 
 #[path = "support/model.rs"]
 mod model;
+#[path = "delegation/own_servers.rs"]
+mod own_servers;
+#[path = "support/stage.rs"]
+mod stage;
 
-use meridian_core::domain::{
-    InteractionMode, ModelSelection, PermissionDecision, RuntimeMode, ThreadState, TurnItemKind,
-    TurnItemStatus,
-};
-use meridian_core::ids::{MessageId, ProjectId, ThreadId};
-use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
-use meridian_provider::codex::{CodexConfig, CodexProvider};
-use meridian_provider::{ProviderDriver, ProviderRegistry};
-use meridian_server::{
-    ADDRESS_VAR, CreateProjectInput, CreateThreadInput, DispatchMessageInput, RelayCommand,
-    Runtime, TOKEN_VAR,
-};
-use meridian_store::Store;
-use model::{ANSWER, Model};
-use serde_json::json;
+use meridian_core::domain::{RuntimeMode, TurnItemKind, TurnItemStatus};
+use meridian_server::{ADDRESS_VAR, TOKEN_VAR};
+use model::ANSWER;
+use stage::{Agent, DEADLINE, Stage, claude, codex, ended, opencode};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
-use tokio::time::{Duration, timeout};
-
-const DEADLINE: Duration = Duration::from_secs(60);
+use tokio::time::timeout;
 
 fn relay(home: &Path) -> Command {
     let mut relay = Command::new(env!("CARGO_BIN_EXE_meridian"));
@@ -81,199 +71,6 @@ async fn the_relay_fails_when_it_was_not_started_by_meridian() {
     let home = tempfile::tempdir().unwrap();
     let status = timeout(DEADLINE, relay(home.path()).status()).await;
     assert!(!status.unwrap().unwrap().success());
-}
-
-struct Stage {
-    model: Model,
-    runtime: Runtime,
-    thread_id: ThreadId,
-    _data: tempfile::TempDir,
-}
-
-fn codex(model: &Model, home: &Path) -> Arc<dyn ProviderDriver> {
-    let config = format!(
-        "model = \"gpt-5.1\"\nmodel_provider = \"scripted\"\n\n[model_providers.scripted]\n\
-         name = \"scripted\"\nbase_url = \"http://{}/v1\"\nwire_api = \"responses\"\n",
-        model.address
-    );
-    std::fs::write(home.join("config.toml"), config).unwrap();
-    Arc::new(CodexProvider::new(CodexConfig {
-        instance_id: "codex".into(),
-        display_name: "Codex".into(),
-        program: "codex".into(),
-        args: vec!["app-server".into()],
-        env: vec![
-            ("CODEX_HOME".into(), home.display().to_string()),
-            ("NO_PROXY".into(), "127.0.0.1".into()),
-            ("no_proxy".into(), "127.0.0.1".into()),
-        ],
-    }))
-}
-
-fn opencode(model: &Model, home: &Path) -> Arc<dyn ProviderDriver> {
-    let profile = json!({
-        "model": "scripted/model",
-        "enabled_providers": ["scripted"],
-        "providers": {"scripted": {
-            "package": "@opencode/ai/providers/openai-compatible",
-            "name": "Scripted",
-            "env": ["SCRIPTED_KEY"],
-            "settings": {"baseURL": format!("http://{}/v1", model.address), "encoding": "none"},
-            "models": {"model": {
-                "name": "Scripted", "modelID": "model", "tool_call": true,
-                "limit": {"context": 100_000, "output": 4_000}
-            }}
-        }}
-    });
-    let text = |path: &Path| path.to_string_lossy().into_owned();
-    let mut env = vec![
-        ("PATH".to_owned(), std::env::var("PATH").unwrap()),
-        ("HOME".to_owned(), text(home)),
-        ("SCRIPTED_KEY".to_owned(), "local".to_owned()),
-        ("OPENCODE_CONFIG_CONTENT".to_owned(), profile.to_string()),
-        ("OPENCODE_DISABLE_MODELS_FETCH".to_owned(), "1".to_owned()),
-        ("OPENCODE_DISABLE_PROJECT_CONFIG".to_owned(), "1".to_owned()),
-        ("NO_PROXY".to_owned(), "127.0.0.1".to_owned()),
-        ("no_proxy".to_owned(), "127.0.0.1".to_owned()),
-    ];
-    for kind in ["CONFIG", "DATA", "CACHE", "STATE"] {
-        let path = home.join(kind.to_lowercase());
-        std::fs::create_dir_all(&path).unwrap();
-        env.push((format!("XDG_{kind}_HOME"), text(&path)));
-    }
-    Arc::new(AcpProvider::new(AcpProviderConfig {
-        instance_id: "opencode".into(),
-        display_name: "OpenCode".into(),
-        program: "opencode".into(),
-        args: vec!["acp".into()],
-        env,
-        mcp_servers: json!([]),
-    }))
-}
-
-fn claude(model: &Model, home: &Path) -> Arc<dyn ProviderDriver> {
-    let text = |path: &Path| path.to_string_lossy().into_owned();
-    let env = [
-        ("HOME", text(home)),
-        ("CLAUDE_CONFIG_DIR", text(&home.join(".claude"))),
-        ("ANTHROPIC_BASE_URL", format!("http://{}", model.address)),
-        ("ANTHROPIC_API_KEY", "sk-ant-scripted".to_owned()),
-        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".to_owned()),
-        ("NO_PROXY", "127.0.0.1".to_owned()),
-        ("no_proxy", "127.0.0.1".to_owned()),
-    ];
-    Arc::new(AcpProvider::new(AcpProviderConfig {
-        instance_id: "claude".into(),
-        display_name: "Claude Code".into(),
-        program: "claude-agent-acp".into(),
-        args: vec![],
-        env: env.map(|(name, value)| (name.to_owned(), value)).into(),
-        mcp_servers: json!([]),
-    }))
-}
-
-type Agent = fn(&Model, &Path) -> Arc<dyn ProviderDriver>;
-
-impl Stage {
-    async fn new(agent: Agent, mode: RuntimeMode) -> Self {
-        let model = Model::start().await;
-        let data = tempfile::tempdir().unwrap();
-        let home = data.path().join("home");
-        let project = data.path().join("project");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&project).unwrap();
-        let driver = agent(&model, &home);
-        let instance = driver.instance_id().to_owned();
-        let mut providers = ProviderRegistry::default();
-        providers.register(driver);
-        let store = Store::open(data.path().join("state.sqlite")).await.unwrap();
-        let runtime = Runtime::new(store, providers).await.unwrap();
-        let command = RelayCommand {
-            program: env!("CARGO_BIN_EXE_meridian").into(),
-            args: vec!["mcp-delegate".into()],
-        };
-        runtime.enable_delegation(command).await.unwrap();
-        let project_id = ProjectId::new();
-        runtime
-            .create_project(CreateProjectInput {
-                project_id: project_id.clone(),
-                title: "Project".into(),
-                workspace_root: project.display().to_string(),
-            })
-            .await
-            .unwrap();
-        let thread_id = ThreadId::new();
-        runtime
-            .create_thread(CreateThreadInput {
-                thread_id: thread_id.clone(),
-                project_id,
-                title: "Work".into(),
-                model_selection: ModelSelection {
-                    provider_instance_id: instance,
-                    model: None,
-                    options: Default::default(),
-                },
-                runtime_mode: mode,
-                interaction_mode: InteractionMode::Default,
-                branch: None,
-                worktree_path: None,
-                worktree_isolation: false,
-                initial_message: None,
-            })
-            .await
-            .unwrap();
-        Self {
-            model,
-            runtime,
-            thread_id,
-            _data: data,
-        }
-    }
-
-    async fn say(&self, text: &str) {
-        self.runtime
-            .dispatch_message(DispatchMessageInput {
-                thread_id: self.thread_id.clone(),
-                message_id: MessageId::new(),
-                text: text.into(),
-            })
-            .await
-            .unwrap();
-    }
-
-    async fn wait(&self, done: impl Fn(&ThreadState) -> bool) -> ThreadState {
-        let mut events = self.runtime.subscribe_events();
-        let load = || self.runtime.load_thread(self.thread_id.clone());
-        let settled = timeout(DEADLINE, async {
-            loop {
-                let state = load().await.unwrap();
-                if done(&state) {
-                    return state;
-                }
-                for request in &state.runtime_requests {
-                    if request.resolved_at.is_none() && request.decision.is_none() {
-                        let _ = self
-                            .runtime
-                            .resolve_permission(
-                                self.thread_id.clone(),
-                                request.id.clone(),
-                                PermissionDecision::Accept,
-                            )
-                            .await;
-                    }
-                }
-                events.recv().await.unwrap();
-            }
-        });
-        match settled.await {
-            Ok(state) => state,
-            Err(_) => panic!("timed out with {:#?}", load().await),
-        }
-    }
-}
-
-fn ended(state: &ThreadState) -> bool {
-    !state.runs.is_empty() && state.runs.iter().all(|run| run.status.is_terminal())
 }
 
 async fn delegates(agent: Agent, mode: RuntimeMode) {
