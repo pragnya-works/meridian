@@ -29,6 +29,7 @@ fn generated_titles_are_plain_single_lines() {
         Some("Refactor store projections".to_owned())
     );
     assert_eq!(clean_generated_title(" \n"), None);
+    // rust-doctor: allow(rust_doctor::repo::hardcoded_credential) -- documented fake input proving generated titles never retain credential-shaped text.
     assert_eq!(clean_generated_title("sk-1234567890abcdefghijklmnop"), None);
 }
 
