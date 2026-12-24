@@ -1,7 +1,3 @@
-//! How full the thread's context window is, as a ring beside the composer's
-//! actions. Providers report usage as the conversation grows; the ring eases
-//! to each new report and otherwise costs nothing to draw.
-
 use crate::{theme, widgets};
 use egui::accesskit::Role;
 use egui::{CornerRadius, Response, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, vec2};
@@ -11,19 +7,14 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 const SIZE: f32 = 32.0;
 const RING: f32 = 16.0;
 const STROKE: f32 = 2.0;
-/// Long enough to read as movement, short enough that a burst of reports
-/// never trails behind.
 const EASE_SECONDS: f32 = 0.3;
 const WARN_AT: f64 = 0.8;
 const DANGER_AT: f64 = 0.95;
 
-/// The ring with its summary as tooltip and accessible label.
 pub(crate) fn meter(ui: &mut Ui, usage: &ContextUsage) -> Response {
     let label = summary(usage);
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, &label));
-    // Keyed by the composer, not the layout slot, so buttons appearing
-    // beside the ring do not restart its animation.
     let id = ui.make_persistent_id("context-usage");
     let fraction = usage.fraction();
     let shown = ui
@@ -58,7 +49,6 @@ pub(crate) fn meter(ui: &mut Ui, usage: &ContextUsage) -> Response {
     response.on_hover_text(label)
 }
 
-/// A sliver of context still shows as a sliver, not an empty ring.
 fn visible_sweep(fraction: f32, nonzero: bool) -> f32 {
     let fraction = fraction.clamp(0.0, 1.0);
     if nonzero {
@@ -78,8 +68,6 @@ fn level_color(fraction: f64) -> egui::Color32 {
     }
 }
 
-/// "42% (106K / 250K) context used", or the token count alone when the
-/// provider did not say how large the window is.
 pub(crate) fn summary(usage: &ContextUsage) -> String {
     let used = tokens(usage.used_tokens);
     match (usage.fraction(), usage.window_tokens) {
@@ -94,7 +82,6 @@ pub(crate) fn summary(usage: &ContextUsage) -> String {
     }
 }
 
-/// Whole percent, rounded down so 100% only appears once the window is full.
 fn percent(fraction: f64, used: u64) -> String {
     let whole = (fraction * 100.0).floor() as u32;
     if whole == 0 && used > 0 {
@@ -104,8 +91,6 @@ fn percent(fraction: f64, used: u64) -> String {
     }
 }
 
-/// Compact token count: 950, 1.5K, 106K, 1M, 1.2M. Rounds down, like the
-/// percentage, so a count never reads as more than it is.
 pub(crate) fn tokens(count: u64) -> String {
     fn scaled(count: u64, unit: u64, suffix: &str) -> String {
         let whole = count / unit;

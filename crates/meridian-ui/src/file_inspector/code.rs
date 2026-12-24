@@ -1,6 +1,3 @@
-//! Fixed-pitch code canvas shared by the file and diff views: a pinned line
-//! number gutter, per-row tints, and horizontal scrolling for long lines.
-
 use crate::diff::DiffLineKind;
 use crate::{theme, widgets};
 use egui::{Align2, AsIdSalt, Color32, Rect, ScrollArea, Sense, Ui, pos2, vec2};
@@ -13,9 +10,6 @@ const INSET: f32 = 12.0;
 const CODE_SIZE: f32 = 12.5;
 const MAX_LINE_BYTES: usize = 16 * 1024;
 
-/// Columns a line occupies on the canvas, counting tabs as four columns so
-/// indented lines get the width they need. Wide Unicode counts as one here;
-/// it only affects how far the horizontal scroll reaches.
 pub(super) fn columns(text: &str) -> usize {
     text.chars().map(|ch| if ch == '\t' { 4 } else { 1 }).sum()
 }
@@ -38,7 +32,6 @@ enum Tint {
 
 impl Tint {
     fn colors(self) -> (Color32, Color32, Color32) {
-        // Text, canvas fill, gutter fill.
         match self {
             Self::Plain => (theme::text(), theme::code(), theme::sidebar()),
             Self::Focus => (
@@ -147,13 +140,8 @@ fn canvas<'a>(
     let width = viewport
         .width()
         .max(gutter + 2.0 * INSET + columns as f32 * cell);
-    // Fix the gutter at the viewport's left edge by re-laying the digits at
-    // the scrolled offset every frame; the code scrolls underneath.
     let height = total as f32 * ROW;
     scroll.show_viewport(ui, |ui, _viewport| {
-        // The viewport argument is in content coordinates; everything here is
-        // laid out in screen coordinates, so the visible region comes from the
-        // clip rect egui already narrowed to the scroll area's visible part.
         let visible = ui.clip_rect();
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let offset = (visible.left() - rect.left()).max(0.0);
@@ -167,9 +155,6 @@ fn canvas<'a>(
             let row = row_at(i);
             let top = rect.top() + i as f32 * ROW;
             let row_rect = Rect::from_min_size(pos2(rect.left(), top), vec2(width, ROW));
-            // Rows are painted, so each visible one also gets a node in the
-            // accessibility tree; tests and screen readers otherwise see an
-            // empty canvas.
             if !row.text.trim().is_empty() {
                 ui.allocate_rect(row_rect, Sense::hover()).widget_info(|| {
                     egui::WidgetInfo::labeled(
@@ -195,8 +180,6 @@ fn canvas<'a>(
                 language,
             );
         }
-        // The gutter cap paints above the scrolled rows so the numbers never
-        // slide out from under long lines.
         painter.rect_filled(gutter_rect, 0.0, theme::sidebar());
         for i in first..last {
             let row = row_at(i);
@@ -259,7 +242,6 @@ fn paint_gutter(
             );
         }
         (false, true) | (false, false) => {
-            // Patch rows carry both columns; lay them right-aligned as a pair.
             let text = if left.is_empty() {
                 right
             } else if right.is_empty() {
@@ -318,7 +300,6 @@ mod tests {
         for (text, kept) in [
             (ascii.clone(), None),
             (format!("{ascii}b"), Some(MAX_LINE_BYTES)),
-            // The limit falls one, two and three bytes into a character.
             (format!("{}é", &ascii[1..]), Some(MAX_LINE_BYTES - 1)),
             (format!("{}語", &ascii[2..]), Some(MAX_LINE_BYTES - 2)),
             (format!("{}🚀", &ascii[3..]), Some(MAX_LINE_BYTES - 3)),

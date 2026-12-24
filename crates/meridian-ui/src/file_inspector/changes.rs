@@ -1,7 +1,3 @@
-//! Collects the file changes a thread made, from tool diffs and turn
-//! checkpoints, and parses file references out of tool payloads and reply
-//! links.
-
 use crate::diff::{self, DiffLine, DiffLineKind, FileDiff};
 use chrono::{DateTime, Utc};
 use meridian_core::domain::{Checkpoint, CheckpointStatus, ThreadState, TurnItem, TurnItemStatus};
@@ -11,11 +7,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// A file the timeline or a reply link asked the inspector to show.
 pub struct FileSelection {
     pub path: String,
     pub line: Option<usize>,
-    /// The revision to show in Changes mode: a turn item or checkpoint id.
     pub source: Option<String>,
 }
 
@@ -37,8 +31,6 @@ impl FileSelection {
     }
 }
 
-/// Parses a reply link target like `src/main.rs` or `src/main.rs#L12` into a
-/// file selection. Returns None for links that are not workspace files.
 pub(crate) fn file_link(target: &str) -> Option<FileSelection> {
     if target.starts_with("http://")
         || target.starts_with("https://")
@@ -58,8 +50,6 @@ pub(crate) fn file_link(target: &str) -> Option<FileSelection> {
     Some(FileSelection::file(path, line))
 }
 
-/// The files a tool call touched, with the line a read started at: read
-/// locations first, else edited paths.
 pub(crate) fn tool_paths(payload: &Value) -> Vec<(String, Option<usize>)> {
     let mut paths = Vec::new();
     for (path, line) in locations(payload) {
@@ -73,7 +63,6 @@ pub(crate) fn tool_paths(payload: &Value) -> Vec<(String, Option<usize>)> {
     paths
 }
 
-/// ACP tool locations: the paths a tool call works on, with a line.
 fn locations(payload: &Value) -> Vec<(&str, Option<usize>)> {
     let mut found = Vec::new();
     for location in payload
@@ -94,11 +83,8 @@ fn locations(payload: &Value) -> Vec<(&str, Option<usize>)> {
     found
 }
 
-/// Displays a path relative to the workspace root when it is inside it.
-/// Paths compare by component, so `/root//src/./a.rs` is `src/a.rs`.
 pub(super) fn workspace_label(path: &str, root: Option<&Path>) -> String {
     let path = path.strip_prefix("file://").unwrap_or(path);
-    // Component-wise, so `/tmp/app-data` is not inside a root of `/tmp/app`.
     let path = same_spelling(Path::new(path));
     let path = root
         .and_then(|root| path.strip_prefix(same_spelling(root)).ok())
@@ -113,11 +99,8 @@ pub(super) fn workspace_label(path: &str, root: Option<&Path>) -> String {
 pub(super) struct Revision {
     pub source: String,
     pub label: &'static str,
-    /// Replaces the ordinal and time in the revision's label, such as
-    /// "vs origin/main" for a branch comparison.
     pub detail: Option<String>,
     pub at: DateTime<Utc>,
-    /// The turn that made the change; None for a live Git diff.
     pub run: Option<RunId>,
     pub rows: Vec<PatchRow>,
     pub columns: usize,
@@ -213,25 +196,15 @@ fn line_number(text: &str) -> Option<usize> {
 
 pub(super) type Changes = BTreeMap<String, Vec<Revision>>;
 
-/// What the Turns list shows: the files, and why the list may be short.
 #[derive(Default)]
 pub(super) struct TurnChanges {
     pub files: Changes,
-    /// Each file's session total, worked out once for every repaint.
     pub totals: BTreeMap<String, Tally>,
-    /// Folders outside the thread's workspace where the agent ran commands
-    /// and the turn's snapshot did not reach, so files changed there show only
-    /// when the agent reports them.
     pub outside: Vec<String>,
-    /// Turns whose snapshot failed, so files they changed may be missing.
     pub failed: usize,
-    /// Turns whose snapshot succeeded, whether or not it found changes.
     snapshotted: HashSet<RunId>,
 }
 
-/// The session total for one file. A turn's snapshot is what the turn did to
-/// the file on disk, so it replaces the turn's tool-call revisions instead
-/// of adding to them; turns without a snapshot count their tool calls.
 fn session_tally(revisions: &[Revision], snapshotted: &HashSet<RunId>) -> Tally {
     let counted = |revision: &Revision| {
         let Some(run) = revision
@@ -247,9 +220,6 @@ fn session_tally(revisions: &[Revision], snapshotted: &HashSet<RunId>) -> Tally 
         if turn.clone().any(|other| other.label == CHECKPOINT) {
             return false;
         }
-        // A snapshot without this file means it ended as it began, or that
-        // snapshots leave it out, as they do ignored files and files outside
-        // the folder. Only edits that undo each other were the first.
         !(snapshotted.contains(run) && undone(turn))
     };
     revisions.iter().filter(|revision| counted(revision)).fold(
@@ -261,7 +231,6 @@ fn session_tally(revisions: &[Revision], snapshotted: &HashSet<RunId>) -> Tally 
     )
 }
 
-/// A run of changed lines, with where it starts on each side.
 #[derive(Default)]
 struct Change<'a> {
     old_at: Option<usize>,
@@ -271,8 +240,6 @@ struct Change<'a> {
 }
 
 impl Change<'_> {
-    /// Whether `next` puts back what this took out, where this left it. Lines
-    /// that merely moved are not a reverse.
     fn is_reversed_by(&self, next: &Change<'_>) -> bool {
         self.added == next.removed
             && self.removed == next.added
@@ -307,8 +274,6 @@ fn changes(revision: &Revision) -> Vec<Change<'_>> {
     found
 }
 
-/// Whether the edits cancel out: taken newest first, each one reverses the one
-/// before it. Anything less certain keeps its counts.
 fn undone<'a>(revisions: impl Iterator<Item = &'a Revision>) -> bool {
     let mut standing: Vec<Vec<Change<'a>>> = Vec::new();
     for next in revisions.map(changes).filter(|next| !next.is_empty()) {
@@ -352,8 +317,6 @@ fn add(changes: &mut Changes, path: String, lines: Vec<DiffLine>, origin: &Origi
     }
 }
 
-/// The files an edit tool names when it reports no diff, as ACP agents may:
-/// a write that sends only its path, a delete, or a move.
 fn reported_without_diff(payload: &Value) -> Vec<FileDiff> {
     let note = match payload.get("kind").and_then(Value::as_str) {
         Some("edit") => "The agent changed this file without reporting the lines.",
@@ -373,8 +336,6 @@ fn reported_without_diff(payload: &Value) -> Vec<FileDiff> {
     files
 }
 
-/// Builds the Turns list in the order things happened, so each file's
-/// revisions read oldest to newest.
 pub(super) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
     let mut turn = TurnChanges {
         outside: unseen_folders(state, root),
@@ -400,8 +361,6 @@ pub(super) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
     turn
 }
 
-/// Folders outside `root` where a turn ran commands that its snapshot does
-/// not cover. A running turn is left out until its snapshot is in.
 fn unseen_folders(state: &ThreadState, root: Option<&Path>) -> Vec<String> {
     let Some(root) = root else {
         return Vec::new();
@@ -449,8 +408,6 @@ fn add_item(turn: &mut TurnChanges, item: &TurnItem, root: Option<&Path>) {
     let Some(payload) = &item.payload else {
         return;
     };
-    // A declined, failed or abandoned edit never reached the files; the
-    // turn's snapshot records whatever did.
     if matches!(
         item.status,
         TurnItemStatus::Failed | TurnItemStatus::Cancelled
@@ -479,7 +436,6 @@ fn add_item(turn: &mut TurnChanges, item: &TurnItem, root: Option<&Path>) {
 
 fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, root: Option<&Path>) {
     if checkpoint.status == CheckpointStatus::Failed {
-        // What it did record, such as another worktree, still counts.
         turn.failed += 1;
     } else {
         turn.snapshotted.insert(checkpoint.run_id.clone());
@@ -499,8 +455,6 @@ fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, root: Option<
             &origin,
         );
     }
-    // The file list is complete even where the stored diff was cut, and its
-    // line counts cover binary and cut files alike.
     for file in &checkpoint.files {
         let path = workspace_label(&file.path, root);
         let mut noted = false;
@@ -655,7 +609,6 @@ mod tests {
 
     #[test]
     fn a_turn_snapshot_lists_files_no_tool_reported() {
-        // The agent edited `src/a.rs` with a shell command: no tool diff.
         let run = RunId::new();
         let state = ThreadState {
             turn_items: vec![tool(
@@ -684,7 +637,6 @@ mod tests {
         let ten = "@@ -0,0 +1,10 @@\n+1\n+2\n+3\n+4\n+5\n+6\n+7\n+8\n+9\n+10\n";
         let state = ThreadState {
             turn_items: vec![
-                // Turn one: two edits, then the snapshot of what they did.
                 tool(&first, 1, TurnItemStatus::Completed, edit("/w/c.rs", ten)),
                 tool(
                     &first,
@@ -692,7 +644,6 @@ mod tests {
                     TurnItemStatus::Completed,
                     edit("/w/c.rs", "@@ -3 +3 @@\n-3\n+three\n"),
                 ),
-                // Turn two predates snapshots: its tool call counts.
                 tool(
                     &second,
                     4,
@@ -707,7 +658,6 @@ mod tests {
                     "diff --git a/c.rs b/c.rs\nnew file mode 100644\n--- /dev/null\n+++ b/c.rs\n@@ -0,0 +1,10 @@\n+1\n+2\n+three\n+4\n+5\n+6\n+7\n+8\n+9\n+10\n",
                     &[("c.rs", 10, 0)],
                 ),
-                // Turn three: a snapshot alone.
                 snapshot(
                     &third,
                     6,
@@ -758,7 +708,6 @@ mod tests {
     #[test]
     fn edits_reported_without_a_diff_list_their_locations() {
         let run = RunId::new();
-        // The OpenCode `write` from a real thread: a path and no diff block.
         let write = json!({
             "kind": "edit", "name": "write", "status": "completed",
             "content": [{"type": "content", "content": {"type": "text", "text": "Created file successfully: /w/notes.md"}}],
@@ -780,7 +729,6 @@ mod tests {
                     TurnItemStatus::Completed,
                     json!({"kind": "move", "locations": [{"path": "/w/a.rs"}, {"path": "/w/b.rs"}]}),
                 ),
-                // A read names locations too, and is not a change.
                 tool(
                     &run,
                     4,
@@ -850,7 +798,6 @@ mod tests {
             turn_items: vec![
                 tool(&run, 1, done.clone(), edit("/w/undone.rs", there)),
                 tool(&run, 2, done.clone(), edit("/w/undone.rs", back)),
-                // Ignored and outside files are in no snapshot either.
                 tool(&run, 3, done.clone(), edit("/w/.env", there)),
                 tool(&run, 4, done, edit("/elsewhere/x.rs", there)),
             ],
@@ -866,7 +813,6 @@ mod tests {
                 ("undone.rs", 0, 0)
             ]
         );
-        // A failed snapshot says nothing about the file.
         state.checkpoints[0].status = CheckpointStatus::Failed;
         assert!(listed(&collect(&state, root)).contains(&("undone.rs", 2, 2)));
     }
@@ -910,7 +856,6 @@ mod tests {
         partial.folders = vec!["/worktree".into()];
         partial.status = CheckpointStatus::Failed;
         let state = ThreadState {
-            // The agent's own report of the same edit is the same file.
             turn_items: vec![tool(
                 &run,
                 1,
@@ -983,7 +928,6 @@ mod tests {
         );
         assert_eq!(turn.failed, 1);
         assert!(turn.files.is_empty());
-        // Without a root there is no inside to be outside of.
         assert!(collect(&state, None).outside.is_empty());
     }
 

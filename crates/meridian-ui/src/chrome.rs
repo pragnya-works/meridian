@@ -1,11 +1,3 @@
-//! Window chrome around the panels: the empty areas that move the window,
-//! the connection banner, and the sidebar's collapse toggle and slide.
-//!
-//! The toggle stays in one place whether the sidebar is open or not, centered
-//! on the macOS window controls and just right of them, and the sidebar slides
-//! out from under it. Content that would pass beneath the toggle is pushed
-//! clear of it.
-
 use crate::theme;
 use crate::widgets::{self, Icon};
 use egui::{
@@ -15,32 +7,20 @@ use egui::{
 
 pub(crate) const SIDEBAR_WIDTH: f32 = 268.0;
 const TOGGLE: f32 = 28.0;
-/// Seconds for a full slide, matching the length of a native sidebar slide.
 const SLIDE_SECONDS: f32 = 0.22;
-/// Space between the zoom button and the toggle's hover background.
 const TOGGLE_GAP: f32 = 12.0;
-/// Without a title bar band (other platforms), the toggle shares the brand row.
 const BRAND_ROW_TOP: f32 = 12.0;
-/// Space kept between the toggle and content pushed clear of it.
 const CLEARANCE: f32 = 8.0;
 const SHORTCUT: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::B);
 
-/// How the sidebar moves between open and collapsed. Whether it is open is
-/// the user's saved preference; this holds only how the next change plays.
 #[derive(Default)]
 pub(crate) struct SidebarSlide {
-    /// Slide rather than snap. Decided when the user toggles, so the system's
-    /// reduced-motion setting is read once per toggle, not every frame.
     animate: bool,
-    /// Where macOS drew the window controls, read once the window exists and
-    /// again only when full screen changes. Not while full screen, where the
-    /// controls are hidden.
     controls: Option<WindowControls>,
     full_screen: Option<bool>,
 }
 
-/// The traffic lights' extent in points from the window's top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WindowControls {
     right: f32,
@@ -48,8 +28,6 @@ pub(crate) struct WindowControls {
 }
 
 impl WindowControls {
-    /// Where the controls sit on a standard macOS titled window with a
-    /// full-size content view, used until AppKit can be asked.
     const STANDARD: Self = Self {
         right: 60.0,
         center_y: 14.0,
@@ -57,10 +35,6 @@ impl WindowControls {
 }
 
 impl SidebarSlide {
-    /// How open the sidebar is this frame, from 0 (collapsed) to 1 (open).
-    /// Repaints only while it moves.
-    /// Also refreshes where the window controls are, before anything is laid
-    /// out against them.
     pub(crate) fn openness(&mut self, ctx: &Context, top_inset: f32, open: bool) -> f32 {
         self.measure(ctx, top_inset);
         let seconds = if self.animate { SLIDE_SECONDS } else { 0.0 };
@@ -72,8 +46,6 @@ impl SidebarSlide {
         )
     }
 
-    /// Draws the toggle and reads ⌘B. Returns true when the user asked to
-    /// open or collapse the sidebar this frame.
     pub(crate) fn toggle(
         &mut self,
         ctx: &Context,
@@ -92,11 +64,9 @@ impl SidebarSlide {
             "Ctrl B"
         };
         let clicked = egui::Area::new(Id::unique("sidebar-toggle"))
-            // Above the panels, below menus, tooltips and dialogs.
             .order(Order::Middle)
             .fixed_pos(self.rect(top_inset).min)
             .show(ctx, |ui| {
-                // The shortcut reads as a keycap, like the other shortcut hints.
                 widgets::icon_button_with(ui, Icon::Sidebar, TOGGLE, false, label, None)
                     .on_hover_ui(|ui| widgets::shortcut_tooltip(ui, label, &[keys]))
                     .clicked()
@@ -105,8 +75,6 @@ impl SidebarSlide {
         let toggled = clicked || ctx.input_mut(|input| input.consume_shortcut(&SHORTCUT));
         if toggled {
             self.animate = !motion.is_reduced();
-            // A menu anchored in the sidebar would otherwise reopen, detached,
-            // when the sidebar comes back.
             egui::Popup::close_all(ctx);
         }
         toggled
@@ -114,8 +82,6 @@ impl SidebarSlide {
 }
 
 impl SidebarSlide {
-    /// Reads the window controls' position when the window first exists and
-    /// whenever full screen changes, never on ordinary frames.
     fn measure(&mut self, ctx: &Context, top_inset: f32) {
         if top_inset <= 0.0 {
             return;
@@ -128,9 +94,6 @@ impl SidebarSlide {
         self.controls = if full_screen { None } else { window_controls() };
     }
 
-    /// Where the toggle sits: centered on the traffic lights and right of them
-    /// on macOS, at the start of the brand row elsewhere. Full screen hides the
-    /// traffic lights, so the toggle takes their place.
     pub(crate) fn rect(&self, top_inset: f32) -> Rect {
         toggle_rect(top_inset, self.full_screen == Some(true), self.controls)
     }
@@ -158,9 +121,6 @@ pub(crate) fn toggle_rect(
     )
 }
 
-/// Asks AppKit where it drew the zoom button, the rightmost traffic light, so
-/// the toggle lines up on any macOS version. `None` off the main thread or
-/// before the window exists.
 #[cfg(target_os = "macos")]
 fn window_controls() -> Option<WindowControls> {
     use objc2::MainThreadMarker;
@@ -173,7 +133,6 @@ fn window_controls() -> Option<WindowControls> {
     if zoom.isHidden() {
         return None;
     }
-    // Window coordinates start at the bottom-left of the window's frame.
     let frame = zoom.convertRect_toView(zoom.bounds(), None);
     let height = window.frame().size.height;
     let controls = WindowControls {
@@ -188,14 +147,10 @@ fn window_controls() -> Option<WindowControls> {
     None
 }
 
-/// How far the brand moves right to make room for a toggle in its row.
 pub(crate) fn brand_lead(top_inset: f32) -> f32 {
     if top_inset > 0.0 { 0.0 } else { TOGGLE + 4.0 }
 }
 
-/// Extra leading space for a row at `row` whose content starts `pad` in, so
-/// it never passes beneath the toggle. Zero once the row starts clear of the
-/// toggle, below it or right of it, as it does while the sidebar is open.
 pub(crate) fn toggle_lead(toggle: Rect, row: Rect, pad: f32) -> f32 {
     if row.top() >= toggle.bottom() {
         return 0.0;
@@ -203,9 +158,6 @@ pub(crate) fn toggle_lead(toggle: Rect, row: Rect, pad: f32) -> f32 {
     (toggle.right() + CLEARANCE - row.left() - pad).max(0.0)
 }
 
-/// The sidebar panel, slid toward the window edge by how collapsed it is.
-/// The contents keep their full width and are clipped, so nothing reflows
-/// while the sidebar moves; a collapsed sidebar is not laid out at all.
 pub(crate) fn sidebar_panel<R>(
     ui: &mut Ui,
     openness: f32,
@@ -268,7 +220,6 @@ pub(crate) fn banner(ui: &mut Ui, lead: f32) {
         });
 }
 
-/// The banners' padding, plus `lead` on the left to clear the toggle.
 pub(crate) fn banner_margin(lead: f32) -> Margin {
     Margin {
         left: (BANNER_PAD + lead).round() as i8,
@@ -280,7 +231,6 @@ pub(crate) fn banner_margin(lead: f32) -> Margin {
 
 pub(crate) const BANNER_PAD: f32 = 20.0;
 
-/// Empty space that moves the window, for layouts drawn under the title bar.
 pub(crate) fn drag_region(ui: &mut Ui, height: f32) -> Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     drag_area(ui, rect, "sidebar-drag");
@@ -316,11 +266,9 @@ mod tests {
             toggle_rect(28.0, false, None).center().y,
             WindowControls::STANDARD.center_y
         );
-        // Full screen hides the controls; the toggle takes their place.
         let full = toggle_rect(28.0, true, Some(tahoe));
         assert_eq!(full.left(), 12.0);
         assert_eq!(full.center().y, 14.0);
-        // No title bar band: the brand row.
         assert_eq!(
             toggle_rect(0.0, false, Some(tahoe)).min,
             pos2(8.0, BRAND_ROW_TOP)

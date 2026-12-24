@@ -1,7 +1,3 @@
-//! The desktop's source-control flow against a real server, real Git
-//! repositories and a bare remote: review, draft, commit, push, open a pull
-//! request, and see a rejected push as durable state.
-
 #[path = "support/sidebar.rs"]
 mod sidebar;
 mod support;
@@ -33,8 +29,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Writes the file its prompt names into the thread's checkout. Drafts
-/// come from the replay provider.
 struct WritingAgent;
 
 #[async_trait::async_trait]
@@ -88,18 +82,13 @@ impl ProviderDriver for WritingAgent {
     }
 }
 
-/// Head, base, title, body and draft of an opened pull request.
 type Opened = (String, String, String, String, bool);
 
 #[derive(Default)]
 struct RecordingHost {
     opened: Mutex<Vec<Opened>>,
-    /// Refuses the next pull request with this failure.
     refuse_next: Mutex<Option<GitFailure>>,
-    /// The pull requests open on the host by head branch, wherever they
-    /// were opened.
     open: Mutex<Vec<(String, PullRequestRef)>>,
-    /// Lookups fail, as with no network or a signed-out CLI.
     unreachable: std::sync::atomic::AtomicBool,
 }
 
@@ -170,7 +159,6 @@ impl HostAdapter for RecordingHost {
     }
 }
 
-/// The value of the text input that currently starts with `prefix`.
 fn input_value(desktop: &Desktop, prefix: &str) -> Option<String> {
     desktop
         .window
@@ -194,7 +182,6 @@ impl Desktop {
         }
     }
 
-    /// Applies client updates until the drawn window satisfies `until`.
     fn wait_until(&mut self, reason: &str, until: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         self.draw();
@@ -251,7 +238,6 @@ impl Desktop {
         })
     }
 
-    /// The newest git operation once it settled.
     fn settled(&mut self, reason: &str, count: usize) -> meridian_core::git::GitOperation {
         self.wait(reason, |model| {
             model.thread.as_ref().is_some_and(|state| {
@@ -460,7 +446,6 @@ fn a_worktree_thread_ships_from_review_to_pull_request_in_the_desktop() {
     desktop.wait_until("the uncommitted count", |desktop| {
         desktop.has(Role::Tab, "Uncommitted, 1 file")
     });
-    // The turn view is unchanged: the turn list stays the default source.
     assert!(desktop.has(Role::Tab, "Turns"));
     assert!(
         desktop.shows(&branch),
@@ -520,7 +505,6 @@ fn a_worktree_thread_ships_from_review_to_pull_request_in_the_desktop() {
         git(&remote, &["rev-parse", &format!("refs/heads/{branch}")]),
         sha
     );
-    // The header names the branch; the sync line names only its remote.
     desktop.wait_until("the synced upstream", |desktop| {
         desktop.shows("Up to date with origin")
     });
@@ -547,7 +531,6 @@ fn a_worktree_thread_ships_from_review_to_pull_request_in_the_desktop() {
     desktop.wait_until("the pull request link", |desktop| {
         desktop.has(Role::Button, "#42") && desktop.shows("Pull request #42 is open")
     });
-    // The project's own checkout was never written.
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
     assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
 
@@ -594,7 +577,6 @@ fn a_rejected_push_stays_on_screen_with_what_to_do_next() {
         GitOperationStatus::Succeeded
     );
 
-    // Someone else pushes to the branch, then the thread commits again.
     let other = temp.path().join("other");
     git(
         temp.path(),
@@ -647,7 +629,6 @@ fn a_rejected_push_stays_on_screen_with_what_to_do_next() {
         desktop.shows("The remote branch moved ahead") && desktop.shows("Pull or rebase")
     });
 
-    // The failure is durable: a fresh window on the same server shows it.
     let url = format!("http://{}", server.local_addr());
     let mut fresh = Desktop {
         window: egui_kittest::Harness::builder()
@@ -666,7 +647,6 @@ fn a_rejected_push_stays_on_screen_with_what_to_do_next() {
     fresh.wait_until("the durable failure", |desktop| {
         desktop.shows("The remote branch moved ahead")
     });
-    // Dismissing hides it; nothing was forced onto the remote.
     fresh.click(Role::Button, "Dismiss");
     assert!(!fresh.shows("The remote branch moved ahead"));
     assert_eq!(
@@ -701,7 +681,6 @@ fn a_commit_on_the_default_branch_asks_first_in_the_desktop() {
     desktop.wait_until("the uncommitted file", |desktop| {
         desktop.has(Role::CheckBox, "Include feature.txt")
     });
-    // The thread works in the project's own checkout, which is on main.
     let editor = desktop
         .window
         .get_by_role_and_label(Role::MultilineTextInput, "Commit message");
@@ -712,7 +691,6 @@ fn a_commit_on_the_default_branch_asks_first_in_the_desktop() {
         desktop.has(Role::Button, "Commit to main")
     });
 
-    // Cancelling starts nothing.
     desktop.click(Role::Button, "Cancel");
     desktop.window.run_steps(2);
     assert!(
@@ -730,7 +708,6 @@ fn a_commit_on_the_default_branch_asks_first_in_the_desktop() {
         "the composer stays as it was"
     );
 
-    // Confirming runs the write on the default branch.
     desktop.click(Role::Button, "Commit 1 file");
     desktop.wait_until("the confirmation again", |desktop| {
         desktop.has(Role::Button, "Commit to main")
@@ -801,7 +778,6 @@ fn a_pull_request_that_failed_reopens_with_what_was_sent() {
     desktop.wait_until("the drafted pull request", |desktop| {
         desktop.enabled("Create pull request")
     });
-    // The user rewords the title and opens it as a draft.
     let title = desktop
         .window
         .query_all_by_role(Role::TextInput)
@@ -824,8 +800,6 @@ fn a_pull_request_that_failed_reopens_with_what_was_sent() {
         "the dialog stays closed until the user opens it"
     );
 
-    // The host refused the content, so the card offers the form back
-    // rather than sending it again unchanged.
     assert!(!desktop.has(Role::Button, "Try again"));
     desktop.click(Role::Button, "Edit and try again");
     desktop.wait_until("the restored pull request", |desktop| {
@@ -900,13 +874,11 @@ fn new_commits_after_a_pull_request_can_open_another() {
         desktop.settled("the pull request", 2).status,
         GitOperationStatus::Succeeded
     );
-    // Everything on the branch is in it: the link alone.
     desktop.wait_until("the pull request link", |desktop| {
         desktop.has(Role::Button, "#42")
     });
     assert!(!desktop.has(Role::Button, "Pull request"));
 
-    // The host merged it; the thread keeps working on the branch.
     host.open.lock().unwrap().clear();
     let worktree = PathBuf::from(
         desktop
@@ -918,19 +890,13 @@ fn new_commits_after_a_pull_request_can_open_another() {
             .and_then(|state| state.thread.as_ref()?.worktree_path.clone())
             .unwrap(),
     );
-    // A follow-up committed from a terminal, so the pull request's card
-    // is still the newest one on screen.
     std::fs::write(worktree.join("follow_up.txt"), "more\n").unwrap();
     git(&worktree, &["add", "follow_up.txt"]);
     git(&worktree, &["commit", "-qm", "Follow up"]);
     desktop.click(Role::Button, "Reread the checkout");
-    // The host says nothing is open now: the merged link goes, and a new
-    // pull request is the next step.
     desktop.wait_until("the action without the merged link", |desktop| {
         desktop.enabled("Pull request") && !desktop.has(Role::Button, "#42")
     });
-    // Past the commits it was opened with, the card no longer claims the
-    // host still has it open.
     desktop.wait_until("the past-tense card", |desktop| {
         desktop.shows("Opened pull request #42")
     });
@@ -955,7 +921,6 @@ fn new_commits_after_a_pull_request_can_open_another() {
     runtime.block_on(server.shutdown()).unwrap();
 }
 
-/// Commits the agent's file from the Uncommitted tab.
 fn commit_agent_file(desktop: &mut Desktop) {
     desktop.click(Role::Button, "Changed files");
     desktop.wait_until("the uncommitted count", |desktop| {
@@ -990,7 +955,6 @@ fn a_pull_request_opened_outside_meridian_is_shown_instead_of_offering_another()
         mut desktop,
         thread_id,
     } = fixture();
-    // The agent, another thread or the browser opened one for this branch.
     host.open.lock().unwrap().push((
         format!("meridian/{thread_id}"),
         PullRequestRef {

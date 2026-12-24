@@ -1,6 +1,3 @@
-//! The composer's menu: the models with what each is for, the rest behind
-//! "More models", and the agents to the side.
-
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -26,8 +23,6 @@ fn open(harness: &mut Harness<'_, Shell>, label: &str) {
     steps(harness, 8);
 }
 
-/// A thread on the replay agent with `names` to choose from, the first of them
-/// the agent's default.
 fn shell_with_models(pinned: Option<&str>, names: &[&str]) -> (Shell, Thread) {
     let (mut shell, _, mut thread) = shell_with_thread("Menu");
     thread.model_selection.model = pinned.map(str::to_owned);
@@ -161,7 +156,6 @@ fn models_that_do_not_fit_wait_behind_more_models_and_can_be_searched() {
     let button = harness.get_by_label("Model 30").rect();
     open(&mut harness, "Model 30");
 
-    // The running model is on the first page even from far down the catalog.
     assert!(harness.get_all_by_label("Model 30").count() > 1);
     assert!(harness.query_by_label("Model 5").is_none());
     assert!(

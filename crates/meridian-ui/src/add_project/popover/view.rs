@@ -1,6 +1,3 @@
-//! Drawing the popover: placement against its button, the field with its
-//! ghosted completion, the list, and the keys taken before the field.
-
 use super::{Popover, Row};
 use crate::add_project::paint::{
     FIELD, FOOTER, GLYPH, GLYPH_GAP, LIST_PAD, ROW, browse_row, folder_row, footer,
@@ -20,24 +17,19 @@ use egui::{
 use meridian_server::workspace_files::folders::{FolderListing, MAX_MATCHES, MAX_RECENT};
 
 const WIDTH: f32 = 340.0;
-/// The most rows any listing shows: completions, or the folder panel's row,
-/// the recent section's caption and the recent repositories.
 const MAX_ROWS: usize = if MAX_MATCHES > MAX_RECENT + 2 {
     MAX_MATCHES
 } else {
     MAX_RECENT + 2
 };
-/// Where the popover sits against the sidebar's add button.
 const HANG_LEFT: f32 = 16.0;
 const HANG_GAP: f32 = 6.0;
 const RISE: f32 = 6.0;
 const OPEN_TIME: f32 = 0.16;
 const PLACEHOLDER: &str = "Paste a path or type ~/ to find a folder";
-/// The field's accessible name; the placeholder goes once text is typed.
 const FIELD_LABEL: &str = "Folder path";
 
 impl Popover {
-    /// Draws one frame. Returns what was picked, and whether to close.
     pub(in crate::add_project) fn show(
         &mut self,
         context: &Context,
@@ -78,9 +70,6 @@ impl Popover {
             screen.left() + 8.0,
             (screen.right() - WIDTH - 8.0).max(screen.left() + 8.0),
         );
-        // Below its button when it fits, above it when it would run off the
-        // window. The height is last frame's; a frame drawn with a stale one
-        // is discarded, so the popover never shows in the wrong place.
         let height = self.rect.map_or(0.0, |rect| rect.height());
         let tallest = FIELD + 2.0 * LIST_PAD + (MAX_ROWS as f32) * ROW + FOOTER + 2.0;
         let above = *self
@@ -141,7 +130,6 @@ impl Popover {
         model: &AppModel,
         outbox: &mut Vec<ClientCommand>,
     ) -> (Option<Pick>, bool) {
-        // Escape closes it wherever focus went inside it, such as a link.
         if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
             return (None, true);
         }
@@ -178,7 +166,6 @@ impl Popover {
         (pick, false)
     }
 
-    /// Moves the highlight with the arrows, and completes it with Tab.
     fn navigate(
         &mut self,
         ui: &Ui,
@@ -212,7 +199,6 @@ impl Popover {
         }
     }
 
-    /// The problem bar while one is shown, else the list.
     fn body(
         &mut self,
         ui: &mut Ui,
@@ -227,7 +213,6 @@ impl Popover {
         let folder = problem_bar(ui, problem)?;
         self.query = abbreviate(&folder.path, self.home.as_deref());
         self.problem = None;
-        // The link took focus with the click; typing goes on in the field.
         self.focus = true;
         self.set_cursor_to_end(ui, field_id);
         self.request(model, outbox);
@@ -246,8 +231,6 @@ impl Popover {
             (Icon::Folder, theme::text_muted())
         };
         widgets::paint_icon(ui, glyph, icon, color);
-        // The editor is exactly one line tall and centred on the glyph, so
-        // the caret, the text and the placeholder share its middle.
         let font = theme::mono(12.5);
         let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
         let left = glyph.right() + GLYPH_GAP;
@@ -298,7 +281,6 @@ impl Popover {
         state.store(ui.ctx(), id);
     }
 
-    /// The rest of the highlighted folder's name, faint after the caret.
     fn paint_ghost(&self, ui: &Ui, field: &egui::text_edit::TextEditOutput) {
         let typed = self.typed_name();
         if typed.is_empty() || !self.current() || !field.response.response.has_focus() {
@@ -336,7 +318,6 @@ impl Popover {
         ui.painter().galley(end, galley, ink);
     }
 
-    /// The rows under the field. Returns a clicked pick.
     fn list(&mut self, ui: &mut Ui, connected: bool) -> Option<Pick> {
         let rows = self.rows();
         if !connected || rows.is_empty() {
@@ -374,10 +355,7 @@ impl Popover {
         clicked
     }
 
-    /// What the list says when it has no rows.
     fn empty_message(&self, connected: bool) -> &'static str {
-        // An answer for earlier text stands in while typing, unless it is
-        // the recent list, which says nothing about a typed path.
         match &self.listing {
             _ if !connected => "Connect to Meridian to add a project.",
             Some(Ok(FolderListing::Recent { .. })) | None => "Looking for folders…",
@@ -386,7 +364,6 @@ impl Popover {
     }
 }
 
-/// The keys the popover acts on, taken before the field can see them.
 struct Keys {
     down: bool,
     up: bool,

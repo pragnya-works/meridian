@@ -1,7 +1,3 @@
-//! View-independent UI state. Server updates are folded in here so the
-//! rendering code only reads; every rule about ordering and staleness lives in
-//! one place that tests can drive without a window.
-
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::timeline::{AgentControl, AgentDrafts};
 use meridian_core::domain::{Project, ProviderRequestKind, RunStatus, Thread, ThreadState};
@@ -93,9 +89,6 @@ impl Activity {
     }
 }
 
-/// A `thread.get` in flight. Events for that thread that arrive meanwhile are
-/// replayed onto the response: they are full snapshots, so replay is safe even
-/// when the response already includes them.
 struct PendingLoad {
     thread_id: ThreadId,
     id: u64,
@@ -115,15 +108,8 @@ pub struct AppModel {
     loading: Option<PendingLoad>,
     next_load_id: u64,
     activity: HashMap<ThreadId, Activity>,
-    /// Deleted threads, so a list or load that predates a deletion cannot
-    /// bring the thread back.
     deleted: HashSet<ThreadId>,
-    /// Deleted projects, for the same reason. Project IDs are never reused.
     deleted_projects: HashSet<ProjectId>,
-    /// Threads seen in events since a full thread list was requested, and
-    /// whether an event carried the thread itself. The list may predate them,
-    /// so they survive it; any other thread it omits was deleted while this
-    /// client was not listening.
     listing: Option<HashMap<ThreadId, bool>>,
 }
 
@@ -150,12 +136,10 @@ impl Default for AppModel {
 }
 
 impl AppModel {
-    /// Folds one client update into the model and returns follow-up commands.
     pub fn apply(&mut self, update: ClientUpdate) -> Vec<ClientCommand> {
         match update {
             ClientUpdate::Connected => {
                 self.connection = ConnectionState::Connected;
-                // Every connection starts with a full refresh.
                 self.listing = Some(HashMap::new());
             }
             ClientUpdate::Disconnected => self.connection = ConnectionState::Disconnected,
@@ -208,8 +192,6 @@ impl AppModel {
                     for thread_id in gone {
                         self.forget_thread(thread_id);
                     }
-                    // Some changes, like the agent that ran a turn, leave
-                    // `updated_at` alone, so a tie goes to the event.
                     threads.retain(|listed| {
                         seen.get(&listed.id) != Some(&true)
                             || self.threads.iter().any(|thread| {
@@ -233,9 +215,6 @@ impl AppModel {
                 }
             }
             ClientUpdate::CustomModelUpdated(Err(error)) => self.push_error(error),
-            // The provider's list is read again the next time it is shown;
-            // the current one stays visible meanwhile. Lists for a chosen
-            // model hold that model's own reasoning levels and stay as they are.
             ClientUpdate::ProviderChanged(id) => {
                 if let Some(entry) = self
                     .models
@@ -332,7 +311,6 @@ impl AppModel {
             .map_or(ThreadStatus::Idle, Activity::status)
     }
 
-    /// What the user can do with the sub-agents of `state` now.
     pub(crate) fn agent_control<'a>(
         &self,
         state: &ThreadState,
@@ -384,8 +362,6 @@ impl AppModel {
     }
 
     fn finish_load(&mut self, thread_id: ThreadId, load_id: u64, mut state: ThreadState) {
-        // A → B → A can leave two requests for A in flight. Only the latest
-        // one owns the events buffered since the current selection began.
         let Some(pending) = self
             .loading
             .take_if(|pending| pending.id == load_id && pending.thread_id == thread_id)
@@ -449,8 +425,6 @@ impl AppModel {
         self.deleted.insert(thread_id);
     }
 
-    /// The server removed the project with all of its threads in one commit,
-    /// so they all go now rather than as their deletion events arrive.
     fn forget_project(&mut self, project_id: ProjectId) {
         let threads = self
             .threads
@@ -468,8 +442,6 @@ impl AppModel {
         self.deleted_projects.insert(project_id);
     }
 
-    /// List responses merge into what events already delivered, keeping
-    /// whichever snapshot is newer. A deleted thread never comes back.
     fn upsert_thread(&mut self, thread: Thread) {
         if self.deleted.contains(&thread.id) {
             return;
@@ -773,7 +745,6 @@ mod tests {
 
         model.apply(ClientUpdate::Disconnected);
         model.apply(ClientUpdate::Connected);
-        // Created after the server read the list, but delivered first.
         model.apply(ClientUpdate::Events(created_meanwhile.create("new")));
         model.apply(ClientUpdate::Threads(vec![
             kept.state.thread.clone().unwrap(),
@@ -792,7 +763,6 @@ mod tests {
             "the deleted selection is cleared"
         );
 
-        // Later lists merge again.
         model.apply(ClientUpdate::Threads(vec![]));
         assert_eq!(model.threads.len(), 2);
     }

@@ -1,7 +1,3 @@
-//! Adding a project: the popover, its folder listing, the stand-in row while
-//! the server confirms, dropped folders, the folder panel, and the whole
-//! path against a real server.
-
 use egui::accesskit::Role;
 use egui::epaint::Shape;
 use egui_kittest::Harness;
@@ -30,8 +26,6 @@ fn harness(shell: Shell) -> Harness<'static, Shell> {
         .build_ui_state(|ui, shell| shell.ui(ui), shell)
 }
 
-/// Frames enough for a click, its popover and its focus to settle. The
-/// pending row's spinner keeps asking for frames, so `run` would not end.
 fn settle(harness: &mut Harness<'_, Shell>) {
     harness.run_steps(4);
 }
@@ -94,8 +88,6 @@ fn answer(harness: &mut Harness<'_, Shell>, query: &str, listing: FolderListing)
     settle(harness);
 }
 
-/// Opens the popover from the sidebar and answers its first query with
-/// `recent`.
 fn open(harness: &mut Harness<'_, Shell>, recent: Vec<Folder>) {
     harness.get_by_role_and_label(Role::Button, "Add").click();
     settle(harness);
@@ -182,7 +174,6 @@ fn typing_keeps_one_query_in_flight_and_ignores_answers_for_older_text() {
         ["/srv/cod"],
         "the latest text is asked for once the answer lands"
     );
-    // The older answer stands in meanwhile, so the list does not flash empty.
     harness.get_by_role_and_label(Role::Button, "cache");
 
     let current = FolderListing::Matches {
@@ -225,7 +216,6 @@ fn enter_adds_the_highlighted_folder_and_a_rejection_reopens_with_the_path() {
     };
     answer(&mut harness, "/example/work", listing);
 
-    // Down moves to the second row, up wraps back past the first.
     harness.key_press(egui::Key::ArrowDown);
     harness.key_press(egui::Key::ArrowUp);
     harness.key_press(egui::Key::ArrowUp);
@@ -313,7 +303,6 @@ fn tab_completes_into_the_highlighted_folder() {
         ["/example/atlas/"]
     );
 
-    // Inside the folder it names, Tab has nothing left to complete.
     let listing = FolderListing::Matches {
         exact: Some(folder("atlas", "/example/atlas")),
         folders: vec![],
@@ -485,7 +474,6 @@ fn the_shortcut_opens_the_folder_panel_and_adds_what_it_picks() {
         ("atlas", "/srv/code/atlas")
     );
 
-    // The popover's first row is the same panel.
     harness.get_by_role_and_label(Role::Button, "Add").click();
     settle(&mut harness);
     picked.set(Some(PathBuf::from("/srv/code/edward")));
@@ -563,7 +551,6 @@ fn dropped_folders_become_projects_and_dropped_files_stay_with_the_composer() {
     harness.get_by_label("Adding atlas");
     harness.get_by_label("Adding edward");
 
-    // A file is an attachment, as before, and a mixed drop stays one too.
     harness.input_mut().hovered_files.push(egui::HoveredFile {
         path: Some(notes.clone()),
         mime: String::new(),
@@ -609,7 +596,6 @@ fn the_welcome_page_opens_the_panel_or_the_popover() {
     assert_eq!(folder_queries(&harness.state_mut().take_commands()), [""]);
 }
 
-/// A window and a client connected to a real server.
 struct Desktop {
     window: Harness<'static, Shell>,
     client: UiClient,
@@ -623,7 +609,6 @@ impl Desktop {
         }
     }
 
-    /// Applies server updates until the drawn window satisfies `until`.
     fn wait(&mut self, reason: &str, until: impl Fn(&Harness<'_, Shell>) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         self.draw();
@@ -723,7 +708,6 @@ fn projects_are_added_from_typed_paths_and_the_panel_on_a_real_server() {
     assert_eq!(Path::new(&projects[0].workspace_root), design.as_path());
     assert!(field(&desktop.window).is_none());
 
-    // The same folder again selects the project instead of adding another.
     desktop
         .window
         .get_by_role_and_label(Role::Button, "Add")
@@ -745,7 +729,6 @@ fn projects_are_added_from_typed_paths_and_the_panel_on_a_real_server() {
         1
     );
 
-    // A typo is caught before anything is sent, with the likely folder.
     desktop
         .window
         .get_by_role_and_label(Role::Button, "Add")
@@ -769,7 +752,6 @@ fn projects_are_added_from_typed_paths_and_the_panel_on_a_real_server() {
         1
     );
 
-    // The folder panel adds what it picks without another step.
     picked.set(Some(notes.clone()));
     desktop
         .window

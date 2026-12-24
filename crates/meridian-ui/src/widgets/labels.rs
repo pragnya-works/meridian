@@ -1,9 +1,6 @@
-//! Captions, paths, centred text and how times and durations read.
-
 use crate::theme;
 use egui::{Align2, Color32, Rect, Response, RichText, Role, Ui, WidgetInfo, WidgetText};
 
-/// Section label in sentence case, as used in the sidebar.
 pub fn caption(ui: &mut Ui, text: &str) {
     ui.label(
         egui::RichText::new(text)
@@ -12,7 +9,6 @@ pub fn caption(ui: &mut Ui, text: &str) {
     );
 }
 
-/// `path` with the home directory written as `~`.
 pub(crate) fn shorten_home(path: &str) -> String {
     match std::env::var("HOME") {
         Ok(home) if !home.is_empty() && path.starts_with(&home) => {
@@ -22,9 +18,6 @@ pub(crate) fn shorten_home(path: &str) -> String {
     }
 }
 
-/// A workspace path in monospace chrome. It is shown whole when it fits;
-/// otherwise its middle collapses so the leaf folders, which tell workspaces
-/// apart, stay visible. The full path stays the accessible label and tooltip.
 pub(crate) fn path_label(ui: &mut Ui, path: &str, font: egui::FontId, color: Color32) -> Response {
     let full = shorten_home(path);
     let glyph = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
@@ -35,8 +28,6 @@ pub(crate) fn path_label(ui: &mut Ui, path: &str, font: egui::FontId, color: Col
     response.on_hover_text(path)
 }
 
-/// `path` in at most `max_chars`, keeping its last two components. A path
-/// with nothing to collapse comes back unchanged for the label to truncate.
 pub(crate) fn compact_path(path: &str, max_chars: usize) -> String {
     let path = shorten_home(path);
     if path.chars().count() <= max_chars {
@@ -69,7 +60,6 @@ pub(crate) fn compact_path(path: &str, max_chars: usize) -> String {
     format!("{prefix}{suffix}")
 }
 
-/// Single-line label that truncates with an ellipsis instead of wrapping.
 pub fn truncated(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     ui.add(egui::Label::new(text).truncate())
 }
@@ -79,7 +69,6 @@ pub fn centered_text(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, color:
         .text(rect.center(), Align2::CENTER_CENTER, text, font, color);
 }
 
-/// Formats an age as a compact relative label: "now", "5m", "3h", "2d".
 pub fn relative_time(
     then: chrono::DateTime<chrono::Utc>,
     now: chrono::DateTime<chrono::Utc>,
@@ -94,7 +83,6 @@ pub fn relative_time(
     }
 }
 
-/// Formats a duration as "850ms", "12s", or "3m 05s".
 pub fn duration_label(millis: i64) -> String {
     let millis = millis.max(0);
     if millis < 1_000 {

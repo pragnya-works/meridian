@@ -294,7 +294,6 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
 
     let mut changed = checkpoint(2);
     changed.commit_id = Some("new-head".to_owned());
-    // Binary and mode-only changes have no line additions or deletions.
     changed.files.push(CheckpointFile {
         path: "logo.png".to_owned(),
         added_lines: 0,
@@ -730,7 +729,6 @@ fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
         .collect::<Vec<_>>();
     assert_eq!(glyph_centers.len(), 4, "two tool icons and two carets");
 
-    // Opening a row carries the rail past its details to the next icon.
     harness
         .get_by_role_and_label(Role::Button, "Read files: README.md")
         .click();
@@ -912,7 +910,6 @@ fn a_running_turn_shows_the_pixel_loader_beside_a_shimmering_label_and_timer() {
         .iter()
         .fold(egui::Rect::NOTHING, |grid, cell| grid.union(*cell));
     assert!((grid.width() - 15.0).abs() <= 1.0 && (grid.height() - 15.0).abs() <= 1.0);
-    // The grid sits on the rail node, 19pt left of where the text column starts.
     let node = egui::pos2(label.left() - 19.0, label.center().y);
     assert!(
         (grid.center() - node).abs().max_elem() <= 1.0,
@@ -1254,10 +1251,6 @@ fn text_shape_bounds(harness: &Harness<'_, ThreadState>, prefix: &str) -> Option
 fn streaming_text_chains_into_the_working_row_like_a_tool_row() {
     use meridian_core::domain::{RunStatus, TurnItemKind, TurnItemStatus};
 
-    // The working row uses the same 32px rail row as tool rows, so the visual
-    // gap from streaming text to its centered label must match the equivalent
-    // text-to-tool transition exactly: 16px of layout spacing plus the row's
-    // internal centering.
     let harness = chain_harness(
         RunStatus::Running,
         vec![(
@@ -1278,7 +1271,6 @@ fn streaming_text_chains_into_the_working_row_like_a_tool_row() {
     );
     assert!(harness.query_by_label("Copy response").is_none());
 
-    // Reference: the same transition into a tool row measures identically.
     let reference = chain_harness(
         RunStatus::Running,
         vec![
@@ -1312,9 +1304,6 @@ fn streaming_text_chains_into_the_working_row_like_a_tool_row() {
 fn the_response_footer_waits_for_the_run_to_settle() {
     use meridian_core::domain::{RunStatus, TurnItemKind, TurnItemStatus};
 
-    // A completed message in a still-active run must not insert the footer
-    // into the chain: no copy row, and the following tool keeps continuation
-    // spacing.
     let active = chain_harness(
         RunStatus::Running,
         vec![
@@ -1345,7 +1334,6 @@ fn the_response_footer_waits_for_the_run_to_settle() {
         text.1
     );
 
-    // Once the run settles, the footer appears as before.
     let settled = chain_harness(
         RunStatus::Completed,
         vec![(
@@ -1385,8 +1373,6 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
     };
     use TurnItemKind::{Reasoning, ToolCall};
     use TurnItemStatus::{Completed, Streaming};
-    // Rows whose labels, carets and meta all differ: none may change the
-    // row's height or the gap to the next one.
     let items = vec![
         item(
             1,
@@ -1539,7 +1525,6 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 9, "every rail row paints its lead label");
 
-    // Collapsed rows abut at exactly the 32pt row height.
     for (index, pair) in rows.windows(2).enumerate() {
         if [2, 5, 6].contains(&index) {
             continue;
@@ -1552,7 +1537,6 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
         );
     }
 
-    // The rail runs only past open details, never as stubs between rows.
     let hairlines = harness
         .output()
         .shapes
@@ -1567,15 +1551,11 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
     assert_eq!(hairlines.len(), 2, "{hairlines:?}");
     assert!(hairlines.iter().all(|length| *length > 32.0));
 
-    // The row supplies the verb, so an agent's "Ran" title is not repeated,
-    // and a mono target shares the verb's baseline.
     assert!(texts.iter().all(|(text, ..)| !text.starts_with("Ran ")));
     assert_eq!(find("Ran").2, find("gh").2);
     assert_eq!(find("Running").2, find("sleep, gh").2);
     assert_eq!(find("Working").2, find("20.0s").2);
 
-    // An expanded command with no output, exit code or cwd still shows the
-    // command, with the same space above the details as below them.
     let code_panels = harness
         .output()
         .shapes

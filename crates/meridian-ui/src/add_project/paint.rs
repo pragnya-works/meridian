@@ -1,6 +1,3 @@
-//! How the add-project surfaces are drawn: the popover's rows and footer,
-//! the problem bar, the welcome page's shortcut button.
-
 use super::popover::Problem;
 use super::{abbreviate, open_shortcut};
 use crate::theme;
@@ -14,7 +11,6 @@ use std::path::Path;
 
 pub(super) const FIELD: f32 = 42.0;
 pub(super) const ROW: f32 = 32.0;
-/// Rows inset from the popover's edges, and their content from the row's.
 const ROW_MARGIN: f32 = 6.0;
 const ROW_PAD: f32 = 8.0;
 pub(super) const LIST_PAD: f32 = 6.0;
@@ -23,8 +19,6 @@ pub(super) const GLYPH_GAP: f32 = 10.0;
 const SECTION: f32 = 26.0;
 pub(super) const FOOTER: f32 = 34.0;
 
-/// A project sent to the server and not yet in its list: the accent row
-/// with a spinner where its thread count goes.
 pub(super) fn pending_row(ui: &mut Ui, title: &str) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     response.widget_info(|| {
@@ -73,7 +67,6 @@ pub(super) fn wash_ring() -> Color32 {
     theme::accent_wash().lerp_to_gamma(theme::accent(), 0.12)
 }
 
-/// The highlighted row's plate, or the faint hover plate.
 pub(super) fn row_plate(ui: &Ui, rect: Rect, on: bool) -> Rect {
     let plate = Rect::from_min_max(
         pos2(rect.left() + ROW_MARGIN, rect.top()),
@@ -158,7 +151,6 @@ pub(super) fn folder_row(
         if on { strong } else { theme::text_muted() },
     );
 
-    // Trailing details first, so the name gets whatever room is left.
     let mut right = plate.right() - ROW_PAD;
     if on && typed.is_some() {
         let galley =
@@ -193,7 +185,6 @@ pub(super) fn folder_row(
         strong,
     );
     if typed.is_none() {
-        // Recent rows say where the folder is, in the space that remains.
         let parent = Path::new(&folder.path)
             .parent()
             .map(|parent| abbreviate(&parent.to_string_lossy(), home))
@@ -214,7 +205,6 @@ pub(super) fn folder_row(
     response
 }
 
-/// The folder name, with the part that matches what was typed in bold.
 fn name_job(name: &str, typed: Option<&str>, color: Color32, width: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     let matched = typed
@@ -247,7 +237,6 @@ fn trailing_text(ui: &Ui, right: f32, y: f32, text: &str) -> f32 {
     left
 }
 
-/// A quiet tag with the branch glyph and name, ending on `right`.
 fn branch_badge(ui: &Ui, right: f32, y: f32, branch: &str) -> f32 {
     let galley = widgets::single_line(ui, branch, theme::mono(10.5), theme::text_muted(), 110.0);
     let width = (5.0 + 10.0 + 4.0 + galley.size().x + 5.0).ceil();
@@ -299,7 +288,6 @@ pub(super) fn quiet_line(ui: &mut Ui, text: &str) {
     );
 }
 
-/// The field's outline turns red while a problem is shown.
 pub(super) fn paint_field_ring(ui: &Ui, field: Rect) {
     let rect = field.expand(1.0);
     let radius = CornerRadius {
@@ -316,8 +304,6 @@ pub(super) fn paint_field_ring(ui: &Ui, field: Rect) {
     );
 }
 
-/// Explains why nothing was added. Returns the suggested folder if it was
-/// clicked.
 pub(super) fn problem_bar(ui: &mut Ui, problem: &Problem) -> Option<Folder> {
     let body = TextFormat::simple(theme::body(12.0), theme::danger());
     let path = TextFormat::simple(theme::mono(11.5), theme::danger());
@@ -454,8 +440,6 @@ pub(super) fn pointer_on_hover(ui: &Ui, response: &egui::Response) {
     }
 }
 
-/// The welcome page's primary action: a button that also names its
-/// shortcut, in the button's own ink.
 pub(crate) fn shortcut_button(ui: &mut Ui, label: &str, keys: &str) -> egui::Response {
     let painter = ui.painter();
     let text = painter.layout_no_wrap(label.to_owned(), theme::medium(13.0), theme::on_primary());

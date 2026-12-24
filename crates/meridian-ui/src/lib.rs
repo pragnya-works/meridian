@@ -1,5 +1,3 @@
-//! Native Meridian desktop UI.
-
 mod add_project;
 mod agents;
 pub mod appearance;
@@ -41,8 +39,6 @@ use shell::Shell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Where the UI finds its server. `meridian ui` starts one in-process and
-/// passes its loopback address and a per-launch token.
 pub struct ServerConnection {
     pub url: String,
     pub auth_token: String,
@@ -66,7 +62,6 @@ fn native_options() -> eframe::NativeOptions {
     }
 }
 
-/// Says why the window could not open, and returns once the user has read it.
 pub fn show_startup_error(reason: &str) {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
@@ -75,8 +70,6 @@ pub fn show_startup_error(reason: &str) {
         .show();
 }
 
-/// Opens the window. `appearance_file` holds the user's theme settings and
-/// is created on the first change.
 pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result<()> {
     let (appearance, load_error) = match appearance::load(&appearance_file) {
         Ok(appearance) => (appearance, None),
@@ -85,7 +78,6 @@ pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result
             (appearance::Appearance::default(), Some(error))
         }
     };
-    // Load the reference vocabulary while the window starts.
     std::thread::spawn(tokenizer::load);
     eframe::run_native(
         "Meridian",
@@ -139,8 +131,6 @@ pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result
     )
 }
 
-/// Returns a once-only local crash notice and marks the newest report as seen.
-/// Nothing is uploaded; the path is shown so the user can inspect or share it.
 fn take_crash_notice(appearance_file: &Path) -> Option<String> {
     let folder = appearance_file.parent()?.join("crashes");
     let mut reports = std::fs::read_dir(folder)
@@ -161,7 +151,6 @@ fn take_crash_notice(appearance_file: &Path) -> Option<String> {
     ))
 }
 
-/// Time per frame for applying client updates before painting.
 const UPDATE_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 
 struct MeridianApp {
@@ -171,9 +160,6 @@ struct MeridianApp {
     appearance_file: PathBuf,
 }
 
-/// Starts the self-updater for a released build running from its bundle.
-/// Anything else — a cargo build, a binary on a path — gets no updater and
-/// no update UI at all.
 #[cfg(target_os = "macos")]
 fn spawn_updater(
     context: &egui::Context,
@@ -186,8 +172,6 @@ fn spawn_updater(
     let Some(identity) = meridian_update::identity::current() else {
         return (None, None);
     };
-    // A zero build is an unpackaged local install: no comparison is
-    // meaningful, so updates stay entirely out of the UI.
     if identity.build == 0 {
         return (None, None);
     }
@@ -223,9 +207,6 @@ fn save_changed_appearance(shell: &mut Shell, path: &Path) -> std::io::Result<bo
 }
 
 impl MeridianApp {
-    /// Applies what arrived since the last frame, within a frame's budget. The
-    /// client refills its bounded queue as this drains, so a flood of terminal
-    /// output could otherwise keep the loop going and never paint.
     fn drain_updates(&mut self, ctx: &egui::Context) {
         let started = std::time::Instant::now();
         while let Ok(update) = self.client.updates.try_recv() {
@@ -275,8 +256,6 @@ impl eframe::App for MeridianApp {
         self.flush_commands();
         self.save_appearance();
         if self.shell.restart_for_update() {
-            // The swap is already done and the relaunch helper is waiting on
-            // this process; closing the window is the whole restart.
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }

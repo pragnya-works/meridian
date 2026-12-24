@@ -1,7 +1,3 @@
-//! The source-control side of the inspector: the source tabs, the Git file
-//! lists, the dock that commits, pushes and opens pull requests, and the
-//! dialogs those actions ask through.
-
 use super::git::{self, Confirm, Draft, Git, Source};
 use super::view::{
     INSET, META, ROW, TABS, TEXT_COLUMN, band, changes_label, path_parts, quiet, status,
@@ -22,8 +18,6 @@ use meridian_server::git::{DiffFile, DiffScope, FileChange, GitStatus};
 
 const CHECKBOX: f32 = 14.0;
 
-/// The source tabs under the list header: what each turn changed, what is
-/// not committed yet, and what the branch adds to its base.
 pub(super) fn tabs(ui: &mut Ui, git: &mut Git, turns: usize) {
     let repository = git.status.value.is_some();
     let uncommitted = git.uncommitted.value.as_ref().map(|diff| diff.files.len());
@@ -148,8 +142,6 @@ pub(super) enum ListAction {
     ToggleAll,
 }
 
-/// The uncommitted or branch files, or the state that explains why there
-/// are none.
 pub(super) fn file_list(ui: &mut Ui, git: &Git, scope: DiffScope) -> Option<ListAction> {
     if let Some(error) = &git.status.error {
         status(ui, Some(Icon::Branch), "Source control unavailable", error);
@@ -230,8 +222,6 @@ pub(super) fn file_list(ui: &mut Ui, git: &Git, scope: DiffScope) -> Option<List
                 }
             }
             DiffScope::Branch => {
-                // From the diff's own reply: a status reread lands first,
-                // and its count would run ahead of the files shown.
                 let commits = diff.commits.unwrap_or_default();
                 let against = diff.against.as_deref().unwrap_or("base");
                 format!(
@@ -293,9 +283,6 @@ fn plural(count: u32, noun: &str) -> String {
     }
 }
 
-/// One 32pt file row. The leading column holds the include checkbox for
-/// uncommitted files and a file glyph otherwise; the change letter closes
-/// the row. Returns the row and whether the checkbox was clicked.
 fn file_row(ui: &mut Ui, file: &DiffFile, included: Option<bool>) -> (Response, bool) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &file.path));
@@ -505,15 +492,12 @@ fn paint_checkbox(ui: &Ui, rect: Rect, state: Check, hovered: bool) {
     }
 }
 
-/// Everything the dock needs about the thread.
 pub(super) struct Dock<'a> {
     pub thread_id: &'a ThreadId,
     pub state: &'a ThreadState,
     pub connected: bool,
 }
 
-/// The source-control dock under the list: the newest operation, the
-/// commit composer and the sync actions.
 pub(super) fn dock(ui: &mut Ui, git: &mut Git, dock: Dock<'_>, commands: &mut Vec<ClientCommand>) {
     let Some(status) = git.status.value.clone() else {
         return;
@@ -687,7 +671,6 @@ fn composer(
         });
 }
 
-/// A compact ghost button for controls inside a field.
 fn small_button(ui: &mut Ui, label: &str) -> Response {
     let galley =
         ui.painter()
@@ -722,7 +705,6 @@ fn small_button(ui: &mut Ui, label: &str) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Whether a pull request Meridian opened at `opened_at` is still open.
 fn still_open(
     status: Option<&GitStatus>,
     opened_at: Option<&str>,
@@ -740,11 +722,8 @@ fn still_open(
     }
 }
 
-/// The narrowest the sync line may get beside the buttons.
 const SYNC_LINE_MIN: f32 = 160.0;
 
-/// The sync line: where the branch stands against its remote, then push and
-/// pull request actions. The next step in the ship lane is the primary one.
 fn actions(
     ui: &mut Ui,
     git: &mut Git,
@@ -754,9 +733,6 @@ fn actions(
     uncommitted: bool,
     commands: &mut Vec<ClientCommand>,
 ) {
-    // The host knows about pull requests opened anywhere: by the agent, in
-    // another thread, or in the browser. Without its answer, only the ones
-    // this thread opened are known.
     let host_branch = status.host_branch.as_ref();
     let recorded = git::recorded_pull_request(dock.state).filter(|_| host_branch.is_none());
     let pull_request = host_branch.map_or_else(
@@ -770,18 +746,6 @@ fn actions(
         && status.head.is_some()
         && (status.upstream.is_none() || status.ahead > 0);
     let composing = git.source == Source::Uncommitted && uncommitted;
-    // One primary action at a time, the next step of the ship lane: commit
-    // while composing, else open the pull request (it pushes first), else
-    // push. Pushing leads only when it publishes something: commits the
-    // upstream lacks, or a first push of a branch the base lacks.
-    // The button stays visible when the host is known even if it cannot
-    // open pull requests right now: the disabled state carries the reason,
-    // such as the CLI the user still needs to install.
-    // An open pull request takes every commit pushed to its branch, so it
-    // needs no second one. When the host couldn't answer, a recorded pull
-    // request may have been merged or closed since, and commits made after
-    // it may need a new one: the action comes back beside the link, never
-    // as the primary one, and the server returns the old one if it's open.
     let commits_since_pull_request =
         recorded.is_some_and(|(_, commit)| commit.is_none() || commit != status.head.as_deref());
     let offers_pull_request = (pull_request.is_none()
@@ -793,8 +757,6 @@ fn actions(
         !composing && offers_pull_request && ahead_of_base && pull_request.is_none();
     let push_worthwhile = status.ahead > 0 || (status.upstream.is_none() && ahead_of_base);
     let push_primary = !composing && unpushed && push_worthwhile && !pull_request_primary;
-    // The right-to-left buttons do not narrow the row for the sync line,
-    // so their width is measured by hand to keep the text off them.
     let mut actions_width = 0.0;
     let mut actions = 0;
     if let Some(pull_request) = &pull_request {
@@ -831,8 +793,6 @@ fn actions(
             .truncate(),
         );
     };
-    // Where the line would be squeezed to a few words, it takes its own
-    // row above the buttons instead.
     let inline = widgets::ICON_INLINE + 8.0;
     let stacked = ui.available_width() - actions_width - inline - 6.0 < SYNC_LINE_MIN;
     if stacked {
@@ -954,8 +914,6 @@ fn sync_line(status: &GitStatus) -> (Icon, String, Color32) {
             theme::text_faint(),
         );
     }
-    // The header already names the branch, so an upstream of the same name
-    // is named by its remote alone. One with another name is spelled out.
     let upstream =
         status
             .upstream
@@ -1009,7 +967,6 @@ struct NoticeOutput {
     clicked: Option<usize>,
 }
 
-/// One status card: what happened and what the user can do next.
 fn notice(ui: &mut Ui, tone: Tone, title: &str, detail: &str, actions: &[&str]) -> NoticeOutput {
     let (fill, stroke, icon, color) = match tone {
         Tone::Live => (
@@ -1157,9 +1114,6 @@ fn operation_notice(
                     &[],
                 ),
                 GitAction::CreatePullRequest { title, .. } => match &outcome.pull_request {
-                    // "Is open" is the host's to say. Without its answer it
-                    // holds only for the commits it was opened with; past
-                    // them the host may have merged or closed it.
                     Some(pull_request) => (
                         if still_open(
                             git.status.value.as_ref(),
@@ -1192,8 +1146,6 @@ fn operation_notice(
             let title = failure_title(&operation.action, failure.kind);
             let mut actions: Vec<&str> = Vec::new();
             let confirm = failure.kind == GitFailureKind::ProtectedBranch;
-            // The host refused what was sent, so sending it again unchanged
-            // would fail the same way: the user gets their form back.
             let edit = matches!(operation.action, GitAction::CreatePullRequest { .. })
                 && git::retryable(failure.kind)
                 && !git::transient(failure.kind);
@@ -1257,7 +1209,6 @@ fn failure_title(action: &GitAction, kind: GitFailureKind) -> &'static str {
     }
 }
 
-/// Asks before a commit or push lands on the default branch.
 pub(super) fn confirm_dialog(
     ctx: &egui::Context,
     git: &mut Git,
@@ -1328,8 +1279,6 @@ pub(super) fn confirm_dialog(
     }
 }
 
-/// The pull request form: title and description drafted by the agent,
-/// both editable, then one button to open it.
 pub(super) fn pull_request_dialog(
     ctx: &egui::Context,
     git: &mut Git,
@@ -1508,8 +1457,6 @@ pub(super) fn pull_request_dialog(
                 if supports_draft {
                     ui.add_space(4.0);
                     let state = if form.draft { Check::On } else { Check::Off };
-                    // Right-to-left: the label is added first so the tick
-                    // lands on its left.
                     let label = ui.add(
                         Label::new(
                             RichText::new("Open as draft")
@@ -1575,8 +1522,6 @@ fn branch_chip(ui: &mut Ui, name: &str, width: f32) {
     response.on_hover_text(name);
 }
 
-/// The list header's subtitle: the branch and how it stands against its
-/// upstream.
 pub(super) fn header_subtitle(git: &Git) -> String {
     let Some(status) = &git.status.value else {
         return if git.status.error.is_some() {
@@ -1633,14 +1578,12 @@ mod tests {
                 open_pull_request: Some(pull_request(number)),
             })
         };
-        // The host's answer wins over the commit it was opened at.
         let merged = status("a", Some(HostBranch::default()));
         assert!(!still_open(Some(&merged), Some("a"), &opened));
         let still = status("b", open_on_host(42));
         assert!(still_open(Some(&still), Some("a"), &opened));
         let replaced = status("a", open_on_host(43));
         assert!(!still_open(Some(&replaced), Some("a"), &opened));
-        // Without it, only the commits it was opened with are known to be in it.
         assert!(still_open(Some(&status("a", None)), Some("a"), &opened));
         assert!(!still_open(Some(&status("b", None)), Some("a"), &opened));
         assert!(still_open(None, Some("a"), &opened));

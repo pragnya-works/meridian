@@ -1,5 +1,3 @@
-//! Draws the palette over the window.
-
 use super::entries::{Entry, Section, Typed};
 use super::{Outcome, Palette, Press};
 use crate::emoji::cluster::{Editable, Field};
@@ -12,18 +10,14 @@ use egui::{
 use meridian_core::search::MAX_QUERY_BYTES;
 
 const WIDTH: f32 = 600.0;
-/// From the top of the window, so the list grows downward as matches arrive.
 const TOP: f32 = 72.0;
 const LIST_HEIGHT: f32 = 416.0;
 const ROW: f32 = 32.0;
-/// A row with an excerpt under its title.
 const EXCERPT_ROW: f32 = 48.0;
-/// From a row's leading edge to its text, past the icon.
 const LABEL_X: f32 = 24.0;
 const DETAIL_WIDTH: f32 = 180.0;
 
 impl Palette {
-    /// Draws the palette and applies `presses`. Returns what was picked.
     pub(crate) fn show(
         &mut self,
         ctx: &Context,
@@ -63,8 +57,6 @@ impl Palette {
         modal.inner.or(outside)
     }
 
-    /// The query field, which keeps the keyboard while the palette is open.
-    /// Returns whether the query changed.
     fn field(&mut self, ui: &mut Ui) -> bool {
         let response = ui
             .horizontal(|ui| {
@@ -104,7 +96,6 @@ impl Palette {
         egui::ScrollArea::vertical()
             .id_salt("palette-list")
             .max_height(height)
-            // Or the list could only ever be as tall as it was last frame.
             .min_scrolled_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -115,7 +106,6 @@ impl Palette {
                         let selected = self.selected.as_ref() == Some(&entry.target);
                         let response = row(ui, entry, selected);
                         if selected && reveal {
-                            // The first row of a section brings its heading.
                             let shown = if index == 0 {
                                 heading.union(response.rect)
                             } else {
@@ -123,8 +113,6 @@ impl Palette {
                             };
                             ui.scroll_to_rect_animation(shown, None, ScrollAnimation::none());
                         }
-                        // A pointer at rest must not take the highlight as
-                        // rows move under it.
                         if moved && response.hovered() {
                             self.selected = Some(entry.target.clone());
                         }
@@ -247,7 +235,6 @@ fn row(ui: &mut Ui, entry: &Entry, selected: bool) -> egui::Response {
     response
 }
 
-/// Paints `galley` with its left edge and middle at `at`.
 fn paint(ui: &Ui, at: egui::Pos2, galley: std::sync::Arc<egui::Galley>) {
     let top = at - vec2(0.0, galley.size().y / 2.0);
     ui.painter().galley(top, galley, theme::text());

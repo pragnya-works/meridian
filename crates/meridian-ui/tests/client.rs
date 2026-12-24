@@ -27,7 +27,6 @@ use tokio::sync::{mpsc, oneshot};
 mod desktop;
 use desktop::{Desktop, final_reply};
 
-/// Drives the model the way the app does: apply each update, send follow-ups.
 struct Harness {
     client: UiClient,
     model: AppModel,
@@ -226,7 +225,6 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
         matches!(model.models("replay"), Some(ModelCatalog::Ready(models)) if models[0].id == "replay-small")
     });
 
-    // Select before the create commits: the load may race the creation event.
     let thread_id = ThreadId::new();
     harness.send([ClientCommand::CreateThread(
         Box::new(CreateThreadInput {
@@ -1215,8 +1213,6 @@ fn desktop_attaches_files_to_new_queued_and_steered_messages() {
     desktop.click("Remove remove.txt");
     desktop.window.get_by_label("Remove Spec – résumé.pdf");
 
-    // A focused tile removes its file from the keyboard and hands focus back
-    // to the message field.
     desktop.window.get_by_label("Preview keyed.txt").focus();
     desktop.draw();
     desktop.window.key_press(egui::Key::Backspace);
@@ -1231,8 +1227,6 @@ fn desktop_attaches_files_to_new_queued_and_steered_messages() {
             .is_focused()
     );
 
-    // The selected file is not available yet. A failed send must not create a
-    // thread or remove the file from the draft.
     desktop.click("Send");
     desktop.wait("local read error", |model| {
         model
@@ -1952,7 +1946,6 @@ fn switching_live_threads_preserves_both_runs_and_stop_targets_only_the_current_
     a.steps
         .send(ReplyStep::Text(" and continued in the background"))
         .unwrap();
-    // Deliberately queue three loads before reading any of their responses.
     desktop.click("Alpha thread");
     desktop.click("Beta thread");
     desktop.click("Alpha thread");
@@ -2253,8 +2246,6 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
         rect.left() >= 0.0 && rect.right() <= 860.0,
         "open control: {rect:?}"
     );
-    // The footer may collapse the middle of a long path to fit; its label
-    // stays the whole path.
     let workspace_path = desktop
         .window
         .get_by_label(_data.path().to_str().unwrap())
@@ -2306,7 +2297,6 @@ fn file_inspector_previews_markdown_and_images_inside_and_outside_the_workspace(
         "# Release notes\n\n- Faster **sidebar**\n",
     )
     .unwrap();
-    // Agents often save screenshots outside the project, as in /tmp.
     let elsewhere = tempfile::tempdir().unwrap();
     let image_path = elsewhere.path().join("crop-2.png");
     let mut png = std::io::Cursor::new(vec![]);
@@ -2462,8 +2452,6 @@ fn context_meter_follows_live_usage_reports_and_stays_with_its_thread() {
     runtime.block_on(server.shutdown()).unwrap();
 }
 
-/// What must hold on every frame while the agents list refreshes: the list
-/// stays, nothing moves and no extra layout pass is spent.
 fn assert_agents_still(desktop: &Desktop, search: egui::Rect, row: egui::Rect, frame: usize) {
     use egui::accesskit::Role;
     let window = &desktop.window;
@@ -2517,8 +2505,6 @@ fn rescanning_agents_over_the_real_connection_keeps_every_frame_still() {
         .unwrap()
     });
     let mut desktop = Desktop {
-        // One display frame per step, so a frame drawn in the wrong state
-        // is a frame this test sees.
         window: egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 820.0))
             .with_step_dt(1.0 / 60.0)
@@ -2537,7 +2523,6 @@ fn rescanning_agents_over_the_real_connection_keeps_every_frame_still() {
     desktop.wait_until("the agents from the server", |desktop| {
         desktop.window.query_by_label("Disable Codex").is_some()
     });
-    // Let the list's own fade and hover easing finish.
     desktop.window.run_steps(30);
     let search = desktop.window.get_by_role(Role::TextInput).rect();
     let row = desktop.window.get_by_label("Disable Codex").rect();
@@ -2549,8 +2534,6 @@ fn rescanning_agents_over_the_real_connection_keeps_every_frame_still() {
     let mut frame = 0;
     desktop.frame();
     assert_agents_still(&desktop, search, row, frame);
-    // Every update until the server answers the rescan, then the provider
-    // list it sends after one, each followed by the frame it produces.
     let mut answered = false;
     while !answered {
         let update = desktop.next_update("the rescan answer");
@@ -2636,7 +2619,6 @@ fn reloading_a_file_over_the_real_connection_keeps_it_on_screen_until_the_new_co
     runtime.block_on(server.shutdown()).unwrap();
 }
 
-/// The glyphs painted inside the terminal surface, one line per cell row.
 fn terminal_screen(desktop: &Desktop) -> String {
     let Some(surface) = desktop.window.query_by_label("Terminal output") else {
         return String::new();
@@ -2661,7 +2643,6 @@ fn terminal_screen(desktop: &Desktop) -> String {
         })
         .collect::<Vec<_>>();
     cells.sort();
-    // Bold cells are painted twice, a fraction of a point apart.
     cells.dedup_by(|next, kept| next.0 == kept.0 && (next.1 - kept.1).abs() <= 1);
     let mut screen = String::new();
     let mut row = None;
@@ -2691,7 +2672,6 @@ fn terminal_type(desktop: &mut Desktop, text: &str) {
     desktop.draw();
 }
 
-/// Opens the thread's terminal and waits until its shell has drawn something.
 fn open_live_terminal(desktop: &mut Desktop) {
     desktop.click("Terminal");
     desktop.wait_until("a live shell prompt", |desktop| {
@@ -2700,7 +2680,6 @@ fn open_live_terminal(desktop: &mut Desktop) {
     });
 }
 
-/// Applies client updates until the painted terminal contains `needle`.
 fn wait_for_terminal_text(desktop: &mut Desktop, needle: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !terminal_screen(desktop).contains(needle) {
@@ -2737,13 +2716,11 @@ fn the_terminal_runs_a_real_shell_with_completion_history_and_focus_kept() {
     desktop.open("Alpha thread", &alpha);
     open_live_terminal(&mut desktop);
 
-    // Tab must reach the shell's completion and leave focus in the terminal.
     terminal_type(&mut desktop, "cat completion-tar");
     terminal_key(&mut desktop, egui::Key::Tab);
     terminal_key(&mut desktop, egui::Key::Enter);
     wait_for_terminal_text(&mut desktop, "completed-through-tab");
 
-    // The arrows belong to the shell too: recall and rerun the last line.
     terminal_type(&mut desktop, "printf 'history-%s\\n' recalled");
     terminal_key(&mut desktop, egui::Key::Enter);
     wait_for_terminal_text(&mut desktop, "history-recalled");
@@ -2778,8 +2755,6 @@ fn a_reopened_terminal_stays_live_after_the_closed_shell_reports_its_exit() {
     desktop.open("Alpha thread", &alpha);
     open_live_terminal(&mut desktop);
 
-    // Close and reopen at once, so the old shell's last output and its exit
-    // are still on the wire when the new shell attaches.
     desktop.click("Close terminal");
     desktop.click("Terminal");
     let mut opened = None;
@@ -2825,15 +2800,10 @@ fn a_terminal_flood_stays_bounded_and_the_view_resyncs_to_the_end() {
     desktop.open("Alpha thread", &alpha);
     open_live_terminal(&mut desktop);
 
-    // More chunks than every buffer between the shell and the view holds:
-    // the server's live channel (1024), the connection's outbound queue (512)
-    // and the client's update queue (256), with room for socket buffers.
     const OVERFLOW_CHUNKS: u64 = 4096;
     let mut server_side = orchestration.terminal_events();
     terminal_type(&mut desktop, "yes flood-line");
     terminal_key(&mut desktop, egui::Key::Enter);
-    // The UI applies nothing meanwhile, so its bounded queue fills and this
-    // connection falls behind the server.
     runtime.block_on(async {
         let mut chunks = 0;
         tokio::time::timeout(Duration::from_secs(60), async {
@@ -2851,8 +2821,6 @@ fn a_terminal_flood_stays_bounded_and_the_view_resyncs_to_the_end() {
         .await
         .unwrap_or_else(|_| panic!("only {chunks} chunks of flood output"));
     });
-    // The client is blocked on its full queue, so stop the flood and print an
-    // end marker through the server instead.
     let stop = |text: &str| {
         use base64::Engine as _;
         orchestration
@@ -2875,7 +2843,6 @@ fn a_terminal_flood_stays_bounded_and_the_view_resyncs_to_the_end() {
             .expect("the view to reach the end of the flood");
         resynced |= matches!(update, ClientUpdate::TerminalSyncRequired);
         desktop.window.state_mut().apply(update);
-        // Like the app, apply what is queued before painting a frame.
         while let Ok(update) = desktop.client.updates.try_recv() {
             resynced |= matches!(update, ClientUpdate::TerminalSyncRequired);
             desktop.window.state_mut().apply(update);

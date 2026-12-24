@@ -1,6 +1,3 @@
-//! A window on a real server: what the client sends and hears moves only when
-//! the test draws, so that every state it checks is one a user sees.
-
 use egui_kittest::kittest::Queryable;
 use meridian_core::ids::ThreadId;
 use meridian_ui::client::UiClient;
@@ -25,7 +22,6 @@ impl Desktop {
         self.wait_until(reason, |desktop| until(&desktop.window.state().model));
     }
 
-    /// Applies client updates until the drawn window satisfies `until`.
     pub fn wait_until(&mut self, reason: &str, until: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !until(self) {

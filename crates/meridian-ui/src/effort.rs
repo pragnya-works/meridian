@@ -1,10 +1,3 @@
-//! The reasoning effort popover: a stepped slider over the levels a model
-//! offers, with the model's own default one click away.
-//!
-//! The thumb follows the pointer while dragged and springs onto the nearest
-//! step. The level's name rolls as it changes, and the highest levels light a
-//! pixel field behind the thumb.
-
 use crate::effort_field::{self, Field};
 use crate::theme;
 use crate::widgets;
@@ -18,11 +11,8 @@ const PADDING: f32 = 16.0;
 const TRACK_HEIGHT: f32 = 28.0;
 const TRACK_RADIUS: f32 = 9.0;
 const THUMB: f32 = 22.0;
-/// How far the thumb widens into a grip while it is held.
 const THUMB_GRIP: f32 = 6.0;
-/// Seconds the level's name takes to roll to the next one.
 const ROLL: f64 = 0.22;
-/// Seconds an optimistic choice is shown while the thread update arrives.
 const PENDING_FOR: f64 = 4.0;
 
 pub(crate) struct Level<'a> {
@@ -31,8 +21,6 @@ pub(crate) struct Level<'a> {
     pub description: &'a str,
 }
 
-/// The efforts a model offers, in its order. An entry that only restates the
-/// model default is left out; the default has its own row.
 pub(crate) fn levels(model: &ModelOption) -> Vec<Level<'_>> {
     model
         .reasoning_efforts
@@ -50,9 +38,7 @@ pub(crate) fn levels(model: &ModelOption) -> Vec<Level<'_>> {
 }
 
 pub(crate) struct Selection {
-    /// The level the thread asked for, if any.
     pub explicit: Option<usize>,
-    /// Where the model's default sits on the scale, when it is one of them.
     pub default: Option<usize>,
 }
 
@@ -66,8 +52,6 @@ impl Selection {
     }
 }
 
-/// How brightly a level lights the track: the top one fully, the one under it
-/// partly when the scale is long enough for that to mean something.
 pub(crate) fn heat(index: usize, count: usize) -> f32 {
     match count.saturating_sub(index + 1) {
         0 if count > 1 => 1.0,
@@ -76,8 +60,6 @@ pub(crate) fn heat(index: usize, count: usize) -> f32 {
     }
 }
 
-/// Draws the popover body. Returns a change when the user picks a level
-/// (`Some(Some(id))`) or goes back to the model default (`Some(None)`).
 pub(crate) fn popover(
     ui: &mut Ui,
     levels: &[Level<'_>],
@@ -88,8 +70,6 @@ pub(crate) fn popover(
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let id = ui.make_persistent_id("reasoning-effort");
     let now = ui.input(|input| input.time);
-    // The thread update that confirms a choice takes a round trip; show the
-    // choice meanwhile instead of letting the thumb spring back.
     let pending_id = id.with("pending");
     let pending = ui
         .data(|data| data.get_temp::<(Option<String>, f64)>(pending_id))
@@ -116,8 +96,6 @@ pub(crate) fn popover(
         })
         .show(ui, |ui| {
             ui.set_width(POPOVER_WIDTH - PADDING * 2.0);
-            // While the thumb is held, the name and the text below preview
-            // the level under it.
             let held = held_level(ui, id, levels.len());
             let preview = held.unwrap_or(shown);
             let chosen = explicit.is_some() || held.is_some();
@@ -144,8 +122,6 @@ pub(crate) fn popover(
     change
 }
 
-/// The control's name, the level it reads and the way back to the model's
-/// default. Returns whether that was clicked.
 fn header(
     ui: &mut Ui,
     id: egui::Id,
@@ -233,13 +209,11 @@ fn default_chip(ui: &mut Ui, id: egui::Id, row: Rect, on_default: bool) -> egui:
 struct Roll {
     from: String,
     to: String,
-    /// Whether the new level is higher, so names travel the way the thumb did.
     up: bool,
     index: usize,
     at: f64,
 }
 
-/// The level's name, sliding out as the next one slides in.
 fn rolling_name(
     ui: &mut Ui,
     id: egui::Id,
@@ -301,7 +275,6 @@ fn rolling_name(
     ui.data_mut(|data| data.insert_temp(key, roll));
 }
 
-/// What moving along the scale trades.
 fn ends(ui: &mut Ui) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
     for (point, align, text) in [
@@ -313,7 +286,6 @@ fn ends(ui: &mut Ui) {
     }
 }
 
-/// Where step `index` of `count` sits along a track spanning `left..right`.
 fn step_x(left: f32, right: f32, index: usize, count: usize) -> f32 {
     let inset = TRACK_HEIGHT / 2.0;
     if count < 2 {
@@ -334,19 +306,14 @@ fn nearest_step(left: f32, right: f32, count: usize, x: f32) -> usize {
 
 #[derive(Clone, Copy, Default)]
 struct Thumb {
-    /// Thumb centre, relative to the track's left edge.
     x: f32,
-    /// Track width when the thumb was last drawn.
     width: f32,
     dragging: bool,
     placed: bool,
-    /// Points per second while springing onto a step.
     speed: f32,
-    /// When the pixel field last caught, if it is lit.
     lit_at: Option<f64>,
 }
 
-/// The level under a held thumb, from the last frame's track.
 fn held_level(ui: &Ui, id: egui::Id, count: usize) -> Option<usize> {
     let thumb = ui.data(|data| data.get_temp::<Thumb>(id.with("thumb")))?;
     thumb
@@ -354,12 +321,10 @@ fn held_level(ui: &Ui, id: egui::Id, count: usize) -> Option<usize> {
         .then(|| nearest_step(0.0, thumb.width, count, thumb.x))
 }
 
-/// The levels on the slider and the one it shows.
 #[derive(Clone, Copy)]
 struct Scale<'a> {
     levels: &'a [Level<'a>],
     shown: usize,
-    /// The thread chose it, rather than inheriting the model's default.
     explicit: bool,
 }
 
@@ -421,7 +386,6 @@ fn slider(ui: &mut Ui, id: egui::Id, scale: Scale<'_>, motion: theme::Motion) ->
         });
     }
 
-    // A level the thread only inherits from the model stays unlit.
     let target_heat = if explicit || held {
         heat(under, count)
     } else {
@@ -469,7 +433,6 @@ fn slider(ui: &mut Ui, id: egui::Id, scale: Scale<'_>, motion: theme::Motion) ->
     picked
 }
 
-/// Moves the thumb with a drag, and returns the level a drag or click chose.
 fn follow_pointer(
     thumb: &mut Thumb,
     response: &egui::Response,
@@ -499,7 +462,6 @@ fn follow_pointer(
     }
 }
 
-/// The level an arrow, Home or End key moves to.
 fn key_step(ui: &Ui, shown: usize, count: usize) -> Option<usize> {
     ui.input_mut(|input| {
         if input.consume_key(Modifiers::NONE, Key::ArrowLeft)
@@ -520,14 +482,11 @@ fn key_step(ui: &Ui, shown: usize, count: usize) -> Option<usize> {
     })
 }
 
-/// Springs a thumb that is not held towards `target`.
 fn settle(ui: &Ui, thumb: &mut Thumb, target: f32, still: bool) {
     if thumb.dragging {
         thumb.speed = 0.0;
         return;
     }
-    // A stiff, nearly critical spring: quick to leave, a hint of give on
-    // landing.
     let dt = ui.input(|input| input.stable_dt).min(1.0 / 30.0);
     thumb.speed += ((target - thumb.x) * 520.0 - thumb.speed * 38.0) * dt;
     thumb.x += thumb.speed * dt;
@@ -549,7 +508,6 @@ fn paint_rail(ui: &Ui, rect: Rect, thumb_x: f32, explicit: bool) {
         Stroke::new(1.0, theme::border()),
         StrokeKind::Inside,
     );
-    // A model default reads as a suggestion, so its fill stays dim.
     let fill = Rect::from_min_max(
         rect.min,
         pos2(
@@ -564,7 +522,6 @@ fn paint_rail(ui: &Ui, rect: Rect, thumb_x: f32, explicit: bool) {
     );
 }
 
-/// One dot per level, each a button for it. The dots give way to the light.
 fn step_dots(
     ui: &mut Ui,
     id: egui::Id,
@@ -612,7 +569,6 @@ fn step_dots(
                 color.gamma_multiply(fade.max(hover)),
             );
         }
-        // Picking the level a model default sits on still makes it explicit.
         if response.clicked() && (index != shown || !explicit) {
             picked = Some(index);
         }
@@ -648,7 +604,6 @@ fn paint_thumb(ui: &Ui, centre: egui::Pos2, press: f32, glow: f32) {
 fn description(ui: &mut Ui, levels: &[Level<'_>], shown: usize, explicit: bool) {
     let width = ui.available_width();
     let font = theme::body(12.0);
-    // Reserve the tallest description so the popover never changes size.
     let height = levels
         .iter()
         .map(|level| {
@@ -669,7 +624,6 @@ fn description(ui: &mut Ui, levels: &[Level<'_>], shown: usize, explicit: bool) 
         description => description,
     };
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    // A menu justifies its rows, which would space a wrapped sentence out.
     let area = egui::UiBuilder::new()
         .max_rect(rect)
         .layout(egui::Layout::top_down(egui::Align::Min));

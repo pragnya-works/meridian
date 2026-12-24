@@ -1,8 +1,3 @@
-//! The thread composer sits in a bottom panel whose content changes height
-//! when a follow-up is queued, steered, sent or cancelled. Every frame must
-//! show the panel at the height of what it draws: the composer's controls stay
-//! anchored to the window's bottom edge and the transcript ends above it.
-
 use chrono::{DateTime, TimeZone, Utc};
 use egui::accesskit::Role;
 use egui::epaint::Shape;
@@ -85,8 +80,6 @@ fn message(thread: &Thread, id: MessageId, text: &str) -> Message {
     }
 }
 
-/// A thread whose first turn is running, with a transcript long enough to
-/// stick to the bottom, and `queued` follow-ups waiting behind it.
 fn busy_shell(queued: &[&str]) -> (Shell, Thread) {
     let project = Project {
         id: ProjectId::new(),
@@ -185,17 +178,11 @@ fn events(harness: &mut Harness<'_, Shell>, kinds: Vec<DomainEventKind>) {
     harness.state_mut().apply(ClientUpdate::Events(events));
 }
 
-/// Where the bottom panel's pieces were painted on one frame.
 #[derive(Debug)]
 struct Placement {
-    /// The attach button: the composer toolbar's left end.
     toolbar: egui::Rect,
-    /// The composer's box as painted. The text field inside it can be taller
-    /// and scroll.
     input: egui::Rect,
-    /// The state label of each queued row, top to bottom.
     queue: Vec<egui::Rect>,
-    /// The transcript's last line as painted, if any of it is in view.
     tail: Option<egui::Rect>,
 }
 
@@ -217,7 +204,6 @@ fn placement(harness: &Harness<'_, Shell>) -> Placement {
         .shapes
         .iter()
         .flat_map(|clipped| match &clipped.shape {
-            // A frame with a shadow paints the shadow and the box together.
             Shape::Vec(shapes) => shapes.iter().collect(),
             shape => vec![shape],
         })
@@ -260,9 +246,6 @@ fn record(harness: &mut Harness<'_, Shell>, frames: usize, into: &mut Vec<Placem
     }
 }
 
-/// Every frame keeps the toolbar where the settled layout puts it, keeps
-/// queued rows above the composer, and ends the transcript above both, at
-/// the same place on every frame that shows the same panel.
 fn assert_steady(frames: &[Placement], toolbar: egui::Rect) {
     let mut tails = std::collections::HashMap::new();
     for (index, frame) in frames.iter().enumerate() {
@@ -497,7 +480,6 @@ fn passes(harness: &Harness<'_, Shell>) -> usize {
     harness.output().platform_output.num_completed_passes
 }
 
-/// How many passes each of the next `frames` frames took.
 fn pass_counts(harness: &mut Harness<'_, Shell>, frames: usize) -> Vec<usize> {
     (0..frames)
         .map(|_| {
@@ -537,8 +519,6 @@ fn painted_top(harness: &Harness<'_, Shell>, text: &str) -> Option<f32> {
 
 #[test]
 fn a_busy_thread_that_is_not_changing_draws_every_frame_in_one_pass() {
-    // The live timer, spinner and queued rows repaint continuously; none of
-    // that may cost a second layout pass.
     let (shell, _) = busy_shell(&["first", "second"]);
     let mut harness = harness(shell);
     let counts = pass_counts(&mut harness, 90);
@@ -607,8 +587,6 @@ fn the_plan_dock_glides_without_extra_passes() {
             },
         }],
     );
-    // The dock's height is known before drawing, so its arrival, collapse
-    // and expansion stay single-pass on every animated frame.
     let mut counts = pass_counts(&mut harness, 40);
     harness.get_by_label_contains("plan details").click();
     counts.extend(pass_counts(&mut harness, 30));

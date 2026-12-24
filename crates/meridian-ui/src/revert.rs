@@ -1,6 +1,3 @@
-//! The review before file changes are taken back: every file it touches, and
-//! what the user would lose with it.
-
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
@@ -14,24 +11,19 @@ use meridian_core::revert::{FileChange, KeptFile, KeptReason, PlannedFile, Rever
 
 const WIDTH: f32 = 520.0;
 const ROW: f32 = 32.0;
-/// Half a row more than fits says that the list goes on.
 const VISIBLE_ROWS: f32 = 8.5;
 const VISIBLE_KEPT_ROWS: f32 = 3.5;
 const FEWEST_ROWS: f32 = 2.5;
 const INSET: f32 = 12.0;
 
-/// How many of `most` rows a list shows in a window of this height, beside
-/// `rest` points of everything else in the dialog.
 fn visible_rows(ui: &Ui, most: f32, rest: f32) -> f32 {
     let room = ui.ctx().content_rect().height() - rest;
     ((room / ROW - 0.5).floor() + 0.5).clamp(FEWEST_ROWS, most)
 }
 
-/// Reviews taking back one turn and every later one.
 pub struct RevertDialog {
     thread_id: ThreadId,
     checkpoint_id: CheckpointId,
-    /// Files the turn itself changed: about how long the list will be.
     expected: usize,
     review: Review,
 }
@@ -40,7 +32,6 @@ enum Review {
     Loading,
     Ready {
         preview: RevertPreview,
-        /// Sent and not answered yet. The dialog cannot be dismissed.
         pending: bool,
         error: Option<String>,
     },
@@ -66,8 +57,6 @@ impl RevertDialog {
         }
     }
 
-    /// Folds the server's answers into the dialog. Returns false once the
-    /// revert is under way: its progress shows on the card.
     pub(crate) fn apply(&mut self, update: &ClientUpdate) -> bool {
         match update {
             ClientUpdate::RevertPreview {
@@ -117,8 +106,6 @@ impl RevertDialog {
         true
     }
 
-    /// Draws the dialog. Returns false once it should close: after a cancel,
-    /// or when its thread is no longer the one on screen.
     pub(crate) fn show(
         &mut self,
         context: &Context,
@@ -223,7 +210,6 @@ impl RevertDialog {
     }
 
     fn buttons(&self, ui: &mut Ui, connected: bool) -> Option<Answer> {
-        // Exactly one row: a shorter answer must not keep the list's height.
         let row = vec2(ui.available_width(), widgets::BUTTON_HEIGHT);
         ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -284,7 +270,6 @@ enum Answer {
     Close,
 }
 
-/// Why a file is left alone, in a few words.
 pub(crate) fn reason(reason: &KeptReason) -> &str {
     match reason {
         KeptReason::ContentNotRecorded => "Contents not recorded",
@@ -353,8 +338,6 @@ fn panel() -> Frame {
         .corner_radius(CornerRadius::same(theme::RADIUS))
 }
 
-/// Rows in an inset panel, drawn only while in view: a revert may touch
-/// thousands of files.
 fn list(ui: &mut Ui, id: &str, rows: f32, count: usize, mut row: impl FnMut(&mut Ui, usize)) {
     panel().show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -371,7 +354,6 @@ fn list(ui: &mut Ui, id: &str, rows: f32, count: usize, mut row: impl FnMut(&mut
     });
 }
 
-/// The shape of the list to come, so that the dialog does not jump.
 fn placeholder(ui: &mut Ui, expected: usize) {
     panel().show(ui, |ui| {
         let most = visible_rows(ui, VISIBLE_ROWS, 320.0);
@@ -381,7 +363,6 @@ fn placeholder(ui: &mut Ui, expected: usize) {
         let painter = ui.painter().with_clip_rect(rect);
         for index in 0..rows.ceil() as usize {
             let center = rect.top() + (index as f32 + 0.5) * ROW;
-            // Uneven, like file names.
             let width = [148.0, 196.0, 120.0, 172.0][index % 4];
             painter.rect_filled(
                 Rect::from_min_size(pos2(rect.left() + INSET, center - 4.0), vec2(width, 8.0)),
@@ -414,7 +395,6 @@ fn kept_row(ui: &mut Ui, file: &KeptFile) {
     );
 }
 
-/// One file: what happens to it, its folder quiet and its name bright.
 fn file_row(
     ui: &mut Ui,
     (icon, tint): (Icon, Color32),
@@ -468,7 +448,6 @@ fn file_row(
     response.on_hover_text(path);
 }
 
-/// A folder shortened from its front: the end tells files apart.
 fn clipped_folder(ui: &Ui, folder: &str, width: f32) -> std::sync::Arc<egui::Galley> {
     let layout = |text: String| {
         ui.painter()

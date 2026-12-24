@@ -1,7 +1,3 @@
-//! The Turns list against a real server, real Git and an agent that edits
-//! the way agents do: mostly through commands that report no diff. Every
-//! file a turn changed must be listed, and nothing else.
-
 #[path = "support/sidebar.rs"]
 mod sidebar;
 
@@ -35,8 +31,6 @@ use std::time::{Duration, Instant};
 const TOKEN: &str = "file-changes-token";
 const BIG: usize = 10 * 1024 * 1024 + 1;
 
-/// Does what its prompt names in the thread's folder, reporting a diff only
-/// where a real agent would.
 #[derive(Clone)]
 struct ShellAgent {
     outside: PathBuf,
@@ -65,8 +59,6 @@ impl ShellAgent {
         }
     }
 
-    /// Shell edits everywhere a snapshot must look, one edit outside the
-    /// folder, and one declined edit that never happened.
     fn first_turn(&self, root: &Path) -> std::io::Result<Reported> {
         for (path, text) in [
             ("src/new.rs", &b"fn new() {}\n"[..]),
@@ -91,7 +83,6 @@ impl ShellAgent {
                     {"path": absolute(root, "declined.rs"), "kind": "add", "diff": "fn d() {}\n"}
                 ]}),
             ),
-            // An ACP write that reports its path and no diff.
             (
                 TurnItemStatus::Completed,
                 json!({"kind": "edit", "name": "write",
@@ -102,7 +93,6 @@ impl ShellAgent {
     }
 }
 
-/// A shell rename, and a rename the agent reports as a Codex move.
 fn second_turn(root: &Path) -> std::io::Result<Reported> {
     std::fs::rename(root.join("src/new.rs"), root.join("src/renamed.rs"))?;
     std::fs::rename(root.join("docs/a.md"), root.join("docs/b.md"))?;
@@ -117,8 +107,6 @@ fn second_turn(root: &Path) -> std::io::Result<Reported> {
     )])
 }
 
-/// Work in a worktree the agent makes beside the project, as agents do to
-/// leave the checkout alone. Devin states the folder in its raw input.
 fn worktree_turn(root: &Path) -> std::io::Result<Reported> {
     let fix = root.with_file_name("fix");
     let path = fix.to_string_lossy().into_owned();
@@ -132,8 +120,6 @@ fn worktree_turn(root: &Path) -> std::io::Result<Reported> {
     )])
 }
 
-/// Nine repositories inside each other: past what a snapshot follows, so
-/// this turn's snapshot fails.
 fn deep_turn(root: &Path) -> std::io::Result<Reported> {
     let mut dir = root.to_path_buf();
     for level in 0..9 {
@@ -232,7 +218,6 @@ impl Desktop {
         }
     }
 
-    /// Applies client updates until the drawn window satisfies `until`.
     fn wait_until(&mut self, reason: &str, until: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);
         self.draw();
@@ -257,8 +242,6 @@ impl Desktop {
         self.wait_until(reason, |desktop| until(&desktop.window.state().model));
     }
 
-    /// Waits until the thread has `runs` completed runs and as many
-    /// snapshots, so the Turns list has everything it will get.
     fn settle(&mut self, runs: usize) {
         self.wait("the turn and its snapshot", |model| {
             model.thread.as_ref().is_some_and(|state| {
@@ -298,7 +281,6 @@ impl Desktop {
         self.draw();
     }
 
-    /// The Turns list's rows, by the path each names.
     fn listed(&self) -> Vec<String> {
         let mut rows = self
             .window
@@ -328,7 +310,6 @@ impl Desktop {
     }
 }
 
-/// Parts of the path every listed file has: the fixture's names.
 const EXPECTED_SHAPE: &[&str] = &[".rs", ".md", ".bin", ".txt", "README"];
 
 struct Host {
@@ -371,7 +352,6 @@ fn repository(root: &Path) {
     std::fs::write(root.join("docs/a.md"), "a\n").unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "Initial commit"]);
-    // A nested repository the project tracks around, and one it ignores.
     for nested in ["vendor/lib", "nested-ignored"] {
         let dir = root.join(nested);
         std::fs::create_dir_all(&dir).unwrap();
@@ -453,14 +433,12 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
         same_spelling(&outside).display()
     )));
     assert!(!desktop.shows("couldn’t record"));
-    // The big file is listed by size, never stored.
     desktop.click(Role::Button, "big.bin");
     desktop.wait_until("the big file's revision", |desktop| {
         desktop.shows(&format!("Size: {BIG} bytes"))
     });
     desktop.click(Role::Button, "Back to changed files");
 
-    // The user edits between turns; that is not the agent's change.
     std::fs::write(root.join("USER.md"), "mine\n").unwrap();
     desktop.send("two");
     desktop.settle(2);
@@ -479,7 +457,6 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
     assert!(!desktop.has(Role::Button, "declined.rs"));
     assert!(!desktop.has(Role::Button, "ignored/cache.txt"));
 
-    // A restart reads the same list back from the store.
     drop(desktop);
     first.runtime.block_on(first.server.shutdown()).unwrap();
     first.runtime.shutdown_timeout(Duration::from_secs(10));
@@ -494,7 +471,6 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
     });
     assert_eq!(desktop.listed(), expected);
 
-    // Work in another worktree is listed by its full path.
     desktop.send("worktree");
     desktop.settle(3);
     desktop.wait_until("the worktree's files", |desktop| {
@@ -510,7 +486,6 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
         same_spelling(&outside).display()
     )));
 
-    // A turn whose snapshot fails says so instead of looking complete.
     desktop.send("deep");
     desktop.settle(4);
     desktop.wait_until("the failed snapshot notice", |desktop| {

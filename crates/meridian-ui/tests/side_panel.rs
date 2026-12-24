@@ -1,6 +1,3 @@
-//! Where the composer sits when the thread's side panel is open: under the
-//! transcript while that column is wide enough, else across the whole width.
-
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;

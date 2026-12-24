@@ -1,12 +1,3 @@
-//! End to end: an ACP agent that reports its models and reasoning levels only
-//! after its session starts, as Kiro CLI does, shown in the desktop composer.
-//!
-//! Everything is real except the agent's script: the desktop shell and
-//! client, the WebSocket server, the ACP provider, and a child agent process
-//! speaking ACP over stdio. This binary is that agent when started with
-//! `MERIDIAN_ACP_MOCK_AGENT`, which is why it has no test harness: stdout
-//! must carry only JSON-RPC.
-
 #[path = "../../meridian-provider/src/bin/acp_mock_agent.rs"]
 mod mock_agent;
 
@@ -49,7 +40,6 @@ impl Desktop {
         }
     }
 
-    /// Applies client updates until the drawn window satisfies `until`.
     fn wait_until(&mut self, reason: &str, until: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);
         self.draw();
@@ -64,8 +54,6 @@ impl Desktop {
                         self.window.state().model.errors
                     )
                 });
-            // A catalog change reloads the models; the provider list it
-            // re-read must land first so capabilities never lag the models.
             if matches!(update, ClientUpdate::ProviderChanged(_)) {
                 assert!(
                     self.last_was_providers,
@@ -95,7 +83,6 @@ impl Desktop {
         self.draw();
     }
 
-    /// Whether the button `label` speaks a value containing `part`.
     fn reads(&self, label: &str, part: &str) -> bool {
         self.window
             .query_by_role_and_label(egui::accesskit::Role::Button, label)
@@ -152,7 +139,6 @@ impl Desktop {
         self.draw();
     }
 
-    /// Opens the model menu, reads which of `names` it lists, and closes it.
     fn menu_lists(&mut self, names: &[&str]) -> Vec<bool> {
         self.click("Default model");
         let listed = names
@@ -253,11 +239,7 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
     desktop.switch_from_missing_folder(&missing);
     desktop.click("Late models");
 
-    // The session reply has no models; the pickers appear from the updates
-    // that follow it, with the agent's final default and its levels.
     desktop.wait_until("the model and reasoning pickers", |desktop| {
-        // The button names the model and, once the levels arrive, the one
-        // it runs at.
         desktop.reads("Default model", "Default level")
             && desktop.model().provider(AGENT).is_some_and(|provider| {
                 provider.capabilities.model_selection && provider.capabilities.reasoning_effort
@@ -279,7 +261,6 @@ fn desktop_shows_models_an_agent_reports_after_its_session_starts() {
         [true, true, false]
     );
 
-    // The agent adds a model mid-session; the open composer picks it up.
     let editor = desktop
         .window
         .get_by_role(egui::accesskit::Role::MultilineTextInput);

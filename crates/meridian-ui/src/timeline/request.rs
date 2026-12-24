@@ -1,6 +1,3 @@
-//! What an agent asks the user for: an open approval, and the one line that is
-//! left of a request once it is settled.
-
 use super::{TimelineContext, diff_view, display_command, subagent};
 use crate::client::ClientCommand;
 use crate::diff::file_diffs;
@@ -65,8 +62,6 @@ pub(super) fn show(
     approval(ui, request, asker, cx);
 }
 
-/// What the agent wants to do, in full, and the answers to it. The request
-/// reads from edge to edge so that nothing competes with it.
 fn approval(
     ui: &mut Ui,
     request: &RuntimeRequest,
@@ -155,12 +150,10 @@ fn rule(ui: &mut Ui) {
         .hline(rect.x_range(), rect.center().y, (1.0, theme::border()));
 }
 
-/// The command on a band across the whole card.
 fn command(ui: &mut Ui, request: &RuntimeRequest) {
     rule(ui);
     Frame::new()
         .fill(theme::code())
-        // The card's outline stays in view beside the band.
         .outer_margin(Margin::symmetric(1, 0))
         .inner_margin(Margin::symmetric(PAD - 1, 14))
         .show(ui, |ui| {
@@ -172,7 +165,6 @@ fn command(ui: &mut Ui, request: &RuntimeRequest) {
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        // Painted, so copying the command leaves it out.
                         let (slot, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
                         ui.painter().text(
                             slot.left_center(),
@@ -197,8 +189,6 @@ fn command(ui: &mut Ui, request: &RuntimeRequest) {
     rule(ui);
 }
 
-/// One row of answers, the likeliest at the end and the refusal well apart.
-/// Where a row is too narrow for that, they wrap in reading order.
 fn answers(ui: &mut Ui, always: bool) -> Option<PermissionDecision> {
     let mut choices = vec![
         (PermissionDecision::Accept, ButtonKind::Primary, "Allow"),
@@ -230,7 +220,6 @@ fn answers(ui: &mut Ui, always: bool) -> Option<PermissionDecision> {
     let mut margin = Margin::same(12);
     let wraps = needed + margin.sum().x > ui.available_width();
     if !wraps {
-        // The refusal's text, not its button, lines up with the request.
         margin.left = PAD - 12;
     }
     Frame::new().inner_margin(margin).show(ui, |ui| {

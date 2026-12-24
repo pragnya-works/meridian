@@ -1,6 +1,3 @@
-//! The window on a real server, for a test that also types, clicks and reads
-//! what the agent replied.
-
 #[path = "desktop.rs"]
 mod window;
 
@@ -9,7 +6,6 @@ use meridian_core::domain::{MessageRole, ThreadState};
 use std::time::Duration;
 pub use window::Desktop;
 
-/// The text of the agent's last reply.
 pub fn final_reply(state: &ThreadState) -> Option<&str> {
     state
         .messages
@@ -36,7 +32,6 @@ impl Desktop {
         self.draw();
     }
 
-    /// Clicks a button and draws only the frame that handles the click.
     pub fn click_once(&mut self, label: &str) {
         self.window
             .get_by_role_and_label(egui::accesskit::Role::Button, label)
@@ -44,7 +39,6 @@ impl Desktop {
         self.frame();
     }
 
-    /// Draws exactly one display frame and sends what it asked for.
     pub fn frame(&mut self) {
         self.window.step();
         for command in self.window.state_mut().take_commands() {
@@ -52,7 +46,6 @@ impl Desktop {
         }
     }
 
-    /// The next update from the server, within a bounded deadline.
     pub fn next_update(&mut self, reason: &str) -> meridian_ui::client::ClientUpdate {
         self.client
             .updates

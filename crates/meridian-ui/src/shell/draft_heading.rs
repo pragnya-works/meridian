@@ -1,6 +1,3 @@
-//! The question and the project above a new thread's composer, spaced as the
-//! website's hero shows them.
-
 use egui::{Align, Layout, RichText, Ui, vec2};
 use meridian_core::domain::Project;
 
@@ -11,7 +8,6 @@ const HEADING_ROW: f32 = 32.0;
 const PROJECT_ROW: f32 = 20.0;
 
 pub(super) fn show(ui: &mut Ui, project: &Project) {
-    // The gaps below are the whole distance between the three.
     let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
     row(ui, HEADING_ROW, false, |ui| {
         ui.add_space(8.0);
@@ -44,7 +40,6 @@ pub(super) fn show(ui: &mut Ui, project: &Project) {
     ui.spacing_mut().item_spacing.y = spacing;
 }
 
-/// One line of exactly `height`, unless it has to wrap.
 fn row(ui: &mut Ui, height: f32, wrap: bool, add: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), height),

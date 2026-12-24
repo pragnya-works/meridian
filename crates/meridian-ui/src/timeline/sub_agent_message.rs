@@ -1,5 +1,3 @@
-//! What the user wrote to a sub-agent, among the steps it took.
-
 use super::sub_agent_composer::{can_message, is_sending, send};
 use super::{TimelineContext, copy_message, reveal};
 use crate::selection;
@@ -39,8 +37,6 @@ pub(super) fn show(
     });
 }
 
-/// The shape of the user's messages in the chat, at the size of the panel's
-/// text.
 fn bubble(ui: &mut Ui, item: &TurnItem, text: &str) {
     let frame = Frame::new()
         .fill(theme::surface_hover())
@@ -70,7 +66,6 @@ fn bubble(ui: &mut Ui, item: &TurnItem, text: &str) {
     );
 }
 
-/// The line below a message, as high as the copy button that takes its place.
 fn caption(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), 24.0),
@@ -80,7 +75,6 @@ fn caption(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
             add(ui);
         },
     );
-    // It is part of this message, not of the next.
     ui.add_space(8.0);
 }
 

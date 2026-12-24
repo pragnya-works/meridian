@@ -1,12 +1,8 @@
-//! The modal dialog frame and its header.
-
 use super::icon_button;
 use super::icons::{ICON_LABEL, Icon, icon};
 use crate::theme;
 use egui::{Frame, Margin, RichText, Stroke, Ui};
 
-/// Quiet tag for states and kinds. Not a full pill: it shares the keycap radius.
-/// A centered modal dialog on the raised surface.
 pub(crate) fn dialog(id: &str) -> egui::Modal {
     egui::Modal::new(egui::Id::unique(id)).frame(
         Frame::new()
@@ -23,8 +19,6 @@ pub(crate) fn dialog(id: &str) -> egui::Modal {
     )
 }
 
-/// Icon, title and close button across the top of a [`dialog`]. Returns
-/// whether the close button was clicked.
 pub(crate) fn dialog_header(
     ui: &mut Ui,
     icon: Icon,

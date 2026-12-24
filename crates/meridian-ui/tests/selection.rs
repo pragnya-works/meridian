@@ -1,5 +1,3 @@
-//! Any part of a conversation can be selected with the pointer and copied.
-
 mod support;
 
 #[path = "support/chat.rs"]
@@ -30,8 +28,6 @@ fn reply(text: &str) -> View {
     )
 }
 
-/// The middle of the line right before `needle`, inside the painted text
-/// that starts with `text`.
 fn before(view: &View, text: &str, needle: &str) -> Pos2 {
     view.output()
         .shapes
@@ -131,11 +127,9 @@ fn margins_and_gaps_select_the_text_beside_them() {
     let start = before(&view, "One", "short");
     let line = before(&view, "Another", "short");
     press(&mut view, start);
-    // Right of the first line's end, then in the gap under it.
     to(&mut view, pos2(start.x + 400.0, start.y));
     view.step();
     assert_eq!(copied(&mut view), ["short line."]);
-    // Left of the second line selects up to its beginning only.
     to(&mut view, pos2(line.x - 300.0, line.y));
     view.step();
     to(&mut view, line);
@@ -195,7 +189,6 @@ fn dragging_past_the_edge_scrolls_and_keeps_selecting() {
     let above = pos2(start.x, 20.0);
     to(&mut view, above);
     assert!(!painted(&view, "Paragraph 50 ends."));
-    // Bounded: each step scrolls a little further up.
     for _ in 0..600 {
         if painted(&view, "Paragraph 50 ends.") {
             break;
@@ -286,7 +279,6 @@ fn the_composer_owns_copy_once_it_has_focus() {
     let mut view = reply("Alpha beta gamma.");
     let start = before(&view, "Alpha", "beta");
     let end = before(&view, "Alpha", " gamma");
-    // A drag does not blur a text field by itself, so start from a focused one.
     view.get_by_role(Role::MultilineTextInput).focus();
     view.step();
     view.event(Event::Text("draft".to_owned()));
@@ -335,7 +327,6 @@ fn tool_output_diffs_and_documents_for_the_old_viewer_are_selectable() {
     let (start, end) = (before(&view, "− old", "old"), before(&view, "+ new", "ew"));
     drag(&mut view, start, end);
     assert_eq!(copied(&mut view), ["old\n+ n"]);
-    // Selecting never toggled the row.
     assert_eq!(
         view.get_by_role_and_label(Role::Button, "Command: ls")
             .accesskit_node()

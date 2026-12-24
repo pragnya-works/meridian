@@ -1,7 +1,3 @@
-//! The inspector's chrome: one header aligned with the thread header, a tab
-//! bar, and one meta bar. Icons share one inset column, labels share one
-//! text column, and trailing controls share one right edge.
-
 use super::changes::{Revision, Tally, TurnChanges};
 use super::{Content, ImageState, Mode, Selected, code, is_markdown};
 use crate::theme;
@@ -18,7 +14,6 @@ const HEADER: f32 = 52.0;
 pub(super) const TABS: f32 = 40.0;
 pub(super) const META: f32 = 32.0;
 pub(super) const ROW: f32 = 32.0;
-/// Icons sit INSET in; text starts on this shared column.
 pub(super) const TEXT_COLUMN: f32 = 44.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,8 +24,6 @@ pub(super) enum HeaderAction {
     Refresh,
 }
 
-/// Paints the 52pt header, aligned with the thread header so their hairlines
-/// read as one continuous line. The list header names the checkout's branch.
 pub(super) fn header(
     ui: &mut Ui,
     file: Option<&mut Selected>,
@@ -41,8 +34,6 @@ pub(super) fn header(
     band(ui, HEADER, theme::bg(), true, |ui| {
         let rect = ui.max_rect();
         if let Some(file) = &file {
-            // File mode: back arrow, then the file name and its folder as one
-            // centered block.
             if widgets::icon_button_at(
                 ui,
                 pos2(rect.left() + INSET + 14.0, rect.center().y),
@@ -98,7 +89,6 @@ pub(super) fn header(
     action
 }
 
-/// The tab bar sits directly under the header.
 pub(super) fn tabs(ui: &mut Ui, file: &mut Selected) {
     band(ui, TABS, theme::bg(), true, |ui| {
         let rect = ui.max_rect();
@@ -120,8 +110,6 @@ pub(super) fn tabs(ui: &mut Ui, file: &mut Selected) {
     });
 }
 
-/// The 32pt meta bar for file contents, then the contents themselves.
-/// Returns true to reload.
 pub(super) fn contents(ui: &mut Ui, file: &mut Selected, markdown: &mut CommonMarkCache) -> bool {
     let summary = match &file.content {
         Content::Text {
@@ -212,7 +200,6 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected, markdown: &mut CommonMa
             ImageState::Failed(message) => {
                 status(ui, Some(Icon::Alert), "Can’t preview image", message);
             }
-            // Uploaded before the view draws; nothing to show yet.
             ImageState::Decoded(..) => status(ui, None, "Loading file…", ""),
         },
         Content::Text { text, .. } if markdown_text && !file.raw && !text.trim().is_empty() => {
@@ -252,8 +239,6 @@ pub(super) fn contents(ui: &mut Ui, file: &mut Selected, markdown: &mut CommonMa
     reload
 }
 
-/// The image at its natural size on screen, scaled down to fit the panel
-/// width, centered on the code canvas.
 fn image_view(ui: &mut Ui, path: &str, texture: &egui::TextureHandle, [width, height]: [u32; 2]) {
     let rect = ui.available_rect_before_wrap();
     ui.painter().rect_filled(rect, 0, theme::code());
@@ -330,8 +315,6 @@ pub(super) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[&Revision]) {
     }
 }
 
-/// A quiet picker for captured revisions: the current revision with a caret,
-/// opening a small menu numbered like "Tool call 2 · Dec 4, 12:00".
 fn revision_picker(ui: &mut Ui, revisions: &[&Revision], index: &mut usize) {
     let label = format!(
         "{} · {}/{}",
@@ -419,8 +402,6 @@ pub(super) fn changed_files(ui: &mut Ui, changes: &TurnChanges) -> Option<String
     selection
 }
 
-/// Says when the list may be missing files: a turn whose snapshot failed,
-/// or commands the agent ran outside the thread's folder.
 fn gaps(ui: &mut Ui, changes: &TurnChanges) {
     let failed = (changes.failed > 0).then(|| {
         format!(
@@ -462,7 +443,6 @@ fn gaps(ui: &mut Ui, changes: &TurnChanges) {
     }
 }
 
-/// The first few folders by name, so a long list cannot fill the panel.
 fn folder_names(folders: &[String]) -> String {
     const SHOWN: usize = 3;
     let names = folders[..folders.len().min(SHOWN)].join(", ");
@@ -472,8 +452,6 @@ fn folder_names(folders: &[String]) -> String {
     }
 }
 
-/// One 32pt row: file icon on the shared inset column, name on the shared
-/// text column with its folder trailing faintly, counts on the right edge.
 fn changed_file(ui: &mut Ui, path: &str, tally: Tally) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), path));
@@ -615,8 +593,6 @@ fn tab(ui: &mut Ui, selected: bool, label: &str) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Title and subtitle painted as one vertically centered block, so the pair
-/// sits on the header's center line regardless of the buttons beside it.
 fn title_block(
     ui: &Ui,
     center: egui::Pos2,
@@ -636,7 +612,6 @@ fn title_block(
     );
     let sub_galley =
         widgets::single_line(ui, subtitle, theme::body(11.5), theme::text_faint(), width);
-    // A title on its own centres on the row, not above an empty second line.
     let below = if subtitle.is_empty() {
         0.0
     } else {
@@ -737,8 +712,6 @@ pub(super) fn status(ui: &mut Ui, icon: Option<Icon>, title: &str, detail: &str)
                     );
                     if !detail.is_empty() {
                         ui.add_space(4.0);
-                        // `add_sized` justifies, which would space the
-                        // sentence's words out to the column's edges.
                         ui.scope(|ui| {
                             ui.set_max_width(ui.available_width().min(280.0));
                             ui.add(Label::new(quiet(detail)).halign(Align::Center).wrap());

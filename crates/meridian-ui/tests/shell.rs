@@ -193,7 +193,6 @@ fn an_opened_thought_renders_its_summary_as_markdown() {
     assert!(harness.query_by_label_contains("`").is_none());
 }
 
-/// Scroll areas keep scrolling, but no bar is painted or hit-tested.
 fn assert_scroll_bars_hidden(harness: &Harness<'_, Shell>) {
     let bars: Vec<_> = harness.query_all_by_role(Role::ScrollBar).collect();
     assert!(!bars.is_empty(), "expected an overflowing scroll area");
@@ -305,7 +304,6 @@ fn inspector_renders_markdown_with_a_raw_view_and_shows_images() {
             truncated: false,
         },
     );
-    // Markdown opens rendered: the heading text, without its marker.
     harness.get_by_label("Release notes");
     assert!(harness.query_by_label("# Release notes").is_none());
     harness.get_by_role_and_label(Role::Button, "Raw").click();
@@ -569,7 +567,6 @@ fn existing_thread_shows_and_keeps_its_worktree() {
 
     let cwd = "/tmp/meridian-worktree";
     thread.worktree_path = Some(cwd.into());
-    // An older stored thread can have a path even when its toggle was turned off.
     thread.model_selection.provider_instance_id = "opencode".into();
     harness.state_mut().apply(ClientUpdate::Providers(vec![
         provider("claude", "Claude Code"),
@@ -750,7 +747,6 @@ fn a_thread_deleted_elsewhere_leaves_the_view_and_closes_its_dialog() {
     harness.get_by_label("Delete this thread?");
 
     harness.state_mut().apply(deleted(&thread));
-    // A list read before the deletion must not bring the thread back.
     harness
         .state_mut()
         .apply(ClientUpdate::Threads(vec![thread.clone()]));
@@ -899,7 +895,6 @@ fn compact_thread_keeps_tool_details_and_composer_controls_inside_the_window() {
             "{rect:?}"
         );
     };
-    // One button covers the agent, model and effort, and speaks all three.
     let button = harness.get_by_role_and_label(Role::Button, &model_name);
     assert_eq!(
         button.accesskit_node().value(),
@@ -1323,7 +1318,6 @@ fn context_meter_appears_with_the_first_report_and_follows_each_update() {
         "a nearly full window warns"
     );
 
-    // A thread list fetched before the report must not take the meter back.
     harness
         .state_mut()
         .apply(ClientUpdate::Threads(vec![thread.clone()]));
@@ -1615,8 +1609,6 @@ fn agents_inventory(names: &[(&str, &str)]) -> meridian_provider::agents::AgentI
     }
 }
 
-/// A harness that steps one display frame at a time, so a frame painted in
-/// the wrong state is a frame the test sees.
 fn frame_harness(shell: Shell) -> Harness<'static, Shell> {
     Harness::builder()
         .with_size(egui::vec2(1280.0, 820.0))
@@ -1646,7 +1638,6 @@ fn open_agents(
         kind: meridian_ui::client::AgentChange::Reload,
         result: Ok(inventory),
     });
-    // The dialog glides to fit the list; a second covers it at 60 fps.
     steps(harness, 60);
 }
 
@@ -1662,7 +1653,6 @@ fn rescanning_agents_keeps_the_list_and_the_settings_page_still_on_every_frame()
     harness
         .get_by_role_and_label(Role::Button, "Rescan")
         .click();
-    // Each frame of a fast round trip: the click, waiting, and the answer.
     for frame in 0..4 {
         if frame == 3 {
             harness.state_mut().apply(ClientUpdate::AgentsChanged {
@@ -1709,7 +1699,6 @@ fn a_slow_rescan_shows_progress_and_locks_the_switches_until_it_answers() {
         .click();
     harness.step();
     harness.state_mut().take_commands();
-    // Half a second without an answer.
     steps(&mut harness, 30);
     harness.get_by_label("Codex");
     harness.get_by_label("Updating agents");
@@ -1828,7 +1817,6 @@ fn searching_agents_keeps_the_search_field_where_it_is() {
     let (shell, _, _) = shell_with_thread("Search agents");
     let mut harness = frame_harness(shell);
     open_agents(&mut harness, inventory);
-    // The field narrows for its clear button; it must not move.
     let search = harness.get_by_role(Role::TextInput).rect().top();
     harness.get_by_role(Role::TextInput).focus();
     harness.step();
@@ -1878,7 +1866,6 @@ fn reloading_a_file_keeps_its_contents_on_screen_until_the_new_ones_arrive() {
             truncated: false,
         }),
     };
-    // The source view paints its lines rather than labelling them.
     let painted = |harness: &Harness<'_, Shell>, needle: &str| {
         painted_text(harness)
             .find(|(text, _)| text.galley.job.text.contains(needle))
@@ -2117,7 +2104,6 @@ fn terminal_output(thread: &Thread, session: u64, sequence: u64, text: &str) -> 
     })
 }
 
-/// The glyphs painted inside the terminal surface, one line per cell row.
 fn terminal_screen(harness: &Harness<'_, Shell>) -> String {
     let surface = harness.get_by_label("Terminal output").rect();
     let mut cells = harness
@@ -2138,7 +2124,6 @@ fn terminal_screen(harness: &Harness<'_, Shell>) -> String {
         })
         .collect::<Vec<_>>();
     cells.sort();
-    // Bold cells are painted twice, a fraction of a point apart.
     cells.dedup_by(|next, kept| next.0 == kept.0 && (next.1 - kept.1).abs() <= 1);
     let mut screen = String::new();
     let mut row = None;
@@ -2194,8 +2179,6 @@ fn terminal_output_that_races_the_open_reply_is_kept() {
     let mut harness = harness(shell);
     harness.run();
     open_terminal(&mut harness);
-    // The server took its snapshot at sequence 1; chunk 2 reached the client
-    // before the reply did, and chunk 1 is already part of the replay.
     harness
         .state_mut()
         .apply(terminal_output(&thread, 7, 2, "-live"));
@@ -2220,7 +2203,6 @@ fn a_reopened_terminal_ignores_the_previous_shells_output_and_exit() {
         thread_id: thread.id.clone(),
         result: Ok(terminal_snapshot(&thread, 2, 0, "new$ ")),
     });
-    // The closed shell (session 1) is still flushing as it dies.
     harness
         .state_mut()
         .apply(terminal_output(&thread, 1, 40, "old output"));
@@ -2323,7 +2305,6 @@ fn an_exited_shell_takes_no_input_or_resizes_but_still_scrolls() {
         "an exited shell has no process to write to or resize"
     );
 
-    // A trackpad moves a few points per frame; together they scroll lines.
     let surface = harness.get_by_label("Terminal output").rect();
     harness.event(egui::Event::PointerMoved(surface.center()));
     for _ in 0..30 {
@@ -2384,8 +2365,6 @@ fn output_lost_during_an_open_fetches_one_more_snapshot_instead_of_many() {
             .filter(|command| matches!(command, ClientCommand::OpenTerminal(_)))
             .count()
     };
-    // The first snapshot is still on its way, so a second request now would
-    // only duplicate it; the arrival must be followed by one fresh request.
     harness
         .state_mut()
         .apply(ClientUpdate::TerminalSyncRequired);
@@ -2406,7 +2385,6 @@ fn output_lost_during_an_open_fetches_one_more_snapshot_instead_of_many() {
     steps(&mut harness, 2);
     assert_eq!(terminal_screen(&harness), "current");
 
-    // Once attached, lost output asks for exactly one snapshot.
     harness
         .state_mut()
         .apply(ClientUpdate::TerminalSyncRequired);

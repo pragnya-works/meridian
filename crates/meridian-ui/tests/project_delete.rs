@@ -67,8 +67,6 @@ struct Fixture {
     other: Thread,
 }
 
-/// Two projects. "Doomed" has an open thread with a managed worktree,
-/// selected, and an archived thread.
 fn fixture() -> (Shell, Fixture) {
     let doomed = project("Doomed");
     let kept = project("Kept");
@@ -207,7 +205,6 @@ fn confirming_waits_for_the_server_then_removes_the_project_and_its_threads() {
     confirm(&mut harness);
     assert_eq!(deletes(&mut harness), vec![fixture.doomed.id.clone()]);
 
-    // While the server works the dialog stays and cannot be sent twice.
     let pending = harness.get_by_role_and_label(Role::Button, "Deleting…");
     assert!(pending.accesskit_node().is_disabled());
     assert!(
@@ -224,7 +221,6 @@ fn confirming_waits_for_the_server_then_removes_the_project_and_its_threads() {
     harness
         .state_mut()
         .apply(ClientUpdate::ProjectDeleted(fixture.doomed.id.clone()));
-    // Lists and events read before the deletion cannot bring anything back.
     harness.state_mut().apply(ClientUpdate::Projects(vec![
         fixture.doomed.clone(),
         fixture.kept.clone(),

@@ -1,8 +1,3 @@
-//! Meridian's own layout for paragraphs, headings, lists and quotes.
-//!
-//! CommonMark's viewer offers no line height, no bold face and only square
-//! code backgrounds, so ordinary documents are laid out here instead.
-
 use super::{Block, TableBuilder, code_panel, table_panel};
 use crate::selection;
 use crate::theme;
@@ -13,11 +8,9 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagE
 use std::ops::Range;
 use std::sync::Arc;
 
-/// Lines hold about 85 characters, however wide the column is.
 const MEASURE_EM: f32 = 44.0;
 const LEADING: f32 = 1.55;
 const HEADING_LEADING: f32 = 1.3;
-/// Deeper nesting than anyone writes goes to the viewer instead of the stack.
 const MAX_DEPTH: usize = 16;
 const CHIP_PAD: f32 = 4.0;
 const GUTTER: f32 = 20.0;
@@ -32,8 +25,6 @@ pub(super) struct Span {
     pub link: Option<String>,
 }
 
-/// Inline content while its events stream in, and the style the next text
-/// takes.
 #[derive(Default)]
 pub(super) struct Inline {
     pub spans: Vec<Span>,
@@ -49,7 +40,6 @@ impl Inline {
         });
     }
 
-    /// Takes an inline event, or reports that it is not one.
     pub fn event(&mut self, event: &Event<'_>, hard_break: &str) -> bool {
         match event {
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
@@ -88,21 +78,16 @@ pub(super) enum Node {
     Block(Block),
 }
 
-/// Reads a whole document, or `None` when it holds something only the
-/// CommonMark viewer draws: images, footnotes, definitions or alerts.
 pub(super) fn parse(source: &str, options: Options) -> Option<Vec<Node>> {
     nodes(&mut Parser::new_ext(source, options), 0).map(|(nodes, _)| nodes)
 }
 
-/// Collects nodes up to the end of the enclosing container, with the state
-/// of the task marker that leads it, if any.
 fn nodes(events: &mut Parser<'_>, depth: usize) -> Option<(Vec<Node>, Option<bool>)> {
     if depth > MAX_DEPTH {
         return None;
     }
     let mut out = Vec::new();
     let mut task = None;
-    // Tight list items hold their text directly, without a paragraph.
     let mut loose = Inline::default();
     let flush = |loose: &mut Inline, out: &mut Vec<Node>| {
         if !loose.spans.is_empty() {
@@ -132,7 +117,6 @@ fn nodes(events: &mut Parser<'_>, depth: usize) -> Option<(Vec<Node>, Option<boo
     Some((out, task))
 }
 
-/// Reads the block that `start` opens, or `None` for one this cannot draw.
 fn node(events: &mut Parser<'_>, start: Event<'_>, depth: usize) -> Option<Node> {
     Some(match start {
         Event::Start(Tag::Heading { level, .. }) => Node::Heading(level as u8, inline(events)?.0),
@@ -156,7 +140,6 @@ fn items(events: &mut Parser<'_>, depth: usize) -> Option<Vec<Item>> {
 
 fn quoted(events: &mut Parser<'_>, depth: usize) -> Option<Node> {
     let (nodes, _) = nodes(events, depth + 1)?;
-    // An alert, such as `[!NOTE]`, opens its quote with a bracket.
     let alert = matches!(nodes.first(), Some(Node::Text(spans))
         if spans.first().is_some_and(|span| span.text.starts_with('[')));
     (!alert).then_some(Node::Quote(nodes))
@@ -186,7 +169,6 @@ fn table(events: &mut Parser<'_>, alignments: Vec<Alignment>) -> Option<Block> {
     Some(Block::Table(table.table))
 }
 
-/// Reads a paragraph or heading up to its end.
 fn inline(events: &mut Parser<'_>) -> Option<(Vec<Span>, Option<bool>)> {
     let mut content = Inline::default();
     let mut task = None;
@@ -200,14 +182,12 @@ fn inline(events: &mut Parser<'_>) -> Option<(Vec<Span>, Option<bool>)> {
             _ => return None,
         }
     }
-    // An HTML block ends with the newline of its last line.
     if let Some(last) = content.spans.last_mut() {
         last.text.truncate(last.text.trim_end_matches('\n').len());
     }
     Some((content.spans, task))
 }
 
-/// The type a document is set in, taken from the caller's text styles.
 #[derive(Clone, Copy)]
 struct Type {
     body: f32,
@@ -222,7 +202,6 @@ impl Type {
         Self {
             body,
             heading: size(TextStyle::Heading).max(body),
-            // Mono runs wide, so it sits a step below the text around it.
             code: size(TextStyle::Monospace).min(body * 0.9),
         }
     }
@@ -241,7 +220,6 @@ impl Type {
         self.body + (self.heading - self.body) * step
     }
 
-    /// Space between two blocks. A heading belongs to what follows it.
     fn gap(self, previous: &Node, next: &Node, in_item: bool) -> f32 {
         match (previous, next) {
             (Node::Heading(..), _) => 8.0,
@@ -377,7 +355,6 @@ fn task(ui: &Ui, rect: Rect, done: bool) {
     }
 }
 
-/// How a run of spans is set.
 pub(super) struct Look {
     pub font: FontId,
     pub strong: FontId,
@@ -388,10 +365,8 @@ pub(super) struct Look {
     pub strong_color: Color32,
 }
 
-/// One laid-out run of styled text, with its code chips and links.
 pub(super) struct Run {
     pub galley: Arc<Galley>,
-    /// The characters each span covers.
     ranges: Vec<Range<usize>>,
     code: f32,
 }
@@ -446,7 +421,6 @@ impl Run {
             } else {
                 look.color
             };
-            // The chip's padding is real space, so it never touches its neighbors.
             let edges = u8::from(span.code) + u8::from(after_code);
             after_code = span.code;
             job.sections.push(LayoutSection {
@@ -473,7 +447,6 @@ impl Run {
         }
     }
 
-    /// Paints the run as selectable text. `id` must be stable and unique.
     pub(super) fn paint(&self, ui: &mut Ui, spans: &[Span], rect: Rect, id: Id) {
         if ui.is_rect_visible(rect) {
             let code = self.code;
@@ -496,7 +469,6 @@ impl Run {
     }
 }
 
-/// Makes each linked run clickable and focusable, underlined when active.
 fn links(
     ui: &mut Ui,
     spans: &[Span],
@@ -527,7 +499,6 @@ fn links(
                 ui.interact(
                     line.translate(rect.min.to_vec2()),
                     id.with(("link", first, row)),
-                    // Tab stops once at a link, however many lines it wraps to.
                     if row == 0 {
                         Sense::click()
                     } else {
@@ -564,8 +535,6 @@ fn links(
     }
 }
 
-/// Where a run of characters sits on each row it wraps to, with the row's
-/// baseline, relative to the galley.
 fn lines(galley: &Galley, range: &Range<usize>) -> Vec<(Rect, f32)> {
     let mut first = 0;
     let mut out = Vec::new();
@@ -573,7 +542,6 @@ fn lines(galley: &Galley, range: &Range<usize>) -> Vec<(Rect, f32)> {
         let glyphs = &row.row.glyphs;
         let from = range.start.max(first) - first;
         let to = range.end.min(first + glyphs.len()).saturating_sub(first);
-        // The space a line breaks at is not part of what the reader sees.
         let run = glyphs.get(from..to).unwrap_or_default();
         let end = run.iter().rfind(|glyph| !glyph.chr.is_whitespace());
         if let (Some(start), Some(end)) = (run.first(), end) {

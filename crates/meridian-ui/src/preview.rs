@@ -791,8 +791,6 @@ fn file_details(name: &str, size: usize) -> String {
     format!("{format} · {size} bytes")
 }
 
-/// The line under an attachment's name: its kind, and its size when known,
-/// such as "PDF · 2.4 MiB".
 pub(crate) fn tile_detail(name: &str, size: Option<usize>) -> String {
     let kind = extension(name).map_or("File".to_owned(), str::to_ascii_uppercase);
     match size {
@@ -801,7 +799,6 @@ pub(crate) fn tile_detail(name: &str, size: Option<usize>) -> String {
     }
 }
 
-/// Binary units, matching how the attachment limits are stated.
 pub(crate) fn byte_size(bytes: usize) -> String {
     match bytes {
         1 => return "1 byte".to_owned(),
@@ -811,7 +808,6 @@ pub(crate) fn byte_size(bytes: usize) -> String {
     let mut value = bytes as f64 / 1024.0;
     let mut unit = "KiB";
     for larger in ["MiB", "GiB"] {
-        // Promote before rounding could print "1024 KiB".
         if value < 1023.5 {
             break;
         }

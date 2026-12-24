@@ -1,5 +1,3 @@
-//! Searching from the window against a real server and a database on disk.
-
 use egui::accesskit::Role;
 use egui::epaint::Shape;
 use egui::{Key, Modifiers};
@@ -30,7 +28,6 @@ async fn settle(runtime: &Runtime, thread_id: &ThreadId) {
         if state.runs.iter().all(|run| run.completed_at.is_some()) {
             return;
         }
-        // Lagging behind is fine: the state is read again.
         let _ = events.recv().await;
     }
 }
@@ -105,7 +102,6 @@ fn type_query(desktop: &mut Desktop, text: &str) {
 #[test]
 fn a_message_far_up_a_thread_is_searched_for_and_landed_on() {
     let data = tempfile::tempdir().unwrap();
-    // Nothing in the path may be read as part of a database address.
     let odd = data.path().join("data ?mode=memory #100% é");
     std::fs::create_dir(&odd).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -160,7 +156,6 @@ fn a_message_far_up_a_thread_is_searched_for_and_landed_on() {
     desktop.open("Talk 1", &other);
 
     type_query(&mut desktop, "pelican");
-    // The newest message saying it, the agent's answer or the question.
     desktop.wait_until("the message found", |desktop| painted(desktop, "PELICAN"));
     desktop.window.key_press(Key::Enter);
     desktop.draw();
@@ -178,7 +173,6 @@ fn a_message_far_up_a_thread_is_searched_for_and_landed_on() {
         "the view is still at the end of the thread"
     );
 
-    // A thread deleted elsewhere leaves the open palette.
     type_query(&mut desktop, "nothing to see");
     let listed = |desktop: &Desktop| {
         let rows = desktop.window.query_all_by_label_contains("Talk 1: ");

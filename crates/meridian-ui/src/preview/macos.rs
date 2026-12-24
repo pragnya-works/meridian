@@ -44,8 +44,6 @@ pub(super) fn pdf(bytes: &[u8], index: usize) -> Result<(ColorImage, usize), &'s
     let pixels = raster(w, h, |ctx, bounds| {
         CGContext::set_rgb_fill_color(Some(ctx), 1.0, 1.0, 1.0, 1.0);
         CGContext::fill_rect(Some(ctx), bounds);
-        // Drawing transforms center a small page instead of scaling it up.
-        // Map it in page points, then scale the entire page to the bitmap.
         CGContext::scale_ctm(Some(ctx), sx, sy);
         let page_bounds = CGRect::new(CGPoint::ZERO, CGSize::new(width, height));
         let transform =
@@ -65,7 +63,6 @@ pub(super) fn thumbnail(
     cancelled: &mut oneshot::Receiver<()>,
 ) -> Option<ColorImage> {
     let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    // Use content previews for document and image formats, not launchable files or archives.
     if !super::native_image(name)
         && !matches!(
             ext.as_str(),

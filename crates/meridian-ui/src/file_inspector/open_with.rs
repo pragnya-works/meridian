@@ -1,7 +1,3 @@
-//! The inspector's "Open with" control: a split button that opens the file
-//! in its default app and a menu of every app that can open it, with Finder
-//! pinned last to reveal it.
-
 use super::view::{INSET, ROW};
 use super::{AppScan, Selected, launch, scan_apps, settle_open};
 use crate::local_open::{AppKind, LocalApp, LocalApps};
@@ -181,9 +177,6 @@ fn paint_open_shell(ui: &Ui, rect: Rect, split: f32, main_hover: f32, menu_hover
     );
 }
 
-/// The loading and empty states keep the exact dimensions of the finished
-/// split control. Showing a wider temporary button here makes the header jump
-/// for one frame before discovery answers.
 fn open_split_placeholder(ui: &mut Ui, path: &str, label: &str) -> Response {
     let size = vec2(OPEN_WIDTH, OPEN_HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -276,10 +269,6 @@ fn open_split(
         .show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             open_menu_heading(ui, path);
-            // A plain-text file can have dozens of registered apps; past ten
-            // rows the list scrolls instead of running off the window. Finder
-            // stays pinned below it so revealing the file is never scrolled
-            // out of view.
             let (scrolled, pinned): (Vec<_>, Vec<_>) =
                 (0..apps.apps.len()).partition(|&index| apps.apps[index].kind != AppKind::Reveal);
             let mut row = |ui: &mut Ui, index: usize| {
@@ -306,7 +295,6 @@ fn open_split(
     picked.filter(|_| enabled)
 }
 
-/// What choosing the app does, as its button and menu row read.
 fn action_label(app: &LocalApp) -> String {
     match app.kind {
         AppKind::Reveal => format!("Reveal in {}", app.name),
@@ -428,7 +416,6 @@ fn open_menu_item(
             .width()
             + 8.0
     };
-    // Long app names end in an ellipsis before the meta label.
     let name_left = rect.left() + 40.0;
     let mut job = egui::text::LayoutJob::simple_singleline(
         app.name.clone(),
@@ -450,7 +437,6 @@ fn open_menu_item(
     response
 }
 
-/// The open error banner sits between the header and the tabs.
 pub(super) fn open_error(ui: &mut Ui, file: &Selected) {
     if let Some(error) = &file.open_error {
         Frame::new()

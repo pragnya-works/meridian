@@ -1,6 +1,3 @@
-//! Confirmations for permanently deleting a thread, or a project with all
-//! of its threads.
-
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::sidebar::managed_branch;
@@ -10,10 +7,8 @@ use egui::{Align, Context, Layout, RichText, Ui};
 use meridian_core::domain::Thread;
 use meridian_core::ids::ProjectId;
 
-/// A project waiting for, or in the middle of, deletion.
 pub(crate) struct ProjectDelete {
     project_id: ProjectId,
-    /// Sent and not answered yet. The dialog cannot be dismissed meanwhile.
     pending: bool,
     error: Option<String>,
 }
@@ -27,8 +22,6 @@ impl ProjectDelete {
         }
     }
 
-    /// Folds the server's answer into the dialog. Returns true when the
-    /// update is fully handled here and should not also become a toast.
     pub(crate) fn apply(&mut self, update: &ClientUpdate) -> bool {
         match update {
             ClientUpdate::ProjectDeletionFailed {
@@ -53,8 +46,6 @@ impl ProjectDelete {
     }
 }
 
-/// Draws the dialog. Returns false once it should close: after a cancel, or
-/// when the project is gone, whether deleted here or elsewhere.
 pub(crate) fn confirm_project(
     context: &Context,
     dialog: &mut ProjectDelete,
@@ -196,8 +187,6 @@ pub(crate) fn confirm_project(
     pending || !(cancel || modal.should_close())
 }
 
-/// Asks to delete an archived thread. Returns `Some(true)` to delete,
-/// `Some(false)` once dismissed, and `None` while it stays open.
 pub(crate) fn confirm_thread(context: &Context, thread: &Thread, connected: bool) -> Option<bool> {
     let managed_branch = managed_branch(thread);
     let modal = widgets::dialog("delete-thread").show(context, |ui| {

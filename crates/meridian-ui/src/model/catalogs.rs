@@ -11,7 +11,6 @@ pub enum ModelCatalog {
 
 pub(super) struct CatalogEntry {
     pub(super) catalog: ModelCatalog,
-    /// Successful catalogs are shared. A failed probe belongs to its working directory.
     cwd: Option<String>,
     pub(super) stale: bool,
 }
@@ -111,7 +110,6 @@ mod tests {
     #[test]
     fn a_provider_change_reloads_its_list_without_hiding_it() {
         let mut model = AppModel::default();
-        // Before discovery finished, the agent reported no models.
         model.ensure_models("kiro", None);
         model.apply(ClientUpdate::Models {
             model: None,
@@ -122,7 +120,6 @@ mod tests {
         assert_eq!(model.models("kiro"), Some(&ModelCatalog::Ready(vec![])));
         assert!(model.ensure_models("kiro", None).is_some());
         assert!(model.ensure_models("kiro", None).is_none());
-        // A provider whose list was never shown is left alone.
         model.apply(ClientUpdate::ProviderChanged("codex".into()));
         assert_eq!(model.models("codex"), None);
     }
@@ -135,7 +132,6 @@ mod tests {
                 model.ensure_model_catalog("agent", selection.clone(), Some(path.into()))
             };
             assert!(ensure(&mut model, "/gone").is_some());
-            // Switching while discovery is pending shares that one request.
             assert!(ensure(&mut model, "/valid").is_none());
             model.apply(ClientUpdate::Models {
                 provider_instance_id: "agent".into(),

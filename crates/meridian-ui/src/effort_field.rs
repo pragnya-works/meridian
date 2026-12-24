@@ -1,20 +1,13 @@
-//! The pixel field behind the thumb at a model's highest reasoning levels.
-//! Cells light one by one outward from the thumb, then twinkle in place.
-
 use crate::theme;
 use egui::{Color32, CornerRadius, Painter, Rect, pos2, vec2};
 
 const PITCH: f32 = 4.5;
 const CELL: f32 = 3.0;
 const ROWS: u32 = 6;
-/// Seconds the light takes to run from the thumb to the far end.
 const SWEEP: f32 = 0.7;
-/// How far one cell's ignition can trail its column.
 const SCATTER: f32 = 0.25;
-/// Seconds a cell takes to come up once it ignites.
 const RISE: f32 = 0.18;
 
-/// A stable value in `0..1` for one cell, so each keeps its own rhythm.
 fn noise(column: u32, row: u32, salt: u32) -> f32 {
     let mut x = column
         .wrapping_mul(0x9E37_79B9)
@@ -27,19 +20,13 @@ fn noise(column: u32, row: u32, salt: u32) -> f32 {
 }
 
 pub(crate) struct Field {
-    /// Where the light comes from: the thumb's centre.
     pub head: f32,
-    /// How much of the track left of the head the light covers, `0..=1`.
     pub reach: f32,
-    /// Overall brightness, `0..=1`.
     pub strength: f32,
-    /// Seconds since the field caught.
     pub age: f32,
-    /// Holds every cell lit and motionless.
     pub still: bool,
 }
 
-/// Paints the field inside `track`, clear of its rounded corners.
 pub(crate) fn paint(painter: &Painter, track: Rect, radius: f32, field: &Field) {
     let span = (field.head - track.left()) * field.reach;
     if span <= 0.0 || field.strength <= 0.0 {
@@ -62,7 +49,6 @@ pub(crate) fn paint(painter: &Painter, track: Rect, radius: f32, field: &Field) 
                 let ignites = distance * SWEEP + noise(column, row, 1) * SCATTER;
                 ((field.age - ignites) / RISE).clamp(0.0, 1.0)
             };
-            // Far from the thumb fewer cells catch at all.
             if lit == 0.0 || noise(column, row, 2) > 1.15 - distance {
                 continue;
             }
@@ -74,7 +60,6 @@ pub(crate) fn paint(painter: &Painter, track: Rect, radius: f32, field: &Field) 
                 0.5 + 0.5 * (field.age * speed + phase).sin()
             };
             let heat = (1.0 - distance).powf(0.7);
-            // A cell flares as it catches, then settles into its twinkle.
             let since = field.age - distance * SWEEP - noise(column, row, 1) * SCATTER;
             let flare = if field.still {
                 0.0
@@ -94,9 +79,7 @@ pub(crate) fn paint(painter: &Painter, track: Rect, radius: f32, field: &Field) 
     }
 }
 
-/// Accent cells, running to ink right at the thumb where the light is born.
 fn cell_color(distance: f32, variety: f32) -> Color32 {
-    // Mostly the accent, with a few cells running hot.
     let base = theme::accent().lerp_to_gamma(theme::accent_strong(), variety.powi(3));
     base.lerp_to_gamma(theme::text_strong(), (1.0 - distance * 6.0).max(0.0) * 0.7)
 }

@@ -1,11 +1,3 @@
-//! Adding a project: the popover the sidebar's add button opens, the rows
-//! that stand in for projects the server has not confirmed yet, folders
-//! dropped on the window, and the note that confirms an add.
-//!
-//! One field does everything. It completes typed paths from the server's
-//! folder listing, offers recent repositories when empty, and adds on Enter.
-//! The native folder panel is one row away, and picking there adds at once.
-
 mod paint;
 mod popover;
 
@@ -24,24 +16,19 @@ use std::time::{Duration, Instant};
 
 pub(crate) use paint::shortcut_button;
 
-/// How long the confirmation note stays, and how long it takes to fade.
 const NOTE_TIME: Duration = Duration::from_millis(3200);
 const NOTE_FADE: f32 = 0.2;
 
-/// Everything about adding projects that lives between frames.
 #[derive(Default)]
 pub(crate) struct ProjectAdds {
     popover: Option<Popover>,
     pending: Vec<PendingAdd>,
     note: Option<Note>,
     drop: Option<DropProbe>,
-    /// The sidebar's add button as last drawn, which the popover hangs from.
     pub(crate) anchor: Option<Rect>,
-    /// The sidebar's panel this frame; none while it is collapsed.
     pub(crate) sidebar: Option<Rect>,
 }
 
-/// A project sent to the server and not yet in its list.
 struct PendingAdd {
     id: ProjectId,
     title: String,
@@ -55,35 +42,25 @@ struct Note {
     until: Instant,
 }
 
-/// The folders being dragged over the window, read once per drag.
 struct DropProbe {
     paths: Vec<PathBuf>,
     folders: bool,
-    /// The one dragged folder's path as shown, `~` for the home directory.
     shown: Option<String>,
 }
 
-/// Where the popover opens from.
 #[derive(Clone, Copy)]
 pub(crate) enum Origin {
-    /// The sidebar's add button.
     Sidebar,
-    /// Below a button elsewhere, such as the welcome page's.
     Below(Rect),
 }
 
-/// What the user chose in the popover, for the shell to carry out.
 pub(crate) enum Pick {
-    /// Open the native folder panel.
     Browse,
-    /// Add this folder, or select the project that already opens it.
     Folder(String),
 }
 
-/// How an add request ended before it reached the server.
 pub(crate) enum Added {
     Sent,
-    /// A project already opens the folder.
     Existing(ProjectId),
 }
 impl ProjectAdds {
@@ -91,7 +68,6 @@ impl ProjectAdds {
         self.popover.is_some()
     }
 
-    /// The popover hangs from the sidebar's add button, which shows it open.
     pub(crate) fn is_open_from_sidebar(&self) -> bool {
         self.popover
             .as_ref()
@@ -102,7 +78,6 @@ impl ProjectAdds {
         !self.pending.is_empty()
     }
 
-    /// Opens the popover with `query` typed, or closes it if it is open.
     pub(crate) fn toggle(
         &mut self,
         origin: Origin,
@@ -133,8 +108,6 @@ impl ProjectAdds {
         self.popover = None;
     }
 
-    /// Sends `path` to the server as a new project, unless a project already
-    /// opens it.
     pub(crate) fn add(
         &mut self,
         path: &Path,
@@ -188,8 +161,6 @@ impl ProjectAdds {
         Ok(Added::Sent)
     }
 
-    /// Takes the updates that belong to adding projects. Returns true when
-    /// the update is fully handled here.
     pub(crate) fn observe(
         &mut self,
         update: &ClientUpdate,
@@ -253,8 +224,6 @@ impl ProjectAdds {
         }
     }
 
-    /// Settles adds the server's project list now includes, and returns the
-    /// last of them so it can be selected.
     pub(crate) fn confirm(&mut self, model: &AppModel) -> Option<ProjectId> {
         let mut confirmed = None;
         let home = std::env::home_dir();
@@ -275,8 +244,6 @@ impl ProjectAdds {
         confirmed
     }
 
-    /// Folders dropped on the window this frame. Files and mixed drops are
-    /// left alone for the composer to attach.
     pub(crate) fn take_drop(&mut self, context: &Context, accept: bool) -> Vec<PathBuf> {
         let hovered = context.input(|input| {
             input
@@ -287,14 +254,12 @@ impl ProjectAdds {
                 .collect::<Vec<_>>()
         });
         if hovered.is_empty() || !accept {
-            // Nothing is offered as a drop target while a dialog covers it.
             self.drop = None;
         } else if self
             .drop
             .as_ref()
             .is_none_or(|probe| probe.paths != hovered)
         {
-            // One metadata read per path when a drag enters, not per frame.
             let folders = hovered.iter().all(|path| path.is_dir());
             let home = std::env::home_dir();
             let shown = match hovered.as_slice() {
@@ -323,14 +288,12 @@ impl ProjectAdds {
         })
     }
 
-    /// Stand-in rows for projects the server has not confirmed yet.
     pub(crate) fn pending_rows(&self, ui: &mut Ui) {
         for pending in &self.pending {
             paint::pending_row(ui, &pending.title);
         }
     }
 
-    /// Draws the popover, the drop target and the confirmation note.
     pub(crate) fn show(
         &mut self,
         context: &Context,
@@ -483,7 +446,6 @@ pub(crate) fn open_shortcut() -> &'static str {
     }
 }
 
-/// `path` with the home directory written as `~`.
 pub(crate) fn abbreviate(path: &str, home: Option<&Path>) -> String {
     let Some(home) = home.and_then(Path::to_str).filter(|home| !home.is_empty()) else {
         return path.to_owned();

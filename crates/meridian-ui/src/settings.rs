@@ -1,8 +1,3 @@
-//! The Settings dialog. Its Theme page picks light, dark or system mode and
-//! a theme for each mode, and opens the editor for the user's own themes. Its
-//! Agents page turns installed agents on and off. The theme editor paints its
-//! draft on the whole app while it is open.
-
 use crate::agents::AgentsUi;
 use crate::appearance::{Appearance, CustomTheme, Mode, ThemeChoice};
 use crate::client::{ClientCommand, ClientUpdate};
@@ -19,20 +14,15 @@ use egui::{
 const MAX_WIDTH: f32 = 880.0;
 const NAV_WIDTH: f32 = 136.0;
 const NAV_GAP: f32 = 20.0;
-/// The rail's three rows: the shortest a page can make the dialog.
 const NAV_HEIGHT: f32 = 3.0 * 32.0 + 2.0 * 4.0;
-/// Width of the Updates card, which the dialog narrows to fit.
 const UPDATE_WIDTH: f32 = 380.0;
-/// Angular frequency of the springs that resize the dialog, per second.
 const SPRING: f32 = 22.0;
-/// How long a page takes to fade in after the rail switches to it.
 const PAGE_FADE: f64 = 0.2;
 const GAP: f32 = 12.0;
 const COLUMNS: usize = 3;
 const LABEL_ROW: f32 = 32.0;
 const SWATCH: f32 = 16.0;
 const COLOR_ROW: f32 = 36.0;
-/// Room around tiles for the selection ring, so scrolling never clips it.
 const RING_ROOM: f32 = 4.0;
 const NAME_LIMIT: usize = 40;
 
@@ -41,18 +31,12 @@ pub(crate) struct Settings {
     editor: Option<Editor>,
     agents: AgentsUi,
     agents_started: bool,
-    /// Each page's content height as it was last drawn.
     natural: [Option<f32>; 3],
-    /// The page height the dialog is heading for.
     goal: Option<f32>,
     width: Spring,
     height: Spring,
-    /// The largest size the window allows, as of the last pass.
     bounds: Vec2,
-    /// Passes drawn, up to the first one that is seen.
     passes: u8,
-    /// The dialog's layer, and its frame and header around the pages, so
-    /// the next size can be placed before it is drawn.
     layer: Option<LayerId>,
     chrome: Option<Vec2>,
     switched_at: Option<f64>,
@@ -71,9 +55,6 @@ impl Page {
     }
 }
 
-/// A critically damped spring. It takes a new target mid-flight without a
-/// kink in its velocity and settles without overshooting, so the dialog
-/// glides between sizes however quickly the rail is clicked.
 #[derive(Clone, Copy, Default)]
 struct Spring {
     value: f32,
@@ -85,7 +66,6 @@ impl Spring {
     fn follow(&mut self, context: &Context, target: f32, snap: bool) -> f32 {
         let (time, dt) = context.input(|input| (input.time, input.stable_dt.min(0.25)));
         match self.time {
-            // A pass redone after a discard sees the same moment twice.
             Some(last) if last == time && !snap => return self.value,
             Some(_) if !snap => {
                 let offset = self.value - target;
@@ -103,7 +83,6 @@ impl Spring {
         } else {
             context.request_repaint();
         }
-        // Whole pixels keep the dialog's hairline edge crisp in flight.
         let pixels = context.pixels_per_point();
         (self.value * pixels).round() / pixels
     }
@@ -118,13 +97,11 @@ impl Default for Settings {
 #[derive(Default)]
 pub(crate) struct Outcome {
     pub close: bool,
-    /// The appearance changed and should be saved.
     pub changed: bool,
     pub commands: Vec<ClientCommand>,
 }
 
 struct Editor {
-    /// The custom theme being edited, or `None` for a new one.
     id: Option<String>,
     name: String,
     light: Seed,
@@ -206,15 +183,11 @@ impl Settings {
         }
     }
 
-    /// The size the dialog's pages settle at: the Updates card's width, and
-    /// each page's own height, within what the window allows.
     fn target(&mut self, bounds: Vec2) -> Vec2 {
         let width = match self.page {
             Page::Updates => (NAV_WIDTH + NAV_GAP + UPDATE_WIDTH).min(bounds.x),
             Page::Theme | Page::Agents => bounds.x,
         };
-        // A page not measured yet, such as agents still loading, holds the
-        // current height instead of collapsing and springing back.
         let goal = self.natural[self.page.index()]
             .or(self.goal)
             .unwrap_or(bounds.y)
@@ -223,13 +196,10 @@ impl Settings {
         vec2(width, goal)
     }
 
-    /// Opens the dialog directly on agent management.
     pub(crate) fn agents() -> Self {
         Self::new(Page::Agents)
     }
 
-    /// Folds a server update into the agents page once it has been opened.
-    /// Returns the reload a reconnect needs.
     pub(crate) fn apply(&mut self, update: &ClientUpdate) -> Option<ClientCommand> {
         if !self.agents_started {
             return None;
@@ -243,14 +213,12 @@ impl Settings {
         }
     }
 
-    /// The palette the app shows while a theme is being edited.
     pub fn preview(&self) -> Option<Palette> {
         self.editor
             .as_ref()
             .map(|editor| theme::derive(editor.seed()))
     }
 
-    /// Draws the dialog. `mode` is the mode on screen outside the editor.
     pub fn show(
         &mut self,
         context: &Context,
@@ -266,8 +234,6 @@ impl Settings {
             (context.content_rect().height() - 180.0).max(160.0),
         );
         let height = bounds.y;
-        // The dialog opens at its size, and a window resize carries it along
-        // instead of leaving it to catch up.
         let snap = self.passes < 2 || self.bounds != bounds;
         self.passes = self.passes.saturating_add(1);
         self.bounds = bounds;
@@ -341,8 +307,6 @@ impl Settings {
             self.chrome = Some(modal.response.rect.size() - size);
         }
         if modal.should_close() {
-            // Escape and clicks outside step back out of the editor, but
-            // never throw away unsaved edits.
             match &self.editor {
                 Some(editor) if editor.dirty() => {}
                 Some(_) => self.editor = None,
@@ -356,9 +320,6 @@ impl Settings {
         outcome
     }
 
-    /// Lays the rail and the current page out at the `target` size and shows
-    /// them through a window of the dialog's animated `size`, so a page never
-    /// reflows while the dialog glides to it.
     #[expect(
         clippy::too_many_arguments,
         reason = "the settings pager threads independent UI state, command sinks, and animation geometry through one layout pass"
@@ -401,7 +362,6 @@ impl Settings {
         if page != self.page {
             self.page = page;
             self.switched_at = Some(now);
-            // The new page lays out at its own size from its first pass.
             target = self.target(self.bounds);
         }
         let shown = self
@@ -426,7 +386,6 @@ impl Settings {
                 .expand2(vec2(RING_ROOM, 0.0))
                 .intersect(ui.clip_rect()),
         );
-        // Ease out, so the page is readable well before the fade ends.
         content.multiply_opacity(1.0 - (1.0 - shown).powi(3));
         content.set_width(content_width);
         content.spacing_mut().item_spacing = Vec2::ZERO;
@@ -463,7 +422,6 @@ impl Settings {
     }
 }
 
-/// One row in the settings rail.
 fn section_row(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
     widgets::row(ui, selected, 32.0, label, |ui, hovered| {
         let color = if selected || hovered {
@@ -478,9 +436,6 @@ fn section_row(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response
     .0
 }
 
-/// The Updates page: what is running, what the updater is doing, and the
-/// one action the moment calls for, centered on a card the dialog fits.
-/// Returns the height it takes.
 fn updates_page(ui: &mut Ui, updates: &mut Updates) -> f32 {
     let version = updates.version_label();
     let status = updates.status();
@@ -516,7 +471,6 @@ fn updates_page(ui: &mut Ui, updates: &mut Updates) -> f32 {
         })
         .response
         .rect;
-    // A hairline top highlight lifts the card off the dialog.
     let inset = f32::from(theme::RADIUS_LG) + 1.0;
     ui.painter().hline(
         card.x_range().shrink(inset),
@@ -641,7 +595,6 @@ fn update_progress(ui: &mut Ui, received: u64, total: u64) {
     }
 }
 
-/// Returns the height of everything in the area, scrolled out of view or not.
 fn scrolled(ui: &mut Ui, height: f32, contents: impl FnOnce(&mut Ui)) -> f32 {
     egui::ScrollArea::vertical()
         .max_height(height)
@@ -682,7 +635,6 @@ fn caption(ui: &mut Ui, text: &str) {
     ui.add_space(8.0);
 }
 
-/// Lays `count` tiles out in rows of three and returns their rects.
 fn grid(ui: &mut Ui, count: usize, aspect: f32) -> Vec<Rect> {
     let width = ui.available_width();
     let tile = ((width - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32).floor();
@@ -945,8 +897,6 @@ fn label_row(tile: Rect) -> Rect {
     Rect::from_min_max(pos2(tile.left() + 2.0, tile.bottom() - LABEL_ROW), tile.max)
 }
 
-/// A clickable preview with a label row below, ringed in the accent while
-/// `selected`.
 fn tile(
     ui: &mut Ui,
     rect: Rect,
@@ -1000,7 +950,6 @@ fn focus_ring(ui: &Ui, response: &Response, preview: Rect) {
     }
 }
 
-/// A round chip of one variant: its page with an accent dot.
 fn swatch(
     ui: &mut Ui,
     center: egui::Pos2,
@@ -1040,8 +989,6 @@ fn swatch(
     response.on_hover_text(label)
 }
 
-/// A miniature Meridian window in `palette`: sidebar, a short exchange,
-/// a code block and the composer.
 fn paint_preview(painter: &Painter, rect: Rect, palette: &Palette) {
     let radius = theme::RADIUS_LG;
     let (width, height) = (rect.width(), rect.height());
@@ -1311,7 +1258,6 @@ fn editor_fields(ui: &mut Ui, editor: &mut Editor) {
     }
 }
 
-/// A labelled color with its hex code and a swatch that opens the picker.
 fn color_row(ui: &mut Ui, label: &str, color: &mut Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), COLOR_ROW), Sense::hover());
     let mut row = ui.new_child(
@@ -1545,7 +1491,6 @@ mod tests {
         styled: bool,
     }
 
-    /// The real dialog, stepped one display frame at a time.
     fn dialog(updates: Updates) -> egui_kittest::Harness<'static, Dialog> {
         let dialog = Dialog {
             settings: Settings::default(),
@@ -1595,7 +1540,6 @@ mod tests {
             .expect("the dialog has a rect")
     }
 
-    /// Steps through a section switch, checking every frame on the way.
     fn switch(harness: &mut egui_kittest::Harness<'_, Dialog>, section: &str) -> Vec<Rect> {
         harness.get_by_role_and_label(Role::Button, section).click();
         let screen = harness.ctx.content_rect().center();
@@ -1608,7 +1552,6 @@ mod tests {
                     1,
                     "{section} frame {frame} redid its layout"
                 );
-                // Whole pixels leave an odd size half a pixel off center.
                 let drift = (rect.center() - screen).abs().max_elem();
                 assert!(
                     drift <= 0.5,
@@ -1619,7 +1562,6 @@ mod tests {
             .collect()
     }
 
-    /// Each step of `values` moves toward the last one and none passes it.
     fn glides(values: &[f32]) -> bool {
         let end = *values.last().unwrap();
         let start = values[0];
@@ -1671,7 +1613,6 @@ mod tests {
         assert!(glides(&heights), "{heights:?}");
         let compact = *frames.last().unwrap();
         assert_eq!(compact.width(), NAV_WIDTH + NAV_GAP + UPDATE_WIDTH + chrome);
-        // The card fills the page, and the dialog ends where the card does.
         let card = harness
             .output()
             .shapes
@@ -1689,8 +1630,6 @@ mod tests {
             .rect();
         assert!((check.center().x - card.center().x).abs() < 1.0);
 
-        // Agents takes the full width at once but keeps the height until its
-        // list arrives, then closes in around it.
         let waiting = *switch(&mut harness, "Agents").last().unwrap();
         assert_eq!(waiting.width(), theme.width());
         assert_eq!(waiting.height(), compact.height());

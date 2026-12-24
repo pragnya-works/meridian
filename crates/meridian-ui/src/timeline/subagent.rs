@@ -1,6 +1,3 @@
-//! Sub-agents. The transcript keeps one row for each; what one did is read in
-//! the panel beside the chat, see [`super::agents`].
-
 use super::{Entry, RAIL_TEXT, TimelineContext, rail_hover, rail_row, row_content, tool_title};
 use crate::theme;
 use crate::widgets::{self, Icon};
@@ -12,7 +9,6 @@ use meridian_core::domain::{
 use meridian_core::ids::TurnItemId;
 use std::collections::HashMap;
 
-/// What each sub-agent did, by the tool call that launched it.
 #[derive(Default)]
 pub(super) struct SubAgents<'a> {
     below: HashMap<&'a TurnItemId, Vec<Entry<'a>>>,
@@ -21,12 +17,9 @@ pub(super) struct SubAgents<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
-    /// Waits its turn to start.
     Queued,
     Working,
-    /// Stands still until the user approves or answers.
     Waiting(&'static str),
-    /// The user stopped it, and it has not ended yet.
     Stopping,
     Done,
     Failed,
@@ -63,7 +56,6 @@ impl Phase {
         }
     }
 
-    /// The phase at a glance, in the icon slot of a row.
     pub(super) fn mark(self, ui: &Ui, slot: Rect) {
         match self {
             Self::Working => widgets::paint_spinner(ui, slot.shrink(0.5), theme::accent()),
@@ -77,23 +69,19 @@ impl Phase {
 }
 
 impl<'a> SubAgents<'a> {
-    /// The rows below `launch`, to add to.
     pub(super) fn below_mut(&mut self, launch: &'a TurnItemId) -> &mut Vec<Entry<'a>> {
         self.below.entry(launch).or_default()
     }
 
-    /// The rows below `launch`, or `None` if it launched no sub-agent.
     pub(super) fn below(&self, launch: &TurnItemId) -> Option<&[Entry<'a>]> {
         self.below.get(launch).map(Vec::as_slice)
     }
 
     pub(super) fn wait(&mut self, launch: &'a TurnItemId, on: &'a ProviderRequestKind) {
-        // It can ask before it does anything that shows.
         self.below_mut(launch);
         self.waiting.insert(launch, on);
     }
 
-    /// The items below `launch`, oldest first.
     fn items(&self, launch: &TurnItemId) -> impl DoubleEndedIterator<Item = &'a TurnItem> {
         self.below(launch)
             .unwrap_or_default()
@@ -104,7 +92,6 @@ impl<'a> SubAgents<'a> {
             })
     }
 
-    /// The sub-agents that `launch` launched itself.
     pub(super) fn launched_by(
         &self,
         launch: &TurnItemId,
@@ -113,12 +100,8 @@ impl<'a> SubAgents<'a> {
             .filter(|item| self.below(&item.id).is_some())
     }
 
-    /// Whether the sub-agent still works. An agent can go on while its
-    /// sub-agent works in the background, so the launch alone does not tell.
     fn is_live(&self, launch: &TurnItem) -> bool {
         launch.status.is_open()
-            // A plan stays open for as long as it can still change, and a
-            // message on its way is the user's doing.
             || self.items(&launch.id).any(|item| {
                 !matches!(item.kind, TurnItemKind::Plan | TurnItemKind::UserMessage)
                     && self.is_live(item)
@@ -140,7 +123,6 @@ impl<'a> SubAgents<'a> {
         }
     }
 
-    /// How long the sub-agent has worked, or did until its last step ended.
     pub(super) fn millis(&self, launch: &TurnItem, now: DateTime<Utc>) -> i64 {
         let end = if self.phase(launch).is_live() {
             now
@@ -167,7 +149,6 @@ impl<'a> SubAgents<'a> {
             .count()
     }
 
-    /// "3 steps", or nothing before the first.
     pub(super) fn steps_label(&self, launch: &TurnItemId) -> Option<String> {
         match self.steps(launch) {
             0 => None,
@@ -176,14 +157,12 @@ impl<'a> SubAgents<'a> {
         }
     }
 
-    /// What the sub-agent is at right now, on one line.
     pub(super) fn doing(&self, launch: &TurnItemId) -> String {
         let work = || {
             self.items(launch)
                 .rev()
                 .filter(|item| !matches!(item.kind, TurnItemKind::Plan | TurnItemKind::UserMessage))
         };
-        // Of several calls at once, a finished one is no longer it.
         let Some(item) = work()
             .find(|item| item.status == TurnItemStatus::Streaming)
             .or_else(|| work().next())
@@ -205,8 +184,6 @@ impl<'a> SubAgents<'a> {
     }
 }
 
-/// Whether the call says itself that it launches a sub-agent. Of others only
-/// what they are followed by tells.
 pub(super) fn is_launch(item: &TurnItem) -> bool {
     item.launches_agent()
 }
@@ -216,19 +193,16 @@ fn flag(item: &TurnItem, name: &str) -> bool {
     payload.is_some_and(|payload| payload[name] == true)
 }
 
-/// The text of a call is what it gave, unless it says otherwise.
 fn given_brief(launch: &TurnItem) -> Option<&str> {
     let text = launch.text.as_deref()?;
     flag(launch, "textIsBrief").then_some(text)
 }
 
-/// What the call that launched the sub-agent gave the agent.
 pub(super) fn result(launch: &TurnItem) -> Option<&str> {
     let text = launch.text.as_deref()?.trim();
     (!text.is_empty() && !flag(launch, "textIsBrief")).then_some(text)
 }
 
-/// What the sub-agent was asked to do.
 pub(super) fn brief(launch: &TurnItem) -> Option<&str> {
     given_brief(launch)
         .or_else(|| {
@@ -242,14 +216,12 @@ pub(super) fn brief(launch: &TurnItem) -> Option<&str> {
         .filter(|brief| !brief.is_empty())
 }
 
-/// The name of the sub-agent that asks, unless the thread's own agent does.
 pub(crate) fn asker<'a>(state: &'a ThreadState, request: &RuntimeRequest) -> Option<&'a str> {
     let launch = request.parent_item_id.as_ref()?;
     let launch = state.turn_items.iter().find(|item| item.id == *launch)?;
     Some(name(launch))
 }
 
-/// Names the sub-agent that asks, next to what it asks for.
 pub(crate) fn label(ui: &mut Ui, asker: &str) {
     ui.spacing_mut().item_spacing.x = 6.0;
     let text = RichText::new(asker)
@@ -258,7 +230,6 @@ pub(crate) fn label(ui: &mut Ui, asker: &str) {
     let icon = |ui: &mut Ui| {
         widgets::icon(ui, Icon::Bot, widgets::ICON_INLINE, theme::text_faint());
     };
-    // The icon leads the name from whichever side the row is filled.
     let name = if ui.layout().prefer_right_to_left() {
         let name = widgets::truncated(ui, text);
         icon(ui);
@@ -270,7 +241,6 @@ pub(crate) fn label(ui: &mut Ui, asker: &str) {
     name.on_hover_text(format!("Asked by a sub-agent: {asker}"));
 }
 
-/// Agents that are not given a name go by the first line of their brief.
 pub(super) fn name(launch: &TurnItem) -> &str {
     given_brief(launch)
         .and_then(|brief| brief.lines().map(str::trim).find(|line| !line.is_empty()))
@@ -278,7 +248,6 @@ pub(super) fn name(launch: &TurnItem) -> &str {
         .unwrap_or("Sub-agent")
 }
 
-/// One row for the sub-agent, which shows or closes it beside the chat.
 pub(super) fn show(
     ui: &mut Ui,
     launch: &TurnItem,
@@ -338,7 +307,6 @@ pub(super) fn show(
         .galley(pos2(left, middle - name.size().y / 2.0), name, color);
     let room = meta.left() - 12.0 - after;
     if phase.is_live() && room > 48.0 {
-        // The mark has the color; the card that waits is right below.
         let color = theme::text_faint();
         let text = if phase == Phase::Working {
             agents.doing(&launch.id)

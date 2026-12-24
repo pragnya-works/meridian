@@ -1,7 +1,3 @@
-//! The composer's one control for what runs the next turn. Its button reads
-//! the model and how hard it thinks; its menu lists the models with what each
-//! is for, then opens the effort slider and the agents to the side.
-
 use super::{
     Leading, PickerMark, Shown, agent_name, popover, popover_id, provider_mark, trigger_as,
 };
@@ -19,19 +15,13 @@ use meridian_provider::ModelOption;
 
 const WIDTH: f32 = 340.0;
 const PAD: i8 = 6;
-/// A row with a line under its title, and one without.
 const TALL: f32 = 48.0;
 const SHORT: f32 = 32.0;
 const INSET: f32 = 10.0;
-/// Models listed before the rest move behind "More models".
 const FEATURED: usize = 4;
-/// A side list longer than this gets a search field.
 const SEARCHABLE: usize = 8;
-/// What has been typed into that field, until the menu next opens or the
-/// thread changes agent.
 const QUERY: &str = "turn-menu-search";
 
-/// What the thread's model offers for reasoning.
 enum Reasoning<'a> {
     None,
     Loading,
@@ -66,7 +56,6 @@ fn reasoning<'a>(model: &'a AppModel, settings: &TurnSettings) -> Reasoning<'a> 
     Reasoning::Levels(levels, selection)
 }
 
-/// The catalog entry the thread runs: the pinned one, or the agent's default.
 fn current<'a>(models: &'a [ModelOption], pinned: Option<&str>) -> Option<&'a ModelOption> {
     match pinned {
         Some(id) => models.iter().find(|option| option.id == id),
@@ -74,7 +63,6 @@ fn current<'a>(models: &'a [ModelOption], pinned: Option<&str>) -> Option<&'a Mo
     }
 }
 
-/// The level the thread will run at, and whether it is one that lights up.
 fn level<'a>(reasoning: &Reasoning<'a>) -> Option<(usize, usize, &'a str, bool)> {
     let Reasoning::Levels(levels, selection) = reasoning else {
         return None;
@@ -116,7 +104,6 @@ fn forget_query(ui: &Ui) {
     ui.data_mut(|data| data.remove::<String>(egui::Id::unique(QUERY)));
 }
 
-/// The button: the agent's mark, the model, and quietly the effort.
 fn trigger(
     ui: &mut Ui,
     model: &AppModel,
@@ -132,14 +119,11 @@ fn trigger(
                 (None, None) => Shown::named("Default model"),
             }
         }
-        // With no list to name a model from, the button is named for its agent.
         Some(ModelCatalog::Loading) => Shown::spoken(agent, "Loading models…"),
         Some(ModelCatalog::Failed(_)) => Shown::spoken(agent, "Default model"),
         _ => Shown::named(agent),
     };
-    // A model reads at full strength whether or not it was pinned.
     reads.color = None;
-    // The mark is the only picture of the agent, so it is spoken too.
     if reads.name != agent {
         reads = reads.of(agent);
     }
@@ -166,7 +150,6 @@ fn trigger(
     }
 }
 
-/// The models worth showing at once, and the way to the rest.
 fn models(ui: &mut Ui, model: &AppModel, settings: &TurnSettings, output: &mut ComposerOutput) {
     let catalog = model.models(&settings.provider);
     let all: Vec<&ModelOption> = match catalog {
@@ -190,8 +173,6 @@ fn models(ui: &mut Ui, model: &AppModel, settings: &TurnSettings, output: &mut C
         }
         _ => {}
     }
-    // Without a default in the catalog, leaving the choice to the agent needs
-    // a row of its own.
     if !all.iter().any(|option| option.is_default)
         && row(ui, Row::new("Default model", "", settings.model.is_none())).clicked()
     {
@@ -202,7 +183,6 @@ fn models(ui: &mut Ui, model: &AppModel, settings: &TurnSettings, output: &mut C
         None => option.is_default,
     };
     let mut featured: Vec<&ModelOption> = all.iter().copied().take(FEATURED).collect();
-    // What is running never hides behind "More models".
     if let Some(running) = all.iter().copied().find(|option| chosen(option))
         && !featured.iter().any(|option| option.id == running.id)
     {
@@ -231,21 +211,18 @@ fn models(ui: &mut Ui, model: &AppModel, settings: &TurnSettings, output: &mut C
     }
 }
 
-/// Picking the default leaves the thread following it rather than pinning it.
 fn pick_model(ui: &Ui, settings: &TurnSettings, option: &ModelOption, output: &mut ComposerOutput) {
     let choice = (!option.is_default).then(|| option.id.clone());
     pick(ui, settings, choice, output);
 }
 
 fn pick(ui: &Ui, settings: &TurnSettings, choice: Option<String>, output: &mut ComposerOutput) {
-    // Picking what is already chosen changes nothing.
     if settings.model != choice {
         output.change = Some(SettingChange::Model(choice));
     }
     Popup::close_all(ui.ctx());
 }
 
-/// The models that did not fit, searchable once there are many.
 fn more_models<'a>(ui: &mut Ui, models: &[&'a ModelOption]) -> Option<&'a ModelOption> {
     ui.set_width(WIDTH);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -272,8 +249,6 @@ fn more_models<'a>(ui: &mut Ui, models: &[&'a ModelOption]) -> Option<&'a ModelO
         note(ui, "No matching models");
         return None;
     }
-    // Rows are one height within a list, so a long catalog only draws what
-    // shows.
     let height = if matches.iter().any(|option| !option.description.is_empty()) {
         TALL
     } else {
@@ -302,7 +277,6 @@ fn model_row(ui: &mut Ui, option: &ModelOption, selected: bool) -> Response {
     row(ui, content)
 }
 
-/// The reasoning brain, the level the thread runs at, and the slider beside.
 fn effort_row(
     ui: &mut Ui,
     reasoning: &Reasoning<'_>,
@@ -336,7 +310,6 @@ fn effort_row(
     }
 }
 
-/// The agent the thread runs on, and the others beside.
 fn agent_row(ui: &mut Ui, model: &AppModel, settings: &TurnSettings, output: &mut ComposerOutput) {
     let name = agent_name(model, &settings.provider);
     let response = row(ui, Row::new("Agent", "", false).opens(name));
@@ -353,8 +326,6 @@ fn agent_row(ui: &mut Ui, model: &AppModel, settings: &TurnSettings, output: &mu
                         let selected = provider.instance_id == settings.provider;
                         let mut content = Row::new(&provider.display_name, "", selected);
                         content.mark = Some(provider_mark(&provider.instance_id));
-                        // The menu stays open, so the new agent's models can
-                        // be chosen from where it was picked.
                         if row(ui, content).clicked() && !selected {
                             forget_query(ui);
                             output.change = Some(SettingChange::Provider {
@@ -370,10 +341,8 @@ fn agent_row(ui: &mut Ui, model: &AppModel, settings: &TurnSettings, output: &mu
 struct Row<'a> {
     title: &'a str,
     detail: &'a str,
-    /// A quiet chip after the title.
     tag: Option<&'a str>,
     selected: bool,
-    /// Opens a side menu, showing this value before the chevron.
     value: Option<&'a str>,
     mark: Option<PickerMark>,
     brain: Option<f32>,
@@ -445,7 +414,6 @@ fn row(ui: &mut Ui, content: Row<'_>) -> Response {
         mark.paint_quiet(ui, icon(left), theme::text_muted());
         left += widgets::ICON_INLINE + 10.0;
     }
-    // The right edge: a check, or a value and the chevron to more.
     let mut right = rect.right() - INSET;
     if content.value.is_some() {
         widgets::paint_icon(
@@ -479,7 +447,6 @@ fn row(ui: &mut Ui, content: Row<'_>) -> Response {
             theme::text_faint(),
         );
         right -= 10.0;
-        // Beside its value, so the titles stay in one column.
         if let Some(filled) = content.brain {
             right -= widgets::ICON_INLINE;
             super::paint_brain(ui, icon(right), filled, theme::text_muted());
@@ -555,7 +522,6 @@ fn rule(ui: &mut Ui) {
     );
 }
 
-/// A quiet sentence where models would be.
 fn note(ui: &mut Ui, text: &str) {
     let width = ui.available_width();
     let galley = ui.painter().layout(
@@ -566,6 +532,5 @@ fn note(ui: &mut Ui, text: &str) {
     );
     let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y + 18.0), Sense::hover());
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(INSET, 9.0))));
-    // Reuse the measured lines so the menu cannot justify the text a second time.
     child.add(egui::Label::new(galley));
 }

@@ -1,5 +1,3 @@
-//! Stopping one sub-agent from the panel, and writing to it.
-
 use super::*;
 use egui::accesskit::Role;
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode};
@@ -21,8 +19,6 @@ type Window = Harness<'static, Shell>;
 
 const FIELD: Role = Role::MultilineTextInput;
 
-/// A sub-agent at work, open beside the chat, that the agent lets the user
-/// stop and message as given.
 fn working(stop: bool, message: bool) -> (Window, TurnItemId) {
     let mut chat = Chat::new(RunStatus::Running);
     let launch = chat.add(
@@ -47,7 +43,6 @@ fn working(stop: bool, message: bool) -> (Window, TurnItemId) {
     (window, launch)
 }
 
-/// The panel's field; the chat's own comes first.
 fn write(window: &mut Window, text: &str) {
     let field = window.get_all_by_role(FIELD).last().unwrap();
     field.focus();
@@ -66,7 +61,6 @@ fn fields(window: &Window) -> usize {
     window.query_all_by_role(FIELD).count()
 }
 
-/// The messages and stops among what the shell sent.
 fn sent(window: &mut Window) -> Vec<ClientCommand> {
     let mut commands = window.state_mut().take_commands();
     commands.retain(|command| {
@@ -99,7 +93,6 @@ fn answer(window: &mut Window, id: &TurnItemId, result: Result<(), String>) {
     window.run_steps(4);
 }
 
-/// The message as the server records it below `launch`.
 fn record(window: &mut Window, launch: &TurnItemId, id: &TurnItemId, status: TurnItemStatus) {
     let mut item = item(window.state_mut().model.thread.as_mut().unwrap(), launch).clone();
     item.id = id.clone();
@@ -144,7 +137,6 @@ fn return_sends_what_is_written_to_that_sub_agent() {
     assert_eq!(written(&window), "");
     assert!(shows(&window, "Sending…"));
 
-    // A second one waits its turn, and what is typed meanwhile stays.
     let id = id.clone();
     write(&mut window, "and the parser");
     window.key_press(egui::Key::Enter);
@@ -187,7 +179,6 @@ fn a_refused_message_comes_back_with_the_reason() {
     assert_eq!(written(&window), "first\n\nsecond");
     assert!(shows(&window, "This sub-agent is no longer working."));
 
-    // It ended: the text stays for the user to take along, and cannot go out.
     edit(&mut window, |state| {
         for item in &mut state.turn_items {
             item.status = TurnItemStatus::Completed;
@@ -199,7 +190,6 @@ fn a_refused_message_comes_back_with_the_reason() {
     window.run_steps(4);
     assert!(sent(&mut window).is_empty());
     assert!(shows(&window, "No longer working, so it can’t read this"));
-    // Panels close and open without losing it either.
     click(&mut window, "Close agents");
     click(&mut window, "Sub-agent: Audit");
     assert_eq!(written(&window), "first\n\nsecond");
@@ -223,7 +213,6 @@ fn a_lost_connection_cannot_send_a_message_twice() {
         window.run_steps(4);
         id
     };
-    // It never arrived: the same message goes out under the same name.
     let (mut window, _) = working(true, true);
     let id = lose(&mut window);
     window.get_all_by_label("Send").last().unwrap().click();
@@ -231,7 +220,6 @@ fn a_lost_connection_cannot_send_a_message_twice() {
     let commands = sent(&mut window);
     assert_eq!(message(&commands[0]).1, &id);
 
-    // Changed, it is another message.
     let (mut window, _) = working(true, true);
     let id = lose(&mut window);
     write(&mut window, " there");
@@ -242,7 +230,6 @@ fn a_lost_connection_cannot_send_a_message_twice() {
     assert_ne!(other, &id);
     assert_eq!(text, "hello there");
 
-    // Nor does a connection that is lost once more make it the same one.
     let (mut window, _) = working(true, true);
     let id = lose(&mut window);
     window.state_mut().apply(ClientUpdate::Disconnected);
@@ -254,14 +241,12 @@ fn a_lost_connection_cannot_send_a_message_twice() {
     let commands = sent(&mut window);
     assert_ne!(message(&commands[0]).1, &id);
 
-    // It did arrive, which the thread tells once it loads again.
     let (mut window, launch) = working(true, true);
     let id = lose(&mut window);
     record(&mut window, &launch, &id, TurnItemStatus::Completed);
     assert_eq!(written(&window), "");
     assert!(!shows(&window, "Connection lost"));
 
-    // What was typed after it stays, and does not go out with it again.
     let (mut window, launch) = working(true, true);
     write(&mut window, "first");
     window.key_press(egui::Key::Enter);
@@ -286,7 +271,6 @@ fn messages_stand_among_the_steps_and_in_the_panel_only() {
     assert_eq!(bubble.len(), 1);
     assert!(bubble[0].left() > column.right());
     assert!(shows(&window, "Sending…"));
-    // The sub-agent is still at its step, not at the message.
     assert!(shows(&window, "1 step"));
     assert!(painted(&window, "Read auth.rs").len() >= 2);
 
@@ -297,7 +281,6 @@ fn messages_stand_among_the_steps_and_in_the_panel_only() {
     let (to, again, text) = message(&commands[0]);
     assert_eq!((to, text), (&launch, "recorded"));
     assert_ne!(again, &id);
-    // Not twice while that is on its way.
     assert!(window.query_by_label("Send again").is_none());
 
     record(&mut window, &launch, &id, TurnItemStatus::Cancelled);
@@ -342,7 +325,6 @@ fn a_sub_agent_is_stopped_from_its_view_and_from_the_list() {
     click(&mut window, "Back to all agents");
     click(&mut window, "Stop Audit");
     assert_eq!(stops(&mut window), launch);
-    // The row's own click opens the sub-agent, the button's does not.
     window.get_by_label("Open Audit: Read auth.rs");
 
     let mut state = window.state().model.thread.clone().unwrap();
@@ -356,7 +338,6 @@ fn a_sub_agent_is_stopped_from_its_view_and_from_the_list() {
 
 #[test]
 fn a_sub_agent_its_agent_can_stop_is_offered_a_stop_of_its_own() {
-    // As with an agent that decides for each sub-agent.
     let (mut window, launch) = working(false, false);
     assert!(window.query_by_label("Stop this sub-agent").is_none());
     edit(&mut window, |state| {
@@ -373,7 +354,6 @@ fn a_sub_agent_its_agent_can_stop_is_offered_a_stop_of_its_own() {
 
 #[test]
 fn a_sub_agent_that_takes_messages_is_offered_the_box_while_it_does() {
-    // Its agent takes messages for some sub-agents and not others.
     let (mut window, launch) = working(false, false);
     assert_eq!(fields(&window), 1, "only the chat's own");
     let say = |window: &mut Window, payload: serde_json::Value| {
@@ -452,8 +432,6 @@ fn the_box_stays_in_the_panel_at_the_smallest_window() {
     assert_eq!(sent(&mut window).len(), 1);
 }
 
-/// An agent with one sub-agent, which works until it is told to go on or is
-/// stopped. It repeats what it is told.
 #[derive(Default)]
 struct Delegating {
     told: Mutex<Vec<String>>,
@@ -575,7 +553,6 @@ impl ProviderDriver for Delegating {
     }
 }
 
-/// Runs the window as the app does until `done`: updates in, commands out.
 fn until(window: &mut Window, client: &UiClient, what: &str, done: impl Fn(&Window) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {

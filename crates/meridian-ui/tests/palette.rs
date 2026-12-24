@@ -1,5 +1,3 @@
-//! The command palette, driven through the window as a user drives it.
-
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
@@ -117,14 +115,11 @@ fn a_thread_is_found_by_its_title_in_either_case_and_opened() {
 #[test]
 fn arrows_move_through_the_rows_and_wrap_at_both_ends() {
     let (mut harness, threads) = window(&["Newest", "Older", "Oldest"]);
-    // Up from the first row is the last one.
     open(&mut harness);
     press(&mut harness, Key::ArrowUp);
     press(&mut harness, Key::Enter);
     assert_eq!(selected(&harness), Some(threads[3].id.clone()));
 
-    // Five actions come before the recent threads, and the selected thread
-    // is not among them.
     open(&mut harness);
     for _ in 0..5 {
         press(&mut harness, Key::ArrowDown);
@@ -132,7 +127,6 @@ fn arrows_move_through_the_rows_and_wrap_at_both_ends() {
     press(&mut harness, Key::Enter);
     assert_eq!(selected(&harness), Some(threads[0].id.clone()));
 
-    // All the way around is back at the first row, a new thread.
     open(&mut harness);
     for _ in 0..8 {
         press(&mut harness, Key::ArrowDown);
@@ -146,7 +140,6 @@ fn the_highlight_stays_on_its_thread_while_the_list_reorders() {
     let (mut harness, mut threads) = window(&["First", "Second", "Third"]);
     open(&mut harness);
     type_text(&mut harness, "ir");
-    // "First" then "Third"; move to "Third".
     press(&mut harness, Key::ArrowDown);
     threads[3].updated_at = now() + chrono::TimeDelta::hours(1);
     harness
@@ -162,7 +155,6 @@ fn a_thread_deleted_while_listed_is_not_opened() {
     let (mut harness, mut threads) = window(&["Doomed", "Survivor"]);
     open(&mut harness);
     type_text(&mut harness, "o");
-    // "Open thread" comes first; move to "Doomed".
     press(&mut harness, Key::ArrowDown);
     let doomed = threads.remove(1);
     harness.state_mut().apply(deleted(&doomed));
@@ -236,7 +228,6 @@ fn an_archived_thread_is_found_marked_and_opened() {
         .apply(ClientUpdate::Threads(threads.clone()));
     harness.run();
     open(&mut harness);
-    // Archived threads are not listed as recent.
     assert_eq!(rows(&harness, "Old work, Meridian · Archived"), 0);
     type_text(&mut harness, "old");
     assert_eq!(rows(&harness, "Old work, Meridian · Archived"), 1);
@@ -289,7 +280,6 @@ fn every_row_can_be_reached_in_the_smallest_window() {
     let mut harness = harness_of(shell, egui::vec2(860.0, 560.0));
     open(&mut harness);
     type_text(&mut harness, "task");
-    // At most twenty threads are listed.
     for index in 0..20 {
         assert!(
             painted(&harness, &format!("Task number {index:02}")) || index > 0,
@@ -297,7 +287,6 @@ fn every_row_can_be_reached_in_the_smallest_window() {
         );
         press(&mut harness, Key::ArrowDown);
     }
-    // Wrapped round to the first, with its heading.
     assert!(painted(&harness, "Threads"));
     press(&mut harness, Key::ArrowUp);
     press(&mut harness, Key::Enter);
@@ -308,7 +297,6 @@ fn every_row_can_be_reached_in_the_smallest_window() {
 fn a_pointer_at_rest_does_not_take_the_highlight_from_the_keyboard() {
     let (mut harness, threads) = window(&["Alpha one", "Alpha two"]);
     open(&mut harness);
-    // Where "Alpha two" comes to be once the query is typed.
     type_text(&mut harness, "alpha");
     let second = harness
         .get_by_role_and_label(Role::Button, "Alpha two, Meridian")
@@ -323,7 +311,6 @@ fn a_pointer_at_rest_does_not_take_the_highlight_from_the_keyboard() {
     press(&mut harness, Key::Enter);
     assert_eq!(selected(&harness), Some(threads[1].id.clone()));
 
-    // A pointer that moves does take it.
     open(&mut harness);
     type_text(&mut harness, "alpha");
     harness.hover_at(second);
@@ -385,7 +372,6 @@ fn a_terminal_keeps_the_key_that_is_its_own() {
         harness.step();
     }
     harness.state_mut().take_commands();
-    // What a keyboard sends off macOS: the command key there is Control.
     let held = Modifiers::CTRL.plus(Modifiers::COMMAND);
     harness.key_press_modifiers(held, Key::K);
     for _ in 0..3 {
@@ -396,7 +382,6 @@ fn a_terminal_keeps_the_key_that_is_its_own() {
         .take_commands()
         .into_iter()
         .any(|command| matches!(command, ClientCommand::TerminalInput(_)));
-    // On macOS ⌘K is not the shell's, so the palette opens over it.
     let mac = harness.ctx.os().is_mac();
     assert_eq!(painted(&harness, "Actions"), mac);
     assert_eq!(typed, !mac);

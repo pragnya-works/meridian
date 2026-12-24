@@ -1,7 +1,3 @@
-//! What the user picked for the look of Meridian: light, dark or following
-//! the system, which theme each mode uses, and the themes they made. Saved
-//! as JSON beside Meridian's other local files.
-
 use crate::theme::{self, BUILT_IN, MERIDIAN, Palette, Seed};
 use egui::Theme;
 use serde::{Deserialize, Serialize};
@@ -28,12 +24,9 @@ pub struct CustomTheme {
 #[serde(default)]
 pub struct Appearance {
     pub mode: Mode,
-    /// Theme ids, built-in or custom, used in each mode.
     pub light_theme: String,
     pub dark_theme: String,
     pub custom_themes: Vec<CustomTheme>,
-    /// The left sidebar is collapsed. Kept with the appearance so the window
-    /// reopens the way it was left; files without it open expanded.
     pub sidebar_collapsed: bool,
 }
 
@@ -49,7 +42,6 @@ impl Default for Appearance {
     }
 }
 
-/// A theme as the settings list shows it, wherever it came from.
 #[derive(Clone, Copy)]
 pub struct ThemeChoice<'a> {
     pub id: &'a str,
@@ -84,7 +76,6 @@ impl ThemeChoice<'_> {
 }
 
 impl Appearance {
-    /// Built-in themes first, then the user's own in the order they made them.
     pub fn themes(&self) -> impl Iterator<Item = ThemeChoice<'_>> {
         let built_in = BUILT_IN.iter().map(|theme| ThemeChoice {
             id: theme.id,
@@ -101,7 +92,6 @@ impl Appearance {
         built_in.chain(custom)
     }
 
-    /// The theme with `id`, or Meridian when it no longer exists.
     pub fn theme(&self, id: &str) -> ThemeChoice<'_> {
         self.themes()
             .find(|theme| theme.id == id)
@@ -116,7 +106,6 @@ impl Appearance {
         })
     }
 
-    /// The mode on screen, given what the OS reports, if anything.
     pub fn effective_mode(&self, system: Option<Theme>) -> Theme {
         match self.mode {
             Mode::System => system.unwrap_or(Theme::Dark),
@@ -125,7 +114,6 @@ impl Appearance {
         }
     }
 
-    /// Uses `id` in `mode`, or in both modes when `mode` is `None`.
     pub fn assign(&mut self, id: &str, mode: Option<Theme>) {
         if mode != Some(Theme::Dark) {
             id.clone_into(&mut self.light_theme);
@@ -135,7 +123,6 @@ impl Appearance {
         }
     }
 
-    /// Adds `theme`, or replaces the one with its id.
     pub fn save_custom(&mut self, theme: CustomTheme) {
         match self
             .custom_themes
@@ -147,7 +134,6 @@ impl Appearance {
         }
     }
 
-    /// Removes a custom theme. Modes that used it go back to Meridian.
     pub fn delete_custom(&mut self, id: &str) {
         self.custom_themes.retain(|theme| theme.id != id);
         for pick in [&mut self.light_theme, &mut self.dark_theme] {
@@ -165,7 +151,6 @@ impl Appearance {
     }
 }
 
-/// Reads saved appearance settings. A missing file means the defaults.
 pub fn load(path: &Path) -> Result<Appearance, String> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -175,7 +160,6 @@ pub fn load(path: &Path) -> Result<Appearance, String> {
     }
 }
 
-/// Replaces the saved settings in one step, so a crash never leaves half a file.
 pub fn save(path: &Path, appearance: &Appearance) -> std::io::Result<()> {
     let folder = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(folder)?;

@@ -1,7 +1,3 @@
-//! Selecting text changes nothing else. Each control, shortcut and gesture
-//! runs in two identical windows, one of which has text selected, and both
-//! have to end up the same.
-
 use super::*;
 use meridian_core::domain::{
     Checkpoint, CheckpointFile, CheckpointStatus, ProviderRequestKind, Run, RuntimeRequest,
@@ -12,7 +8,6 @@ use meridian_server::terminal::TerminalSnapshot;
 use meridian_ui::client::ClientUpdate;
 use meridian_ui::theme::Motion;
 
-/// Shows the last reply whole, with more of the conversation above it.
 const SHORT: f32 = 1400.0;
 
 const REPLY: &str = concat!(
@@ -22,7 +17,6 @@ const REPLY: &str = concat!(
     "```rust\nfn main() {}\n```\n\nLast words.",
 );
 
-/// A conversation with every kind of entry the timeline draws.
 struct Scene {
     project: meridian_core::domain::Project,
     threads: Vec<meridian_core::domain::Thread>,
@@ -177,7 +171,6 @@ impl Scene {
         }
     }
 
-    /// Opens the scene scrolled to its end, with or without text selected.
     fn open(&self, height: f32, selected: bool) -> View {
         let mut shell = Shell::default()
             .with_clock(support::now())
@@ -201,7 +194,6 @@ impl Scene {
             .with_size(egui::vec2(1280.0, height))
             .build_ui_state(|ui, shell: &mut Shell| shell.ui(ui), shell);
         view.run_steps(20);
-        // Both windows see the same pointer path; only one sees the button.
         let from = before(&view, "The quick", "quick");
         let end = before(&view, "Last words", " words");
         if selected {
@@ -218,8 +210,6 @@ impl Scene {
     }
 }
 
-/// Everything a person or another process could notice: what is on screen
-/// and where, what has focus, and what was sent, opened or copied.
 fn outcome(view: &mut View, steps: usize) -> Vec<String> {
     let mut seen = Vec::new();
     for _ in 0..steps {
@@ -238,7 +228,6 @@ fn outcome(view: &mut View, steps: usize) -> Vec<String> {
         if data.role() == Role::TextRun {
             continue;
         }
-        // The root has no bounds.
         let Some(bounds) = data.raw_bounds() else {
             continue;
         };
@@ -258,7 +247,6 @@ fn outcome(view: &mut View, steps: usize) -> Vec<String> {
     seen
 }
 
-/// Ids minted by the click itself differ between any two windows.
 fn without_new_ids(text: &str) -> String {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
         .filter(|word| word.len() < 32)
@@ -309,7 +297,6 @@ fn controls(view: &View) -> Vec<(Role, String, egui::Rect)> {
 #[test]
 fn every_control_does_the_same_with_text_selected() {
     let scene = Scene::new();
-    // Tall enough to hold the whole conversation, so every control is hit.
     let height = 3200.0;
     let found = controls(&scene.open(height, false));
     assert_eq!(
@@ -341,7 +328,6 @@ fn every_control_does_the_same_with_text_selected() {
             to(&mut view, rect.center());
             button(&mut view, rect.center(), true, Modifiers::NONE);
             button(&mut view, rect.center(), false, Modifiers::NONE);
-            // The release frame's own commands.
             let mut seen = view
                 .output()
                 .platform_output
@@ -384,7 +370,6 @@ fn every_key_does_the_same_with_text_selected() {
         (Key::Enter, command),
         (Key::Z, command),
     ] {
-        // A short window, so a stray scroll would move what is on screen.
         let run = |selected| {
             let mut view = scene.open(SHORT, selected);
             key(&mut view, pressed, modifiers);
@@ -496,7 +481,6 @@ fn an_empty_selection_never_copies() {
         before(&view, "Alpha", "beta"),
         before(&view, "Alpha", " gamma"),
     );
-    // Out and back again.
     press(&mut view, beta);
     to(&mut view, gamma);
     to(&mut view, beta);
@@ -515,7 +499,6 @@ fn an_empty_selection_never_copies() {
         }
         assert!(copied(&mut view).is_empty(), "a {other:?} click");
     }
-    // Long enough apart not to count as a triple click.
     view.run_steps(40);
     drag(&mut view, beta, gamma);
     assert_eq!(copied(&mut view), ["beta"]);
@@ -575,7 +558,6 @@ fn a_terminal_opened_from_the_keyboard_owns_copy_and_arrows() {
             rows,
             cols,
             running: true,
-            // "shelloutput" in base64, as the server sends it.
             replay: "c2hlbGxvdXRwdXQ=".to_owned(),
             sequence: 1,
         }),
@@ -592,7 +574,6 @@ fn a_terminal_opened_from_the_keyboard_owns_copy_and_arrows() {
     let sent = format!("{:?}", view.state_mut().take_commands());
     assert!(sent.contains("TerminalInput"), "{sent}");
 
-    // The terminal's own selection still starts, follows and copies.
     let surface = view.get_by_label("Terminal output").rect();
     let glyph = |view: &View, text: &str| {
         view.output()
@@ -643,7 +624,6 @@ fn keys_after_a_click_never_scroll_a_paragraph_taller_than_the_window() {
 #[test]
 fn tab_visits_controls_and_never_stops_at_text() {
     let mut view = Scene::new().open(3200.0, false);
-    // The thread title in the header has always been a stop; chat text is not one.
     let mut stops = Vec::new();
     for _ in 0..60 {
         key(&mut view, Key::Tab, Modifiers::NONE);
@@ -652,7 +632,6 @@ fn tab_visits_controls_and_never_stops_at_text() {
             .find(|node| node.is_focused())
             .map(|node| {
                 let data = node.accesskit_node();
-                // Text carries its words as the node's value, not its label.
                 let name = data.label().or_else(|| data.value());
                 (data.role(), name.unwrap_or_default())
             });
@@ -672,8 +651,6 @@ fn tab_visits_controls_and_never_stops_at_text() {
     }
 }
 
-/// Presses and releases inside one frame, as a quick tap does. The harness
-/// otherwise gives every queued event a frame of its own.
 fn tap(view: &mut View, pos: Pos2, modifiers: Modifiers) {
     to(view, pos);
     let events = &mut view.input_mut().events;
@@ -696,14 +673,11 @@ fn a_click_within_one_frame_never_arms_the_copy_shortcut() {
     let gamma = before(&view, "Alpha", " gamma");
     tap(&mut view, beta, Modifiers::NONE);
     assert_eq!(copied(&mut view), Vec::<String>::new());
-    // Far enough apart not to count as a double click.
     view.run_steps(40);
-    // Over an existing selection, as well as on fresh text.
     drag(&mut view, beta, gamma);
     view.run_steps(40);
     tap(&mut view, gamma, Modifiers::NONE);
     assert_eq!(copied(&mut view), Vec::<String>::new());
-    // The tap still anchors a shift-click.
     view.run_steps(40);
     tap(&mut view, beta, Modifiers::SHIFT);
     assert_eq!(copied(&mut view), ["beta"]);

@@ -1,15 +1,11 @@
-//! The bundled icons: Phosphor, Lucide and our own, all white so they tint.
-
 use super::paint_icon;
 use egui::{Color32, Response, Sense, Ui, Vec2};
 
-/// Declares every icon with its file, so none can lack one or escape the test
-/// that draws them all.
 macro_rules! icons {
-    ($($(#[$about:meta])* $name:ident => $file:literal,)*) => {
+    ($($name:ident => $file:literal,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Icon {
-            $($(#[$about])* $name,)*
+            $($name,)*
         }
 
         impl Icon {
@@ -36,7 +32,6 @@ icons! {
     Plus => "../../assets/phosphor/plus.svg",
     ArrowUp => "../../assets/phosphor/arrow-up.svg",
     Stop => "../../assets/phosphor/stop.svg",
-    /// Stops what the row is about, at the size of a row's icon.
     StopSolid => "../../assets/meridian/stop-solid.svg",
     Terminal => "../../assets/phosphor/terminal.svg",
     Pencil => "../../assets/meridian/pencil.svg",
@@ -73,9 +68,7 @@ icons! {
     Moon => "../../assets/phosphor/moon.svg",
     Sidebar => "../../assets/phosphor/sidebar-rounded.svg",
     Monitor => "../../assets/phosphor/monitor.svg",
-    /// One agent.
     Bot => "../../assets/lucide/bot.svg",
-    /// Agents that work for another.
     Agents => "../../assets/lucide/network.svg",
     PullRequest => "../../assets/phosphor/git-pull-request.svg",
     Refresh => "../../assets/phosphor/arrow-clockwise.svg",

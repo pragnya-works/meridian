@@ -52,8 +52,6 @@ pub(crate) fn show_list(
         );
         match models {
             None => {
-                // The card is held from the first frame so the dialog keeps
-                // its size when the message appears.
                 card(Margin::symmetric(16, 20)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add_visible(
@@ -137,7 +135,6 @@ const MODEL_ROW: f32 = 56.0;
 const BUTTON_ROW: f32 = 32.0;
 const MONOGRAM: f32 = 32.0;
 
-/// The inset well that holds the saved models, matching the settings cards.
 fn card(margin: Margin) -> Frame {
     Frame::new()
         .fill(theme::surface())
@@ -171,8 +168,6 @@ fn reasoning_summary(reasoning: &CustomReasoning) -> String {
     }
 }
 
-/// One saved model: monogram, name, ID and reasoning, with the protocol and
-/// an edit affordance on the right. The whole row opens the model editor.
 fn model_row(ui: &mut Ui, model: &SavedCustomModel) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), MODEL_ROW), Sense::click());
@@ -331,11 +326,9 @@ fn empty_state(ui: &mut Ui) {
 }
 
 pub(crate) struct CustomModelForm {
-    /// Set while changing a saved model instead of adding one.
     editing: Option<Editing>,
     id: String,
     settings: CustomModelSettings,
-    /// A key typed into the form. Saved keys are never sent back to clients.
     api_key: String,
     context_tokens: String,
     output_tokens: String,
@@ -350,7 +343,6 @@ pub(crate) struct CustomModelForm {
 }
 
 struct Editing {
-    /// The settings the form opened with, to tell whether anything changed.
     original: CustomModelSettings,
     has_api_key: bool,
     remove_key: bool,
@@ -410,8 +402,6 @@ impl CustomModelForm {
             ModelProtocol::Anthropic => form.anthropic_effort = efforts,
         }
         form.settings = settings;
-        // Compare against the form's own reading of the saved values, so
-        // reopening a model and saving at once changes nothing.
         let original = form.draft().unwrap_or_else(|_| form.settings.clone());
         form.editing = Some(Editing {
             original,
@@ -444,7 +434,6 @@ impl CustomModelForm {
         })
     }
 
-    /// The settings as entered, with the text fields parsed.
     fn draft(&self) -> Result<CustomModelSettings, &'static str> {
         let tokens = |value: &str| {
             value
@@ -465,8 +454,6 @@ impl CustomModelForm {
         })
     }
 
-    /// The key an edit or a test uses: one typed into the form, none, or
-    /// the one saved on the host.
     fn api_key(&self) -> ApiKey {
         match &self.editing {
             Some(editing) if editing.remove_key => ApiKey::Keyless,
@@ -476,8 +463,6 @@ impl CustomModelForm {
         }
     }
 
-    /// Whether saving would change anything. A form that cannot be read
-    /// counts as changed, so saving reports what is wrong with it.
     fn changed(&self) -> bool {
         self.editing.as_ref().is_none_or(|editing| {
             self.api_key() != ApiKey::Saved || self.draft().as_ref() != Ok(&editing.original)
@@ -500,8 +485,6 @@ impl CustomModelForm {
         }))
     }
 
-    /// A connection test of the endpoint, model ID, and key as entered. The
-    /// rest of the form need not be complete yet.
     fn test_command(&self) -> ClientCommand {
         ClientCommand::TestCustomModel(CustomModelEdit {
             id: self.id.clone(),
@@ -545,7 +528,6 @@ impl CustomModelForm {
         }
     }
 
-    /// The custom ID: typed when adding, shown read-only when editing.
     fn id_field(&mut self, ui: &mut Ui) {
         if self.editing.is_none() {
             field(ui, "Custom ID", &mut self.id, "team-coder", false);
@@ -558,8 +540,6 @@ impl CustomModelForm {
         hint(ui, "Threads use this ID, so it can't change.");
     }
 
-    /// The API key. An edit keeps the saved key unless one is typed in or
-    /// it is removed. Returns whether the key the form uses changed.
     fn key_field(&mut self, ui: &mut Ui) -> bool {
         let Some(editing) = &mut self.editing else {
             return field(
@@ -717,8 +697,6 @@ impl CustomModelForm {
             || !self.anthropic_effort.is_empty()
             || !self.thinking_budgets.is_empty();
         egui::CollapsingHeader::new("Reasoning (optional)")
-            // Per saved model when editing; the ID being typed while adding
-            // must not reset the section.
             .id_salt((
                 "custom-model-reasoning",
                 self.editing.as_ref().map(|_| self.id.as_str()),

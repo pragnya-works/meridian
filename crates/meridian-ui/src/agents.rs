@@ -1,8 +1,3 @@
-//! Agents settings page. Each row is an agent Meridian already knows how to
-//! start. Enable turns it on when the command is installed on this machine.
-//! The launch command, arguments, and protocol come from that agent. Nothing
-//! here asks the user to type them.
-
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::emoji::cluster::{Editable, Field};
 use crate::theme;
@@ -18,9 +13,6 @@ pub(crate) struct AgentsUi {
     query: String,
     pending: bool,
     error: Option<String>,
-    /// Height of the page with the whole list showing, as last drawn. A
-    /// search that narrows the list and an error that pushes it down leave
-    /// it alone, so neither resizes the settings dialog.
     natural: Option<f32>,
 }
 
@@ -35,8 +27,6 @@ impl AgentsUi {
         }
     }
 
-    /// A new connection reloads the agents. The list on screen stays until
-    /// the answer replaces it; only a failure to load is thrown away.
     pub(crate) fn on_connected(&mut self) {
         self.pending = true;
         if !matches!(self.inventory, Some(Ok(_))) {
@@ -45,8 +35,6 @@ impl AgentsUi {
         self.error = None;
     }
 
-    /// Folds a server update into the page. Returns whether the update
-    /// belonged to it.
     pub(crate) fn apply(&mut self, update: &ClientUpdate) -> bool {
         match update {
             ClientUpdate::Disconnected => {
@@ -65,8 +53,6 @@ impl AgentsUi {
                         self.inventory = Some(Ok(inventory.clone()));
                         self.error = None;
                     }
-                    // A failed change or rescan leaves the agents that were
-                    // already listed and says what went wrong above them.
                     Err(message) if matches!(self.inventory, Some(Ok(_))) => {
                         self.error = Some(message.clone());
                     }
@@ -80,8 +66,6 @@ impl AgentsUi {
 
     pub(crate) fn show(&mut self, ui: &mut Ui, connected: bool) -> Vec<ClientCommand> {
         let mut commands = Vec::new();
-        // Clicks wait for the answer to the last one, but the controls only
-        // look busy once it is slow, so a quick round trip blinks nothing.
         let busy = widgets::busy(ui, egui::Id::unique("agents-busy"), self.pending);
         let locked = busy || !connected;
         let top = ui.cursor().top();
@@ -107,9 +91,6 @@ impl AgentsUi {
         ui.add_space(8.0);
         let above_list = ui.cursor().top() - top - error;
 
-        // The list fills the rest of the page, so a search that narrows it
-        // and a passing error above it never resize the dialog or move the
-        // search field.
         let body = ui.available_height().max(0.0);
         let list = egui::ScrollArea::vertical()
             .max_height(body)
@@ -183,7 +164,6 @@ impl AgentsUi {
         commands
     }
 
-    /// The page's height with its whole list in view, once one has loaded.
     pub(crate) fn natural_height(&self) -> Option<f32> {
         self.natural
     }
@@ -277,7 +257,6 @@ fn split(inventory: &AgentInventory, query: &str) -> (Vec<AgentRecord>, Vec<Agen
 const ROW: f32 = 32.0;
 const MARK: f32 = 16.0;
 
-/// Draws one agent. Returns the new enabled value when its switch is clicked.
 fn agent_row(ui: &mut Ui, agent: &AgentRecord, locked: bool) -> Option<bool> {
     let mut toggled = None;
     let installed = agent.resolved_path.is_some();
@@ -298,7 +277,6 @@ fn agent_row(ui: &mut Ui, agent: &AgentRecord, locked: bool) -> Option<bool> {
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            // A missing agent stays in the list, quieter than the ones that run.
             if !installed && !agent.enabled {
                 ui.set_opacity(0.55);
             }

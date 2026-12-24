@@ -63,9 +63,7 @@ fn cover_crop_fills_the_tile_from_the_image_center() {
 fn wrapped_width_is_the_widest_line_egui_will_lay_out() {
     assert_eq!(wrapped_width([], 400.0), 0.0);
     assert_eq!(wrapped_width([56.0], 400.0), 56.5);
-    // 56 + 8 + 180 fits; 150 more does not, and starts the second line.
     assert_eq!(wrapped_width([56.0, 180.0, 150.0], 300.0), 244.5);
-    // A line that exactly fills the row is kept whole.
     assert_eq!(wrapped_width([146.0, 146.0], 300.0), 300.0);
     assert_eq!(wrapped_width([240.0], 100.0), 100.0);
 }

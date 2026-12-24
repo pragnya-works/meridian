@@ -1,7 +1,3 @@
-//! The composer's pickers and the menus they open. Inside the box sits one
-//! control for the agent, model and reasoning effort; the row under it holds access mode and
-//! the plan and worktree toggles.
-
 mod turn_menu;
 pub(crate) use turn_menu::show as agent_and_model;
 
@@ -16,9 +12,7 @@ use egui::{
 };
 use meridian_core::domain::{InteractionMode, RuntimeMode, Thread};
 
-/// Widest a picker label grows before it is cut short.
 const LABEL_WIDTH: f32 = 132.0;
-/// Model names are the longest labels and the ones most worth reading.
 const MODEL_LABEL_WIDTH: f32 = 176.0;
 const TRIGGER_HEIGHT: f32 = 28.0;
 
@@ -74,8 +68,6 @@ impl PickerMark {
         }
     }
 
-    /// Like [`Self::paint`], with branded art tinted too: a mark beside a
-    /// title stays quiet, and stays visible on light surfaces.
     fn paint_quiet(self, ui: &Ui, rect: Rect, color: Color32) {
         match self {
             Self::Glyph(icon) => widgets::paint_icon(ui, rect, icon, color),
@@ -86,8 +78,6 @@ impl PickerMark {
     }
 }
 
-/// The mark of the agent a thread belongs to, named on hover and to screen
-/// readers, along with the next agent when the two differ.
 pub(crate) fn agent_badge(ui: &mut Ui, model: &AppModel, thread: &Thread) {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::splat(widgets::ICON_INLINE), Sense::hover());
@@ -131,10 +121,8 @@ pub(crate) fn provider_mark(id: &str) -> PickerMark {
     PickerMark::Logo(source)
 }
 
-/// What sits in front of a picker's label.
 enum Leading {
     Mark(PickerMark),
-    /// A mark drawn in the warning color whatever the trigger's state.
     Caution(PickerMark),
 }
 
@@ -147,16 +135,12 @@ impl Leading {
 
     fn paint(self, ui: &mut Ui, rect: Rect, color: Color32) {
         match self {
-            // Tinted with its label: the artwork is white, which a light
-            // surface would swallow.
             Self::Mark(mark) => mark.paint_quiet(ui, rect, color),
             Self::Caution(mark) => mark.paint(ui, rect, theme::warning()),
         }
     }
 }
 
-/// The share of the brain that `index` of `count` levels fills. The lowest
-/// level still fills enough to read as on.
 fn brain_fill(index: usize, count: usize) -> f32 {
     const LOWEST: f32 = 0.4;
     if count < 2 {
@@ -165,8 +149,6 @@ fn brain_fill(index: usize, count: usize) -> f32 {
     LOWEST + (1.0 - LOWEST) * index as f32 / (count - 1) as f32
 }
 
-/// The mark the timeline puts on reasoning, here filling with the level: a
-/// faint brain with its lower part inked over.
 fn paint_brain(ui: &mut Ui, rect: Rect, filled: f32, color: Color32) {
     let filled = ui
         .ctx()
@@ -175,7 +157,6 @@ fn paint_brain(ui: &mut Ui, rect: Rect, filled: f32, color: Color32) {
     if filled <= 0.0 {
         return;
     }
-    // The drawing stops short of its box, so measure the fill on the drawing.
     let (top, bottom) = (
         rect.top() + rect.height() * 0.1,
         rect.bottom() - rect.height() * 0.1,
@@ -194,8 +175,6 @@ pub(crate) fn popover_id(button: &Response) -> egui::Id {
     Popup::default_response_id(button)
 }
 
-/// A menu anchored to a picker. It fades in through egui's area fade and
-/// rises a few points toward its button while it does.
 pub(crate) fn popover<'a>(button: &Response) -> Popup<'a> {
     let id = popover_id(button);
     let open = Popup::is_id_open(&button.ctx, id);
@@ -208,14 +187,10 @@ pub(crate) fn popover<'a>(button: &Response) -> Popup<'a> {
         .gap(6.0 + 6.0 * (1.0 - rise))
 }
 
-/// Borderless toolbar picker: a leading mark, its label and a chevron that
-/// turns over while the menu is open.
 fn trigger(ui: &mut Ui, leading: Leading, label: &str, enabled: bool) -> Response {
     trigger_with(ui, leading, label, Some(LABEL_WIDTH), enabled)
 }
 
-/// [`trigger`] with its own label width. `None` draws the mark alone and
-/// leaves the label to the accessible name and the hover text.
 fn trigger_with(
     ui: &mut Ui,
     leading: Leading,
@@ -226,14 +201,11 @@ fn trigger_with(
     trigger_as(ui, leading, Shown::named(label), label_width, enabled)
 }
 
-/// What a trigger reads, and how it is spoken.
 struct Shown<'a> {
     name: &'a str,
     text: &'a str,
     color: Option<Color32>,
-    /// Whose value it is, spoken after it.
     owner: Option<&'a str>,
-    /// A second, quieter part after the value, in its own color.
     suffix: Option<(&'a str, Color32)>,
 }
 
@@ -262,7 +234,6 @@ impl<'a> Shown<'a> {
         }
     }
 
-    /// A control named one thing that reads another.
     fn spoken(name: &'a str, text: &'a str) -> Self {
         Self {
             name,
@@ -273,8 +244,6 @@ impl<'a> Shown<'a> {
         }
     }
 
-    /// A value nobody chose: it shows quietly, the control keeps the name of
-    /// the choice and speaks the value alongside.
     fn inherited(name: &'a str, value: &'a str) -> Self {
         Self {
             name,
@@ -315,7 +284,6 @@ fn trigger_as(
     } else {
         0.0
     };
-    // A mark on its own has no label to keep its distance from.
     let leading_width = if label_width.is_some() {
         leading.width()
     } else {
@@ -405,13 +373,11 @@ fn trigger_as(
     }
 }
 
-/// One choice in a picker menu.
 pub(crate) struct Choice<'a> {
     pub selected: bool,
     pub title: &'a str,
     pub detail: Option<&'a str>,
     pub mark: Option<(PickerMark, Color32)>,
-    /// Part of the title to emphasise, such as a search match.
     pub highlight: Option<&'a str>,
 }
 
@@ -430,8 +396,6 @@ impl<'a> Choice<'a> {
 pub(crate) const CHOICE_HEIGHT: f32 = 32.0;
 const CHOICE_DETAIL_HEIGHT: f32 = 48.0;
 
-/// Draws one menu row: an optional mark, the title over its description,
-/// and a check on the right when it is the current choice.
 pub(crate) fn choice(ui: &mut Ui, choice: Choice<'_>) -> bool {
     let height = if choice.detail.is_some() {
         CHOICE_DETAIL_HEIGHT
@@ -560,7 +524,6 @@ fn title_galley(
     ui.painter().layout_job(job)
 }
 
-/// Byte range of the first case-insensitive match of `needle` in `text`.
 fn find_ignoring_case(text: &str, needle: &str) -> Option<(usize, usize)> {
     let needle = needle.trim().to_lowercase();
     if needle.is_empty() {
@@ -577,7 +540,6 @@ fn find_ignoring_case(text: &str, needle: &str) -> Option<(usize, usize)> {
     })
 }
 
-/// A quiet label above a group of menu choices.
 fn menu_heading(ui: &mut Ui, text: &str) {
     Frame::new()
         .inner_margin(Margin {
@@ -706,7 +668,6 @@ pub(crate) fn worktree_toggle(
     }
 }
 
-/// Two-state toolbar control: muted when off, tinted with the accent when on.
 fn toggle_chip(
     ui: &mut Ui,
     icon: Icon,

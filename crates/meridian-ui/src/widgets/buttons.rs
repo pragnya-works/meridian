@@ -1,5 +1,3 @@
-//! Text, icon and copy buttons.
-
 use super::icons::{ICON_INLINE, ICON_LABEL, ICON_TOOLBAR, Icon};
 use super::{ease, focus_ring, hand_on_hover, paint_icon};
 use crate::theme;
@@ -32,7 +30,6 @@ pub(crate) fn button_width(ui: &Ui, leading: Option<Icon>, label: &str) -> f32 {
     (galley.size().x + icon_width + padding + 12.0).ceil()
 }
 
-/// Text button with an optional leading icon. Sizes itself to content.
 pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str) -> Response {
     let (fg, bg, hover_bg, border) = match kind {
         ButtonKind::Primary => (
@@ -69,7 +66,6 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str)
         0.0
     };
     let padding = if leading.is_some() { 10.0 } else { 12.0 };
-    // Whole points keep the outline crisp wherever the button is aligned.
     let size = vec2(button_width(ui, leading, label), BUTTON_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
@@ -88,7 +84,6 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, leading: Option<Icon>, label: &str)
         StrokeKind::Inside,
     );
     if kind == ButtonKind::Secondary {
-        // A hairline top highlight gives depth without a glow.
         ui.painter().hline(
             rect.x_range().shrink(6.0),
             rect.top() + 1.5,
@@ -121,13 +116,10 @@ fn glyph_size(button: f32) -> f32 {
     }
 }
 
-/// Square icon-only button.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, tooltip: &str) -> Response {
     icon_button_with(ui, icon, size, false, tooltip, Some(tooltip))
 }
 
-/// Icon button with its own accessible label, lit while `on` so it can act
-/// as a view toggle. Pass no tooltip when the caller adds a richer one.
 pub(crate) fn icon_button_with(
     ui: &mut Ui,
     icon: Icon,
@@ -164,8 +156,6 @@ pub(crate) fn icon_button_with(
     }
 }
 
-/// An icon button at a fixed center position, for chrome that paints its
-/// own layout instead of flowing with egui's.
 pub(crate) fn icon_button_at(
     ui: &mut Ui,
     center: Pos2,
@@ -203,7 +193,6 @@ pub(crate) fn icon_button_at(
     response.on_hover_text(label)
 }
 
-/// Whether `id` was copied recently, scheduling the repaint that resets it.
 pub(crate) fn recently_copied(ui: &Ui, id: egui::Id) -> bool {
     let now = ui.input(|input| input.time);
     match ui.data(|data| data.get_temp::<f64>(id)) {
@@ -243,7 +232,6 @@ pub(crate) fn copy_button(
     response
 }
 
-/// Copy control with a visible label, for panels with a header row.
 pub(crate) fn copy_label_button(
     ui: &mut Ui,
     id: egui::Id,
@@ -260,7 +248,6 @@ pub(crate) fn copy_label_button(
     let galley =
         ui.painter()
             .layout_no_wrap(caption.to_owned(), theme::medium(12.0), theme::text_muted());
-    // The width fits the longer caption so the button never shifts.
     let width = ui
         .painter()
         .layout_no_wrap(

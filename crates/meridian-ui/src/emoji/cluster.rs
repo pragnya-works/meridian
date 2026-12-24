@@ -1,10 +1,3 @@
-//! Keeps an emoji sequence whole wherever text is cut: cursors, deletion,
-//! selection, section boundaries and truncation.
-//!
-//! Only emoji are held together. Other clusters, such as a Bengali consonant
-//! with its vowel sign, keep editing one character at a time, as they do in
-//! native text fields.
-
 use egui::text::{ByteIndex, CCursor, CCursorRange, CharIndex, LayoutJob};
 use egui::text_edit::TextEditOutput;
 use egui::{Context, Galley, Response, TextBuffer, TextEdit, Ui, Widget};
@@ -13,13 +6,10 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 fn holds_together(grapheme: &str) -> bool {
-    // A text or emoji selector belongs to its symbol even when the pair is
-    // shown as text.
     super::is_emoji(grapheme)
         || (!grapheme.is_ascii() && grapheme.ends_with(['\u{FE0E}', '\u{FE0F}']))
 }
 
-/// The characters of the emoji sequence that has `index` strictly inside it.
 fn around(text: &str, index: usize) -> Option<Range<usize>> {
     if text.is_ascii() {
         return None;
@@ -41,8 +31,6 @@ fn around(text: &str, index: usize) -> Option<Range<usize>> {
     None
 }
 
-/// The nearest character index that does not fall inside an emoji sequence,
-/// after it when `forward`.
 pub(crate) fn boundary(text: &str, index: usize, forward: bool) -> usize {
     match around(text, index) {
         Some(sequence) if forward => sequence.end,
@@ -51,11 +39,9 @@ pub(crate) fn boundary(text: &str, index: usize, forward: bool) -> usize {
     }
 }
 
-/// A `TextEdit` buffer whose Backspace and Delete remove a whole emoji.
 pub(crate) struct Editable<'a>(pub(crate) &'a mut String);
 
 impl Editable<'_> {
-    /// Deletes the character at `index`, with the rest of its emoji.
     fn delete_at(&mut self, index: usize) -> CCursor {
         let text = self.0.as_str();
         let sequence = around(text, index + 1)
@@ -104,8 +90,6 @@ impl TextBuffer for Editable<'_> {
     }
 }
 
-/// A `TextEdit` whose cursor never rests inside an emoji. Give it an
-/// [`Editable`] buffer so that deleting keeps the emoji whole too.
 pub(crate) struct Field<'a>(pub(crate) TextEdit<'a>);
 
 impl Widget for Field<'_> {
@@ -114,14 +98,12 @@ impl Widget for Field<'_> {
     }
 }
 
-/// [`Field`] for callers that need the whole output.
 pub(crate) fn show(ui: &mut Ui, edit: TextEdit<'_>) -> TextEditOutput {
     let (mut output, text) = edit.show_returning_text(ui);
     settle(ui.ctx(), &mut output, text.as_str());
     output
 }
 
-/// Moves a cursor that a key or a click left inside an emoji.
 fn settle(context: &Context, output: &mut TextEditOutput, text: &str) {
     let id = output.response.response.id;
     let Some(range) = output.state.cursor.char_range() else {
@@ -131,8 +113,6 @@ fn settle(context: &Context, output: &mut TextEditOutput, text: &str) {
     if previous == Some(range) {
         return;
     }
-    // A click only lands inside an emoji from its right half. Keys carry on
-    // the way they were going.
     let pointer =
         output.response.response.is_pointer_button_down_on() || output.response.response.clicked();
     let settled = |cursor: CCursor, before: Option<CCursor>| {
@@ -153,12 +133,6 @@ fn settle(context: &Context, output: &mut TextEditOutput, text: &str) {
     }
 }
 
-/// `galley` with no place for a pointer to land inside an emoji, for text
-/// whose selection egui keeps to itself.
-///
-/// The characters after a sequence's first take no width at its right edge,
-/// which would hand the right half of the picture to the second character.
-/// Moving them to its middle hands that half to whatever follows.
 pub(crate) fn unsplittable(galley: &Arc<Galley>) -> Arc<Galley> {
     let mut moved: Option<Galley> = None;
     if !galley.text().is_ascii() {
@@ -185,8 +159,6 @@ pub(crate) fn unsplittable(galley: &Arc<Galley>) -> Arc<Galley> {
     moved.map_or_else(|| Arc::clone(galley), Arc::new)
 }
 
-/// Moves section boundaries out of emoji sequences. A highlighter that colors
-/// one character at a time would otherwise break a family or a flag apart.
 pub(crate) fn keep_sections_whole(job: &mut LayoutJob) {
     if job.text.is_ascii() || job.sections.len() < 2 {
         return;
@@ -224,7 +196,6 @@ mod tests {
     #[test]
     fn boundaries_skip_the_inside_of_a_sequence() {
         let text = format!("a\n{FAMILY}b");
-        // `a`, newline, five characters of family, `b`.
         for inside in 3..7 {
             assert_eq!(boundary(&text, inside, true), 7, "{inside}");
             assert_eq!(boundary(&text, inside, false), 2, "{inside}");
@@ -265,7 +236,6 @@ mod tests {
 
     #[test]
     fn sections_never_cut_an_emoji() {
-        // A new color at every character: the worst a highlighter can do.
         let text = format!("x {FAMILY}🇮🇳 1️⃣ é");
         let mut job = LayoutJob::default();
         for (at, ch) in text.chars().enumerate() {

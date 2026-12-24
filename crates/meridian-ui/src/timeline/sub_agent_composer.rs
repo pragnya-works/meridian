@@ -1,6 +1,3 @@
-//! Writing to one sub-agent and stopping it: the box at the bottom of the
-//! panel that shows it, and what the user has typed there.
-
 use super::TimelineContext;
 use super::subagent::Phase;
 use crate::client::{ClientCommand, ClientUpdate};
@@ -18,23 +15,17 @@ use meridian_core::ids::{ThreadId, TurnItemId};
 use meridian_core::orchestration::DomainEventKind;
 use std::collections::HashMap;
 
-/// Keeps a message that came back apart from what was typed since.
 const BETWEEN: &str = "\n\n";
 
-/// What the user can do with the sub-agents of the thread now.
 pub struct Control<'a> {
     pub(crate) drafts: &'a mut Drafts,
     pub(crate) connected: bool,
-    /// A turn runs that can take requests.
     pub(crate) working: bool,
-    /// Its agent can stop any sub-agent.
     pub(crate) stops_any: bool,
-    /// Its agent takes messages for any sub-agent.
     pub(crate) messages_any: bool,
 }
 
 impl<'a> Control<'a> {
-    /// For a timeline whose sub-agents are only shown.
     pub fn none(drafts: &'a mut Drafts) -> Self {
         Self {
             drafts,
@@ -45,32 +36,25 @@ impl<'a> Control<'a> {
         }
     }
 
-    /// Whether the agent can stop the sub-agent that `launch` started.
     pub(super) fn can_stop(&self, launch: &TurnItem) -> bool {
         self.working && (self.stops_any || launch.stoppable())
     }
 
-    /// Whether the sub-agent that `launch` started takes messages.
     pub(super) fn takes_messages(&self, launch: &TurnItem) -> bool {
         self.messages_any || launch.messageable()
     }
 }
 
-/// What is typed to each sub-agent, by its launch.
 #[derive(Default)]
 pub struct Drafts(HashMap<TurnItemId, Draft>);
 
 struct Draft {
     thread_id: ThreadId,
     text: String,
-    /// What the next message is sent as. One whose fate is unknown keeps its
-    /// id, so sending it again cannot deliver it twice.
     id: TurnItemId,
     sending: Option<String>,
-    /// The text that `id` may already have been recorded with.
     unconfirmed: Option<String>,
     error: Option<String>,
-    /// The text was put back, so writing goes on after it.
     returned: bool,
 }
 
@@ -87,7 +71,6 @@ impl Draft {
         }
     }
 
-    /// Whether there is anything to lose by closing the box.
     fn is_open(&self) -> bool {
         !self.text.trim().is_empty() || self.sending.is_some()
     }
@@ -102,7 +85,6 @@ impl Draft {
     }
 
     fn arrived(&mut self) {
-        // It was given back to the user. What they wrote after it stays.
         if let Some(sent) = self.unconfirmed.take()
             && let Some(rest) = self.text.strip_prefix(&sent)
             && (rest.is_empty() || rest.starts_with(BETWEEN))
@@ -114,7 +96,6 @@ impl Draft {
         self.id = TurnItemId::new();
     }
 
-    /// Gives the text back, ahead of what was typed since.
     fn give_back(&mut self, error: String) {
         let Some(sent) = self.sending.take() else {
             return;
@@ -162,7 +143,6 @@ impl Drafts {
             }
             ClientUpdate::Disconnected => {
                 for draft in self.0.values_mut() {
-                    // An earlier one may still be unconfirmed, and stays so.
                     let Some(sent) = draft.sending.clone() else {
                         continue;
                     };
@@ -191,7 +171,6 @@ impl Drafts {
     }
 }
 
-/// The server's reasons are written to follow a colon.
 fn sentence(error: &str) -> String {
     let mut letters = error.chars();
     let first = letters.next().map(|letter| letter.to_uppercase());
@@ -203,7 +182,6 @@ fn sentence(error: &str) -> String {
     }
 }
 
-/// Whether a message to the sub-agent could be delivered now.
 pub(super) fn can_message(launch: &TurnItem, control: &Control<'_>) -> bool {
     control.takes_messages(launch)
         && control.connected
@@ -222,7 +200,6 @@ pub(super) fn send(launch: &TurnItem, text: String, cx: &mut TimelineContext<'_>
     });
 }
 
-/// Whether the sub-agent's last message has yet to be recorded.
 pub(super) fn is_sending(launch: &TurnItem, control: &Control<'_>) -> bool {
     let draft = control.drafts.0.get(&launch.id);
     draft.is_some_and(|draft| draft.sending.is_some())
@@ -235,8 +212,6 @@ pub(super) fn stop(launch: &TurnItem, cx: &mut TimelineContext<'_>) {
     });
 }
 
-/// The box, until the sub-agent ends or is stopped. It stays while there is
-/// text in it.
 pub(super) fn show(ui: &mut Ui, launch: &TurnItem, phase: Phase, cx: &mut TimelineContext<'_>) {
     let draft = cx.control.drafts.0.get(&launch.id);
     let open = draft.is_some_and(Draft::is_open);
@@ -328,7 +303,6 @@ fn composer(ui: &mut Ui, launch: &TurnItem, phase: Phase, cx: &mut TimelineConte
     }
 }
 
-/// Who reads the message, or why nobody does.
 fn note(
     launch: &TurnItem,
     phase: Phase,

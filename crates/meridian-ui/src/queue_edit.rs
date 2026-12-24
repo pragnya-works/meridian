@@ -1,9 +1,3 @@
-//! Inline editing of follow-ups that are still waiting in a thread's queue.
-//!
-//! The server accepts an edit only while the run is queued. If the run
-//! leaves the queue first, the unsaved text is handed back so the shell can
-//! put it in the composer instead of dropping it.
-
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::emoji::cluster::{self, Editable};
 use crate::theme;
@@ -19,11 +13,9 @@ struct Edit {
     thread_id: ThreadId,
     run_id: RunId,
     text: String,
-    /// The queued text this edit started from, to tell whether it is dirty.
     original: String,
     has_attachments: bool,
     saving: bool,
-    /// The server accepted the edit; close once the new text arrives.
     saved: bool,
     error: Option<String>,
     focus: bool,
@@ -39,7 +31,6 @@ impl Edit {
     }
 }
 
-/// Edited text that never reached its run, because the run left the queue.
 pub(crate) struct Unsaved {
     pub thread_id: ThreadId,
     pub text: String,
@@ -97,9 +88,6 @@ impl QueueEditor {
         }
     }
 
-    /// Follows the thread as it changes. Closes the editor once a saved edit
-    /// is visible or the run leaves the queue, and returns any edited text
-    /// that did not make it into the run.
     pub fn reconcile(&mut self, state: &ThreadState) -> Option<Unsaved> {
         let edit = self.0.as_mut()?;
         if state.thread.as_ref().map(|thread| &thread.id) != Some(&edit.thread_id) {
@@ -111,7 +99,6 @@ impl QueueEditor {
             .and_then(|id| state.messages.iter().find(|message| message.id == *id));
         let queued = run.is_some_and(|run| run.status == RunStatus::Queued);
         let Some(message) = message.filter(|_| queued) else {
-            // A save in flight still gets an answer; decide then.
             if edit.saving {
                 return None;
             }
@@ -128,8 +115,6 @@ impl QueueEditor {
             return None;
         }
         if message.text != edit.original {
-            // Someone else changed it, for example through MCP. Follow the
-            // new text unless the user has already started typing.
             if !edit.dirty() {
                 edit.text = message.text.clone();
             }
@@ -138,7 +123,6 @@ impl QueueEditor {
         None
     }
 
-    /// Draws the editor in place of the queued row it belongs to.
     pub fn show(&mut self, ui: &mut Ui, connected: bool, commands: &mut Vec<ClientCommand>) {
         let Some(edit) = &mut self.0 else { return };
         let id = ui.make_persistent_id(EDITOR_ID);
@@ -186,7 +170,6 @@ impl QueueEditor {
                         if output.response.response.changed() {
                             edit.error = None;
                         }
-                        // egui drops text focus on Escape before widgets see the key.
                         cancel = response.lost_focus()
                             && !edit.saving
                             && ui.input(|input| input.key_pressed(Key::Escape));
@@ -254,7 +237,6 @@ impl QueueEditor {
     }
 }
 
-/// Turns the server's rejection into a sentence about this message.
 fn save_error(error: &str) -> String {
     match error {
         "run has already started" | "this follow-up is being delivered to the provider" => {

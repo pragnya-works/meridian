@@ -1,5 +1,3 @@
-//! Segmented controls and menus.
-
 use super::icons::{ICON_INLINE, Icon};
 use super::{ease, focus_ring, hand_on_hover, paint_icon};
 use crate::theme;
@@ -8,13 +6,10 @@ use egui::{
     Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
-/// A row of mutually exclusive options. The highlight slides to the chosen
-/// one instead of jumping. Returns the index the user picked, if any.
 pub fn segmented(ui: &mut Ui, id: egui::Id, options: &[&str], selected: usize) -> Option<usize> {
     segmented_sized(ui, id, options, selected, 32.0)
 }
 
-/// A segmented control `height` tall, for bars shorter than a row.
 pub(crate) fn segmented_sized(
     ui: &mut Ui,
     id: egui::Id,
@@ -97,7 +92,6 @@ pub(crate) fn segmented_sized(
     picked
 }
 
-/// Floating surface for menus and popovers.
 pub fn menu_frame() -> Frame {
     Frame::new()
         .fill(theme::raised())
@@ -107,7 +101,6 @@ pub fn menu_frame() -> Frame {
         .shadow(theme::popup_shadow())
 }
 
-/// One action row in a menu: optional icon and a label.
 pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, color: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));

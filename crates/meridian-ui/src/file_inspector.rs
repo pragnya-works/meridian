@@ -1,7 +1,3 @@
-//! Read-only file inspector: a right-side panel that shows workspace files
-//! and the changes a thread made to them. Code shows in a source canvas,
-//! Markdown as a rendered preview or its raw source, and images as images.
-
 mod changes;
 mod code;
 mod git;
@@ -43,10 +39,8 @@ pub(crate) struct Selected {
     pub line: Option<usize>,
     pub reveal_line: bool,
     pub mode: Mode,
-    /// Markdown shows its source instead of the rendered preview.
     pub raw: bool,
     pub content: Content,
-    /// A reload is in flight. The contents on screen stay until it answers.
     pub reloading: bool,
     pub opening: Option<Receiver<Result<(), String>>>,
     pub open_error: Option<String>,
@@ -95,17 +89,13 @@ pub(crate) struct Image {
 }
 
 pub(crate) enum ImageState {
-    /// Decoded pixels waiting for the UI thread to upload them.
     Decoded(Arc<ColorImage>, [u32; 2]),
     Ready(TextureHandle, [u32; 2]),
     Failed(&'static str),
 }
 
-/// Image textures are capped at this many pixels per side.
 const MAX_IMAGE_SIDE: u32 = 4096;
 
-/// Turns the server's answer into what the inspector shows, decoding image
-/// bytes. Call it off the UI thread: decoding a large image takes a while.
 pub(crate) fn load(file: WorkspaceFile) -> LoadedFile {
     match file {
         WorkspaceFile::Text {
@@ -148,7 +138,6 @@ pub(crate) fn load(file: WorkspaceFile) -> LoadedFile {
     }
 }
 
-/// Uploads decoded pixels once the inspector shows the image.
 fn settle_image(ctx: &Context, path: &str, image: &mut Image) {
     if let ImageState::Decoded(pixels, size) = &image.state {
         let texture = ctx.load_texture(
@@ -221,10 +210,6 @@ impl From<Result<LoadedFile, String>> for Content {
     }
 }
 
-/// App registration is type-wide on macOS. Cache it for the session so
-/// reopening a file can paint the finished control immediately; a cached copy
-/// is then revalidated off the UI thread. A file without an extension keys on
-/// its name, kept apart so `png` the file never borrows `.png`'s apps.
 fn app_cache_key(path: &str) -> String {
     let path = Path::new(path);
     match path.extension().and_then(|extension| extension.to_str()) {
@@ -264,7 +249,6 @@ impl Inspector {
         self.git.reset();
     }
 
-    /// Opens the panel on the thread's changed-files list.
     pub(crate) fn open_changes(&mut self, thread: &ThreadId) {
         if self.thread.as_ref() != Some(thread) {
             self.git.reset();
@@ -307,7 +291,6 @@ impl Inspector {
             line,
             source: source.clone(),
             reveal_line: line.is_some(),
-            // A link to a line wants the source it points into.
             raw: line.is_some(),
             mode: mode.unwrap_or(if source.is_some() {
                 Mode::Changes
@@ -350,7 +333,6 @@ impl Inspector {
                                         .any(|key| payload.get(key).is_some())
                                 })
                             }
-                            // Folders no snapshot covered show once the turn ends.
                             DomainEventKind::RunUpdated { run } => run.status.is_terminal(),
                             DomainEventKind::CheckpointUpdated { .. }
                             | DomainEventKind::RuntimeRequestUpdated { .. } => true,
@@ -451,8 +433,6 @@ impl Inspector {
             view::tabs(ui, file);
             match file.mode {
                 Mode::Changes => {
-                    // Turn revisions first, then what Git reports now: the
-                    // branch's commits, then the uncommitted work on top.
                     let mut revisions = self
                         .changes
                         .files
@@ -473,8 +453,6 @@ impl Inspector {
                     let reload = view::contents(ui, file, &mut self.markdown) && !file.reloading;
                     if reload || matches!(file.content, Content::Idle) {
                         if connected {
-                            // A reload keeps the file on screen; only a first
-                            // load has nothing to show yet.
                             if reload {
                                 file.reloading = true;
                             } else {
@@ -506,7 +484,6 @@ impl Inspector {
             return;
         };
         git_view::tabs(ui, &mut self.git, self.changes.files.len());
-        // The dock is laid out first so the list fills what is left.
         egui::Panel::bottom("git-dock")
             .show_separator_line(true)
             .frame(egui::Frame::new())
@@ -549,8 +526,6 @@ impl Inspector {
         git_view::pull_request_dialog(ui.ctx(), &mut self.git, &thread_id, busy, commands);
     }
 
-    /// Opens a file from the turn list on its newest turn revision, never on
-    /// the live Git diffs listed after it.
     fn select_turn_file(&mut self, path: String) {
         let source = self
             .changes
@@ -616,8 +591,6 @@ fn launch(
     rx
 }
 
-/// Joins the workspace root and the file for a local app. Paths that
-/// escape the workspace never reach a launch command.
 fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let path = Path::new(relative);
     if path.is_absolute()

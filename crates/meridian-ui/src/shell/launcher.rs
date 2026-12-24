@@ -1,5 +1,3 @@
-//! Opening the command palette and doing what is picked in it.
-
 use super::Shell;
 use crate::model::ConnectionState;
 use crate::palette::{self, Outcome, Palette, Press, Target};
@@ -10,7 +8,6 @@ use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 
 const SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::K);
 
-/// What gets the keyboard after the palette.
 #[derive(Clone, Copy)]
 pub(super) enum Refocus {
     Composer,
@@ -18,10 +15,7 @@ pub(super) enum Refocus {
 }
 
 impl Shell {
-    /// Opens or closes the palette for its shortcut, and takes the keys it
-    /// reads before anything under it can.
     pub(super) fn palette_keys(&mut self, context: &Context) -> Vec<Press> {
-        // Off macOS the shortcut is the terminal's to delete a line with.
         let terminals_key = !context.os().is_mac() && terminal::has_keyboard(context);
         let toggled =
             !terminals_key && context.input_mut(|input| input.consume_shortcut(&SHORTCUT));
@@ -38,9 +32,7 @@ impl Shell {
         Vec::new()
     }
 
-    /// `focused` gets the keyboard back if nothing is picked.
     pub(super) fn open_palette(&mut self, focused: Option<egui::Id>) {
-        // Another dialog keeps the window until it is answered.
         if !self.accepts_project_drop() || self.view.revert.is_some() {
             return;
         }
@@ -49,8 +41,6 @@ impl Shell {
         self.view.palette = Some(Palette::new(focused));
     }
 
-    /// Gives the keyboard on once no dialog covers the window: egui refuses
-    /// it to what is under one for a pass after the dialog is gone.
     pub(super) fn return_keyboard(&mut self, context: &Context) {
         let Some(refocus) = self.view.refocus else {
             return;
@@ -105,7 +95,6 @@ impl Shell {
         self.view.refocus = Some(Refocus::Composer);
     }
 
-    /// Selects a thread, at `message` if one is named.
     fn open_thread(&mut self, thread_id: ThreadId, message: Option<MessageId>) {
         let project = self
             .model

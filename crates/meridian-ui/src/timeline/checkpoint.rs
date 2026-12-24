@@ -1,5 +1,3 @@
-//! The card that closes a turn: what it did to files, and taking that back.
-
 use super::{
     MAX_DIFF_LINES, TimelineContext, caret, diff_frame, diff_lines, file_heading, parse_unified,
 };
@@ -17,7 +15,6 @@ use meridian_core::revert::{FileRevert, RevertStatus};
 
 const HEADER: f32 = 40.0;
 const INSET: f32 = 12.0;
-/// Files listed in an open card, and files named in a note.
 const SHOWN_FILES: usize = 12;
 const NAMED_FILES: usize = 4;
 
@@ -25,14 +22,11 @@ pub(super) fn diff_text(checkpoint: &Checkpoint) -> &str {
     checkpoint.diff.as_deref().unwrap_or_default().trim()
 }
 
-/// Where the turn's changes are, as the card shows it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Standing {
     InPlace,
-    /// Its own revert is being written.
     Running(RevertStatus),
     Reverted,
-    /// Gone with the revert of an earlier turn, which is where to undo it.
     RevertedEarlier,
 }
 
@@ -92,7 +86,6 @@ pub(super) fn show(
         let diff = diff_text(checkpoint);
         if !diff.is_empty() {
             rule(ui);
-            // Every file in a Git diff yields at least a note line.
             let key = Id::unique((&checkpoint.id, "diff"));
             diff_lines(ui, key, &parse_unified(diff), MAX_DIFF_LINES, None);
         }
@@ -123,7 +116,6 @@ fn header(
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &title));
-    // Its own button on top does not take the row's hover away.
     let hovered = ui.rect_contains_pointer(rect);
     let hover = widgets::ease(ui, response.id.with("hover"), hovered);
     ui.painter().rect_filled(
@@ -187,7 +179,6 @@ fn header(
     response
 }
 
-/// What can be done about the turn's changes now, right to left.
 fn actions(
     ui: &mut Ui,
     state: &ThreadState,
@@ -243,7 +234,6 @@ fn quiet(ui: &mut Ui, text: &str) -> Response {
     )
 }
 
-/// A small text button that stays quiet inside the card's header.
 fn action(ui: &mut Ui, label: &str, blocked: Option<&str>) -> Response {
     const HEIGHT: f32 = 24.0;
     const PADDING: f32 = 8.0;
@@ -322,8 +312,6 @@ fn files(ui: &mut Ui, checkpoint: &Checkpoint) {
     ui.add_space(4.0);
 }
 
-/// What did not go as asked. Shown on a closed card too: files the user
-/// believes to be back must not turn out otherwise.
 fn notes(ui: &mut Ui, checkpoint: &Checkpoint, revert: &FileRevert) {
     if revert.status.is_running() {
         return;

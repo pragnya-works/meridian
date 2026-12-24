@@ -1,5 +1,3 @@
-//! A window showing one finished conversation.
-
 use crate::support;
 use egui_kittest::Harness;
 use meridian_core::domain::{Run, RunStatus, TurnItem, TurnItemKind, TurnItemStatus};
@@ -46,7 +44,6 @@ pub fn chat(status: RunStatus, rows: &[Row<'_>]) -> Harness<'static, Shell> {
         });
     }
     let mut harness = Harness::builder()
-        // Real frame times, so double-clicks register and animations settle.
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(120)
         .with_size(egui::vec2(1280.0, 900.0))

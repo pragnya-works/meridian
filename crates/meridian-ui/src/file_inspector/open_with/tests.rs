@@ -26,7 +26,6 @@ fn finder() -> LocalApp {
     }
 }
 
-/// `count` apps alternating editors and other apps, then Finder.
 fn app_set(count: usize, default: usize) -> LocalApps {
     let mut apps: Vec<_> = (0..count)
         .map(|index| {
@@ -85,7 +84,6 @@ fn harness_at(
                     return;
                 }
                 ui.horizontal(|ui| {
-                    // Header trailing controls lay out right to left.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         open_button(ui, file, root.as_deref());
                     });
@@ -235,7 +233,6 @@ fn menu_labels_each_kind_and_only_the_system_default_as_default() {
     }
     assert!(text_pos(&harness, "App").is_none());
 
-    // The first editor stands in when macOS has no default for the type.
     apps.system_default = false;
     apps.apps.remove(0);
     let harness = open_app_menu("Makefile", apps);
@@ -325,7 +322,6 @@ fn long_app_names_stay_inside_their_row() {
     );
 }
 
-/// Writes its arguments to `args.txt` beside itself, then exits with `status`.
 #[cfg(unix)]
 fn recording_app(directory: &Path, name: &str, kind: AppKind, status: u32) -> (LocalApp, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
@@ -351,8 +347,6 @@ fn recording_app(directory: &Path, name: &str, kind: AppKind, status: u32) -> (L
     )
 }
 
-/// Waits on the launch's own result channel, then hands the same result
-/// back so the UI settles it the way a real launch does.
 fn finish_launch(harness: &mut egui_kittest::Harness<'_, Selected>) -> Result<(), String> {
     let receiver = harness
         .state_mut()
@@ -566,7 +560,6 @@ fn a_path_outside_the_workspace_never_launches() {
     harness.get_by_label("The file is outside the workspace.");
 }
 
-/// The real path: LaunchServices discovery on this Mac feeds the menu.
 #[cfg(target_os = "macos")]
 #[test]
 fn discovered_apps_for_an_image_reach_the_menu() {
@@ -575,7 +568,6 @@ fn discovered_apps_for_an_image_reach_the_menu() {
     let mut file = selected("logo.png", app_set(0, 0));
     file.apps = AppScan::Idle;
     let mut harness = harness_at(Some(root.path().to_owned()), file, vec2(420.0, 520.0));
-    // The scan may already have settled during the first frames.
     match std::mem::take(&mut harness.state_mut().apps) {
         AppScan::Loading(receiver) => {
             let result = receiver

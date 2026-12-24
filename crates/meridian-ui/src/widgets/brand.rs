@@ -1,11 +1,7 @@
-//! Meridian's mark.
-
 use crate::theme;
 use egui::emath::GuiRounding;
 use egui::{Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 
-/// Meridian mark: a disc split along a meridian, its accent half raised ahead.
-/// Proportions match `design/brand/generate.py`.
 pub fn logomark(ui: &mut Ui, size: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     paint_logomark(ui, rect);
@@ -21,10 +17,8 @@ pub(crate) fn paint_logomark(ui: &Ui, rect: Rect) {
 
 #[derive(Clone, Copy, Debug)]
 struct HalfDisc {
-    /// Middle of the flat edge.
     center: Pos2,
     radius: f32,
-    /// -1 bulges left, 1 bulges right.
     side: f32,
 }
 
@@ -41,8 +35,6 @@ impl HalfDisc {
     }
 }
 
-/// The two halves of the mark in `rect`. Marks 32 points and smaller use the
-/// wider small seam, and the flat edges land on physical pixels.
 fn logomark_halves(rect: Rect, pixels_per_point: f32) -> [HalfDisc; 2] {
     let (step, gap) = if rect.height() <= 32.0 {
         (0.26, 0.17)

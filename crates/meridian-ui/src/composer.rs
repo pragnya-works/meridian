@@ -1,8 +1,3 @@
-//! Message composer with the pickers that apply to the next turn. What runs
-//! (agent, model, effort) sits in the box beside the send button; where and
-//! how it runs (access, plan, worktree, workspace) sits on the tray the box
-//! rests in.
-
 use crate::attachments::{ImageJobs, ImageResult, ImageSource, SelectedAttachment};
 use crate::client::ClientCommand;
 use crate::context_usage;
@@ -25,7 +20,6 @@ use std::sync::{Arc, mpsc};
 
 pub const COMPOSER_ID: &str = "meridian-composer";
 
-/// Settings the next turn will run with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnSettings {
     pub provider: String,
@@ -38,11 +32,7 @@ pub struct TurnSettings {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingChange {
-    /// Another agent, with one of its models or its default.
-    Provider {
-        id: String,
-        model: Option<String>,
-    },
+    Provider { id: String, model: Option<String> },
     Model(Option<String>),
     Effort(Option<String>),
     WorktreeIsolation(bool),
@@ -216,13 +206,11 @@ pub struct ComposerInput<'a> {
     pub can_steer: bool,
     pub worktree_prepared: bool,
     pub cwd: Option<String>,
-    /// Checked-out branch of `cwd`, once it has been read.
     pub branch: Option<&'a str>,
     pub request_focus: bool,
     pub hint: &'a str,
     pub compact: bool,
     pub motion: theme::Motion,
-    /// The thread's last reported context use; none for a new thread.
     pub context_usage: Option<ContextUsage>,
 }
 
@@ -294,9 +282,6 @@ pub fn show(
             theme::border_strong().lerp_to_gamma(theme::accent(), focus * 0.55),
         ))
         .corner_radius(CornerRadius::same(theme::RADIUS_XL))
-        // Text and attachments inset by 16; toolbar hit targets by 8, so
-        // their glyphs land on the text's left edge. The tray adds the remove
-        // badges' overhang above its tiles, which then sit 16 from the top too.
         .inner_margin(Margin {
             left: 8,
             right: 8,
@@ -309,8 +294,6 @@ pub fn show(
             },
             bottom: 8,
         });
-    // The box and the row under it are one object: the box rests in a tray a
-    // step darker, which carries the shadow for both.
     let tray_frame = Frame::new()
         .fill(theme::code())
         .stroke(Stroke::new(1.0_f32, theme::border()))
@@ -342,9 +325,6 @@ pub fn show(
             .max_height(if input.compact { 58.0 } else { 220.0 })
             .min_scrolled_height(if input.compact { 58.0 } else { 64.0 })
             .show(ui, |ui| {
-                // The sent draft has left the box, so the placeholder says
-                // it is on its way; a status line here would reflow the box
-                // twice for one send.
                 let hint = if input.sending {
                     "Sending…"
                 } else {
@@ -455,11 +435,8 @@ pub fn show(
     output
 }
 
-/// How far the tray shows around the box.
 const TRAY_INSET: i8 = 4;
 
-/// The row under the composer: how the turn may act on the left, the
-/// workspace it acts on at the right.
 fn context_row(
     ui: &mut Ui,
     model: &AppModel,
@@ -468,7 +445,6 @@ fn context_row(
 ) {
     ui.add_space(f32::from(TRAY_INSET) - ui.spacing().item_spacing.y);
     ui.horizontal(|ui| {
-        // Puts the controls' glyphs on the composer text's left edge.
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.x = 2.0;
         pickers::access(ui, input.settings, output);
@@ -479,8 +455,6 @@ fn context_row(
             pickers::plan_toggle(ui, input.settings, output);
         }
         pickers::worktree_toggle(ui, input.settings, input.worktree_prepared, output);
-        // The path is a reminder, not a control: it gives way when the row
-        // is too narrow to keep it readable.
         const MIN_PATH: f32 = 96.0;
         let Some(cwd) = input
             .cwd
@@ -530,8 +504,6 @@ fn context_row(
     });
 }
 
-/// Attachments waiting to be sent, as tiles that wrap onto a second row and
-/// then scroll. Returns the index of the tile the user opened.
 fn show_draft_tray(
     ui: &mut Ui,
     draft: &mut Draft,
@@ -539,8 +511,6 @@ fn show_draft_tray(
     composer: egui::Id,
 ) -> Option<usize> {
     let overhang = widgets::REMOVE_BADGE_OVERHANG;
-    // Two full rows, then half of the next one so it is clear more files
-    // scroll into view.
     let rows = overhang + (widgets::ATTACHMENT_TILE + widgets::ATTACHMENT_GAP) * 2.5;
     let mut preview = None;
     let mut remove = None;
@@ -591,14 +561,12 @@ fn show_draft_tray(
         draft.files.remove(index);
         draft.error = None;
         if keyed {
-            // The focused tile is gone; keep the keyboard in the composer.
             ui.memory_mut(|memory| memory.request_focus(composer));
         }
     }
     preview
 }
 
-/// Fades `surface` over scrolled content at one edge of `rect`.
 pub(crate) fn edge_fade(ui: &Ui, rect: Rect, top: bool, surface: Color32) {
     const HEIGHT: f32 = 24.0;
     let (band, inner, outer) = if top {
@@ -624,7 +592,6 @@ pub(crate) fn edge_fade(ui: &Ui, rect: Rect, top: bool, surface: Color32) {
     ui.painter().add(mesh);
 }
 
-/// Why what is typed was not sent, or cannot be.
 pub(crate) fn show_draft_error(ui: &mut Ui, error: Option<&str>) {
     let Some(error) = error else {
         return;
@@ -682,7 +649,6 @@ pub(crate) fn show_queue(
         .thread
         .as_ref()
         .is_some_and(|thread| editor.is_open_in(&thread.id));
-    // The editor needs room for a few lines and its actions.
     let list_height = if editing { 96.0 + 176.0 } else { 96.0 };
     Frame::new()
         .fill(theme::surface())
@@ -695,8 +661,6 @@ pub(crate) fn show_queue(
                     "follow-up-queue",
                     state.thread.as_ref().map(|thread| &thread.id),
                 ))
-                // The bottom panel only offers last frame's height, so let
-                // the list claim its full height when it starts scrolling.
                 .max_height(list_height)
                 .min_scrolled_height(list_height)
                 .auto_shrink([false, true])
@@ -736,8 +700,6 @@ enum RowAction {
     Edit,
 }
 
-/// One queued follow-up: its text on the left, its state and actions on
-/// the right.
 fn queued_row(
     ui: &mut Ui,
     run: &meridian_core::domain::Run,
@@ -856,7 +818,6 @@ pub(crate) enum RoundGlyph {
     Stop,
 }
 
-/// Circular composer action. The primary one is off-white once it can act.
 pub(crate) fn round_button(
     ui: &mut Ui,
     glyph: RoundGlyph,

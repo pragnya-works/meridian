@@ -1,5 +1,3 @@
-//! The left sidebar's collapse toggle, driven through the real shell.
-
 use chrono::{TimeZone, Utc};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -73,13 +71,10 @@ fn shell(appearance: Appearance, top_inset: f32) -> Shell {
     shell
 }
 
-/// Steps at 60 fps so the slide's intermediate frames are observable.
 fn harness(shell: Shell) -> Harness<'static, Shell> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1100.0, 640.0))
         .with_step_dt(1.0 / 60.0)
-        // A slide is 0.22 s: 14 frames. `run` failing past 60 means something
-        // kept repainting after it ended.
         .with_max_steps(60)
         .build_ui_state(|ui, shell| shell.ui(ui), shell);
     harness.run();
@@ -100,7 +95,6 @@ fn toggle(harness: &Harness<'_, Shell>) -> egui::Rect {
         .rect()
 }
 
-/// The header title; the sidebar row with the same title sits left of it.
 fn title_left(harness: &Harness<'_, Shell>) -> f32 {
     harness
         .query_all_by_label(TITLE)
@@ -118,7 +112,6 @@ fn the_toggle_collapses_and_restores_the_sidebar_and_saves_the_choice() {
     harness
         .get_by_role_and_label(Role::Button, "Collapse sidebar")
         .click();
-    // Settling also proves nothing keeps repainting once the slide ends.
     harness.run();
     assert!(!sidebar_open(&harness), "the sidebar is still laid out");
     assert!(harness.state().appearance().sidebar_collapsed);
@@ -191,8 +184,6 @@ fn reduced_motion_collapses_and_restores_the_sidebar_without_sliding() {
     harness
         .get_by_role_and_label(Role::Button, "Collapse sidebar")
         .click();
-    // The click lands during the first frame, which was already laid out
-    // open; the next frame shows the final layout with no frames between.
     harness.step();
     assert_eq!(title_left(&harness), open_title);
     harness.step();
@@ -219,13 +210,10 @@ fn reduced_motion_collapses_and_restores_the_sidebar_without_sliding() {
 fn the_toggle_sits_right_of_the_traffic_lights_on_macos() {
     let harness = harness(shell(Appearance::default(), 28.0));
     let rect = toggle(&harness);
-    // Off the main thread AppKit can't be asked, so the standard position
-    // applies: the zoom button ends at 60 and centers 14 down.
     assert_eq!(
         rect,
         egui::Rect::from_center_size(egui::pos2(72.0 + 14.0, 14.0), egui::Vec2::splat(28.0))
     );
-    // Without a title bar band the toggle shares the brand row.
     let harness_other = self::harness(shell(Appearance::default(), 0.0));
     assert_eq!(
         toggle(&harness_other),
@@ -246,8 +234,6 @@ fn a_saved_collapsed_sidebar_starts_collapsed_without_animating() {
             |ui, shell: &mut Shell| shell.ui(ui),
             shell(appearance, 28.0),
         );
-    // Font installation takes one discarded pass; then the first frame
-    // already shows the final layout.
     harness.step();
     harness.step();
     assert!(!sidebar_open(&harness));

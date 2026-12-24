@@ -1,7 +1,3 @@
-//! The panel beside the chat that shows every sub-agent of a thread: what each
-//! is doing now, and for the one that is open, what it was asked, every step
-//! it took and what it reported.
-
 use super::sub_agent_composer;
 use super::subagent::{self, Phase, SubAgents, name};
 use super::{Entry, TimelineContext, entries, prose_styles, show_rows};
@@ -20,9 +16,7 @@ const ROW_HEIGHT: f32 = 56.0;
 const INDENT: f32 = 20.0;
 const PAD: f32 = 12.0;
 
-/// How many sub-agents are at work, or `None` in a thread that has had none.
 pub(crate) fn at_work(state: &ThreadState) -> Option<usize> {
-    // Most threads have none, and this runs every frame.
     let mut items = state.turn_items.iter();
     let mut requests = state.runtime_requests.iter();
     if !items.any(|item| item.parent_item_id.is_some() || subagent::is_launch(item))
@@ -42,7 +36,6 @@ pub(crate) fn at_work(state: &ThreadState) -> Option<usize> {
     )
 }
 
-/// Draws the panel. Returns whether the user closed it.
 pub(crate) fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) -> bool {
     ui.set_min_size(ui.available_size());
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -51,7 +44,6 @@ pub(crate) fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_
         let found = state.turn_items.iter().find(|item| item.id == id);
         found.filter(|item| agents.below(&item.id).is_some())
     };
-    // Rewinding the thread can take the open one away.
     let open = cx.agent.clone().and_then(launch);
     let close = match open {
         Some(open) => {
@@ -72,13 +64,11 @@ pub(crate) fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_
         .iter()
         .any(|item| agents.below(&item.id).is_some() && agents.phase(item).is_live())
     {
-        // Background work goes on after the run that would keep time moving.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
     close
 }
 
-/// The bar on top, with the close button at its end.
 fn header(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> bool {
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
@@ -105,7 +95,6 @@ fn header(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> bool {
 
 fn list_header(ui: &mut Ui) -> bool {
     header(ui, |ui| {
-        // In line with the rows below.
         ui.add_space(8.0);
         widgets::icon(ui, Icon::Agents, 16.0, theme::text_muted());
         ui.label(
@@ -148,7 +137,6 @@ fn heading(ui: &mut Ui, text: &str) {
 }
 
 fn list(ui: &mut Ui, state: &ThreadState, agents: &SubAgents<'_>, cx: &mut TimelineContext<'_>) {
-    // Those of the thread's own agent; the rest are listed below theirs.
     let launches = state
         .turn_items
         .iter()
@@ -170,7 +158,6 @@ fn list(ui: &mut Ui, state: &ThreadState, agents: &SubAgents<'_>, cx: &mut Timel
         .show(ui, |ui| {
             for (title, launches) in [
                 ("Active", live),
-                // The latest is the likeliest to be looked for.
                 ("Finished", done.into_iter().rev().collect()),
             ] {
                 if launches.is_empty() {
@@ -190,7 +177,6 @@ fn list(ui: &mut Ui, state: &ThreadState, agents: &SubAgents<'_>, cx: &mut Timel
         });
 }
 
-/// A sub-agent, and below it those it launched.
 fn branch(
     ui: &mut Ui,
     launch: &TurnItem,
@@ -248,7 +234,6 @@ fn row(
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    // However deep the nesting, the name keeps half the row.
     let indent = (depth as f32 * INDENT).min(shape.width() * 0.3);
     let left = shape.left() + PAD + indent;
     let (upper, lower) = (rect.top() + 19.0, rect.top() + 39.0);
@@ -300,9 +285,6 @@ fn row(
     }
 }
 
-/// Stops a sub-agent from the list. The button takes the place of the time
-/// while the pointer is over the row or the button has focus. Returns whether
-/// it shows.
 fn stop_button(
     ui: &mut Ui,
     launch: &TurnItem,
@@ -335,7 +317,6 @@ fn stop_button(
     shows
 }
 
-/// Everything there is to one sub-agent, oldest first like the chat.
 fn agent(
     ui: &mut Ui,
     launch: &TurnItem,
@@ -413,7 +394,6 @@ fn status(
     });
 }
 
-/// Briefs run long, so one scrolls in place instead of pushing the work away.
 fn brief(ui: &mut Ui, launch: &TurnItem, text: &str) {
     egui::ScrollArea::vertical()
         .id_salt(("brief", launch.id.as_str()))
@@ -431,7 +411,6 @@ fn brief(ui: &mut Ui, launch: &TurnItem, text: &str) {
         });
 }
 
-/// What the sub-agent handed back, unless it is what it said last.
 fn result<'a>(launch: &'a TurnItem, below: &[Entry<'_>]) -> Option<&'a str> {
     let result = subagent::result(launch)?;
     let said = below.iter().rev().find_map(|entry| match entry {
@@ -441,7 +420,6 @@ fn result<'a>(launch: &'a TurnItem, below: &[Entry<'_>]) -> Option<&'a str> {
     (said.map(str::trim) != Some(result)).then_some(result)
 }
 
-/// Whole units: a list of ticking tenths is noise.
 fn clock(millis: i64) -> String {
     let seconds = millis.max(0) / 1_000;
     match seconds {

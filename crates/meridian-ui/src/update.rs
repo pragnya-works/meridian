@@ -1,8 +1,3 @@
-//! What the shell knows about updates. All mechanics — checking, verifying,
-//! staging, swapping — live in `meridian-update`; this is presentation only:
-//! which release the banner offers, what the settings page says, and the
-//! commands the user sends back.
-
 use crate::chrome;
 use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
@@ -11,13 +6,9 @@ use meridian_update::identity::Identity;
 use meridian_update::state::{UpdateState, UpdaterCommand};
 
 pub(crate) struct Updates {
-    /// The running app's own version stamping. `None` for development
-    /// builds, which never update and never mention updates.
     identity: Option<Identity>,
     state: Option<UpdateState>,
-    /// The build whose banner the user closed. A different build reopens it.
     dismissed: Option<u64>,
-    /// The user committed to the restart; the swap is underway.
     installing: bool,
     outbox: Vec<UpdaterCommand>,
 }
@@ -34,8 +25,6 @@ impl Updates {
     }
 
     pub fn apply(&mut self, state: UpdateState) {
-        // A release newer than the one the user dismissed reopens the banner:
-        // dismissal is about this build, not about updating in general.
         if let Some(release) = state.release()
             && self.dismissed.is_some_and(|build| release.build != build)
         {
@@ -51,7 +40,6 @@ impl Updates {
         std::mem::take(&mut self.outbox)
     }
 
-    /// The running build as the settings page presents it.
     pub fn version_label(&self) -> Option<String> {
         let identity = self.identity.as_ref()?;
         Some(format!("{} (build {})", identity.version, identity.build))
@@ -71,15 +59,10 @@ impl Updates {
         self.installing
     }
 
-    /// The swap completed and the relaunch helper is waiting: the app's only
-    /// remaining job is to exit.
     pub fn restart_for_update(&self) -> bool {
         matches!(self.state, Some(UpdateState::Restarting))
     }
 
-    /// The banner is only ever about something actionable right now: a
-    /// verified release one restart away, or a download link when the install
-    /// location is read-only. Checking and downloading stay out of the way.
     pub fn banner(&self) -> Option<Banner> {
         if self.installing {
             return Some(Banner::Installing);
@@ -105,8 +88,6 @@ impl Updates {
         }
     }
 
-    /// The settings page status line, e.g. "Meridian is up to date" or
-    /// "Downloading the update — 34 MB of 52 MB".
     pub fn status(&self) -> Status {
         match self.state.as_ref() {
             None => Status::Unknown,
@@ -161,9 +142,6 @@ pub(crate) enum Status {
     },
 }
 
-/// The version as users know it: the tag without its `v` prefix. During the
-/// preview phase the semver is constant and the build is what differs, so
-/// the display keeps both — `0.1.0-preview.43`.
 fn display_version(release: &meridian_update::manifest::Release) -> String {
     release
         .tag
@@ -172,8 +150,6 @@ fn display_version(release: &meridian_update::manifest::Release) -> String {
         .to_owned()
 }
 
-/// Sizes in the UI are short and decimal, matching how the Finder and the
-/// download page present them.
 pub(crate) fn format_bytes(bytes: u64) -> String {
     if bytes >= 1_000_000 {
         format!("{:.0} MB", bytes as f64 / 1_000_000.0)
@@ -185,7 +161,6 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
 }
 
 impl Updates {
-    /// The update banner: quiet unless there is something worth one click.
     pub(crate) fn show_banner(&mut self, ui: &mut Ui, lead: f32) {
         let Some(kind) = self.banner() else {
             return;
@@ -293,12 +268,10 @@ mod tests {
         assert!(matches!(updates.banner(), Some(Banner::Ready { .. })));
         updates.dismiss_banner();
         assert_eq!(updates.banner(), None);
-        // The same build staying ready keeps the banner closed…
         updates.apply(UpdateState::Ready {
             release: release(42),
         });
         assert_eq!(updates.banner(), None);
-        // …but a newer build is a new question.
         updates.apply(UpdateState::Ready {
             release: release(43),
         });
@@ -335,7 +308,6 @@ mod tests {
                 total: 52_000_000
             }
         );
-        // A download in flight is not banner-worthy yet.
         assert_eq!(updates.banner(), None);
     }
 

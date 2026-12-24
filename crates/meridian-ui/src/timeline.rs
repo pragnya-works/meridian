@@ -1,6 +1,3 @@
-//! Thread timeline: messages, reasoning, tool activity, plans, approvals, and
-//! run outcomes, ordered as they happened.
-
 mod activity;
 mod agents;
 mod checkpoint;
@@ -43,22 +40,16 @@ use subagent::SubAgents;
 
 const MAX_DIFF_LINES: usize = 400;
 
-/// Mutable view state the timeline needs while drawing.
 pub struct TimelineContext<'a> {
-    /// Items whose expanded state differs from their default.
     pub toggled: &'a mut HashSet<String>,
     pub markdown: &'a mut CommonMarkCache,
     pub commands: &'a mut Vec<ClientCommand>,
     pub preview: &'a mut Option<Preview>,
     pub preview_jobs: &'a PreviewJobs,
-    /// Set when a row or link asks the file inspector to open a file.
     pub file_selection: &'a mut Option<FileSelection>,
-    /// The sub-agent shown beside the chat. A row that opens one sets it.
     pub agent: &'a mut Option<TurnItemId>,
     pub control: AgentControl<'a>,
-    /// The revert under review. A turn's card opens one.
     pub revert: &'a mut Option<RevertDialog>,
-    /// A message to bring into view, as a search result asks.
     pub jump_to: Option<MessageId>,
     pub now: DateTime<Utc>,
     pub motion: theme::Motion,
@@ -110,10 +101,6 @@ impl Entry<'_> {
     }
 }
 
-/// Orders items by ordinal, slots approvals in by time, and closes each run
-/// that ended badly with an outcome row. Only surface reviewable file changes
-/// or a capture failure, not empty snapshots. What sub-agents did is apart,
-/// but a request that waits for the user always stays in view.
 fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
     let pending = state
         .runs
@@ -192,27 +179,16 @@ fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
     (entries, agents)
 }
 
-/// Tool calls, reasoning and live status share one vertical rail: their
-/// icons sit in a single column joined by a hairline, the meridian of a run.
-/// Half an icon in, so icons share their left edge with the prose.
 const RAIL_X: f32 = widgets::ICON_INLINE / 2.0;
 const RAIL_TEXT: f32 = 26.0;
-/// How far a row's hover fill reaches past its content.
 const HOVER_BLEED: f32 = 8.0;
 const RAIL_ROW: f32 = 32.0;
-/// Visible gaps between entries. Rail rows abut: each 32pt row already
-/// carries its own padding around its 14pt icon and one line of text.
 const RAIL_GAP: f32 = 0.0;
-/// Between assistant text and the activity it narrates.
 const CONTINUATION_GAP: f32 = 12.0;
 const BLOCK_GAP: f32 = 24.0;
-/// From a copy button's edge to its glyph.
 const COPY_INSET: f32 = 5.0;
-/// Space above and below an expanded row's details.
 const DETAILS_PAD: f32 = 4.0;
 
-/// Leaves exactly `gap` between the last allocation and the next one. egui
-/// already put the item spacing after the last allocation, so take it back.
 fn gap(ui: &mut Ui, gap: f32) {
     ui.add_space(gap - ui.spacing().item_spacing.y);
 }
@@ -221,7 +197,6 @@ fn entry_gap(previous: &Entry<'_>, rail: bool, reply: bool) -> f32 {
     if matches!(previous, Entry::Item(item) if item.kind == TurnItemKind::UserMessage
         && item.text.as_deref().is_some_and(|text| !text.is_empty()))
     {
-        // The hidden copy button's row already sets the answer apart.
         4.0
     } else if previous.on_rail() && rail {
         RAIL_GAP
@@ -272,8 +247,6 @@ fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) 
     }
 }
 
-/// Draws the rows of an agent or a sub-agent. Returns the icon slot that the
-/// rail goes on from, if they end on it.
 fn show_rows(
     ui: &mut Ui,
     entries: &[Entry<'_>],
@@ -286,7 +259,6 @@ fn show_rows(
     while let Some(entry) = entries.get(index) {
         if index > 0 {
             let previous = &entries[index - 1];
-            // What a sub-agent was allowed is a step like the ones around it.
             let apart = if previous.is_step_request() || entry.is_step_request() {
                 CONTINUATION_GAP
             } else {
@@ -338,7 +310,6 @@ fn show_rows(
     rail
 }
 
-/// Whether `item` is how the timeline shows `message`.
 fn shows(item: &TurnItem, message: &MessageId) -> bool {
     matches!(
         item.kind,
@@ -351,8 +322,6 @@ fn shows(item: &TurnItem, message: &MessageId) -> bool {
         == Some(message.as_str())
 }
 
-/// Scrolls what was drawn from `top` down into the middle of the view, or to
-/// its start if it is taller than the view.
 fn bring_into_view(ui: &Ui, top: f32) {
     let drawn = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.min_rect().bottom());
     let align = if drawn.height() < ui.clip_rect().height() {
@@ -363,8 +332,6 @@ fn bring_into_view(ui: &Ui, top: f32) {
     ui.scroll_to_rect_animation(drawn, Some(align), ScrollAnimation::none());
 }
 
-/// Carries the rail past an expanded row's details to the next row. Icons of
-/// abutting rows already read as one column; a stub between them is noise.
 fn connect(ui: &Ui, previous: Option<Rect>, node: Option<Rect>) -> Option<Rect> {
     if let (Some(previous), Some(node)) = (previous, node)
         && node.top() - previous.bottom() > RAIL_ROW
@@ -378,7 +345,6 @@ fn connect(ui: &Ui, previous: Option<Rect>, node: Option<Rect>) -> Option<Rect> 
     node
 }
 
-/// Allocates one rail row and returns its rect and the icon slot on the rail.
 fn rail_row(ui: &mut Ui, sense: Sense) -> (Rect, Rect, egui::Response) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), RAIL_ROW), sense);
     let node = Rect::from_center_size(
@@ -388,11 +354,6 @@ fn rail_row(ui: &mut Ui, sense: Sense) -> (Rect, Rect, egui::Response) {
     (rect, node, response)
 }
 
-/// Lays out a row's label or trailing meta inside the rect `rail_row` already
-/// allocated. A scope would move the parent's cursor to where its contents
-/// end, so each row's height would follow its label, caret or meta instead
-/// of `RAIL_ROW`.
-/// Returns the rect the contents used.
 fn row_content(ui: &mut Ui, rect: Rect, layout: Layout, add: impl FnOnce(&mut Ui)) -> Rect {
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -404,7 +365,6 @@ fn row_content(ui: &mut Ui, rect: Rect, layout: Layout, add: impl FnOnce(&mut Ui
     child.min_rect()
 }
 
-/// Hover fill and focus ring for an interactive rail row.
 fn rail_hover(ui: &Ui, rect: Rect, response: &egui::Response, active: bool) {
     let hover = widgets::ease(
         ui,
@@ -438,8 +398,6 @@ fn caret(open: bool) -> Icon {
     }
 }
 
-/// Content indented to the rail's text column, below an expanded row, with
-/// `DETAILS_PAD` above and below it.
 fn rail_details<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     gap(ui, DETAILS_PAD);
     let inner = ui
@@ -517,8 +475,6 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     }
     if open && let Some(text) = item.text.as_deref() {
         rail_details(ui, |ui| {
-            // Thoughts sit a step quieter than replies: muted text, with bold
-            // summary titles raised to the normal text color.
             let style = ui.style_mut();
             style
                 .text_styles
@@ -531,8 +487,6 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     node
 }
 
-/// A rail row that shows or hides what is below it. `name` is what screen
-/// readers call it, `mark` paints its icon, and `meta` fills its far end.
 fn disclosure(
     ui: &mut Ui,
     open: &mut bool,
@@ -602,8 +556,6 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
         TurnItemStatus::Streaming | TurnItemStatus::Completed => None,
     };
 
-    // A read that names one file opens it in the inspector; there is nothing
-    // to expand inline that the file view does not show better.
     let read_target = (kind == "read")
         .then(|| tool_paths(payload))
         .and_then(|mut paths| if paths.len() == 1 { paths.pop() } else { None });
@@ -667,11 +619,8 @@ fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
         let exit_code = payload["exitCode"].as_i64();
         let cwd = payload["cwd"].as_str();
         let has_meta = kind == "execute" && (exit_code.is_some() || cwd.is_some());
-        // The details repeat the command when the row had to cut it short,
-        // or when it is all there is to show.
         let command = command.filter(|_| elided || !(has_meta || has_diffs || output.is_some()));
         rail_details(ui, |ui| {
-            // Lines here take their text height, not a button's.
             ui.spacing_mut().interact_size.y = 0.0;
             ui.spacing_mut().item_spacing.y = 8.0;
             if has_meta {
@@ -770,8 +719,6 @@ fn show_item(
         TurnItemKind::AssistantMessage => {
             let narrates =
                 next.is_some_and(|row| row.on_rail() && row.run_id() == item.run_id.as_ref());
-            // The newest reply keeps its copy button in view; older ones
-            // show theirs on hover.
             let newest = item.parent_item_id.is_none()
                 && next.is_none_or(|entry| matches!(entry, Entry::Checkpoint(_)));
             let place = if narrates {
@@ -816,15 +763,11 @@ fn show_item(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReplyPlace {
-    /// Introduces the tool calls right below it.
     Narration,
     Earlier,
     Newest,
 }
 
-/// Hides what `ui` draws next until the pointer is over `area`, the copy
-/// button has focus, or it was just used. It stays reachable for keyboards
-/// and screen readers.
 fn reveal(ui: &mut Ui, area: Rect, item: &TurnItem, always: bool) {
     let id = ui.make_persistent_id((&item.id, "copied"));
     if !always
@@ -836,7 +779,6 @@ fn reveal(ui: &mut Ui, area: Rect, item: &TurnItem, always: bool) {
     }
 }
 
-/// A sub-agent reports to the agent; the reply to the user leads.
 fn prose_styles(ui: &mut Ui, report: bool) {
     let (body, heading, code) = if report {
         (13.0, 15.0, 12.0)
@@ -864,8 +806,6 @@ fn assistant_message(
         return;
     }
 
-    // Keep narration joined to its actions. Reserve the copy slot even
-    // while live so the lines don't rewrap when the run settles.
     let narrates = place == ReplyPlace::Narration;
     let rect = ui.available_rect_before_wrap();
     let message = ui.scope(|ui| {
@@ -898,7 +838,6 @@ fn assistant_message(
     } else {
         let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
         let area = message.response.rect.union(slot);
-        // The glyph, not its button, lines up with the prose.
         let slot = slot.translate(vec2(-COPY_INSET, 0.0));
         row_content(ui, slot, Layout::left_to_right(Align::Center), |ui| {
             let copy = ui
@@ -963,7 +902,6 @@ fn streamed_rate(item: &TurnItem, text: &str) -> Option<f64> {
     if timing.elapsed_ms < 100 || timing.streamed_bytes <= timing.first_chunk_bytes {
         return None;
     }
-    // Tokenize the whole prefix so merges across chunk boundaries count once.
     let prefix = text.get(..timing.streamed_bytes)?;
     let first = prefix.get(..timing.first_chunk_bytes)?;
     let tokens = tokenizer::count(prefix).checked_sub(tokenizer::count(first))?;
@@ -1044,9 +982,6 @@ fn user_message(
     .inner
 }
 
-/// The command or description a tool row stands for. Some agents title
-/// commands "Ran gh" and keep the command itself in the tool's input; the row
-/// supplies its own verb and shows what ran.
 fn tool_title(item: &TurnItem, kind: &str) -> String {
     let title = item.title.as_deref().unwrap_or("Tool call");
     if kind != "execute" {
@@ -1067,7 +1002,6 @@ fn tool_title(item: &TurnItem, kind: &str) -> String {
         .map_or_else(|| programs.trim_start().to_owned(), display_command)
 }
 
-/// Distance from a galley's top to its first line's baseline.
 fn first_baseline(galley: &egui::Galley) -> f32 {
     galley
         .rows
@@ -1087,7 +1021,6 @@ fn code_block(
     let mut padding = Margin::symmetric(12, 10);
     let mut outer = Margin::ZERO;
     if heading.is_some() {
-        // The output frame includes the leading space above its caption.
         padding.top = 4;
         outer.top = -padding.top;
     }
@@ -1197,7 +1130,6 @@ fn diff_frame() -> Frame {
         .corner_radius(CornerRadius::same(theme::RADIUS))
 }
 
-/// A file path with its line counts: the directory quiet, the name bright.
 fn file_heading(ui: &Ui, rect: Rect, path: &str, added: usize, removed: usize) {
     let painter = ui.painter().with_clip_rect(rect);
     let mut right = rect.right();
@@ -1275,7 +1207,6 @@ fn diff_lines(ui: &mut Ui, id: Id, lines: &[DiffLine], max_lines: usize, languag
             let range = section.byte_range.start.0..section.byte_range.end.0;
             job.append(&code.text[range], section.leading_space, section.format);
         }
-        // Reserve the background slot, which sits behind the text.
         let background = ui.painter().add(egui::Shape::Noop);
         let row = ui
             .horizontal(|ui| {
@@ -1479,7 +1410,6 @@ fn show_working(
                 (label, lead.rect)
             };
             if waiting != Some(&ProviderRequestKind::UserInput) {
-                // The mono timer sits on the label's baseline.
                 let timer = ui.painter().layout_no_wrap(
                     format_elapsed(elapsed),
                     theme::mono(12.0),
@@ -1501,7 +1431,6 @@ fn show_working(
                     theme::text_muted(),
                 );
                 if ui.is_rect_visible(rect) {
-                    // Wake for the next tenth even when nothing else is moving.
                     let next_tenth = 100 - elapsed.rem_euclid(100);
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(next_tenth as u64));
@@ -1512,7 +1441,6 @@ fn show_working(
     node
 }
 
-/// Tenths of a second, with minutes past the first: `9.4s`, `1m 5.3s`.
 fn format_elapsed(millis: i64) -> String {
     let tenths = millis.max(0) / 100;
     if tenths < 600 {
@@ -1557,8 +1485,6 @@ fn notice(ui: &mut Ui, text: &str) {
     });
 }
 
-/// Shows the command a shell wrapper runs: `/bin/zsh -lc 'cargo test'`
-/// reads as `cargo test`.
 pub fn display_command(command: &str) -> String {
     let trimmed = command.trim();
     let trimmed = trimmed

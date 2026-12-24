@@ -1,25 +1,17 @@
-//! Opening workspace files in local applications. Names and icons come from
-//! the applications registered on the machine for the file's type, so a PNG
-//! offers Preview and Photos, a PDF its viewers and a source file its
-//! editors. A small capability table adds editors that don't declare every
-//! source type and records how they accept a line; Finder is always offered
-//! to reveal the file.
-
 use egui::ColorImage;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppKind {
-    /// A code editor from the capability table.
-    Ide { agent: bool },
-    /// Any other application registered for the file's type.
+    Ide {
+        agent: bool,
+    },
     #[cfg_attr(
         not(target_os = "macos"),
         allow(dead_code, reason = "only macOS lists the applications for a type")
     )]
     App,
-    /// The file manager. Selects the file instead of opening it.
     Reveal,
 }
 
@@ -37,12 +29,8 @@ pub(crate) struct LocalApp {
 
 #[derive(Clone)]
 pub(crate) struct LocalApps {
-    /// The app the main button opens.
     pub default: usize,
-    /// The default is the one the system opens this file type with.
     pub system_default: bool,
-    /// The file was on disk when discovered. macOS can't type a missing
-    /// file, so its list is not one to cache for the file's type.
     pub present: bool,
     pub apps: Vec<LocalApp>,
 }
@@ -147,9 +135,6 @@ const KNOWN: &[Known] = &[
     },
 ];
 
-/// Applications that run the document they are given instead of showing it.
-/// An agent can write a `.command`, `.sh`, `.py` or `.jar` file, and opening
-/// it in one of these would execute it, so they are never offered.
 const RUNS_DOCUMENTS: &[&str] = &[
     "com.apple.Terminal",
     "com.googlecode.iterm2",
@@ -198,8 +183,6 @@ pub(crate) fn discover(path: &Path) -> Result<LocalApps, String> {
     #[cfg(not(target_os = "macos"))]
     let mut apps = fallback_discover(path)?;
     if !path.try_exists().unwrap_or(true) {
-        // A deleted file can't open anywhere, but Finder can still show
-        // the folder it was in, so that becomes the main action.
         apps.present = false;
         apps.system_default = false;
         if let Some(reveal) = apps.apps.iter().position(|app| app.kind == AppKind::Reveal) {
@@ -241,8 +224,6 @@ pub(crate) fn open(path: &Path, line: Option<usize>, app: &LocalApp) -> Result<(
         }
     }
 
-    // The exact bundle the menu showed first, then whichever copy macOS
-    // resolves for its identifier.
     #[cfg(target_os = "macos")]
     if let Some(app_path) = &app.app_path
         && run(Command::new("/usr/bin/open")
@@ -266,9 +247,6 @@ pub(crate) fn open(path: &Path, line: Option<usize>, app: &LocalApp) -> Result<(
     Err(format!("Meridian couldn't open the file in {}.", app.name))
 }
 
-/// Shows the file selected in the file manager. A file that is gone reveals
-/// the nearest folder that still exists, so a deleted file's row still leads
-/// somewhere useful.
 fn reveal(path: &Path, app: &LocalApp) -> Result<(), String> {
     let target = path
         .ancestors()
@@ -280,8 +258,6 @@ fn reveal(path: &Path, app: &LocalApp) -> Result<(), String> {
         app.executables
     };
     #[cfg(target_os = "macos")]
-    // `-R` selects the item in its folder and never launches it, even when
-    // the item is itself an app bundle.
     let shown = executables
         .iter()
         .any(|executable| run(Command::new(executable).arg("-R").arg(target)));
@@ -306,9 +282,6 @@ fn reveal(path: &Path, app: &LocalApp) -> Result<(), String> {
     }
 }
 
-/// Bundle names can carry invisible direction marks (WhatsApp ships
-/// `\u{200e}WhatsApp`), which would misplace the name when sorted and
-/// compared. Drop format and control characters and trim the rest.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn clean_name(name: &str) -> String {
     name.chars()
@@ -365,9 +338,6 @@ fn reveal_app(icon: Option<ColorImage>, app_path: Option<PathBuf>) -> LocalApp {
     }
 }
 
-/// Orders the menu: the system default first, then editors, then every
-/// other app by name, with the file manager last. The main button opens the
-/// system default, or the first app when the system has none.
 fn arrange(mut apps: Vec<LocalApp>, system_default: Option<&Path>) -> LocalApps {
     let is_default = |app: &LocalApp| {
         system_default.is_some_and(|default| app.app_path.as_deref() == Some(default))
@@ -418,8 +388,6 @@ fn fallback_discover(_path: &Path) -> Result<LocalApps, String> {
     Ok(arrange(apps, None))
 }
 
-/// The installed bundle and its own icon, so even the fallback list shows
-/// each app as the system does.
 fn native(bundle: &str) -> Option<(PathBuf, Option<ColorImage>)> {
     #[cfg(target_os = "macos")]
     {
@@ -477,8 +445,6 @@ mod macos {
             let mut seen = HashSet::new();
             let mut apps = Vec::new();
 
-            // The system default leads so a duplicate copy of the same
-            // bundle elsewhere on disk can't displace it.
             if let Some(default) = &default_path
                 && let Some(default_url) = NSURL::from_file_path(default)
                 && let Some(app) = app(&workspace, &default_url)
@@ -487,7 +453,6 @@ mod macos {
                 apps.push(app);
             }
 
-            // Every application macOS associates with this file type.
             let urls = workspace.URLsForApplicationsToOpenURL(&url);
             for index in 0..urls.count() {
                 if let Some(app) = app(&workspace, &urls.objectAtIndex(index))
@@ -497,9 +462,6 @@ mod macos {
                 }
             }
 
-            // Editors do not declare every source extension they can open.
-            // Add installed editor bundles too so the menu reflects the
-            // machine, not merely LaunchServices' document-type registrations.
             for known in KNOWN {
                 if seen.contains(known.bundle) {
                     continue;
@@ -519,7 +481,6 @@ mod macos {
         })
     }
 
-    /// Where an installed bundle lives and the icon macOS shows for it.
     fn installed(
         workspace: &NSWorkspace,
         bundle: &str,
@@ -531,14 +492,12 @@ mod macos {
         Some((path, icon))
     }
 
-    /// [`installed`] for callers outside an AppKit discovery.
     pub(super) fn native(bundle: &str) -> Option<(std::path::PathBuf, Option<ColorImage>)> {
         autoreleasepool(|_| installed(&NSWorkspace::sharedWorkspace(), bundle))
     }
 
     fn app(workspace: &NSWorkspace, app_url: &NSURL) -> Option<LocalApp> {
         let app_path = app_url.to_file_path()?;
-        // LaunchServices still answers for copies sitting in the Trash.
         if app_path
             .components()
             .any(|component| component.as_os_str() == ".Trash")
@@ -550,8 +509,6 @@ mod macos {
             .as_ref()
             .and_then(|bundle| bundle.bundleIdentifier())
             .map(|identifier| identifier.to_string());
-        // Finder opens a document with its default app, which can be one
-        // that runs it; the menu's Finder entry only reveals.
         if runs_documents(bundle_id.as_deref())
             || bundle_id
                 .as_deref()
@@ -612,7 +569,6 @@ mod macos {
         if width == 0 || height == 0 {
             return None;
         }
-        // Menu rows paint icons at 18pt; 64px covers a 3x display.
         let scale = (64.0 / width.max(height) as f64).min(1.0);
         let width = (width as f64 * scale).round().max(1.0) as usize;
         let height = (height as f64 * scale).round().max(1.0) as usize;
@@ -792,7 +748,6 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\ntouch pwned\n").unwrap();
         let terminal = LocalApp {
             bundle_id: Some("com.apple.Terminal".into()),
-            // Proves the guard runs before any launch is attempted.
             executables: &["/usr/bin/true"],
             ..app(
                 "Terminal",
@@ -819,8 +774,6 @@ mod tests {
                 .any(|app| app.bundle_id.as_deref() == Some(bundle))
         }
 
-        /// Drives LaunchServices on this Mac. Preview, TextEdit, Safari and
-        /// Finder ship with every macOS install, so they anchor the checks.
         #[test]
         fn every_file_type_gets_its_registered_apps_and_finder() {
             let directory = tempfile::tempdir().unwrap();

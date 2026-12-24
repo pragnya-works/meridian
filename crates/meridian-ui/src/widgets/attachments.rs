@@ -1,5 +1,3 @@
-//! Attachment tiles: image thumbnails, file cards and their remove badge.
-
 use super::icons::{ICON_INDICATOR, ICON_LABEL, ICON_TOOLBAR, Icon};
 use super::{ease, focus_ring, hand_on_hover, paint_icon, paint_spinner, single_line};
 use crate::theme;
@@ -8,14 +6,10 @@ use egui::{
     pos2, vec2,
 };
 
-/// Height of every attachment tile. Images are square at this size and file
-/// cards share it, so a mixed row stays even.
 pub(crate) const ATTACHMENT_TILE: f32 = 56.0;
 
-/// Gap between tiles in a row and between wrapped rows.
 pub(crate) const ATTACHMENT_GAP: f32 = 8.0;
 
-/// Room the remove badge needs beyond a tile's top and right edges.
 pub(crate) const REMOVE_BADGE_OVERHANG: f32 = 8.0;
 
 pub(crate) const CARD_MAX_WIDTH: f32 = 240.0;
@@ -32,11 +26,8 @@ const CARD_TRAILING: f32 = 14.0;
 
 const REMOVE_BADGE: f32 = 20.0;
 
-/// What an attachment tile shows.
 pub(crate) enum TileArt<'a> {
     Thumbnail(&'a egui::TextureHandle),
-    /// An image whose thumbnail is still decoding. It keeps the square shape
-    /// so the row does not shift when the thumbnail arrives.
     PendingImage,
     Icon(Icon),
 }
@@ -52,13 +43,6 @@ pub(crate) fn attachment_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     );
 }
 
-/// One attachment in a draft or a sent message. Images show a square
-/// thumbnail; other files show a card with their name, kind and size.
-///
-/// Call it directly in an `attachment_row`, not inside a child scope such
-/// as `push_id`: a child only spans what is left of the current row, so the
-/// tile would shrink there instead of wrapping. `id` keeps hover, focus and
-/// the remove badge attached to the same file when others are removed.
 pub(crate) fn attachment_tile(
     ui: &mut Ui,
     id: egui::Id,
@@ -79,7 +63,6 @@ pub(crate) fn attachment_tile(
     response
 }
 
-/// Width `attachment_tile` takes in a row `row` points wide.
 pub(crate) fn attachment_tile_width(
     ui: &Ui,
     name: &str,
@@ -97,9 +80,6 @@ pub(crate) fn attachment_tile_width(
     }
 }
 
-/// Width of the widest line that tiles this wide make in an
-/// `attachment_row` `row` points wide. It follows egui's rule: a tile moves
-/// to a new line when it does not fit in what is left of the current one.
 pub(crate) fn wrapped_width(widths: impl IntoIterator<Item = f32>, row: f32) -> f32 {
     let mut widest = 0.0_f32;
     let mut line = None;
@@ -114,8 +94,6 @@ pub(crate) fn wrapped_width(widths: impl IntoIterator<Item = f32>, row: f32) -> 
     if line.is_none() {
         return 0.0;
     }
-    // Half a point of slack absorbs float error in egui's absolute cursor
-    // positions, which would otherwise wrap a line that fits exactly.
     (widest + 0.5).min(row.max(0.0))
 }
 
@@ -167,8 +145,6 @@ fn image_tile(
         let radius = CornerRadius::same(theme::RADIUS_LG);
         ui.painter().rect_filled(rect, radius, theme::raised());
         match texture {
-            // Inset by the border so the image's antialiased edge stays
-            // inside the tile and under its hairline.
             Some(texture) => {
                 let inner = rect.shrink(1.0);
                 egui::Image::new(texture)
@@ -213,7 +189,6 @@ fn file_card(
             tile_border(hover),
             StrokeKind::Inside,
         );
-        // The same hairline top highlight as secondary buttons.
         ui.painter().hline(
             rect.x_range().shrink(10.0),
             rect.top() + 1.5,
@@ -255,8 +230,6 @@ fn file_card(
     }
 }
 
-/// Texture coordinates that crop an `image` to fill `frame`, keeping its
-/// center (CSS `object-fit: cover`).
 fn cover_uv(image: Vec2, frame: Vec2) -> Rect {
     let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     if image.min_elem() <= 0.0 || frame.min_elem() <= 0.0 {
@@ -267,9 +240,6 @@ fn cover_uv(image: Vec2, frame: Vec2) -> Rect {
     Rect::from_center_size(full.center(), visible.min(Vec2::splat(1.0)))
 }
 
-/// Corner control that removes an attachment. It fades in while its tile or
-/// the badge is hovered or focused, and sits on the tile's corner so it never
-/// covers the thumbnail or the file name.
 pub(crate) fn remove_badge(ui: &mut Ui, tile: &Response, label: &str) -> Response {
     let center = pos2(tile.rect.right() - 4.0, tile.rect.top() + 4.0);
     let target = Rect::from_center_size(center, Vec2::splat(REMOVE_BADGE + 4.0));
@@ -318,7 +288,6 @@ pub(crate) fn remove_badge(ui: &mut Ui, tile: &Response, label: &str) -> Respons
     response.on_hover_text(label)
 }
 
-/// Square placeholder shown while a pasted image is being prepared.
 pub(crate) fn preparing_tile(ui: &mut Ui, label: &str) -> Response {
     let side = ATTACHMENT_TILE.min(ui.max_rect().width().max(0.0));
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());

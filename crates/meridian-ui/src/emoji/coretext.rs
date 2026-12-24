@@ -1,6 +1,3 @@
-//! Apple Color Emoji through CoreText, which knows the font's own shaping
-//! tables and bitmap formats, mirrored glyphs included.
-
 use egui::epaint::text::{GlyphBitmap, RasterizedGlyph};
 use egui::{ColorImage, vec2};
 use objc2::rc::autoreleasepool;
@@ -23,7 +20,6 @@ pub(super) fn rasterize(cluster: &str, size_px: f32) -> Option<RasterizedGlyph> 
         };
         // SAFETY: a null context measures with default settings.
         let ink = unsafe { line.image_bounds(None) };
-        // One pixel of room on every side for antialiasing.
         let left = ink.origin.x.floor() - 1.0;
         let bottom = ink.origin.y.floor() - 1.0;
         let right = (ink.origin.x + ink.size.width).ceil() + 1.0;
@@ -35,7 +31,6 @@ pub(super) fn rasterize(cluster: &str, size_px: f32) -> Option<RasterizedGlyph> 
         Some(RasterizedGlyph {
             bitmap: GlyphBitmap {
                 image,
-                // From the pen on the baseline, with y growing downwards.
                 offset_px: vec2(left as f32, -top as f32),
                 is_color: true,
             },
@@ -44,8 +39,6 @@ pub(super) fn rasterize(cluster: &str, size_px: f32) -> Option<RasterizedGlyph> 
     })
 }
 
-/// `cluster` set in the emoji font, or `None` if CoreText had to borrow
-/// another font for any of it.
 fn line(cluster: &str, size_px: f32) -> Option<CFRetained<CTLine>> {
     let name = CFString::from_static_str(POSTSCRIPT_NAME);
     // SAFETY: a null matrix is the identity.
@@ -84,7 +77,6 @@ fn draw(line: &CTLine, width: f64, height: f64, x: f64, y: f64) -> Option<ColorI
         // SAFETY: the context is a live bitmap context.
         unsafe { line.draw(context) };
     })?;
-    // A sequence the font cannot draw leaves the canvas empty.
     image
         .pixels
         .iter()

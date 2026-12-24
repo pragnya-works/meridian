@@ -43,8 +43,6 @@ impl Thumbnail {
     }
 }
 
-/// Retains at most 16 MiB of thumbnail pixels and runs at most one decode
-/// at a time, separately from the full-size preview.
 #[derive(Default)]
 pub(super) struct Thumbnails {
     recent: VecDeque<(Key, Option<TextureHandle>)>,
@@ -136,8 +134,6 @@ impl PreviewJobs {
         widgets::attachment_tile(ui, id, &file.name, &detail, thumbnail.art(icon))
     }
 
-    /// Width a sent message's tiles take once wrapped into a row `row`
-    /// points wide, so its bubble can hug them.
     pub(crate) fn sent_row_width(&self, ui: &Ui, message: &Message, row: f32) -> f32 {
         widgets::wrapped_width(
             (0..message.attachments.len()).map(|index| {

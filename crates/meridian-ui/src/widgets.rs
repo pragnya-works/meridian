@@ -1,5 +1,3 @@
-//! Small widgets shared by the views.
-
 mod attachments;
 mod brand;
 mod buttons;
@@ -49,12 +47,6 @@ pub use rows::row;
 pub(crate) use rows::{ROW_INSET, single_line};
 use rows::{focus_ring, hand_on_hover};
 
-/// Consumes plain Enter presses, reporting whether any were consumed.
-///
-/// `InputState::consume_key` matches modifiers logically, so a plain-Enter
-/// pattern also eats Shift+Enter, the shortcut multiline editors rebind to
-/// newline insertion. This consumes Enter only when no modifiers are held,
-/// leaving Shift+Enter and Cmd+Enter for the widgets they belong to.
 pub fn consume_plain_enter(input: &mut egui::InputState) -> bool {
     let mut consumed = false;
     input.events.retain(|event| {

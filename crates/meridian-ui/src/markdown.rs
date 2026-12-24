@@ -30,7 +30,6 @@ struct Table {
 
 type Cell = Vec<Span>;
 
-/// A table while its events stream in.
 struct TableBuilder {
     table: Table,
     row: Vec<Cell>,
@@ -67,9 +66,7 @@ struct Document {
     markdown: String,
     marker: String,
     blocks: Vec<Block>,
-    /// Whether each block is directly followed by another block.
     adjacent: Vec<bool>,
-    /// Whether each block is the final content in the document.
     terminal: Vec<bool>,
 }
 
@@ -93,9 +90,6 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Vec<prose::Node>>>> for Prose {
 
 impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
     fn compute(&mut self, source: &str) -> Option<Arc<Document>> {
-        // Keep the rest of the document intact for lists and references.
-        // CommonMark has no widget hook for code or tables, but it exposes
-        // block HTML, so each one becomes a marker comment.
         let mut marker = "<!--meridian-code:".to_owned();
         while source.contains(&marker) {
             marker.push(':');
@@ -157,8 +151,6 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
                 {
                     let mut start = span.start;
                     if indented {
-                        // Indented code offsets begin at the first content byte.
-                        // Remove its indentation so the marker parses as HTML.
                         let line = source[..start].rfind('\n').map_or(0, |line| line + 1);
                         if source[line..start].trim().is_empty() {
                             start = line;
@@ -204,7 +196,6 @@ pub(crate) fn show(
     id: impl std::hash::Hash + std::fmt::Debug,
     source: &str,
 ) {
-    // Blocks are numbered from zero in each document.
     ui.push_id(("markdown", id), |ui| {
         let prose = ui.memory_mut(|m| m.caches.cache::<ProseCache>().get(source).clone());
         if let Some(nodes) = prose {
@@ -213,7 +204,6 @@ pub(crate) fn show(
         }
         ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
         ui.style_mut().interaction.selectable_labels = true;
-        // Inline code reads as a raised chip.
         ui.style_mut().visuals.code_bg_color = theme::surface_hover();
         let document = ui.memory_mut(|m| m.caches.cache::<DocumentCache>().get(source).clone());
         let viewer = CommonMarkViewer::new();
@@ -260,7 +250,6 @@ const CODE_HEADER: f32 = 36.0;
 
 fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool, terminal: bool) {
     let text = text.strip_suffix('\n').unwrap_or(text);
-    // Markdown lays blocks out in a wrapping row; the panel stacks its parts.
     let width = ui.available_width();
     ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
         Frame::new()
@@ -326,10 +315,6 @@ fn code_header(ui: &mut Ui, language: &str, text: &str) {
     );
 }
 
-/// Space after a code block or table, matching the gap commonmark leaves
-/// between a paragraph and the block that follows it. Commonmark already
-/// adds most of a line before a following block, and only a few points
-/// before a following paragraph.
 fn block_break(ui: &mut Ui, adjacent: bool, terminal: bool) {
     if terminal {
         return;
@@ -340,15 +325,12 @@ fn block_break(ui: &mut Ui, adjacent: bool, terminal: bool) {
 const CELL_X: f32 = 12.0;
 const CELL_Y: f32 = 8.0;
 
-/// Tables keep their columns unwrapped and scroll sideways when wide, with
-/// a quiet header row and hairlines between rows.
 fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool, terminal: bool) {
     let width = ui.available_width();
     let columns = table
         .header
         .len()
         .max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
-    // Cells fill the row, so selected rows copy as consecutive lines.
     let height = (ui.text_style_height(&egui::TextStyle::Body) + CELL_Y * 2.0).round();
     let cell = |font: egui::FontId, strong, color| Look {
         font,
@@ -419,7 +401,6 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool, terminal: bool) {
                             }
                         }
                         if total > ui.available_width() + 1.0 {
-                            // Room for the sideways scroll bar below the last row.
                             ui.add_space(10.0);
                         }
                     });

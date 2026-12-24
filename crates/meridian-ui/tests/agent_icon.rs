@@ -1,6 +1,3 @@
-//! The agent mark beside a thread's title, driven through a real server,
-//! client and window.
-
 #[path = "support/sidebar.rs"]
 mod sidebar;
 
@@ -24,7 +21,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-/// A prompt the agent rejects before taking the turn.
 const REFUSED: &str = "refused";
 
 struct Agent {
@@ -78,7 +74,6 @@ impl ProviderDriver for Agent {
     }
 }
 
-/// A server over the database in `data`, and a window connected to it.
 struct App {
     client: UiClient,
     window: Harness<'static, Shell>,
@@ -238,12 +233,10 @@ impl App {
         });
     }
 
-    /// The marks named `label`: one in the sidebar, one beside the title.
     fn marks(&self, label: &str) -> usize {
         self.window.query_all_by_label(label).count()
     }
 
-    /// The art drawn inside each mark named `label`.
     fn art(&self, label: &str) -> Vec<egui::TextureId> {
         self.window
             .query_all_by_label(label)

@@ -1,11 +1,3 @@
-//! Emoji are drawn by the machine's own emoji font: Apple Color Emoji on
-//! macOS, the system's emoji family elsewhere.
-//!
-//! egui asks the [`rasterizer`] about every grapheme cluster before any font,
-//! so chat, inputs, code, diffs and the terminal all get the same glyphs. A
-//! whole sequence becomes one bitmap, which holds only if nothing cuts it
-//! apart first: see [`cluster`].
-
 #[cfg(target_os = "macos")]
 mod coretext;
 #[cfg(any(test, not(target_os = "macos")))]
@@ -18,17 +10,11 @@ use egui::epaint::text::{FontPriority, GlyphRasterizer, RasterizedGlyph, has_emo
 
 const KEY: &str = "meridian.system-emoji";
 
-/// The longest sequences Unicode recommends stay under 50 bytes. Anything far
-/// past that is not an emoji, whatever it starts with.
 const MAX_CLUSTER_BYTES: usize = 128;
 
-/// Text in the app tops out far below this; a bigger bitmap would only crowd
-/// the glyph atlas.
 const MAX_FONT_SIZE_PX: f32 = 512.0;
 
-/// Draws emoji on `context` from here on. Safe to call again.
 pub(crate) fn install(context: &Context) {
-    // One font per context, found once however often the theme is installed.
     #[cfg(not(target_os = "macos"))]
     let font = context.data_mut(|data| {
         data.get_temp_mut_or_insert_with(egui::Id::unique(KEY), font_file::EmojiFont::preload)
@@ -47,27 +33,18 @@ pub(crate) fn install(context: &Context) {
     );
 }
 
-/// Is this grapheme cluster shown as a picture rather than as text?
-///
-/// Follows Unicode's presentation rules, so `❤️` and `1️⃣` are pictures while
-/// `❤`, `©` and `1` stay text.
 pub(crate) fn is_emoji(cluster: &str) -> bool {
     let Some(base) = cluster.chars().next() else {
         return false;
     };
     if base.is_ascii() {
-        // Only a keycap: a stray selector after a letter changes nothing.
         return cluster.len() <= MAX_CLUSTER_BYTES && cluster.ends_with('\u{20E3}');
     }
     cluster.len() <= MAX_CLUSTER_BYTES
         && !cluster.contains('\u{FE0E}')
-        // Pictographs that default to text, such as a bare 🛠, have no text
-        // font to fall to.
         && (has_emoji_presentation(cluster) || ('\u{1F000}'..='\u{1FAFF}').contains(&base))
 }
 
-/// Hands emoji at a sane size to the platform's `draw`. `None` leaves the
-/// cluster to the ordinary fonts.
 fn rasterize(
     cluster: &str,
     size_px: f32,

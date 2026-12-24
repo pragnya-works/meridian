@@ -1,6 +1,3 @@
-//! The thread view's right side panel, its terminal, changed files or
-//! sub-agents, and where it goes relative to the composer.
-
 use super::Shell;
 use crate::model::ConnectionState;
 use crate::theme;
@@ -13,12 +10,8 @@ use meridian_core::ids::{ThreadId, TurnItemId};
 use std::path::Path;
 
 const SIDE_PANEL: &str = "file-inspector";
-/// The narrowest column the composer and its footer read well in.
 const MIN_COMPOSER_COLUMN: f32 = 460.0;
 
-/// The side panel's default and widest. It stretches by dragging its left
-/// edge, up to half the window; widths stay on whole points so hairlines do
-/// not blur.
 fn side_panel_widths(ui: &Ui) -> (f32, f32) {
     let screen = ui.ctx().content_rect().width();
     let max = (screen * 0.5).round().max(280.0);
@@ -28,14 +21,11 @@ fn side_panel_widths(ui: &Ui) -> (f32, f32) {
 
 impl Shell {
     pub(super) fn composer_fits_beside_side_panel(&self, ui: &Ui) -> bool {
-        // Last frame's width, which follows a drag of the panel's edge.
         let panel = PanelState::load(ui.ctx(), ui.scope_id().with_salt(IdSalt::new(SIDE_PANEL)))
             .map_or_else(|| side_panel_widths(ui).0, |state| state.outer_rect.width());
         ui.available_width() - panel >= MIN_COMPOSER_COLUMN
     }
 
-    /// The thread's changed files, sub-agents or terminal, whichever is on
-    /// screen.
     pub(super) fn side_panel(
         &mut self,
         ui: &mut Ui,
@@ -74,13 +64,10 @@ impl Shell {
             });
     }
 
-    /// Whether the thread's sub-agents are the panel on screen. A file opened
-    /// from them covers them, and closing it leads back.
     fn agents_visible(&self, thread_id: &ThreadId) -> bool {
         self.view.agents.is_open(thread_id) && !self.view.inspector.is_open(thread_id)
     }
 
-    /// Opens the panel on one sub-agent, or on the list of all.
     pub(super) fn show_agents(&mut self, thread_id: &ThreadId, agent: Option<TurnItemId>) {
         self.view.inspector.close();
         self.view.agents = AgentsPanel {
@@ -89,7 +76,6 @@ impl Shell {
         };
     }
 
-    /// The header's way to the panel, in threads that have sub-agents.
     pub(super) fn agents_button(&mut self, ui: &mut Ui, thread_id: &ThreadId) {
         let at_work = self
             .model
@@ -163,7 +149,6 @@ impl Shell {
     }
 }
 
-/// Which thread's sub-agents are open beside the chat, and which one of them.
 #[derive(Default)]
 pub(super) struct AgentsPanel {
     thread: Option<ThreadId>,
@@ -175,7 +160,6 @@ impl AgentsPanel {
         self.thread.as_ref() == Some(thread)
     }
 
-    /// The sub-agent that is open, unless the panel lists all.
     pub(super) fn shown(&self, thread: &ThreadId) -> Option<TurnItemId> {
         self.agent.clone().filter(|_| self.is_open(thread))
     }

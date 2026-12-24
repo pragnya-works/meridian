@@ -1,7 +1,3 @@
-//! A theme variant is a handful of seed colors. [`derive`] grows them into a
-//! full [`Palette`] whose text, accents and syntax always stay readable, so
-//! any pair a user picks still produces a usable interface.
-
 use super::Palette;
 use egui::Color32;
 use egui::ecolor::linear_f32_from_gamma_u8;
@@ -31,9 +27,6 @@ pub struct Seed {
     pub string: Color32,
 }
 
-/// Where each surface sits between the background (0) and the text (1).
-/// Negative steps fall away from the text: dark themes sink the sidebar and
-/// code wells below the page, light themes lift raised cards to white.
 struct Ramp {
     sidebar: f32,
     code: f32,
@@ -73,18 +66,14 @@ const LIGHT: Ramp = Ramp {
     shade: 92,
 };
 
-/// Minimum contrast ratios against the surface each role sits on.
 const TEXT_STRONG: f32 = 7.0;
 const TEXT: f32 = 5.5;
 const TEXT_MUTED: f32 = 4.5;
 const TEXT_FAINT: f32 = 3.0;
 const GRAPHIC: f32 = 3.0;
 const READABLE: f32 = 4.5;
-/// Headroom between the page and the most extreme text color.
 const ROOM: f32 = 8.0;
 
-/// The full palette for `seed`. Settings previews and the live editor ask
-/// for many palettes every frame, so recent results are kept.
 pub fn derive(seed: &Seed) -> Palette {
     thread_local! {
         static RECENT: RefCell<HashMap<Seed, Palette>> = RefCell::default();
@@ -93,8 +82,6 @@ pub fn derive(seed: &Seed) -> Palette {
         if let Some(palette) = recent.get(seed) {
             return *palette;
         }
-        // ponytail: dropping everything at the cap is enough for previews
-        // and color drags; an LRU only pays off with far more themes.
         if recent.len() >= 64 {
             recent.clear();
         }
@@ -112,8 +99,6 @@ fn grow(seed: &Seed) -> Palette {
     } else {
         (Color32::BLACK, Color32::WHITE)
     };
-    // A mid-tone page has no text color that reads well, so it moves away
-    // from the text until one does.
     let bg = readable(seed.background, extreme, ROOM, opposite);
     let fg = readable(seed.foreground, bg, TEXT_STRONG, extreme);
     let step = |t: f32| {
@@ -167,12 +152,10 @@ fn grow(seed: &Seed) -> Palette {
     }
 }
 
-/// Whether text on `background` reads better in white than in black.
 pub(super) fn is_dark(background: Color32) -> bool {
     contrast(background, Color32::WHITE) > contrast(background, Color32::BLACK)
 }
 
-/// WCAG contrast ratio between two opaque colors, from 1 to 21.
 pub fn contrast(a: Color32, b: Color32) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
@@ -184,8 +167,6 @@ fn luminance(color: Color32) -> f32 {
         + 0.0722 * linear_f32_from_gamma_u8(color.b())
 }
 
-/// `from` moved `t` of the way to `to` in sRGB, which tracks perceived
-/// lightness closely enough for neutral ramps.
 fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
     let channel = |a: u8, b: u8| {
         (f32::from(a) + (f32::from(b) - f32::from(a)) * t)
@@ -199,8 +180,6 @@ fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
     )
 }
 
-/// The least shift of `color` toward `toward` that reaches `ratio` against
-/// `surface`, or `toward` itself when nothing closer does.
 fn readable(color: Color32, surface: Color32, ratio: f32, toward: Color32) -> Color32 {
     (0..=20)
         .map(|step| mix(color, toward, step as f32 / 20.0))
@@ -208,12 +187,10 @@ fn readable(color: Color32, surface: Color32, ratio: f32, toward: Color32) -> Co
         .unwrap_or(toward)
 }
 
-/// `#rrggbb`, the form the editor shows and theme files store.
 pub fn to_hex(color: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
 }
 
-/// Reads `#rgb` or `#rrggbb`, with or without the `#`.
 pub fn parse_hex(text: &str) -> Option<Color32> {
     let digits = text.trim().trim_start_matches('#');
     if !digits.chars().all(|digit| digit.is_ascii_hexdigit()) {
@@ -266,7 +243,6 @@ mod tests {
         ];
         for (role, color, surface, ratio) in checks {
             let actual = contrast(color, surface);
-            // Hand-tuned palettes sit at the derived floors within rounding.
             assert!(
                 actual >= ratio - 0.15,
                 "{name}: {role} {} on {} is {actual:.2}:1, wants {ratio}:1",
@@ -313,8 +289,6 @@ mod tests {
     fn deriving_the_meridian_seed_matches_the_tuned_dark_lightness() {
         let derived = derive(&crate::theme::MERIDIAN.dark.seed);
         let tuned = crate::theme::MERIDIAN_DARK;
-        // Meridian's neutrals carry a cool tint; the derived ramp matches
-        // their lightness, which is what the steps encode.
         let lightness =
             |color: Color32| (0..3).map(|channel| f32::from(color[channel])).sum::<f32>() / 3.0;
         let close = |a: Color32, b: Color32| (lightness(a) - lightness(b)).abs() <= 2.0;

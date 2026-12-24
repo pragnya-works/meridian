@@ -1,6 +1,3 @@
-//! Themes that ship with Meridian. Meridian's own variants are tuned by
-//! hand; the rest derive from the seeds their authors publish.
-
 use super::{Palette, Seed, derive};
 use egui::Color32;
 
@@ -58,7 +55,6 @@ const fn derived(seed: Seed) -> Variant {
     Variant { seed, tuned: None }
 }
 
-/// Graphite ramp with the periwinkle from the app icon.
 pub const MERIDIAN_DARK: Palette = Palette {
     sidebar: rgb(0x0e0f11),
     bg: rgb(0x131416),
@@ -92,8 +88,6 @@ pub const MERIDIAN_DARK: Palette = Palette {
     shade: Color32::from_black_alpha(255),
 };
 
-/// The same graphite and periwinkle on paper: cool off-white surfaces, ink
-/// text and an accent deep enough to hold focus rings on white.
 pub const MERIDIAN_LIGHT: Palette = Palette {
     sidebar: rgb(0xf3f3f5),
     bg: rgb(0xfbfbfc),

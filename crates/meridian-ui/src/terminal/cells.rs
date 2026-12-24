@@ -1,14 +1,7 @@
-//! What a run of screen cells shows. The screen gives each part of a family,
-//! a flag or a skin tone its own cell, and pty output can name characters no
-//! font has; both are settled here before a cell is painted.
-
 use crate::emoji;
 use egui::{Color32, FontId, Ui};
 use unicode_segmentation::UnicodeSegmentation as _;
 
-/// The text of the cell at `col`, joined with the cells after it that finish
-/// the same emoji, and the column that follows. The screen gives each part of
-/// a family, a flag or a skin tone its own cell.
 pub(super) fn cluster_at(screen: &vt100::Screen, row: u16, col: u16, cols: u16) -> (String, u16) {
     let Some(cell) = screen.cell(row, col) else {
         return (String::new(), col + 1);
@@ -21,7 +14,6 @@ pub(super) fn cluster_at(screen: &vt100::Screen, row: u16, col: u16, cols: u16) 
         let Some(cell) = screen.cell(row, next).filter(|cell| cell.has_contents()) else {
             break;
         };
-        // Only these can finish an emoji; most cells need no closer look.
         let may_join = text.ends_with('\u{200D}')
             || cell.contents().starts_with(|c| match c {
                 '\u{1F3FB}'..='\u{1F3FF}' => true,
@@ -40,21 +32,17 @@ pub(super) fn cluster_at(screen: &vt100::Screen, row: u16, col: u16, cols: u16) 
     (text, next)
 }
 
-/// Text ready to paint in the cells it was given.
 pub(super) struct Shown {
     pub text: String,
     pub font: FontId,
-    /// A color emoji, which a synthetic bold would only blur.
     pub picture: bool,
 }
 
-/// `contents` as it can be drawn in `font` within `room` points.
 pub(super) fn shown(ui: &Ui, mut contents: String, font: &FontId, room: f32) -> Shown {
     let picture = emoji::is_emoji(&contents);
     let mut font = font.clone();
     ui.fonts_mut(|fonts| {
         if picture {
-            // An emoji can be wider than the cells it was given.
             let wide = fonts
                 .layout_no_wrap(contents.clone(), font.clone(), Color32::PLACEHOLDER)
                 .size()
@@ -63,8 +51,6 @@ pub(super) fn shown(ui: &Ui, mut contents: String, font: &FontId, room: f32) -> 
                 font.size *= room / wide;
             }
         } else if !fonts.has_glyphs(&font, &contents) {
-            // Pty output is arbitrary Unicode. Missing glyphs must become
-            // replacement characters; they must never panic the desktop UI.
             let replacement = if fonts.has_glyph(&font, '\u{FFFD}') {
                 '\u{FFFD}'
             } else {
@@ -73,8 +59,6 @@ pub(super) fn shown(ui: &Ui, mut contents: String, font: &FontId, room: f32) -> 
             contents = contents
                 .chars()
                 .map(|c| {
-                    // Fonts have no glyphs of their own for presentation
-                    // selectors, which only pick a style for their symbol.
                     if c.is_control()
                         || matches!(c, '\u{FE0E}' | '\u{FE0F}')
                         || fonts.has_glyph(&font, c)

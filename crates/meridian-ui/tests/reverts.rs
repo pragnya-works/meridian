@@ -1,6 +1,3 @@
-//! Taking file changes back from a turn's card: what each state shows, what
-//! the review sends, and the whole way from a click to the files on disk.
-
 mod support;
 
 use egui::accesskit::Role;
@@ -60,7 +57,6 @@ fn revert(status: RevertStatus) -> FileRevert {
     }
 }
 
-/// A thread with one card for each of `turns`.
 fn window(turns: Vec<Option<FileRevert>>) -> Window {
     sized(turns, egui::vec2(1280.0, 820.0))
 }
@@ -162,7 +158,6 @@ fn answer(window: &mut Window, result: Result<RevertPreview, String>) {
     window.run_steps(4);
 }
 
-/// The dialog of the only card, with the server's answer in it.
 fn reviewing(preview: RevertPreview) -> Window {
     let mut window = window(vec![None]);
     click(&mut window, "Revert");
@@ -189,7 +184,6 @@ fn a_revert_is_reviewed_before_it_is_sent() {
         "nothing to confirm yet"
     );
 
-    // An answer for another card, such as one closed before, is not this one's.
     window.state_mut().apply(ClientUpdate::RevertPreview {
         checkpoint_id: CheckpointId::new(),
         result: Err("for someone else".into()),
@@ -224,7 +218,6 @@ fn a_revert_is_reviewed_before_it_is_sent() {
             if *checkpoint_id == id && plan == "the plan"),
         "{commands:?}"
     );
-    // On its way: neither sent twice nor dismissed.
     assert!(disabled(&window, "Reverting…") && disabled(&window, "Cancel"));
     window.key_press(egui::Key::Enter);
     window.key_press(egui::Key::Escape);
@@ -434,7 +427,6 @@ fn the_dialog_leaves_with_its_thread() {
     assert!(window.query_by_label("Revert file changes?").is_none());
 }
 
-/// Changes two files, then finishes its turn.
 struct WritingAgent;
 
 #[async_trait::async_trait]
@@ -469,7 +461,6 @@ impl ProviderDriver for WritingAgent {
     }
 }
 
-/// Runs the window as the app does until `done`: updates in, commands out.
 fn until(window: &mut Window, client: &UiClient, what: &str, done: impl Fn(&Window) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {

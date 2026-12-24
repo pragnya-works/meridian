@@ -1,5 +1,3 @@
-//! Replies are set as prose, and tool rows say what ran.
-
 mod support;
 
 #[path = "support/chat.rs"]
@@ -104,7 +102,6 @@ fn links_open_from_the_pointer_and_the_keyboard_without_joining_their_sentence()
     let mut view = reply(
         "See the [usage `guide`](https://example.org/usage) and [notes](https://example.org/notes).",
     );
-    // A click spans frames, and each frame reports only its own commands.
     let opened =
         |view: &mut Harness<'_, Shell>| {
             (0..4)
@@ -126,7 +123,6 @@ fn links_open_from_the_pointer_and_the_keyboard_without_joining_their_sentence()
     view.get_by_role_and_label(Role::Link, "notes").focus();
     view.step();
     assert!(view.get_by_role_and_label(Role::Link, "notes").is_focused());
-    // `key_press` adds a release frame, which would hide this one's commands.
     view.event(egui::Event::Key {
         key: egui::Key::Enter,
         physical_key: None,
@@ -188,7 +184,6 @@ fn a_row_titled_by_program_shows_the_command_that_ran() {
     painted(&view, "rg -n \"set_fonts\" crates");
     painted(&view, "gh");
     painted(&view, "Check the branch");
-    // The row trims the folder change; opening it shows the whole command.
     assert!(view.query_by_label(command).is_none());
     view.get_by_role_and_label(Role::Button, &format!("Command: {command}"))
         .click();

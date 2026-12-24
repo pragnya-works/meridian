@@ -1,5 +1,3 @@
-//! A disclosure for a continuous stretch of successful work before a reply.
-
 use super::tool_label::{Deed, deed};
 use super::{Entry, RAIL_GAP, SubAgents, TimelineContext, connect, disclosure, gap, tool_title};
 use crate::theme;
@@ -9,7 +7,6 @@ use meridian_core::domain::{RunStatus, ThreadState, TurnItem, TurnItemKind, Turn
 
 const MIN_ROWS: usize = 4;
 
-/// A sub-agent is routine when everything it did is.
 fn routine(item: &TurnItem, agents: &SubAgents<'_>) -> bool {
     item.status == TurnItemStatus::Completed
         && agents
@@ -74,8 +71,6 @@ fn summary(
                 deed(kind, &title)
             };
             let target = target.to_owned();
-            // Reading one file in parts is one file read; a command that
-            // ran twice did run twice.
             if deed != Deed::Read || !calls.contains(&(deed, target.clone())) {
                 calls.push((deed, target));
             }
@@ -88,7 +83,6 @@ fn summary(
     })
 }
 
-/// Words the calls of a group: "Read 2 files, ran 3 commands".
 fn phrase(calls: &[(Deed, String)]) -> String {
     let deeds = [
         (Deed::Read, "read", "file"),
@@ -112,13 +106,10 @@ fn phrase(calls: &[(Deed, String)]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ");
-    // Every verb above is ASCII.
     label[..1].make_ascii_uppercase();
     label
 }
 
-/// Include the original rail in place when expanded. If the user inspected a
-/// detail while the run was live, keep it visible when the answer arrives.
 pub(super) fn show(
     ui: &mut Ui,
     group: &[Entry<'_>],
@@ -156,7 +147,6 @@ pub(super) fn show(
             }
         }
     }
-    // A nested click can change the default. Keep the user's outer choice.
     if cx.is_open(&id, detail_open(cx)) != open {
         cx.toggle(&id);
     }

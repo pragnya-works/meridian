@@ -1,6 +1,3 @@
-//! An emoji behaves as one character in the real chat and composer: the
-//! pointer, the arrow keys, deletion and copy never split it.
-
 mod support;
 
 #[path = "support/chat.rs"]
@@ -30,7 +27,6 @@ fn view(reply: &str) -> View {
     )
 }
 
-/// A point `along` the way across `emoji` inside the painted text `text`.
 fn over(view: &View, text: &str, emoji: &str, along: f32) -> Pos2 {
     view.output()
         .shapes
@@ -98,7 +94,6 @@ fn composer(view: &View) -> String {
         .unwrap_or_default()
 }
 
-/// The composer holding `text`, with the cursor at its end.
 fn typed(text: &str) -> View {
     let mut view = view("Hello.");
     view.get_by_role(Role::MultilineTextInput).focus();
@@ -118,7 +113,6 @@ fn a_drag_across_a_reply_copies_whole_emoji() {
         drag(&mut view, start, end);
         assert_eq!(copied(&mut view), [expected], "released {along} across");
     }
-    // Backwards, from the right half of the flag.
     let mut view = view(&text);
     let start = over(&view, &text, "🇮🇳", 0.75);
     let end = over(&view, &text, "and", 0.0);

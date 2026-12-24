@@ -1,5 +1,3 @@
-//! A single-line description of a tool, separate from the complete command.
-
 use super::first_baseline;
 use crate::{
     theme,
@@ -8,8 +6,6 @@ use crate::{
 use egui::{Rect, Ui, pos2};
 use meridian_core::domain::{TurnItem, TurnItemKind, TurnItemStatus};
 
-/// Some execution tools describe a file read instead of naming a command.
-/// Only abbreviate a plain path. Keep shell arguments and expressions intact.
 fn read_title(title: &str) -> Option<(&str, Option<&str>)> {
     let target = title
         .strip_prefix("Read ")
@@ -30,8 +26,6 @@ fn read_title(title: &str) -> Option<(&str, Option<&str>)> {
     .then_some((path, lines))
 }
 
-/// The part of a command worth a single line: its first line, without the
-/// folder change in front. The details keep the command whole.
 fn command_line(command: &str) -> &str {
     let line = command
         .lines()
@@ -45,20 +39,16 @@ fn command_line(command: &str) -> &str {
         .unwrap_or(line)
 }
 
-/// What a settled tool call did, for summaries of several calls.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Deed {
     Read,
     Search,
     Run,
     Fetch,
-    /// Ran a sub-agent.
     Delegate,
     Other,
 }
 
-/// Classifies a tool call and names its target, so repeats can be counted
-/// once.
 pub(super) fn deed<'a>(kind: &str, title: &'a str) -> (Deed, &'a str) {
     if matches!(kind, "read" | "execute")
         && let Some((path, _)) = read_title(title)
@@ -85,7 +75,6 @@ struct ToolSummary<'a> {
     mono: bool,
 }
 
-/// Whether a title already reads as an action, such as "Search for tests".
 fn is_phrased(title: &str) -> bool {
     let first = title
         .split_whitespace()
@@ -118,7 +107,6 @@ fn is_phrased(title: &str) -> bool {
     )
 }
 
-/// The finished and the running verb for a kind of tool.
 fn verbs(kind: &str) -> Option<(&'static str, &'static str)> {
     Some(match kind {
         "execute" => ("Ran", "Running"),
@@ -132,7 +120,6 @@ fn verbs(kind: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// Phrases a tool call as a verb and its target: "Ran cargo test".
 fn tool_summary<'a>(item: &TurnItem, kind: &str, title: &'a str) -> ToolSummary<'a> {
     let live = matches!(item.status, TurnItemStatus::Streaming);
     let tense = |(done, running)| if live { running } else { done };
@@ -149,8 +136,6 @@ fn tool_summary<'a>(item: &TurnItem, kind: &str, title: &'a str) -> ToolSummary<
     }
     let pathlike = !title.contains(char::is_whitespace) && title.contains(['.', '/']);
     let phrased = is_phrased(title);
-    // Preserve descriptions such as “Read Project notes.md” verbatim.
-    // Lowercase commands such as “read -r input” still get a verb.
     let verbatim = phrased && (kind != "execute" || title.starts_with(char::is_uppercase));
     let verb = verbs(kind).filter(|_| !verbatim).map(tense);
     ToolSummary {
@@ -177,7 +162,6 @@ fn tool_icon(kind: &str) -> Icon {
     }
 }
 
-/// Returns whether the full command should also appear in the details.
 pub(super) fn paint(
     ui: &Ui,
     rect: Rect,
@@ -201,7 +185,6 @@ pub(super) fn paint(
     let mut x = rect.left() + super::RAIL_TEXT;
     let right = rect.right() - if open.is_some() { 20.0 } else { 0.0 };
     let painter = ui.painter().with_clip_rect(rect);
-    // A mono target sits on the verb's baseline, not centered in its own box.
     let mut baseline = None;
     if let Some(verb) = summary.verb {
         let galley = widgets::single_line(

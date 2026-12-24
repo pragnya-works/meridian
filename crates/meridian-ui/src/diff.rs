@@ -1,7 +1,3 @@
-//! Reads the diffs agents report and Git produces into display lines. Tool
-//! cards, approvals, turn checkpoints and the Git tabs all parse through
-//! here, so a file's lines and counts read the same wherever it appears.
-
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,11 +30,6 @@ impl DiffLine {
     }
 }
 
-/// Extracts file diffs from a tool or approval payload. Codex sends one
-/// entry per file under `changes`: a unified diff for an update, the whole
-/// file for an add or a delete, and `movePath` when the update also renamed
-/// the file. ACP agents send old and new text as `diff` content blocks,
-/// either directly or under `toolCall`.
 pub fn file_diffs(payload: &Value) -> Vec<FileDiff> {
     let mut diffs = vec![];
     if let Some(changes) = payload.get("changes").and_then(Value::as_array) {
@@ -50,7 +41,6 @@ pub fn file_diffs(payload: &Value) -> Vec<FileDiff> {
                 .and_then(Value::as_str)
                 .filter(|to| !to.is_empty() && *to != path);
             if let Some(to) = moved_to {
-                // Codex appends the destination to the patch text as well.
                 let suffix = format!("\n\nMoved to: {to}");
                 let text = text.strip_suffix(suffix.as_str()).unwrap_or(text);
                 let mut lines = vec![DiffLine::note(format!("Moved from {path}"))];
@@ -95,7 +85,6 @@ pub fn file_diffs(payload: &Value) -> Vec<FileDiff> {
     diffs
 }
 
-/// Whether a payload carries any file diff, without parsing one.
 pub fn has_file_diffs(payload: &Value) -> bool {
     payload
         .get("changes")
@@ -113,8 +102,6 @@ fn diff_content(payload: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
 }
 
-/// A whole file's text is a patch only when it opens like one: a hunk, or
-/// the `---`/`+++` header pair. A Markdown rule or front matter is not.
 fn looks_like_patch(text: &str) -> bool {
     text.starts_with("@@ -") || (text.starts_with("--- ") && text.contains("\n+++ "))
 }
@@ -128,7 +115,6 @@ fn whole_file(text: &str, kind: DiffLineKind) -> Vec<DiffLine> {
         .collect()
 }
 
-/// The display lines of a unified diff, one file or many, without headers.
 pub fn parse_unified(text: &str) -> Vec<DiffLine> {
     let mut lines = Vec::new();
     for section in sections(text) {
@@ -137,8 +123,6 @@ pub fn parse_unified(text: &str) -> Vec<DiffLine> {
     lines
 }
 
-/// Splits a multi-file Git diff into per-file lines, keyed by the file's
-/// current path: the new path of a rename, the old path of a deletion.
 pub fn split_git_diff(diff: &str) -> Vec<(String, Vec<DiffLine>)> {
     let mut files = Vec::new();
     for section in sections(diff) {
@@ -169,7 +153,6 @@ struct Section {
 }
 
 impl Section {
-    /// A file Git listed with no lines still changed: say how.
     fn finish(&mut self) {
         if self.path.is_some() && self.lines.is_empty() {
             self.lines.push(DiffLine::note(if self.created {
@@ -185,16 +168,11 @@ impl Section {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Header {
-    /// Before a single-file patch's first hunk: only `---`, `+++` and
-    /// `index` lines are headers here.
     Leading,
-    /// After `diff --git`: Git writes only headers until the first hunk.
     Git,
     Body,
 }
 
-/// Header lines only come before a file's first hunk. Inside a hunk,
-/// `--- x` is a removed `-- x` and `+++ x` an added `++ x`.
 fn sections(text: &str) -> Vec<Section> {
     let mut sections = Vec::new();
     let mut section = Section::default();
@@ -228,8 +206,6 @@ fn sections(text: &str) -> Vec<Section> {
     for section in &mut sections {
         section.finish();
     }
-    // Text before the first `diff --git` belongs to no file; drop the
-    // empty lead-in of a Git diff.
     if sections.len() > 1 && sections[0].lines.is_empty() {
         sections.remove(0);
     }
@@ -290,8 +266,6 @@ fn read_git_header(section: &mut Section, line: &str) {
     }
 }
 
-/// The path on one side of a `---`/`+++` line; None for `/dev/null`. Git
-/// ends the line with a tab when the path holds a space.
 fn side_path(path: &str, prefix: &str) -> Option<String> {
     let path = unquote(path.strip_suffix('\t').unwrap_or(path));
     if path == "/dev/null" {
@@ -300,16 +274,12 @@ fn side_path(path: &str, prefix: &str) -> Option<String> {
     Some(path.strip_prefix(prefix).unwrap_or(&path).to_owned())
 }
 
-/// The new path in `a/<old> b/<new>`. Both sides are equal unless Git found
-/// a rename, and then a later `rename to` line names the file anyway.
 fn git_header_path(rest: &str) -> Option<String> {
     if rest.starts_with('"') {
         let (_, after) = quoted(rest)?;
         let new = unquote(after.trim_start());
         return Some(new.strip_prefix("b/").unwrap_or(&new).to_owned());
     }
-    // `a/` + P + ` b/` + P: equal sides split exactly in the middle, even
-    // when P itself contains " b/".
     if rest.len() > 5 && (rest.len() - 5).is_multiple_of(2) {
         let half = (rest.len() - 5) / 2;
         if let (Some(old), Some(new)) = (
@@ -323,7 +293,6 @@ fn git_header_path(rest: &str) -> Option<String> {
     rest.rsplit_once(" b/").map(|(_, path)| path.to_owned())
 }
 
-/// Undoes Git's C-style quoting of unusual paths: `"caf\303\251.txt"`.
 fn unquote(path: &str) -> String {
     match quoted(path) {
         Some((text, rest)) if rest.trim().is_empty() => text,
@@ -331,7 +300,6 @@ fn unquote(path: &str) -> String {
     }
 }
 
-/// Reads one leading C-quoted string; returns it and the text after it.
 fn quoted(text: &str) -> Option<(String, &str)> {
     let body = text.strip_prefix('"')?.as_bytes();
     let mut bytes = Vec::new();
@@ -354,8 +322,6 @@ fn quoted(text: &str) -> Option<(String, &str)> {
     None
 }
 
-/// One escape after a backslash: the byte it stands for and its length,
-/// `\t` or the three octal digits of `\303`.
 fn unescape(escape: &[u8]) -> Option<(u8, usize)> {
     let simple = |byte| match byte {
         b'n' => b'\n',
@@ -452,7 +418,6 @@ mod tests {
         assert_eq!(diffs[1].lines[5].text, "- first");
         assert_eq!(stats(&diffs[2].lines), (0, 2));
         assert!(diffs[3].lines.is_empty());
-        // An add that does arrive as a patch is still read as one.
         let patch =
             json!({"changes": [{"path": "p.txt", "kind": "add", "diff": "@@ -0,0 +1 @@\n+one\n"}]});
         assert_eq!(diff_stats(&file_diffs(&patch)), (1, 0));
@@ -483,7 +448,6 @@ mod tests {
             kinds(&diffs[1].lines),
             [(DiffLineKind::Note, "Moved to /w/src/new.rs")]
         );
-        // A move onto its own path is an ordinary update.
         let same = json!({"changes": [{"path": "a", "kind": "update", "movePath": "a", "diff": "@@ -1 +1 @@\n-a\n+b\n"}]});
         assert_eq!(file_diffs(&same).len(), 1);
     }
@@ -499,7 +463,6 @@ mod tests {
         let diffs = file_diffs(&payload);
         assert_eq!(diffs.len(), 1);
         assert_eq!(diff_stats(&diffs), (2, 1));
-        // A removed `-- x` line survives the text diff too.
         let sql = json!({"content": [{"type": "diff", "path": "q.sql", "oldText": "-- x\nselect 1;\n", "newText": "select 1;\n"}]});
         assert_eq!(diff_stats(&file_diffs(&sql)), (0, 1));
     }
@@ -581,7 +544,6 @@ mod tests {
 
     #[test]
     fn header_paths_survive_without_side_lines() {
-        // Equal sides split in the middle even when the path holds " b/".
         assert_eq!(git_header_path("a/x b/y b/x b/y").as_deref(), Some("x b/y"));
         assert_eq!(git_header_path("a/old b/new").as_deref(), Some("new"));
         assert_eq!(

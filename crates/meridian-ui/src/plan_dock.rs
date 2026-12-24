@@ -1,5 +1,3 @@
-//! Live plan progress pinned beside the composer.
-
 use crate::theme;
 use crate::widgets::{self, Icon};
 use chrono::{DateTime, Utc};
@@ -22,7 +20,6 @@ const MARK: f32 = 15.0;
 const LIST_VERTICAL_PADDING: f32 = 16.0;
 const MAX_LIST_HEIGHT: f32 = ROW_HEIGHT * 5.0 + LIST_VERTICAL_PADDING;
 const CARD_STROKE: f32 = 1.0;
-/// Space between the card and the composer; it grows with the card.
 const DOCK_GAP: f32 = 8.0;
 const APPEAR_SECONDS: f32 = 0.36;
 const COLLAPSE_SECONDS: f32 = 0.3;
@@ -81,7 +78,6 @@ fn entries(item: &TurnItem) -> Vec<PlanEntry> {
 
 fn progress(state: &ThreadState, now: DateTime<Utc>) -> Option<PlanProgress> {
     let active_run = state.active_run().map(|run| &run.id);
-    // A sub-agent's plan covers its own task, not the thread's.
     let item = state
         .turn_items
         .iter()
@@ -106,8 +102,6 @@ fn progress(state: &ThreadState, now: DateTime<Utc>) -> Option<PlanProgress> {
         });
     let complete = done == entries.len();
     let completion_alpha = if complete {
-        // Ending the run stamps every streaming item again. That is not new
-        // progress, so it must not pin a plan that already said goodbye.
         if item.status != TurnItemStatus::Streaming {
             return None;
         }
@@ -123,8 +117,6 @@ fn progress(state: &ThreadState, now: DateTime<Utc>) -> Option<PlanProgress> {
             1.0 - (age - COMPLETION_HOLD_MS) as f32 / COMPLETION_FADE_MS as f32
         })
     } else {
-        // A stopped or failed run leaves the plan in the transcript instead of
-        // keeping a frozen checklist pinned beside the composer forever.
         active_run?;
         None
     };
@@ -137,24 +129,17 @@ fn progress(state: &ThreadState, now: DateTime<Utc>) -> Option<PlanProgress> {
     })
 }
 
-/// The plan currently pinned below, so the transcript can keep one copy of it.
 pub fn visible_plan_id(state: &ThreadState, now: DateTime<Utc>) -> Option<TurnItemId> {
     progress(state, now).map(|plan| plan.id)
 }
 
-/// The pinned plan for one frame, with its eased motion already sampled so
-/// the composer panel can be sized before it is drawn.
 pub struct Dock {
     plan: PlanProgress,
     expanded: bool,
-    /// 0 while the dock is absent, 1 once it has fully arrived.
     presence: f32,
-    /// 0 when only the header shows, 1 when every step is revealed.
     openness: f32,
 }
 
-/// Samples the dock's motion for this frame. Call it every frame, including
-/// frames without a plan, so a plan that arrives later glides in.
 pub fn dock(
     ctx: &egui::Context,
     state: &ThreadState,
@@ -163,8 +148,6 @@ pub fn dock(
 ) -> Option<Dock> {
     let live = progress(state, now);
     let thread = state.thread.as_ref().map(|thread| thread.id.as_str());
-    // Keyed by thread rather than plan, so a revised plan replaces the old
-    // one in place and opening a thread shows its plan without replaying.
     let key = egui::Id::unique(("plan-dock", thread));
     let arrival = ctx.animate_bool_with_time_and_easing(
         key,
@@ -172,8 +155,6 @@ pub fn dock(
         APPEAR_SECONDS,
         egui::emath::easing::cubic_out,
     );
-    // A plan that stops being pinned glides out from its last frame instead
-    // of vanishing and dropping the composer.
     let plan = match live {
         Some(plan) => {
             ctx.data_mut(|data| data.insert_temp(key, plan.clone()));
@@ -186,7 +167,6 @@ pub fn dock(
         }
     };
     let expanded = !collapsed.contains(&plan.id);
-    // Linear time eased symmetrically, so reversing mid-way never jumps.
     let openness = egui::emath::easing::cubic_in_out(ctx.animate_bool_with_time(
         egui::Id::unique(("plan-open", plan.id.as_str())),
         expanded,
@@ -215,10 +195,8 @@ impl Dock {
         HEADER_HEIGHT + (PROGRESS_HEIGHT + self.list_height()) * self.openness + 2.0 * CARD_STROKE
     }
 
-    /// The vertical space the dock takes above the composer this frame.
     pub fn height(&self) -> f32 {
         let height = (self.card_height() + DOCK_GAP) * self.presence;
-        // Below half a point nothing is drawn, so nothing is reserved either.
         if height < 0.5 { 0.0 } else { height }
     }
 
@@ -229,8 +207,6 @@ impl Dock {
         }
         let width = ui.available_width();
         let (block, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        // The gap below the card is part of the block, so the dock adds
-        // exactly `height` and the composer follows it without a jump.
         ui.add_space(-ui.spacing().item_spacing.y);
         let card = Rect::from_min_size(block.min, vec2(width, self.card_height()));
         let mut card_ui = ui.new_child(
@@ -239,8 +215,6 @@ impl Dock {
                 .max_rect(card)
                 .layout(Layout::top_down(Align::Min)),
         );
-        // The card rises out from behind the composer: it is cut at the
-        // block's bottom edge but its shadow stays free on the other sides.
         let clip = ui.clip_rect();
         card_ui.shrink_clip_rect(Rect::from_x_y_ranges(
             clip.x_range(),
@@ -377,7 +351,6 @@ fn header(ui: &mut Ui, dock: &Dock) -> bool {
         .rotate(std::f32::consts::PI * dock.openness, Vec2::splat(0.5))
         .paint_at(ui, caret_rect);
 
-    // The current step stands in for the list while it is folded away.
     let summary = 1.0 - dock.openness;
     if summary > 0.01 {
         let current = if plan.done == total {
@@ -401,8 +374,6 @@ fn header(ui: &mut Ui, dock: &Dock) -> bool {
 fn progress_line(ui: &mut Ui, dock: &Dock) {
     let plan = &dock.plan;
     let width = ui.available_width();
-    // The track divides the header from the list, so it folds away with the
-    // list instead of resting on the card's bottom edge.
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, PROGRESS_HEIGHT * dock.openness), Sense::hover());
     let label = format!(
@@ -452,8 +423,6 @@ fn steps(ui: &mut Ui, dock: &Dock) {
         return;
     }
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    // The list keeps its full layout and is revealed through the growing
-    // rect, so rows never reflow or pop in while it opens.
     let mut list = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("plan-steps")

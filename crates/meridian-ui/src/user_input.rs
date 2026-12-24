@@ -144,8 +144,6 @@ impl Drafts {
                             ui.set_min_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.add_enabled_ui(allow_edit, |ui| {
-                                // The bottom panel measures against its previous height.
-                                // Let the body claim its own limit, then shrink to fit short pages.
                                 ScrollArea::vertical()
                                     .id_salt(("question-body", page))
                                     .auto_shrink([false, true])
@@ -527,8 +525,6 @@ fn paint_inline_code_backgrounds(
     origin: egui::Pos2,
     plain_size: f32,
 ) {
-    // The prompt only mixes the plain face with smaller inline-code faces.
-    // Group those smaller glyphs so each wrapped fragment gets one rounded chip.
     let code_height = plain_size * 1.2;
     for row in &galley.rows {
         let mut fragment: Option<Rect> = None;

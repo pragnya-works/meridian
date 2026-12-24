@@ -1,5 +1,3 @@
-//! A project, threads and a connected shell for window tests.
-
 use chrono::{TimeZone, Utc};
 use meridian_core::domain::{
     InteractionMode, ModelSelection, Project, RuntimeMode, Thread, ThreadState,

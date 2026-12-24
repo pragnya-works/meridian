@@ -1,7 +1,3 @@
-//! The application shell: lays out sidebar, thread view, and composer, and
-//! turns user intent into client commands. It never talks to the network
-//! itself, so tests can drive it with a model and inspect the commands.
-
 use crate::add_project::{self, Added, Origin, Pick, ProjectAdds};
 use crate::appearance::{Appearance, Mode};
 use crate::attachments::{ImageJobs, SelectedAttachment};
@@ -72,7 +68,6 @@ enum CustomModelDialog {
     Form(Box<CustomModelForm>),
 }
 
-/// UI-only state that is not part of the server's model.
 #[derive(Default)]
 pub struct ViewState {
     composers: HashMap<ComposerKey, Draft>,
@@ -84,12 +79,9 @@ pub struct ViewState {
     draft: Option<TurnSettings>,
     toggled: HashSet<String>,
     collapsed_plans: HashSet<TurnItemId>,
-    /// Height of the composer panel's content other than the plan dock, as
-    /// measured last frame.
     composer_rest: Option<f32>,
     markdown: CommonMarkCache,
     rename: Option<Rename>,
-    /// The archived thread waiting for delete confirmation.
     delete: Option<ThreadId>,
     delete_project: Option<ProjectDelete>,
     revert: Option<RevertDialog>,
@@ -100,7 +92,6 @@ pub struct ViewState {
     pub(crate) show_archived: bool,
     palette: Option<Palette>,
     refocus: Option<launcher::Refocus>,
-    /// The message to bring into view once its thread is drawn.
     jump_to: Option<MessageId>,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
     pub(crate) inspector: Inspector,
@@ -111,7 +102,6 @@ pub struct ViewState {
 
 struct BranchStatus {
     name: Option<String>,
-    // None while a lookup is in flight.
     refresh_at: Option<Instant>,
 }
 
@@ -121,12 +111,10 @@ struct PendingMessage {
     draft: Draft,
 }
 
-/// How the transcript's scroll area ended its last pass.
 #[derive(Clone, Copy)]
 struct TranscriptEnd {
     viewport: f32,
     content: f32,
-    /// Scrolled to the last line, so a new viewport keeps that line in place.
     pinned: bool,
 }
 
@@ -147,9 +135,7 @@ pub struct Shell {
     preview_jobs: PreviewJobs,
     appearance: Appearance,
     updates: Updates,
-    /// Set when the user changed the appearance since it was last taken.
     appearance_changed: bool,
-    /// The mode the native window was last told to use.
     window_mode: Option<Mode>,
     sidebar_slide: SidebarSlide,
 }
@@ -178,7 +164,6 @@ impl Default for Shell {
 }
 
 impl Shell {
-    /// Leaves room for window controls drawn over the content (macOS).
     pub fn with_top_inset(mut self, inset: f32) -> Self {
         self.top_inset = inset;
         self
@@ -199,13 +184,11 @@ impl Shell {
         self
     }
 
-    /// The updater's presentation half: identity, state, and commands.
     pub(crate) fn with_updates(mut self, updates: Updates) -> Self {
         self.updates = updates;
         self
     }
 
-    /// Starts with the user's saved appearance.
     pub fn with_appearance(mut self, appearance: Appearance) -> Self {
         self.appearance = appearance;
         self
@@ -215,26 +198,20 @@ impl Shell {
         &self.appearance
     }
 
-    /// The appearance to save, once after each change the user makes.
     pub fn take_appearance(&mut self) -> Option<Appearance> {
         std::mem::take(&mut self.appearance_changed).then(|| self.appearance.clone())
     }
 
-    /// Pins "now" so relative times and timers render deterministically.
     pub fn with_clock(mut self, now: DateTime<Utc>) -> Self {
         self.clock = Some(now);
         self
     }
 
-    /// How transitions and looping animations move. Full motion unless set,
-    /// so tests render the same on every machine; the app follows the system.
     pub fn with_motion(mut self, motion: theme::Motion) -> Self {
         self.motion = motion;
         self
     }
 
-    /// Offers opening files in local apps from the file inspector. Off in
-    /// tests so no app launch escapes the harness.
     pub fn with_local_apps(mut self, on: bool) -> Self {
         self.view.inspector.local_apps = on;
         self
@@ -306,8 +283,6 @@ impl Shell {
                 }
             }
             ClientUpdate::TerminalSyncRequired => {
-                // An exited shell has no output left to miss, and reopening it
-                // would start a new one.
                 for (thread_id, terminal) in &mut self.view.terminals {
                     if !terminal.running || !terminal.output_lost() {
                         continue;
@@ -373,7 +348,6 @@ impl Shell {
                     *list = Some(Err("Disconnected before saved models could load.".into()));
                 }
                 ClientUpdate::Connected => {
-                    // Saved models stay on screen until the reload answers.
                     if !matches!(list, Some(Ok(_))) {
                         *list = None;
                     }
@@ -419,8 +393,6 @@ impl Shell {
         }
     }
 
-    /// Keeps a queued-message edit in step with the thread. Text the user
-    /// typed for a message that was sent first moves into the composer.
     fn reconcile_queue_edit(&mut self) {
         let Some(unsaved) = self
             .model
@@ -470,7 +442,6 @@ impl Shell {
         }
     }
 
-    /// Drops view state that only made sense for a thread that is now deleted.
     fn forget_thread_view(&mut self, thread_id: &ThreadId) {
         self.view
             .composers
@@ -482,12 +453,10 @@ impl Shell {
             .rename
             .take_if(|rename| &rename.thread_id == thread_id);
         self.view.delete.take_if(|id| id == thread_id);
-        // The server ends a deleted thread's shell itself.
         self.view.terminals.remove(thread_id);
         self.view.agent_drafts.forget(thread_id);
     }
 
-    /// Drops view state for a deleted project and its threads.
     fn forget_project_view(&mut self, project_id: &ProjectId) {
         let threads = self.model.threads.iter();
         let threads = threads.filter(|thread| &thread.project_id == project_id);
@@ -515,8 +484,6 @@ impl Shell {
         std::mem::take(&mut self.outbox)
     }
 
-    /// Folds the updater worker's latest state into the banner and the
-    /// settings page.
     pub fn apply_update(&mut self, state: meridian_update::state::UpdateState) {
         self.updates.apply(state);
     }
@@ -525,8 +492,6 @@ impl Shell {
         self.updates.take_commands()
     }
 
-    /// The update is staged in place and the relaunch helper is armed; the
-    /// app should close now so the helper can reopen it.
     pub fn restart_for_update(&self) -> bool {
         self.updates.restart_for_update()
     }
@@ -647,8 +612,6 @@ impl Shell {
             self.pick_project(pick);
         }
 
-        // File links in replies open in the inspector instead of a browser;
-        // web links pass through untouched.
         let mut file_link = None;
         context.output_mut(|output| {
             output.commands.retain(|command| {
@@ -702,7 +665,6 @@ impl Shell {
         }
     }
 
-    /// The custom models list, or the form adding or editing one.
     fn custom_model_dialog(&mut self, context: &Context, connected: bool) {
         match self.view.custom_model.as_mut() {
             Some(CustomModelDialog::Form(form)) => {
@@ -728,8 +690,6 @@ impl Shell {
         }
     }
 
-    /// Paints this pass with the user's theme, or with the draft while a
-    /// theme is being edited, and keeps the window chrome in step.
     fn apply_theme(&mut self, ui: &mut Ui) {
         let context = ui.ctx().clone();
         let palette = self
@@ -743,7 +703,6 @@ impl Shell {
             });
         if palette != theme::palette() || context.theme() != palette.mode() {
             theme::apply(&context, &palette);
-            // The pass started with the old style; panels inherit this one.
             ui.set_style(context.global_style());
         }
         if self.window_mode != Some(self.appearance.mode) {
@@ -802,7 +761,6 @@ impl Shell {
         }
     }
 
-    /// Nothing modal covers the window, so a folder may be added.
     fn accepts_project_drop(&self) -> bool {
         self.view.custom_model.is_none()
             && self.view.settings.is_none()
@@ -812,8 +770,6 @@ impl Shell {
             && self.view.palette.is_none()
     }
 
-    /// Folders dropped on the window and the folder-panel shortcut, read
-    /// before the sidebar and composer draw so neither takes them first.
     fn project_input(&mut self, context: &Context) {
         let accept = self.accepts_project_drop();
         let dropped = self.view.adds.take_drop(context, accept);
@@ -821,7 +777,6 @@ impl Shell {
         if accept && context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::O)) {
             self.browse_for_project();
         }
-        // The sidebar records itself again if it draws this frame.
         self.view.adds.sidebar = None;
     }
 
@@ -832,7 +787,6 @@ impl Shell {
         }
     }
 
-    /// The native folder panel; the folder picked there is added at once.
     fn browse_for_project(&mut self) {
         self.view.adds.close();
         if self.model.connection != ConnectionState::Connected {
@@ -956,8 +910,6 @@ impl Shell {
         }
     }
 
-    /// Whether the thread's terminal is the panel on screen. Changed files and
-    /// sub-agents share the right sidebar and cover a terminal without ending it.
     fn terminal_visible(&self, thread_id: &ThreadId) -> bool {
         self.view.terminals.contains_key(thread_id)
             && !self.view.inspector.is_open(thread_id)
@@ -1000,7 +952,6 @@ impl Shell {
         }
     }
 
-    /// Where the thread's files are: its worktree, or the project's folder.
     fn thread_root(&self, summary: Option<&Thread>) -> Option<String> {
         summary.and_then(|thread| {
             thread.worktree_path.clone().or_else(|| {
@@ -1027,14 +978,10 @@ impl Shell {
         let compact_composer = question_pending && ui.ctx().content_rect().height() < 660.0;
         Panel::top("thread-header")
             .exact_size(HEADER_HEIGHT)
-            // `header` paints its own hairline; egui's would double it.
             .show_separator_line(false)
             .frame(Frame::new())
             .show(ui, |ui| self.header(ui, summary, now));
 
-        // A side panel placed before the composer's runs the full height and
-        // leaves the composer under the transcript. In a window too narrow
-        // for that, the composer keeps the full width below both.
         let beside = self.composer_fits_beside_side_panel(ui);
         if beside {
             self.side_panel(ui, thread_id, summary, now);
@@ -1044,7 +991,6 @@ impl Shell {
                 plan_dock::dock(ui.ctx(), state, now, &self.view.collapsed_plans)
             });
         let dock_height = dock.as_ref().map_or(0.0, plan_dock::Dock::height);
-        // The column supplies the side gutter, as it does for the transcript.
         let composer_frame = Frame::new().inner_margin(Margin {
             left: 0,
             right: 0,
@@ -1054,11 +1000,6 @@ impl Shell {
         let mut composer_panel = Panel::bottom("thread-composer")
             .show_separator_line(false)
             .frame(composer_frame);
-        // A bottom panel is placed from last frame's height, so a growing
-        // dock would push the composer down for a frame. Its height is known
-        // before drawing, so the panel is sized from it directly. Everything
-        // else is measured as it is drawn, and a pass that measures a new
-        // height is laid out again before it is painted.
         let placed_rest = self.view.composer_rest;
         if let Some(rest) = placed_rest {
             composer_panel = composer_panel
@@ -1081,8 +1022,6 @@ impl Shell {
                 runtime_mode: thread.runtime_mode.clone(),
                 interaction_mode: thread.interaction_mode.clone(),
             };
-            // The loaded state, not the thread list: it folds events in
-            // commit order, so a late list response cannot roll it back.
             let context_usage = state
                 .thread
                 .as_ref()
@@ -1265,17 +1204,11 @@ impl Shell {
                 .shown(thread_id)
                 .filter(|_| !self.view.inspector.is_open(thread_id));
             let mut agent = shown_agent.clone();
-            // egui keeps a scroll area on its end only after it has drawn at
-            // the old offset, so the composer growing or shrinking would show
-            // the transcript cut off or floating for a frame. Pinning it from
-            // the new viewport keeps its last line in place.
             let end_id = Id::unique(("timeline-end", thread_id));
             let viewport_height = ui.available_height();
             let mut transcript = egui::ScrollArea::vertical()
                 .id_salt(("timeline", thread_id.to_string()))
                 .stick_to_bottom(true)
-                // Exactly the room it is given, so the viewport it reports is
-                // the one measured here even in a very short window.
                 .min_scrolled_height(0.0)
                 .auto_shrink([false, false]);
             let pin = ui
@@ -1289,9 +1222,6 @@ impl Shell {
             let scrolled = ui
                 .scope(|ui| {
                     if pin.is_some() {
-                        // egui bounds the offset by last pass's viewport, so a
-                        // shorter one would read the pinned offset as overscroll
-                        // and spring it back.
                         ui.spacing_mut().scroll.kinetic.rubber_band = false;
                     }
                     transcript.show(ui, |ui| {
@@ -1516,7 +1446,6 @@ impl Shell {
         }
     }
 
-    /// The branch checked out in `cwd`, refreshed in the background.
     fn workspace_branch(
         &mut self,
         ui: &Ui,
@@ -1757,8 +1686,6 @@ impl Shell {
                 },
             );
             ui.add_space(8.0);
-            // Settings always contains Agents; here the link only earns its
-            // place when nothing is turned on and the user must go there first.
             if agents.is_empty() {
                 if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Bot), "Manage agents")
                     .clicked()
@@ -1793,8 +1720,6 @@ impl Shell {
         });
     }
 
-    /// Confirms a permanent delete. The dialog closes by itself if the thread
-    /// is deleted or unarchived elsewhere while it is open.
     fn delete_dialog(&mut self, context: &Context) {
         let Some(thread) = self
             .view
@@ -1917,7 +1842,6 @@ fn update_for(thread: &Thread, change: SettingChange) -> UpdateThreadInput {
     update
 }
 
-/// Fades the transcript into the background at an edge of its viewport.
 fn fade(ui: &Ui, rect: egui::Rect, top: bool) {
     let clear = egui::Color32::TRANSPARENT;
     let (upper, lower) = if top {
@@ -1935,8 +1859,6 @@ fn fade(ui: &Ui, rect: egui::Rect, top: bool) {
     ui.painter().add(mesh);
 }
 
-/// Lays out content in a centered column at most `max_width` wide, keeping
-/// a gutter on narrow windows.
 fn column<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let available = ui.available_width();
     let width = (available - 48.0).clamp(0.0, max_width);

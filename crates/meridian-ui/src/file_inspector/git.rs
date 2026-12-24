@@ -1,8 +1,3 @@
-//! Source control for the thread on screen: what Git reports about its
-//! checkout, the uncommitted and branch diffs, the commit message being
-//! written, and the requests the user makes. Operation progress itself is
-//! durable thread state; this keeps only what the panel is editing.
-
 use super::changes::{Changes, Revision};
 use crate::client::{ClientCommand, ClientUpdate, GitReply, GitRequest};
 use crate::diff::split_git_diff;
@@ -17,15 +12,10 @@ use meridian_server::git::{DiffFile, DiffScope, GitDiff, GitStatus};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-/// How often an open panel rereads the checkout, to notice edits made
-/// outside Meridian. Each status reread rereads the diffs too: an edit
-/// that changes no count still changes the patch.
 const STATUS_INTERVAL: Duration = Duration::from_secs(8);
 
-/// Which changes the panel lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Source {
-    /// What each turn changed, from tool calls and checkpoints.
     #[default]
     Turns,
     Uncommitted,
@@ -41,7 +31,6 @@ impl Source {
         }
     }
 
-    /// The revision id a file diff from this source carries.
     pub(super) fn revision(scope: DiffScope) -> &'static str {
         match scope {
             DiffScope::Uncommitted => "git:uncommitted",
@@ -50,8 +39,6 @@ impl Source {
     }
 }
 
-/// A value read from the server. The last good value stays on screen while
-/// a reread is in flight, so nothing flickers.
 pub(super) struct Loaded<T> {
     pub value: Option<T>,
     pub error: Option<String>,
@@ -89,7 +76,6 @@ impl<T> Loaded<T> {
         }
     }
 
-    /// Whether a read should be sent now; marks it in flight.
     fn take_due(&mut self) -> bool {
         if self.stale && !self.in_flight {
             self.stale = false;
@@ -101,16 +87,12 @@ impl<T> Loaded<T> {
     }
 }
 
-/// A diff read from Git with one revision per file for the patch view.
 pub(super) struct Diff {
     pub files: Vec<DiffFile>,
     pub against: Option<String>,
     pub truncated: bool,
-    /// The commits a branch diff spans, read with its files.
     pub commits: Option<u32>,
     pub revisions: Changes,
-    /// The patch the revisions were split from, to tell an unchanged
-    /// reread from a changed one.
     patch: String,
 }
 
@@ -142,7 +124,6 @@ impl Diff {
         }
     }
 
-    /// Whether a reread found exactly what is on screen.
     fn shows(&self, diff: &GitDiff) -> bool {
         self.truncated == diff.truncated
             && self.commits == diff.commits
@@ -172,22 +153,18 @@ impl Draft {
     }
 }
 
-/// The pull request the user is about to open.
 #[derive(Default)]
 pub(super) struct PullRequestForm {
     pub title: String,
     pub body: String,
     pub draft: bool,
     pub drafting: Draft,
-    /// The user typed, so a draft arriving later must not overwrite it.
     pub edited: bool,
     pub focus: bool,
-    /// Holds what an attempt that failed sent, not a fresh draft.
     pub kept: bool,
 }
 
 impl PullRequestForm {
-    /// The form as a pull request operation sent it, to fix and send again.
     fn sent(action: &GitAction) -> Option<Self> {
         let GitAction::CreatePullRequest { title, body, draft } = action else {
             return None;
@@ -196,7 +173,6 @@ impl PullRequestForm {
             title: title.clone(),
             body: body.clone(),
             draft: *draft,
-            // The user's words: a redraft must be asked for.
             edited: true,
             kept: true,
             ..Self::default()
@@ -204,8 +180,6 @@ impl PullRequestForm {
     }
 }
 
-/// A write that targets the repository's default branch, waiting for the
-/// user to confirm it.
 pub(super) struct Confirm {
     pub action: GitAction,
     pub branch: String,
@@ -219,27 +193,16 @@ pub(super) struct Git {
     pub branch: Loaded<Diff>,
     status_due: Option<Instant>,
     pub message: String,
-    /// The user typed while a draft was being written, so its arrival
-    /// must not overwrite the box.
     pub commit_edited: bool,
-    /// Uncommitted files the user left out of the next commit.
     pub excluded: BTreeSet<String>,
     pub commit_draft: Draft,
     pub pull_request: Option<PullRequestForm>,
-    /// What the user sent for a pull request that failed, for the next
-    /// time they open the dialog to fix it.
     kept_pull_request: Option<PullRequestForm>,
     pub confirm: Option<Confirm>,
-    /// The operation this panel asked for and the server has not yet
-    /// recorded, or its refusal.
     pub requested: Option<GitOperationId>,
-    /// The server accepted `requested`; its record may still be on the way.
     acknowledged: bool,
     pub refused: Option<String>,
-    /// The write this panel started, kept until it settles so its outcome
-    /// can update what the panel is editing.
     started: Option<GitOperationId>,
-    /// The finished operation the user closed.
     pub dismissed: Option<GitOperationId>,
 }
 
@@ -252,7 +215,6 @@ impl Git {
         };
     }
 
-    /// Rereads everything on the next frame.
     pub(super) fn invalidate(&mut self) {
         self.status.stale = true;
         self.uncommitted.stale = true;
@@ -282,7 +244,6 @@ impl Git {
                         DomainEventKind::GitOperationUpdated { operation } => {
                             self.operation_updated(operation);
                         }
-                        // A finished turn may have edited files.
                         DomainEventKind::CheckpointUpdated { .. } => self.invalidate(),
                         DomainEventKind::RunUpdated { run } if run.status.is_terminal() => {
                             self.invalidate();
@@ -306,8 +267,6 @@ impl Git {
         }
     }
 
-    /// Catches up on the writes the panel waits for from a freshly loaded
-    /// state, for the events a resync skipped.
     fn reconcile(&mut self, state: &ThreadState) {
         let mut waiting: Vec<GitOperationId> = self
             .requested
@@ -323,10 +282,6 @@ impl Git {
                 .find(|operation| operation.id == id)
             {
                 Some(operation) => self.operation_updated(operation),
-                // Thread loads, write requests and events reach the panel
-                // in the order the server handled them, so a state loaded
-                // after the server took the write lists it unless the write
-                // is gone. One not acknowledged yet may still be on its way.
                 None if self.requested.as_ref() != Some(&id) || self.acknowledged => {
                     if self.requested.as_ref() == Some(&id) {
                         self.requested = None;
@@ -354,14 +309,10 @@ impl Git {
             && succeeded
             && let GitAction::Commit { message, .. } = &operation.action
         {
-            // The box stays editable while the commit runs. Words typed
-            // since are the next message, not the one that landed.
             if self.message.trim() == message {
                 self.message.clear();
                 self.commit_edited = false;
             }
-            // Exclusions stay: a file the user left out is still changed,
-            // and the diff reread drops the ones that were committed.
             self.commit_draft = Draft::Idle;
         }
         match &operation.action {
@@ -380,8 +331,6 @@ impl Git {
         match reply {
             GitReply::Status(result) => {
                 self.status.settle(result.clone().map(|status| *status));
-                // Counts and HEAD miss an edit to a file that was already
-                // changed, so the diffs are reread every time.
                 self.uncommitted.stale = true;
                 self.branch.stale = true;
             }
@@ -391,15 +340,11 @@ impl Git {
                     DiffScope::Branch => &mut self.branch,
                 };
                 match (result, &loaded.value) {
-                    // An unchanged reread keeps the rows and revisions on
-                    // screen, so a poll that finds nothing new rebuilds
-                    // nothing.
                     (Ok(diff), Some(shown)) if shown.shows(diff) => {
                         loaded.in_flight = false;
                     }
                     _ => loaded.settle(result.clone().map(|diff| Diff::new(*diff))),
                 }
-                // Files that are no longer changed cannot stay excluded.
                 if *scope == DiffScope::Uncommitted
                     && let Some(diff) = &self.uncommitted.value
                 {
@@ -456,8 +401,6 @@ impl Git {
         }
     }
 
-    /// Sends the reads the panel needs now and schedules the next status
-    /// check. Returns when the panel wants to be drawn again.
     pub(super) fn poll(
         &mut self,
         thread_id: &ThreadId,
@@ -485,8 +428,6 @@ impl Git {
         if self.status.take_due() {
             send(GitRequest::Status);
         }
-        // Diffs follow a good status: without a repository there is nothing
-        // to compare, and a changed status marks them stale again.
         let repository = self.status.value.is_some();
         if repository && self.uncommitted.take_due() {
             send(GitRequest::Diff(DiffScope::Uncommitted));
@@ -507,7 +448,6 @@ impl Git {
             .map(|due| due.saturating_duration_since(now))
     }
 
-    /// The uncommitted files the next commit includes.
     pub(super) fn included(&self) -> Vec<&DiffFile> {
         self.uncommitted.value.as_ref().map_or(Vec::new(), |diff| {
             diff.files
@@ -517,8 +457,6 @@ impl Git {
         })
     }
 
-    /// The paths to commit; empty means every change. A rename includes
-    /// its old path so the deletion is committed with it.
     fn commit_paths(&self) -> Vec<String> {
         if self.excluded.is_empty() {
             return vec![];
@@ -552,8 +490,6 @@ impl Git {
         self.selection_changed();
     }
 
-    /// A draft being written describes the files chosen when it was asked
-    /// for; once the choice changes, its reply is dropped.
     fn selection_changed(&mut self) {
         if self.commit_draft.running() {
             self.commit_draft = Draft::Idle;
@@ -571,8 +507,6 @@ impl Git {
         });
     }
 
-    /// Opens the pull request dialog: with what failed last time, else
-    /// with a fresh draft from the agent.
     pub(super) fn open_pull_request(
         &mut self,
         thread_id: &ThreadId,
@@ -596,9 +530,6 @@ impl Git {
         });
     }
 
-    /// Reopens a pull request that failed with what it sent, for the user
-    /// to fix: their edits since if the panel kept them, else the durable
-    /// operation's own values.
     pub(super) fn edit_pull_request(&mut self, operation: &GitOperation) {
         let kept = self
             .kept_pull_request
@@ -635,8 +566,6 @@ impl Git {
         }
     }
 
-    /// Starts a write, first asking to confirm one that lands on the
-    /// default branch.
     pub(super) fn start(
         &mut self,
         thread_id: &ThreadId,
@@ -687,14 +616,12 @@ impl Git {
     }
 }
 
-/// The newest operation, unless the user closed it.
 pub(super) fn latest<'a>(state: &'a ThreadState, git: &Git) -> Option<&'a GitOperation> {
     let operation = state.git_operations.last()?;
     (!operation.status.is_terminal() || git.dismissed.as_ref() != Some(&operation.id))
         .then_some(operation)
 }
 
-/// Whether a write is running or about to.
 pub(super) fn busy(state: &ThreadState, git: &Git) -> bool {
     git.requested.is_some()
         || state
@@ -703,7 +630,6 @@ pub(super) fn busy(state: &ThreadState, git: &Git) -> bool {
             .any(|operation| !operation.status.is_terminal())
 }
 
-/// The agent is editing files, so a commit would record a half-made change.
 pub(super) fn agent_working(state: &ThreadState) -> bool {
     state
         .runs
@@ -711,9 +637,6 @@ pub(super) fn agent_working(state: &ThreadState) -> bool {
         .any(|run| run.status.is_active() && run.status != RunStatus::Queued)
 }
 
-/// The pull request this branch was last given, from its newest successful
-/// pull request operation, and the commit the branch was at then. The
-/// host may have merged or closed it since.
 pub(super) fn recorded_pull_request(
     state: &ThreadState,
 ) -> Option<(&PullRequestRef, Option<&str>)> {
@@ -726,8 +649,6 @@ pub(super) fn recorded_pull_request(
     })
 }
 
-/// A failure that says nothing about what was sent: the same request may
-/// work once the network, the sign-in or the tool is back.
 pub(super) fn transient(kind: GitFailureKind) -> bool {
     matches!(
         kind,
@@ -738,7 +659,6 @@ pub(super) fn transient(kind: GitFailureKind) -> bool {
     )
 }
 
-/// A failure is worth retrying as is when the cause may have gone away.
 pub(super) fn retryable(kind: GitFailureKind) -> bool {
     matches!(
         kind,
@@ -751,7 +671,6 @@ pub(super) fn retryable(kind: GitFailureKind) -> bool {
     )
 }
 
-/// Server messages start lowercase; the panel shows them as sentences.
 fn sentence(text: &str) -> String {
     let mut chars = text.trim().chars();
     let Some(first) = chars.next() else {
@@ -845,7 +764,6 @@ mod tests {
 
     const PATCH: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-x\n+y\n";
 
-    /// When the revision on screen for `a.rs` was built.
     fn built(git: &Git) -> chrono::DateTime<Utc> {
         let diff = git.uncommitted.value.as_ref().unwrap();
         diff.revision("a.rs").unwrap().at
@@ -874,11 +792,9 @@ mod tests {
         git.reply(&uncommitted(PATCH));
         assert!(polled(&mut git).is_empty());
 
-        // The same status as before still rereads the diff.
         git.reply(&GitReply::Status(Ok(Box::new(status()))));
         assert_eq!(polled(&mut git), [DiffScope::Uncommitted]);
 
-        // Nothing changed: the rows on screen stay as they were.
         let epoch = chrono::DateTime::<Utc>::UNIX_EPOCH;
         git.uncommitted
             .value
@@ -892,7 +808,6 @@ mod tests {
         assert_eq!(built(&git), epoch);
         assert!(!git.uncommitted.loading());
 
-        // The file's contents changed under the same count.
         git.reply(&uncommitted(&PATCH.replace("+y", "+z")));
         assert_ne!(built(&git), epoch);
         let rows = &git
@@ -926,8 +841,6 @@ mod tests {
         }
     }
 
-    /// Starts a commit of `message` as the panel does, and has the server
-    /// record it.
     fn commit(git: &mut Git, message: &str) -> (GitOperationId, GitAction) {
         git.message = message.to_owned();
         let action = git.commit_action();
@@ -947,8 +860,6 @@ mod tests {
         assert_eq!(git.message, "Add the parser\n\nNext: the lexer");
         assert!(git.commit_edited, "a late draft must not overwrite them");
 
-        // Untouched, or typed and erased back to what was committed: the
-        // box empties for the next commit and a draft may fill it.
         for typed in [false, true] {
             let (id, action) = commit(&mut git, "Add the lexer");
             if typed {
@@ -961,7 +872,6 @@ mod tests {
             assert!(!git.commit_edited);
         }
 
-        // A failed commit leaves the box alone.
         let (id, action) = commit(&mut git, "Add the emitter");
         git.operation_updated(&operation(&id, action, GitOperationStatus::Failed));
         assert_eq!(git.message, "Add the emitter");
@@ -981,8 +891,6 @@ mod tests {
         );
     }
 
-    /// Asks for `action` and has the server accept it, then loses the
-    /// events that would have followed.
     fn accepted(git: &mut Git, thread_id: &ThreadId, action: GitAction) -> GitOperationId {
         git.start(thread_id, action, false, &mut vec![]);
         let id = git.requested.clone().unwrap();
@@ -998,7 +906,6 @@ mod tests {
         let thread_id = ThreadId::new();
         let mut git = with_files(vec![file("a.rs", None)]);
 
-        // Recorded and still running: the operation card takes over.
         let push = accepted(&mut git, &thread_id, GitAction::Push);
         let running = operation(&push, GitAction::Push, GitOperationStatus::Running);
         loaded(&mut git, &thread_id, vec![running]);
@@ -1015,8 +922,6 @@ mod tests {
         );
         assert!(git.started.is_none());
 
-        // Finished while the panel wasn't hearing: the box empties as if
-        // the event had arrived.
         git.message = "Add the parser".to_owned();
         let action = git.commit_action();
         let commit = accepted(&mut git, &thread_id, action.clone());
@@ -1028,14 +933,11 @@ mod tests {
         assert_eq!(git.message, "");
         assert!(git.requested.is_none() && git.started.is_none());
 
-        // Accepted, yet absent from a newer state: it is gone.
         accepted(&mut git, &thread_id, GitAction::Push);
         loaded(&mut git, &thread_id, vec![]);
         assert!(git.requested.is_none() && git.started.is_none());
         assert!(!busy(&ThreadState::default(), &git));
 
-        // Not answered yet: the state may predate the request, so the panel
-        // keeps waiting for the reply.
         git.start(&thread_id, GitAction::Push, false, &mut vec![]);
         loaded(&mut git, &thread_id, vec![]);
         assert!(git.requested.is_some() && git.started.is_some());
@@ -1058,8 +960,6 @@ mod tests {
                 ..
             }]
         ));
-        // The dialog sends the form and closes, as `pull_request_dialog`
-        // does.
         git.pull_request.take();
         let action = GitAction::CreatePullRequest {
             title: "Add the parser".to_owned(),
@@ -1086,8 +986,6 @@ mod tests {
         assert_eq!(git.pull_request.as_ref().unwrap().title, "Add the parser");
 
         assert!(form_kept(&git));
-        // From the failure card, even with nothing kept in the panel, as
-        // after a restart: the durable operation's values come back.
         git.pull_request.take();
         let failed = operation(&id, action.clone(), GitOperationStatus::Failed);
         git.kept_pull_request = None;
@@ -1095,11 +993,9 @@ mod tests {
         let form = git.pull_request.as_ref().unwrap();
         assert_eq!(form.title, "Add the parser");
         assert!(form.kept && form.edited && form.focus);
-        // Asking the agent replaces it on purpose.
         git.redraft_pull_request(&thread_id, &mut vec![]);
         assert!(!form_kept(&git));
 
-        // Sent again and opened: the next pull request starts fresh.
         git.pull_request.take();
         let retry = accepted(&mut git, &thread_id, action.clone());
         git.operation_updated(&operation(&retry, action, GitOperationStatus::Succeeded));
@@ -1180,12 +1076,10 @@ mod tests {
         let thread_id = ThreadId::new();
         let mut commands = Vec::new();
         git.draft_commit(&thread_id, &mut commands);
-        // The user types while the agent is still writing.
         git.commit_edited = true;
         git.message = "mine".to_owned();
         git.reply(&GitReply::CommitDraft(Ok("the agent's draft".to_owned())));
         assert_eq!(git.message, "mine");
-        // A draft the user asks for again does fill the box.
         git.draft_commit(&thread_id, &mut commands);
         git.reply(&GitReply::CommitDraft(Ok("the agent's draft".to_owned())));
         assert_eq!(git.message, "the agent's draft");
@@ -1217,11 +1111,9 @@ mod tests {
             assert_eq!(git.message, "");
         }
 
-        // Asking again drafts for the files chosen now.
         assert_eq!(draft_paths(&mut git), ["a.rs"]);
         git.reply(&GitReply::CommitDraft(Ok("Describe a".to_owned())));
         assert_eq!(git.message, "Describe a");
-        // A failed draft keeps its reason through a toggle.
         git.commit_draft = Draft::Failed("No agent".to_owned());
         git.toggle("a.rs");
         assert!(matches!(git.commit_draft, Draft::Failed(_)));

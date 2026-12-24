@@ -68,7 +68,6 @@ fn value(harness: &Harness<'_, Shell>, label: &str) -> Option<String> {
         .map(|value| value.to_string())
 }
 
-/// The key field's text. It is masked, so only its length is visible.
 fn key_length(harness: &Harness<'_, Shell>, label: &str) -> usize {
     harness
         .get_by_role_and_label(Role::PasswordInput, label)
@@ -77,7 +76,6 @@ fn key_length(harness: &Harness<'_, Shell>, label: &str) -> usize {
         .map_or(0, |value| value.chars().count())
 }
 
-/// Replaces a text field's contents the way a user would: select all, type.
 fn replace(harness: &mut Harness<'_, Shell>, label: &str, text: &str) {
     harness
         .get_by_role_and_label(Role::TextInput, label)
@@ -119,8 +117,6 @@ fn saved_model() -> SavedCustomModel {
     }
 }
 
-/// Opens the custom models list showing `models`, then the editor for the
-/// first one.
 fn open_editor(harness: &mut Harness<'_, Shell>, models: Vec<SavedCustomModel>) {
     harness
         .get_by_role_and_label(Role::Button, "Custom models")
@@ -311,7 +307,6 @@ fn assert_shows_saved_model(harness: &Harness<'_, Shell>) {
         ("Upstream model ID", "vendor/model"),
         ("Context tokens", "32768"),
         ("Max output tokens", "4096"),
-        // Saved reasoning shows without opening its section.
         ("Reasoning effort IDs", "low, high"),
     ] {
         assert_eq!(
@@ -326,7 +321,6 @@ fn assert_shows_saved_model(harness: &Harness<'_, Shell>) {
             .accesskit_node()
             .is_focused()
     );
-    // The ID names the provider threads use, so it is shown but locked.
     assert!(
         harness
             .get_by_role_and_label(Role::TextInput, "Custom ID")
@@ -334,7 +328,6 @@ fn assert_shows_saved_model(harness: &Harness<'_, Shell>) {
             .is_disabled()
     );
     harness.get_by_label("Threads use this ID, so it can't change.");
-    // The saved key is never shown; the field starts empty and keeps it.
     assert_eq!(key_length(harness, "API key"), 0);
     harness.get_by_label("Remove the saved key");
     assert!(
@@ -344,16 +337,12 @@ fn assert_shows_saved_model(harness: &Harness<'_, Shell>) {
     );
 }
 
-/// Changes the model's settings and tests them with the saved key, then
-/// enters a new key.
 fn change_and_test(harness: &mut Harness<'_, Shell>) {
-    // Nothing changed yet, so there is nothing to save; testing still works.
     assert!(is_disabled(harness, "Save changes"));
     assert!(!is_disabled(harness, "Test connection"));
 
     replace(harness, "Endpoint URL", "https://models.example/v2");
     assert!(!is_disabled(harness, "Save changes"));
-    // Typing the old value back leaves nothing to save again.
     replace(harness, "Endpoint URL", "https://models.example/v1/");
     assert!(is_disabled(harness, "Save changes"));
     replace(harness, "Reasoning effort IDs", "low,high");
@@ -370,7 +359,6 @@ fn change_and_test(harness: &mut Harness<'_, Shell>) {
     replace(harness, "Max output tokens", "8192");
     replace(harness, "Reasoning effort IDs", "high, max");
 
-    // A test uses the edited endpoint and model with the saved key.
     harness.get_by_label("Test connection").click_accesskit();
     harness.run();
     assert!(matches!(
@@ -387,7 +375,6 @@ fn change_and_test(harness: &mut Harness<'_, Shell>) {
     harness.run();
     let success = "Connection works. The model answered the test request.";
     harness.get_by_label(success);
-    // Changing the key invalidates that result.
     harness
         .get_by_role_and_label(Role::PasswordInput, "API key")
         .focus();
@@ -399,7 +386,6 @@ fn change_and_test(harness: &mut Harness<'_, Shell>) {
     assert!(harness.query_by_label(success).is_none());
 }
 
-/// Saves the edits, keeps them through a refusal, and saves them again.
 fn save_after_a_refusal(harness: &mut Harness<'_, Shell>) {
     harness.get_by_label("Save changes").click_accesskit();
     harness.run();
@@ -423,14 +409,12 @@ fn save_after_a_refusal(harness: &mut Harness<'_, Shell>) {
     );
     assert!(edit.api_key == ApiKey::Entered("sk-new".into()));
 
-    // While saving, the form is locked and cannot be sent twice.
     assert!(is_disabled(harness, "Saving…"));
     harness.key_press(egui::Key::Escape);
     harness.run();
     harness.get_by_label("Edit custom model");
     assert!(harness.state_mut().take_commands().is_empty());
 
-    // A refusal keeps the edits so they can be fixed and saved again.
     harness
         .state_mut()
         .apply(ClientUpdate::CustomModelUpdated(Err(
@@ -477,11 +461,9 @@ fn the_saved_key_can_be_kept_replaced_or_removed() {
         key
     };
 
-    // Changing only the name keeps the saved key.
     replace(&mut harness, "Display name", "Renamed Coder");
     assert!(save(&mut harness) == ApiKey::Saved);
 
-    // Removing the key hides the field and sends no key.
     harness
         .get_by_label("Remove the saved key")
         .click_accesskit();
@@ -504,7 +486,6 @@ fn the_saved_key_can_be_kept_replaced_or_removed() {
     harness.run();
     assert!(save(&mut harness) == ApiKey::Keyless);
 
-    // Undoing the removal brings the field back empty, keeping the saved key.
     harness
         .get_by_label("Remove the saved key")
         .click_accesskit();
@@ -534,7 +515,6 @@ fn a_model_without_a_key_offers_an_optional_key_and_anthropic_settings() {
     harness.get_by_label("Send key as a bearer token");
     assert!(is_disabled(&harness, "Save changes"));
 
-    // Switching to OpenAI drops the Anthropic-only settings from the edit.
     harness.get_by_label("OpenAI compatible").click_accesskit();
     harness.run();
     assert!(
@@ -663,7 +643,6 @@ impl Desktop {
         }
     }
 
-    /// Applies updates from the server until `label` is on screen.
     fn wait_for(&mut self, label: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while self.window.query_by_label(label).is_none() {
@@ -688,8 +667,6 @@ impl Desktop {
     }
 }
 
-/// A loopback model endpoint that answers each request with a chat
-/// completion and reports the request line and Authorization header.
 async fn completion_endpoint(
     listener: tokio::net::TcpListener,
     seen: std::sync::mpsc::Sender<(String, Option<String>)>,
@@ -822,7 +799,6 @@ fn the_desktop_edits_a_saved_model_over_the_real_connection() {
     replace(&mut desktop.window, "Endpoint URL", &edited_endpoint);
     replace(&mut desktop.window, "Upstream model ID", "vendor/new");
 
-    // The test reaches the edited endpoint with the key saved on the host.
     desktop.click("Test connection");
     desktop.wait_for("Connection works. The model answered the test request.");
     assert_eq!(
@@ -860,7 +836,6 @@ fn the_desktop_edits_a_saved_model_over_the_real_connection() {
             .unwrap();
     assert_eq!(file[0]["api_key"], key);
 
-    // Reopening the list reads the edited model back from the host.
     desktop.click("Done");
     desktop
         .window

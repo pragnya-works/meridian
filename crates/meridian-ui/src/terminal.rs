@@ -1,10 +1,3 @@
-//! Interactive terminal view.
-//!
-//! The server owns the process; this view owns a byte-for-byte terminal
-//! parser, keyboard encoding, selection, and painting. Keeping those pieces
-//! here lets the websocket carry raw PTY bytes without serializing screen
-//! state through the durable event log.
-
 mod cells;
 
 use crate::theme;
@@ -25,7 +18,6 @@ const MIN_ROWS: u16 = 4;
 const MIN_COLS: u16 = 20;
 const MAX_ROWS: u16 = 240;
 const MAX_COLS: u16 = 640;
-/// Live output held while a snapshot is on its way, in encoded bytes.
 const PENDING_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,19 +68,11 @@ pub struct Terminal {
     cols: u16,
     pub running: bool,
     pub status: String,
-    /// The shell this view shows, and the last output chunk applied from it.
-    /// `None` until a snapshot arrives, and again while a new one is fetched.
     attached: Option<(u64, u64)>,
-    /// Live events that arrived while no snapshot was applied. Some of them
-    /// are newer than the snapshot on its way and must not be lost.
     pending_events: VecDeque<TerminalEvent>,
     pending_bytes: usize,
-    /// The newest pending output dropped to keep `pending_events` bounded.
     dropped_through: Option<(u64, u64)>,
-    /// Output was lost while a snapshot was already on its way, possibly after
-    /// the server took it, so another snapshot must follow.
     stale: bool,
-    /// Scroll distance not yet worth a whole line.
     scroll_remainder: f32,
     selection: Option<Selection>,
     dragging: bool,
@@ -129,15 +113,10 @@ impl Terminal {
         (self.rows, self.cols)
     }
 
-    /// Keeps the current screen but holds live output until the next
-    /// snapshot, which replaces it.
     pub fn reattach(&mut self) {
         self.attached = None;
     }
 
-    /// Handles lost live output. Returns `true` when the caller should request
-    /// a snapshot; one already on its way is followed by another on arrival
-    /// instead, so a flood keeps at most one request in flight.
     pub fn output_lost(&mut self) -> bool {
         if self.attached.is_none() {
             self.stale = true;
@@ -147,9 +126,6 @@ impl Terminal {
         true
     }
 
-    /// Shows a snapshot and then the live output that raced it. Returns
-    /// `false` when output newer than the snapshot was dropped while waiting,
-    /// so the caller must fetch another snapshot.
     pub fn attach(&mut self, snapshot: &TerminalSnapshot) -> bool {
         let pending = std::mem::take(&mut self.pending_events);
         let dropped = self.dropped_through.take();
@@ -190,14 +166,11 @@ impl Terminal {
                 data,
                 ..
             } => {
-                // Output from an earlier shell of this thread, or already in
-                // the snapshot's replay.
                 if *from != session || *sequence <= applied {
                     return;
                 }
                 self.attached = Some((session, *sequence));
                 if let Ok(bytes) = BASE64.decode(data) {
-                    // A shell expects output to reveal the live edge again.
                     self.parser.screen_mut().set_scrollback(0);
                     self.parser.process(&bytes);
                     self.selection = None;
@@ -255,8 +228,6 @@ impl Terminal {
         }
     }
 
-    /// Paints the terminal and returns process actions caused by input or a
-    /// cell-size change. `open` is the visible content rect after chrome.
     pub fn show(&mut self, ui: &mut Ui, connected: bool) -> Vec<TerminalAction> {
         let mut actions = Vec::new();
         let frame = Frame::new().fill(theme::bg());
@@ -340,7 +311,6 @@ impl Terminal {
         let rows = ((rect.height() / cell.y).floor() as u16).clamp(MIN_ROWS, MAX_ROWS);
         if rows != self.rows || cols != self.cols {
             self.resize_local(rows, cols);
-            // An exited shell has no process left to tell.
             if self.running {
                 actions.push(TerminalAction::Resize { rows, cols });
             }
@@ -363,8 +333,6 @@ impl Terminal {
         let focused = response.has_focus();
         ui.data_mut(|data| data.insert_temp(focus_slot(), focused.then_some(response.id)));
         if focused {
-            // Tab, arrows and Escape belong to the shell, not to egui's focus
-            // navigation; without this they move focus out of the terminal.
             ui.memory_mut(|memory| {
                 memory.set_focus_lock_filter(
                     response.id,
@@ -380,8 +348,6 @@ impl Terminal {
         ui.painter()
             .rect_filled(surface, CornerRadius::ZERO, theme::code());
 
-        // Input to an exited shell has nowhere to go; the view stays
-        // selectable and scrollable.
         let mut input = Vec::new();
         self.pointer(ui, &response, grid, cell, &mut input);
         if focused {
@@ -415,8 +381,6 @@ impl Terminal {
         let mouse_capture =
             mouse_mode != MouseProtocolMode::None && !ui.input(|input| input.modifiers.shift);
         let modifiers = ui.input(|input| input.modifiers);
-        // A drag keeps reporting where it is; plain motion and the wheel use
-        // the hover position, which `interact_pointer_pos` leaves empty.
         let point = response
             .interact_pointer_pos()
             .or_else(|| response.hover_pos())
@@ -498,8 +462,6 @@ impl Terminal {
             }
         }
 
-        // Trackpads and smoothed wheels deliver a line as several small
-        // deltas, so whole lines are taken from an accumulated distance.
         let scroll = ui.input(|input| input.smooth_scroll_delta.y);
         if !response.hovered() {
             self.scroll_remainder = 0.0;
@@ -650,7 +612,6 @@ impl Terminal {
             let mut col = 0;
             while col <= last {
                 let (contents, next) = cells::cluster_at(screen, row, col, self.cols);
-                // A selection that reaches part of an emoji takes all of it.
                 if next > first {
                     line.push_str(&contents);
                 }
@@ -673,7 +634,6 @@ impl Terminal {
         _focused: bool,
     ) {
         let screen = self.parser.screen();
-        // The cursor sits on the live screen, not on scrolled-back history.
         let cursor_position = (self.running && !screen.hide_cursor() && screen.scrollback() == 0)
             .then(|| screen.cursor_position());
         let cursor_style = screen.cursor_style();
@@ -684,7 +644,6 @@ impl Terminal {
         let cursor_visible = cursor_position.is_some();
 
         for row in 0..self.rows {
-            // Columns before this one were drawn as part of an emoji.
             let mut drawn = 0;
             for col in 0..self.cols {
                 let Some(terminal_cell) = screen.cell(row, col) else {
@@ -737,9 +696,7 @@ impl Terminal {
                         shown.font.clone(),
                         paint,
                     );
-                    // A second pass would only blur a color picture.
                     if terminal_cell.bold() && !shown.picture {
-                        // A cheap synthetic weight keeps bitmap fallback fonts legible.
                         ui.painter().text(
                             rect.left_center() + vec2(0.35, 0.0),
                             egui::Align2::LEFT_CENTER,
@@ -787,12 +744,10 @@ impl Terminal {
     }
 }
 
-/// Where the terminal notes the id it last had the keyboard with.
 fn focus_slot() -> egui::Id {
     egui::Id::unique("terminal-keyboard")
 }
 
-/// Whether the keyboard is the terminal's.
 pub(crate) fn has_keyboard(context: &egui::Context) -> bool {
     let noted = context.data(|data| data.get_temp::<Option<egui::Id>>(focus_slot()));
     let focused = context.memory(|memory| memory.focused());

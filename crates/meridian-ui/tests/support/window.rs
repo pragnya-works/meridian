@@ -1,9 +1,6 @@
-//! The window the panel and menu tests draw.
-
 use egui_kittest::Harness;
 use meridian_ui::shell::Shell;
 
-/// The window at its usual size, laid out and settled.
 pub fn harness(shell: Shell) -> Harness<'static, Shell> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 820.0))

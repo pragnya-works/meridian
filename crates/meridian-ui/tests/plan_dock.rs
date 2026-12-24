@@ -372,8 +372,6 @@ fn no_plan_means_no_dock() {
     assert!(harness.query_by_label_contains("plan details").is_none());
 }
 
-/// Where the dock and composer sit this frame, and how many step rows are
-/// actually painted inside their clip.
 struct Frame {
     header: Option<egui::Rect>,
     input: f32,
@@ -409,9 +407,6 @@ fn record(harness: &mut Harness<'_, Shell>, frames: usize) -> Vec<Frame> {
         .collect()
 }
 
-/// The composer never jumps while the dock moves, the header travels one way
-/// without stalls, and the list is never an empty box: once there is room for
-/// a row, a row is painted in it.
 fn assert_glides(frames: &[Frame], opening: bool) {
     let input = frames[0].input;
     for (index, pair) in frames.windows(2).enumerate() {

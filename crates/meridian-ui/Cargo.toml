@@ -58,5 +58,4 @@ meridian-testkit = { path = "../meridian-testkit" }
 
 [[test]]
 name = "acp_models"
-# The binary is also the ACP agent it starts, so stdout must carry only JSON-RPC.
 harness = false

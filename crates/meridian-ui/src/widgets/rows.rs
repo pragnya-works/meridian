@@ -1,5 +1,3 @@
-//! Full-width rows, their hover and focus marks and single-line text.
-
 use super::ease;
 use crate::theme;
 use egui::{
@@ -23,9 +21,6 @@ pub(super) fn focus_ring(ui: &Ui, response: &Response, radius: impl Into<CornerR
     }
 }
 
-/// Clickable row background with hover feedback, returning the click
-/// response. Content is laid out by `add_contents` inside the row, which
-/// learns whether the pointer is over the row, including over its children.
 pub fn row<R>(
     ui: &mut Ui,
     selected: bool,
@@ -43,7 +38,6 @@ pub fn row<R>(
     } else {
         Color32::TRANSPARENT.lerp_to_gamma(theme::surface(), hover)
     };
-    // Rows sit flush on the grid; the plate leaves a hairline between them.
     let plate = rect.shrink2(vec2(0.0, 1.0));
     ui.painter()
         .rect_filled(plate, CornerRadius::same(theme::RADIUS), fill);
@@ -55,8 +49,6 @@ pub fn row<R>(
             StrokeKind::Inside,
         );
     }
-    // A child that takes no space of its own: the row is already allocated,
-    // whatever its content fills of it.
     let mut content = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink2(vec2(ROW_INSET, 0.0)))
@@ -67,8 +59,6 @@ pub fn row<R>(
     (response, inner)
 }
 
-/// Horizontal padding inside a [`row`], shared by its leading glyph and its
-/// trailing text.
 pub(crate) const ROW_INSET: f32 = 8.0;
 
 pub(crate) fn single_line(
@@ -96,7 +86,6 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for _ in 0..3 {
-                // Content that only paints takes no height in a layout.
                 let (response, ()) = row(ui, false, 32.0, "Row", |ui, _| {
                     let rect = egui::Rect::from_min_size(ui.cursor().min, vec2(8.0, 8.0));
                     ui.painter().rect_filled(rect, 0.0, Color32::WHITE);

@@ -1,6 +1,3 @@
-//! The reasoning effort picker: its slider, its way back to the model's
-//! default and the light on its highest levels.
-
 use egui::accesskit::Role;
 use egui::epaint::{Shape, TextShape};
 use egui_kittest::Harness;
@@ -69,7 +66,6 @@ fn effort_shell(effort: Option<&str>) -> (Shell, Thread) {
     (shell, thread)
 }
 
-/// Opens the composer's menu and the effort slider beside it.
 fn open_effort(harness: &mut Harness<'_, Shell>) {
     harness
         .get_by_role_and_label(Role::Button, "Default model")
@@ -133,7 +129,6 @@ fn the_effort_slider_commits_on_release_and_holds_the_choice_until_it_is_confirm
     });
     steps(&mut harness, 2);
     assert_eq!(effort_updates(&mut harness), [Some("low".to_owned())]);
-    // A few frames, well inside the window the choice is held for.
     steps(&mut harness, 4);
     assert!(
         harness
@@ -205,7 +200,6 @@ fn an_unchosen_level_rests_on_the_model_default_until_it_is_picked() {
     );
 }
 
-/// How soon the last frame asked to be painted again.
 fn repaint_delay(harness: &Harness<'_, Shell>) -> std::time::Duration {
     harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
 }

@@ -1,5 +1,3 @@
-//! Pills, keycaps and shortcut tooltips.
-
 use super::icons::Icon;
 use super::{paint_icon, single_line};
 use crate::theme;
@@ -30,7 +28,6 @@ pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
     }
 }
 
-/// Keyboard shortcut drawn as a small keycap, such as "⌘N" or "⇧ ↵".
 pub fn keycap(ui: &mut Ui, keys: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(keycap_size(ui, keys), Sense::hover());
     paint_keycap(ui, rect, keys);
@@ -61,7 +58,6 @@ pub(crate) fn paint_keycap(ui: &Ui, rect: Rect, keys: &str) {
     for part in parts {
         match part {
             KeyPart::Command => {
-                // Centered on the caps, which sit half a point below the line box.
                 let min = pos2(x, y + 0.5 - COMMAND_GLYPH / 2.0).round_to_pixels(ppp);
                 paint_icon(
                     ui,
@@ -84,13 +80,8 @@ pub(crate) fn paint_keycap(ui: &Ui, rect: Rect, keys: &str) {
     }
 }
 
-/// Geist has no ⌘, and the fallback font's glyph fills its whole em box so
-/// it touches the next key. The command key is drawn as the Phosphor glyph
-/// instead; at this size its ink matches the cap height of the keycap text.
 const COMMAND_GLYPH: f32 = 11.0;
 
-/// The glyph's own margin plus the next letter's side bearing already leave
-/// about 2pt of ink gap, so the boxes overlap slightly.
 const COMMAND_GAP: f32 = -0.5;
 
 enum KeyPart {
@@ -122,7 +113,6 @@ fn key_parts(ui: &Ui, keys: &str) -> (Vec<KeyPart>, f32) {
     (parts, width)
 }
 
-/// Hover text that ends in keycaps, for controls with a shortcut.
 pub(crate) fn shortcut_tooltip(ui: &mut Ui, text: &str, shortcuts: &[&str]) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;

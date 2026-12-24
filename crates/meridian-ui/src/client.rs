@@ -1,10 +1,3 @@
-//! Background websocket client used by the native UI.
-//!
-//! The client owns one websocket on its own thread and translates between
-//! typed UI commands and the server's JSON-RPC methods. It keeps no view
-//! state: committed events are forwarded as they arrive and the UI folds them
-//! into its own model.
-
 use crate::attachments::SelectedAttachment;
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
@@ -44,12 +37,8 @@ use tokio::sync::mpsc as tokio_mpsc;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
-/// Called after every update is queued so the UI can repaint on demand
-/// instead of polling.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
-/// A workspace file as the inspector shows it. Images arrive decoded, so
-/// the UI thread only uploads them.
 #[derive(Clone, Debug)]
 pub enum LoadedFile {
     Text {
@@ -67,7 +56,6 @@ pub enum LoadedFile {
 #[derive(Clone, Debug)]
 pub struct DecodedImage {
     pub pixels: Arc<egui::ColorImage>,
-    /// The original size; `pixels` may be scaled down.
     pub size: [u32; 2],
 }
 
@@ -83,12 +71,10 @@ pub enum ClientUpdate {
         request_id: RuntimeRequestId,
         result: Result<(), String>,
     },
-    /// Whether the server took a message for a sub-agent.
     SubAgentMessageSent {
         message_id: TurnItemId,
         result: Result<(), String>,
     },
-    /// The server's answer to an edit of a queued follow-up.
     QueuedRunEdited {
         run_id: RunId,
         result: Result<(), String>,
@@ -98,7 +84,6 @@ pub enum ClientUpdate {
         project_id: ProjectId,
         message: String,
     },
-    /// The server deleted the project and every thread in it.
     ProjectDeleted(ProjectId),
     ProjectDeletionFailed {
         project_id: ProjectId,
@@ -129,12 +114,10 @@ pub enum ClientUpdate {
         cwd: String,
         branch: Option<String>,
     },
-    /// The server's answer to a [`ClientCommand::SearchMessages`] query.
     MessagesFound {
         query: String,
         result: Result<MessageMatches, String>,
     },
-    /// The server's answer to a [`ClientCommand::ListFolders`] query.
     Folders {
         query: String,
         result: Result<FolderListing, String>,
@@ -144,17 +127,14 @@ pub enum ClientUpdate {
         path: String,
         result: Result<LoadedFile, String>,
     },
-    /// A source-control read or request for one thread answered.
     Git {
         thread_id: ThreadId,
         reply: GitReply,
     },
-    /// What taking back a turn's file changes would do.
     RevertPreview {
         checkpoint_id: CheckpointId,
         result: Result<Box<RevertPreview>, String>,
     },
-    /// The server recorded the revert, or refused to.
     RevertRequested {
         checkpoint_id: CheckpointId,
         result: Result<(), String>,
@@ -165,11 +145,8 @@ pub enum ClientUpdate {
         result: Result<TerminalSnapshot, String>,
     },
     Terminal(TerminalEvent),
-    /// Output was dropped for this connection; reopen the terminal view.
     TerminalSyncRequired,
-    /// The server dropped events for this connection; cached state is stale.
     ResyncRequired,
-    /// The provider's model catalog changed. Its descriptor is re-read too.
     ProviderChanged(String),
     Disconnected,
 }
@@ -182,7 +159,6 @@ pub enum AgentChange {
     Remove,
 }
 
-/// Reads and writes on a thread's checkout.
 #[derive(Clone, Debug)]
 pub enum GitRequest {
     Status,
@@ -215,7 +191,6 @@ pub enum GitReply {
     Diff(DiffScope, Result<Box<GitDiff>, String>),
     CommitDraft(Result<String, String>),
     PullRequestDraft(Result<PullRequestDraft, String>),
-    /// The server recorded the operation, or refused to.
     Requested {
         operation_id: GitOperationId,
         result: Result<(), String>,
@@ -268,11 +243,9 @@ pub enum ClientCommand {
         thread_id: ThreadId,
         path: String,
     },
-    /// What a typed path names or completes to, for adding a project.
     ListFolders {
         query: String,
     },
-    /// The threads that said what the words of `query` name.
     SearchMessages {
         query: String,
     },
@@ -287,14 +260,12 @@ pub enum ClientCommand {
     RevertFiles {
         thread_id: ThreadId,
         checkpoint_id: CheckpointId,
-        /// From the preview the user confirmed.
         plan: String,
     },
     UndoRevert {
         thread_id: ThreadId,
         checkpoint_id: CheckpointId,
     },
-    /// Stops the sub-agent that the tool call `item_id` launched.
     StopSubAgent {
         thread_id: ThreadId,
         item_id: TurnItemId,
@@ -362,8 +333,6 @@ pub enum ClientCommand {
 }
 
 impl ClientCommand {
-    /// Whether the command carries an API key, which only a private
-    /// connection may send.
     fn sends_api_key(&self) -> bool {
         match self {
             Self::AddCustomModel(input) => !input.api_key.is_empty(),
@@ -412,7 +381,6 @@ impl UiClient {
                     notifier,
                 ));
             });
-        // The window still opens, saying why nothing in it can load.
         if let Err(error) = worker {
             unstarted.send(ClientUpdate::Error(format!(
                 "failed to start the client thread: {error}"
@@ -433,8 +401,6 @@ impl Drop for UiClient {
     }
 }
 
-/// How many updates may wait for the UI thread. Terminal output arrives in
-/// chunks of up to 16 KiB, so this caps the backlog at a few MiB.
 const UPDATE_BACKLOG: usize = 256;
 
 #[derive(Clone)]
@@ -444,10 +410,6 @@ struct Notifier {
 }
 
 impl Notifier {
-    /// Blocks this client thread while the UI is behind. The websocket then
-    /// stops being read, and the server's bounded channels apply their own
-    /// overflow policy (`ResyncRequired`, `TerminalSyncRequired`) instead of
-    /// the backlog growing here without limit.
     fn send(&self, update: ClientUpdate) {
         if self.updates.send(update).is_ok() {
             (self.waker)();
@@ -455,15 +417,10 @@ impl Notifier {
     }
 }
 
-/// What a response id was issued for, so results can be routed by meaning
-/// rather than by method name alone.
 enum Pending {
     Projects(Option<ProjectId>),
     Threads,
     Providers,
-    /// A provider list read because that provider's catalog changed. The
-    /// change is announced only after the list is applied, so the model
-    /// reload never runs ahead of the capabilities that go with it.
     ProvidersChanged(String),
     CustomModel,
     CustomModelTest,
@@ -555,8 +512,6 @@ where
                 return Ok(());
             }
         };
-        // Older hosts ignore unknown parameters; a distinct method prevents
-        // them from acknowledging a message after silently dropping its files.
         let method = format!("{method}-with-attachments");
         self.call(
             &method,
@@ -1061,7 +1016,6 @@ where
             (Pending::UpdateCustomModel, result) => {
                 let result: Result<String, _> = result.and_then(decode);
                 if let Ok(id) = &result {
-                    // An earlier discovery can finish after the save response.
                     for pending in self.pending.values_mut() {
                         if matches!(pending, Pending::Models(provider, _) if provider == id) {
                             *pending = Pending::Obsolete;
@@ -1071,7 +1025,6 @@ where
                 let saved = result.is_ok();
                 notifier.send(ClientUpdate::CustomModelUpdated(result));
                 if saved {
-                    // The display name may have changed.
                     self.call("provider.list", json!({}), Pending::Providers)
                         .await?;
                 }
@@ -1155,7 +1108,6 @@ where
             }
             (Pending::Git(thread_id, pending), result) => {
                 let notifier = notifier.clone();
-                // A diff can be megabytes of JSON; decode it off this thread.
                 tokio::task::spawn_blocking(move || {
                     let reply = match pending {
                         GitPending::Status => {
@@ -1219,7 +1171,6 @@ where
                     state: Box::new(decode(value)?),
                 });
             }
-            // Projects have no domain events, so the list is re-read instead.
             (Pending::ProjectCreated(project_id), Ok(_)) => {
                 self.call(
                     "project.list",
@@ -1270,7 +1221,6 @@ impl Pending {
     }
 }
 
-/// Which source-control answer a response carries.
 enum GitPending {
     Status,
     Diff(DiffScope),

@@ -1,7 +1,3 @@
-//! The system's emoji family, rendered by egui's own text stack in a private
-//! set of fonts that holds nothing else: `COLR`, `CBDT` and `sbix` glyphs, as
-//! Segoe UI Emoji and Noto Color Emoji ship them.
-
 use egui::epaint::text::{
     FontData, FontDefinitions, FontId, Fonts, GlyphBitmap, LayoutJob, RasterizedGlyph, TextOptions,
 };
@@ -11,15 +7,10 @@ use fontique::{
 };
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// The emoji font of one egui context, found once and shared by every
-/// rasterizer call on that context.
 #[derive(Clone, Default)]
 pub(super) struct EmojiFont(Arc<OnceLock<Option<Mutex<Fonts>>>>);
 
 impl EmojiFont {
-    /// Listing the system's fonts can take hundreds of milliseconds, so it
-    /// starts on its own thread before the first emoji needs it. If that
-    /// thread cannot start, the first emoji loads it instead.
     pub(super) fn preload() -> Self {
         let font = Self::default();
         let loading = font.clone();
@@ -65,14 +56,12 @@ fn load() -> Option<Mutex<Fonts>> {
 
 pub(super) fn rasterize(font: &EmojiFont, cluster: &str, size_px: f32) -> Option<RasterizedGlyph> {
     let mut fonts = font.fonts()?.lock().ok()?;
-    // Also drops the bitmaps egui has already copied once the atlas fills up.
     fonts.begin_pass(TextOptions::default(), Default::default());
     let job = LayoutJob::simple_singleline(
         cluster.to_owned(),
         FontId::proportional(size_px),
         Color32::WHITE,
     );
-    // One point per pixel: everything below is in the bitmap's own pixels.
     let galley = fonts.with_pixels_per_point(1.0).layout_job(job);
     let row = galley.rows.first()?;
     let inked: Vec<_> = row
@@ -80,11 +69,9 @@ pub(super) fn rasterize(font: &EmojiFont, cluster: &str, size_px: f32) -> Option
         .iter()
         .filter(|glyph| !glyph.uv_rect.is_nothing())
         .collect();
-    // Anything the font lacks comes out as its monochrome "missing" box.
     if inked.is_empty() || inked.iter().any(|glyph| !glyph.is_color) {
         return None;
     }
-    // Where each bitmap goes, from the pen on the baseline.
     let placed: Vec<_> = inked
         .iter()
         .map(|glyph| {
@@ -130,11 +117,8 @@ pub(super) fn rasterize(font: &EmojiFont, cluster: &str, size_px: f32) -> Option
 mod tests {
     use super::*;
 
-    /// Runs wherever a color emoji family is installed, which includes every
-    /// Mac and Windows machine.
     #[test]
     fn the_system_emoji_family_draws_sequences_as_one_picture() {
-        // Exercises the preload thread and a caller racing it for the font.
         let font = EmojiFont::preload();
         if font.fonts().is_none() {
             return;

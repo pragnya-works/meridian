@@ -1,5 +1,3 @@
-//! Driving the command palette in a window.
-
 use crate::support::{now, shell_with_thread, thread};
 use egui::accesskit::Role;
 use egui::epaint::Shape;
@@ -13,8 +11,6 @@ use meridian_ui::client::ClientUpdate;
 use meridian_ui::shell::Shell;
 use meridian_ui::theme::Motion;
 
-/// A window with the selected thread "Open thread" and threads of the titles
-/// in `others`, the first the most recently used.
 pub fn window(others: &[&str]) -> (Harness<'static, Shell>, Vec<Thread>) {
     let (shell, project, open) = shell_with_thread("Open thread");
     let mut shell = shell.with_motion(Motion::Reduced);
@@ -55,20 +51,17 @@ pub fn open(harness: &mut Harness<'_, Shell>) {
     assert!(is_open(harness), "the palette did not open");
 }
 
-/// Types into whatever has the keyboard.
 pub fn type_text(harness: &mut Harness<'_, Shell>, text: &str) {
     harness.event(egui::Event::Text(text.to_owned()));
     harness.run();
 }
 
-/// How many rows carry `label`. The sidebar has rows of its own.
 pub fn rows(harness: &Harness<'_, Shell>, label: &str) -> usize {
     harness
         .query_all_by_role_and_label(Role::Button, label)
         .count()
 }
 
-/// The palette is open while its "Toggle sidebar" action is on screen.
 pub fn is_open(harness: &Harness<'_, Shell>) -> bool {
     rows(harness, "Toggle sidebar, ") + rows(harness, "Toggle sidebar") > 0
         || painted(harness, "Actions")
@@ -77,7 +70,6 @@ pub fn is_open(harness: &Harness<'_, Shell>) -> bool {
         || painted(harness, "Threads")
 }
 
-/// Whether `text` is painted where it can be seen.
 pub fn painted(harness: &Harness<'_, Shell>, text: &str) -> bool {
     harness.output().shapes.iter().any(|clipped| {
         let Shape::Text(shape) = &clipped.shape else {

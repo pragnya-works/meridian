@@ -1,5 +1,3 @@
-//! Emoji are drawn by the machine's own emoji font, in every font family.
-//! The assertions read the galleys egui paints from, after `theme::install`.
 #![cfg(target_os = "macos")]
 
 use egui::epaint::text::Galley;
@@ -10,12 +8,10 @@ use std::sync::Arc;
 fn context() -> Context {
     let context = Context::default();
     theme::install(&context);
-    // Fonts and rasterizers take effect at the start of a pass.
     pass(&context, |_| {});
     context
 }
 
-/// One frame with nothing painting it.
 fn pass(context: &Context, body: impl FnMut(&mut egui::Ui)) {
     let mut output = context.run_ui(RawInput::default(), body);
     output.textures_delta.clear();
@@ -31,7 +27,6 @@ fn layout(context: &Context, text: &str, font: FontId) -> Arc<Galley> {
     galley.expect("the pass ran")
 }
 
-/// How many color bitmaps the galley paints.
 fn color_glyphs(galley: &Galley) -> usize {
     galley
         .rows
@@ -80,7 +75,6 @@ fn every_emoji_sequence_is_one_color_glyph_in_every_family() {
         for font in fonts() {
             let galley = layout(&context, cluster, font.clone());
             assert_eq!(color_glyphs(&galley), 1, "{cluster:?} in {font:?}");
-            // Cursors and selections count characters.
             let glyphs: usize = galley.rows.iter().map(|row| row.glyphs.len()).sum();
             assert_eq!(glyphs, cluster.chars().count(), "{cluster:?}");
             assert_eq!(galley.text(), cluster);

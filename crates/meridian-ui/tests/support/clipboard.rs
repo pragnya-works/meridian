@@ -1,9 +1,6 @@
-//! What a window put on the clipboard.
-
 use egui::{Event, OutputCommand};
 use egui_kittest::Harness;
 
-/// What the copy shortcut puts on the clipboard.
 pub fn copied<State>(view: &mut Harness<'_, State>) -> Vec<String> {
     view.event(Event::Copy);
     view.step();

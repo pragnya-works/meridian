@@ -1,9 +1,3 @@
-//! Left navigation: projects, their threads with live status, and the
-//! connection footer.
-//!
-//! Every row shares one grid: a glyph column at the row inset, labels past
-//! it, and trailing text and actions that end on the same right edge.
-
 use crate::client::ClientCommand;
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
 use crate::pickers;
@@ -18,7 +12,6 @@ use egui::{
 use meridian_core::domain::Thread;
 use meridian_core::ids::ProjectId;
 
-/// When an archived thread is deleted automatically, for its tooltips.
 pub(crate) fn deletion_notice(thread: &Thread, now: DateTime<Utc>) -> Option<String> {
     let hours = (thread.deletes_at()? - now).num_hours();
     let when = match (hours + 23) / 24 {
@@ -34,8 +27,6 @@ pub(crate) fn deletion_notice(thread: &Thread, now: DateTime<Utc>) -> Option<Str
     Some(format!("{when}. Unarchive to keep it.{kept}"))
 }
 
-/// The branch of the worktree Meridian created for the thread, which it
-/// removes on delete. A worktree the user chose is never touched.
 pub(crate) fn managed_branch(thread: &Thread) -> Option<&str> {
     thread.branch.as_deref().filter(|branch| {
         thread.worktree_path.is_some()
@@ -47,20 +38,16 @@ pub(crate) fn managed_branch(thread: &Thread) -> Option<&str> {
 
 pub enum SidebarAction {
     NewThread(Option<ProjectId>),
-    /// Asks to confirm deleting the project and every thread in it.
     DeleteProject(ProjectId),
-    /// Opens or closes the add-project popover.
     AddProject,
     CustomModels,
     Settings,
-    /// Opens the command palette.
     Search,
 }
 
 const ROW: f32 = 32.0;
 const GLYPH: f32 = widgets::ICON_INLINE;
 const GLYPH_GAP: f32 = 8.0;
-/// Where labels start, measured from a row's outer edge.
 const LABEL_X: f32 = ROW_INSET + GLYPH + GLYPH_GAP;
 const BRAND: f32 = 28.0;
 const CAPTION: f32 = 24.0;
@@ -68,7 +55,6 @@ const ACTION: f32 = 24.0;
 const ACTION_GAP: f32 = 4.0;
 const GROUP_GAP: f32 = 8.0;
 const FOOTER_GAP: f32 = 8.0;
-/// Search, custom models and settings.
 const FOOTER_ROWS: f32 = 3.0;
 
 pub fn show(
@@ -155,11 +141,8 @@ pub fn show(
     ui.add_space(4.0);
 
     let connected = model.connection == ConnectionState::Connected;
-    // The connection line joins them while there is none.
     let rows = FOOTER_ROWS + if connected { 0.0 } else { 1.0 };
     let footer = FOOTER_GAP + ROW * rows;
-    // The list reaches into the panel's right margin so its floating
-    // scrollbar sits in that gutter instead of over the timestamps.
     let content = ui.available_rect_before_wrap();
     let height = (content.height() - footer).max(0.0);
     let area = Rect::from_min_max(content.min, pos2(bleed.max, content.top() + height));
@@ -360,7 +343,6 @@ pub fn show(
             }
             view.adds.pending_rows(ui);
         });
-    // Hairlines appear only when the list actually runs under its neighbours.
     let viewport = list.inner_rect;
     let stroke = Stroke::new(1.0, theme::border());
     if list.state.clamped_offset().y > 0.5 {
@@ -422,7 +404,6 @@ pub fn show(
     action
 }
 
-/// A quiet navigation row pinned under the project list.
 fn footer_row(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
     widgets::row(ui, false, ROW, label, |ui, hovered| {
         let slot = leading_slot(ui);
@@ -452,7 +433,6 @@ fn brand(ui: &Ui, rect: Rect) {
     );
 }
 
-/// Reserves the glyph column of a row and returns it for painting.
 fn leading_slot(ui: &mut Ui) -> Rect {
     let (slot, _) = ui.allocate_exact_size(Vec2::splat(GLYPH), Sense::hover());
     ui.add_space(GLYPH_GAP);
@@ -467,7 +447,6 @@ fn trailing_text(ui: &mut Ui, text: &str) {
     );
 }
 
-/// Quiet line in the label column, for empty lists.
 fn note(ui: &mut Ui, x: f32, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     ui.painter().text(
@@ -479,9 +458,6 @@ fn note(ui: &mut Ui, x: f32, text: &str) {
     );
 }
 
-/// An icon button whose glyph ends on `edge`, the trailing text edge of a
-/// row. `slot` counts buttons leftward from that edge. The button floats
-/// over the row so it never moves the surrounding layout.
 #[expect(
     clippy::too_many_arguments,
     reason = "the trailing row action needs its geometry, state, icon, and accessible labels as independent inputs"
@@ -523,7 +499,6 @@ fn new_thread_button(ui: &mut Ui) -> egui::Response {
         ),
         egui::StrokeKind::Inside,
     );
-    // The same top highlight as secondary buttons: depth without a glow.
     ui.painter().hline(
         rect.x_range().shrink(6.0),
         rect.top() + 1.5,

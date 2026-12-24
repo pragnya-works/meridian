@@ -1,7 +1,3 @@
-//! Visual language: one palette at a time, one typeface family, one spacing
-//! scale. Views read colors through the role functions here, so a theme
-//! change repaints everything without touching a view.
-
 mod catalog;
 mod seed;
 
@@ -18,15 +14,13 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 macro_rules! palette {
-    ($($(#[$meta:meta])* $role:ident,)*) => {
-        /// Every color a view paints with, by role.
+    ($($role:ident,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct Palette {
-            $($(#[$meta])* pub $role: Color32,)*
+            $(pub $role: Color32,)*
         }
 
         $(
-            $(#[$meta])*
             pub fn $role() -> Color32 {
                 CURRENT.with(|current| current.get().$role)
             }
@@ -35,7 +29,6 @@ macro_rules! palette {
 }
 
 palette! {
-    // Surface ramp. Depth comes from surface steps and hairlines, not shadows.
     sidebar,
     bg,
     code,
@@ -48,12 +41,9 @@ palette! {
     text,
     text_muted,
     text_faint,
-    /// Primary actions are ink on the opposite end of the ramp; the accent
-    /// stays rare.
     primary,
     primary_hover,
     on_primary,
-    /// Focus, selection and live work.
     accent,
     accent_strong,
     accent_wash,
@@ -65,11 +55,9 @@ palette! {
     diff_add_bg,
     diff_del,
     diff_del_bg,
-    // Syntax colors stay readable on `code` and behind diff tints.
     syntax_keyword,
     syntax_function,
     syntax_string,
-    /// Opaque shadow ink; [`shadow`] scales it per elevation.
     shade,
 }
 
@@ -88,17 +76,13 @@ impl Palette {
 }
 
 thread_local! {
-    // egui paints on one thread, so the active palette lives beside it and
-    // every test thread starts from the default.
     static CURRENT: Cell<Palette> = const { Cell::new(MERIDIAN_DARK) };
 }
 
-/// The palette views are painting with on this thread.
 pub fn palette() -> Palette {
     CURRENT.with(Cell::get)
 }
 
-/// Shadow ink at `alpha` on the dark ramp, lighter on light themes.
 pub fn shadow(alpha: u8) -> Color32 {
     shade().gamma_multiply(f32::from(alpha) / 255.0)
 }
@@ -109,19 +93,13 @@ pub const RADIUS_MD: u8 = 10;
 pub const RADIUS_LG: u8 = 12;
 pub const RADIUS_XL: u8 = 16;
 
-/// Hover, press and toggle transitions.
 pub const QUICK: f32 = 0.12;
 
-/// Whether transitions and looping animations move or change instantly.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Motion {
-    /// Everything moves. The default, so a UI that is not wired to the system
-    /// behaves the same on every machine.
     #[default]
     Full,
-    /// Motion is replaced with instant changes.
     Reduced,
-    /// Follows the system's reduced-motion setting, read each time it is asked.
     System,
 }
 
@@ -135,7 +113,6 @@ impl Motion {
     }
 }
 
-/// The system asks apps to replace motion with instant changes.
 #[cfg(target_os = "macos")]
 fn system_reduces_motion() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
@@ -146,7 +123,6 @@ fn system_reduces_motion() -> bool {
     false
 }
 
-/// Width of the reading column in the timeline and composer.
 pub const COLUMN_WIDTH: f32 = 760.0;
 
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
@@ -219,8 +195,6 @@ pub fn install(context: &Context) {
     apply(context, &palette());
 }
 
-/// Scroll areas everywhere, egui's own popups included, keep wheel, drag
-/// and keyboard scrolling but never draw or reserve a bar.
 fn hidden_scroll_bars() -> egui::style::ScrollStyle {
     egui::style::ScrollStyle {
         floating: true,
@@ -239,7 +213,6 @@ fn hidden_scroll_bars() -> egui::style::ScrollStyle {
     }
 }
 
-/// Paints views and egui's own widgets on this thread with `palette`.
 pub fn apply(context: &Context, palette: &Palette) {
     CURRENT.with(|current| current.set(*palette));
     let mode = palette.mode();
@@ -260,8 +233,6 @@ fn fonts() -> FontDefinitions {
             .font_data
             .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     }
-    // egui's bundled fonts stay as fallbacks for symbols, and for emoji on
-    // a system without an emoji font (see [`crate::emoji`]).
     let fallback = fonts
         .families
         .get(&FontFamily::Proportional)
@@ -388,7 +359,6 @@ fn visuals(palette: &Palette) -> Visuals {
     visuals
 }
 
-/// Soft neutral shadow for menus and popovers floating over content.
 pub fn popup_shadow() -> Shadow {
     Shadow {
         offset: [0, 8],

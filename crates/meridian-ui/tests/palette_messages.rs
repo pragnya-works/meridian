@@ -1,5 +1,3 @@
-//! Searching what was said from the command palette.
-
 use egui::Key;
 use egui_kittest::Harness;
 use meridian_core::domain::{
@@ -38,7 +36,6 @@ fn answer(harness: &mut Harness<'_, Shell>, query: &str, matches: Vec<MessageMat
     harness.run();
 }
 
-/// A transcript of `count` messages, the user's and the agent's in turn.
 fn transcript(thread: &Thread, count: u32) -> (ThreadState, Vec<MessageId>) {
     let mut state = ThreadState {
         thread: Some(thread.clone()),
@@ -70,7 +67,6 @@ fn transcript(thread: &Thread, count: u32) -> (ThreadState, Vec<MessageId>) {
     (state, messages)
 }
 
-/// Picks the hit on `message` of `thread` in the palette.
 fn jump(harness: &mut Harness<'_, Shell>, thread: &Thread, message: &MessageId) {
     open(harness);
     type_text(harness, "remark");
@@ -79,7 +75,6 @@ fn jump(harness: &mut Harness<'_, Shell>, thread: &Thread, message: &MessageId) 
         ..hit(thread, "remark")
     };
     answer(harness, "remark", vec![found]);
-    // The hit is the last row.
     press(harness, Key::ArrowUp);
     press(harness, Key::Enter);
 }
@@ -100,7 +95,6 @@ fn messages_are_searched_one_query_at_a_time_and_the_newest_follows() {
     let other = hit(&threads[2], "we need more");
     answer(&mut harness, "need", vec![matching, other]);
     assert_eq!(searches(&mut harness), ["needle"]);
-    // Until the newer answer, only what is seen to match is kept.
     assert_eq!(rows(&harness, "Alpha: You: a needle in here"), 1);
     assert_eq!(rows(&harness, "Beta: You: we need more"), 0);
 
@@ -207,7 +201,6 @@ fn a_message_result_brings_that_message_into_view() {
         if at == 6 {
             load(&mut harness, state.clone());
         }
-        // Whatever settles afterwards must not pull the view back.
         for _ in 0..5 {
             harness.step();
         }
@@ -223,7 +216,6 @@ fn without_a_result_a_thread_opens_at_its_end() {
     let (mut harness, threads) = window(&["Long talk"]);
     let (state, messages) = transcript(&threads[1], 120);
     jump(&mut harness, &threads[1], &messages[3]);
-    // The thread is left before it arrives, and then opened by its title.
     open(&mut harness);
     type_text(&mut harness, "open thread");
     press(&mut harness, Key::Enter);

@@ -21,7 +21,6 @@ fn pixel_delays_match_the_loading_state_formulas() {
 
 #[test]
 fn ease_in_out_solves_the_css_bezier() {
-    // Bisection on x(s), independent of the Newton steps under test.
     let reference = |x: f32| {
         let (mut low, mut high) = (0.0_f64, 1.0_f64);
         for _ in 0..60 {
@@ -67,7 +66,6 @@ fn shimmer_sweeps_left_to_right_and_rests_where_css_leaves_it() {
     let width = 80.0;
     let color =
         |x: f32, progress: f32| shimmer_color(shimmer_stop(x, width, progress), base, highlight);
-    // The band enters off the left edge, crosses the middle, and leaves right.
     assert_eq!(shimmer_stop(-0.5 * width, width, 0.0), 0.5);
     assert!((0..=80).all(|x| color(x as f32, 0.0) == base));
     assert_eq!(color(0.5 * width, 0.5), highlight);
@@ -81,7 +79,6 @@ fn shimmer_sweeps_left_to_right_and_rests_where_css_leaves_it() {
         still: false,
     };
     assert!((shimmer_progress(moving) - 0.5).abs() < 1e-6);
-    // Reduced motion stops at `background-position: 0%`, lit at the right edge.
     let still = LiveClock {
         seconds: 2.1,
         still: true,

@@ -88,7 +88,6 @@ impl SelectedAttachment {
         }
     }
 
-    /// Size in bytes when it is known without touching the disk.
     pub(crate) fn known_size(&self) -> Option<usize> {
         match self {
             Self::File { .. } => None,
@@ -126,8 +125,6 @@ pub(crate) enum ImageSource {
     Clipboard,
 }
 
-/// Translate the shortcuts egui-winit would otherwise consume. Its macOS
-/// clipboard backend only reads TIFF images, not PNG-only pasteboard items.
 #[cfg(target_os = "macos")]
 pub(crate) fn translate_clipboard_keys(input: &mut egui::RawInput) {
     use egui::{Event, Key, Modifiers};
@@ -361,7 +358,6 @@ mod tests {
             .unwrap();
         assert_eq!(reader.info().size(), (4096, 4096));
 
-        // Full-entropy input cannot fit the attachment limit losslessly.
         let mut state = 0x71e4_d26b_u32;
         let rejected = encode_png(4096, 4096, |writer| {
             let mut row = [0; 4096 * 4];

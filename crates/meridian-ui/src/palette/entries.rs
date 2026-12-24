@@ -1,5 +1,3 @@
-//! The rows the palette lists for what is typed, in their sections.
-
 use crate::model::AppModel;
 use crate::widgets::Icon;
 use egui::{Key, KeyboardShortcut, Modifiers};
@@ -9,14 +7,11 @@ use meridian_core::search::SearchQuery;
 use meridian_store::MessageMatch;
 use std::cmp::Reverse;
 
-/// Listed before anything is typed.
 const RECENT_THREADS: usize = 12;
 const MATCHING_THREADS: usize = 20;
 const MATCHING_PROJECTS: usize = 5;
-/// A query that starts with this lists actions only.
 const ACTIONS_ONLY: char = '>';
 
-/// What picking a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     NewThread,
@@ -24,10 +19,8 @@ pub(crate) enum Target {
     CustomModels,
     Settings,
     ToggleSidebar,
-    /// A new thread in this project.
     Project(ProjectId),
     Thread(ThreadId),
-    /// A thread, at one of its messages.
     Message(ThreadId, MessageId),
 }
 
@@ -55,7 +48,6 @@ const fn command(key: Key, mac: &'static str, other: &'static str) -> Shortcut {
     }
 }
 
-/// The actions that have a shortcut of their own.
 pub(super) const SHORTCUTS: [&Target; 4] = [
     &Target::NewThread,
     &Target::OpenFolder,
@@ -79,11 +71,9 @@ impl Target {
     }
 }
 
-/// What the typed text asks for.
 pub(super) struct Typed {
     actions_only: bool,
     words: Option<SearchQuery>,
-    /// The query to search message text for.
     pub(super) searched: Option<String>,
 }
 
@@ -105,9 +95,7 @@ pub(super) struct Entry {
     pub(super) target: Target,
     pub(super) icon: Icon,
     pub(super) title: String,
-    /// Where it is, shown quietly at the end of the row.
     pub(super) detail: String,
-    /// What was said, under the title.
     pub(super) excerpt: Option<String>,
 }
 
@@ -128,7 +116,6 @@ pub(super) struct Section {
     pub(super) entries: Vec<Entry>,
 }
 
-/// The sections for what is typed. `found` are the messages that match it.
 pub(super) fn sections(model: &AppModel, typed: &Typed, found: &[&MessageMatch]) -> Vec<Section> {
     let mut buffer = String::new();
     let mut matches = |text: &str| {
@@ -137,8 +124,6 @@ pub(super) fn sections(model: &AppModel, typed: &Typed, found: &[&MessageMatch])
             .as_ref()
             .is_none_or(|words| words.find(text, &mut buffer).is_some())
     };
-    // An action is asked for by the start of its words, so that a thread is
-    // not outranked by an action its name happens to occur inside.
     let mut actions = actions(model);
     actions.retain(|action| {
         typed
@@ -175,7 +160,6 @@ pub(super) fn sections(model: &AppModel, typed: &Typed, found: &[&MessageMatch])
             entries: projects,
         });
 
-        // A thread is found by its title, or else by its project and branch.
         let mut threads = model
             .threads
             .iter()
@@ -230,8 +214,6 @@ pub(super) fn sections(model: &AppModel, typed: &Typed, found: &[&MessageMatch])
         });
     }
 
-    // A thread deleted since the search is not offered. One listed for its
-    // title is not listed again for a message, which its title often repeats.
     let messages = found
         .iter()
         .filter(|found| !titled.contains(&found.thread_id))
@@ -266,7 +248,6 @@ fn actions(model: &AppModel) -> Vec<Entry> {
         Entry::action(Target::Settings, Icon::Gear, "Settings"),
         Entry::action(Target::ToggleSidebar, Icon::Sidebar, "Toggle sidebar"),
     ];
-    // A thread needs a project to be in.
     if !model.projects.is_empty() {
         actions.insert(
             0,

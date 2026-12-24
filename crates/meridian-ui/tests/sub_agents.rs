@@ -1,6 +1,3 @@
-//! The transcript keeps one row for each sub-agent. The panel beside the chat
-//! shows what each is doing, and the user can tell which one asks for something.
-
 mod support;
 
 #[path = "sub_agents/control.rs"]
@@ -19,7 +16,6 @@ use meridian_ui::shell::Shell;
 use meridian_ui::theme::Motion;
 use serde_json::json;
 
-/// A thread whose newest run has the given state.
 struct Chat {
     shell: Shell,
     run: RunId,
@@ -142,8 +138,6 @@ impl Chat {
     }
 }
 
-/// Where `text` is painted, once for every place that shows it. Rows that do
-/// nothing are paint alone, so the accessibility tree would miss them.
 fn painted(harness: &Harness<'_, Shell>, text: &str) -> Vec<egui::Rect> {
     let shapes = harness.output().shapes.iter();
     shapes
@@ -165,7 +159,6 @@ fn click(harness: &mut Harness<'_, Shell>, label: &str) {
     harness.run_steps(8);
 }
 
-/// Edits what the shell shows, as an update from the server would.
 fn edit(harness: &mut Harness<'_, Shell>, change: impl FnOnce(&mut ThreadState)) {
     change(harness.state_mut().model.thread.as_mut().unwrap());
     harness.run_steps(4);
@@ -214,7 +207,6 @@ fn a_launch_opens_what_its_sub_agent_did_beside_the_chat() {
     assert!(below.is_sorted_by(|a, b| a.bottom() <= b.top()));
     assert!(!shows(&harness, "Open suite"));
 
-    // One inside another opens in its place, and back leads out again.
     click(&mut harness, "Sub-agent: Check the tests");
     assert!(shows(&harness, "Open suite") && !shows(&harness, "Find slow spots."));
     click(&mut harness, "Back to Explore the lexer");
@@ -224,7 +216,6 @@ fn a_launch_opens_what_its_sub_agent_did_beside_the_chat() {
     click(&mut harness, "Open Check the tests: 1 step");
     assert!(shows(&harness, "Open suite"));
 
-    // The row of the open one closes it.
     click(&mut harness, "Sub-agent: Explore the lexer");
     assert!(shows(&harness, "Find slow spots."));
     click(&mut harness, "Sub-agent: Explore the lexer");
@@ -248,7 +239,6 @@ fn the_panel_tells_what_every_sub_agent_is_doing() {
         TurnItemStatus::Streaming,
         "Search for tokens",
     );
-    // A call that ends while an earlier one goes on is not what it is at.
     chat.call(Some(&audit), "Read token.rs");
     let deploy = chat.add(
         None,
@@ -266,7 +256,6 @@ fn the_panel_tells_what_every_sub_agent_is_doing() {
     );
     chat.call(Some(&broken), "Read schema.sql");
     let mut harness = chat.open();
-    // The transcript tells it too, while the panel is closed.
     assert!(shows(&harness, "Search for tokens"));
 
     click(&mut harness, "Agents, 2 active");
@@ -280,7 +269,6 @@ fn the_panel_tells_what_every_sub_agent_is_doing() {
     let finished = painted(&harness, "Finished")[0];
     assert!(rows[1].bottom() <= finished.top() && finished.bottom() <= rows[2].top());
 
-    // It follows along.
     edit(&mut harness, |state| {
         item(state, &audit).status = TurnItemStatus::Completed;
         for item in &mut state.turn_items {
@@ -361,7 +349,6 @@ fn the_panel_shares_its_place_with_changed_files() {
     assert!(shows(&harness, "Look around"));
     click(&mut harness, "Changed files");
     assert!(!shows(&harness, "Look around"));
-    // Closing the files leads back to the sub-agent.
     click(&mut harness, "Changed files");
     assert!(shows(&harness, "Look around"));
 }
@@ -384,14 +371,12 @@ fn answers_fit_the_card_at_every_width() {
             let others = &answers[index + 1..];
             assert!(others.iter().all(|other| !other.intersects(*answer)));
         }
-        // The card keeps to the column of the row that waits for it.
         let row = harness.get_by_label("Sub-agent: Fix the build").rect();
         let question = painted(&harness, "Run this command?")[0];
         let card = harness
             .output()
             .shapes
             .iter()
-            // A frame paints as one group with its shadow.
             .flat_map(|clipped| match &clipped.shape {
                 egui::Shape::Vec(group) => group.as_slice(),
                 shape => std::slice::from_ref(shape),
@@ -448,10 +433,8 @@ fn an_approval_names_its_sub_agent_while_the_work_is_folded() {
     let mut harness = chat.open();
     assert!(shows(&harness, "Run this command?"));
     assert!(shows(&harness, "make clean"));
-    // The row and the card.
     assert_eq!(painted(&harness, "Fix the build").len(), 2);
 
-    // Once settled it is part of what the sub-agent did.
     let state = harness.state_mut().model.thread.as_mut().unwrap();
     let request = &mut state.runtime_requests[0];
     request.resolved_at = Some(support::now());
@@ -475,7 +458,6 @@ fn a_question_names_its_sub_agent() {
 
 #[test]
 fn a_launch_is_live_until_its_background_work_ends() {
-    // The launch row is the only thing on screen that can spin here.
     let is_live = |work: TurnItemKind, status: TurnItemStatus| {
         let mut chat = Chat::new(RunStatus::Completed);
         let outer = chat.call(None, "Outer");
