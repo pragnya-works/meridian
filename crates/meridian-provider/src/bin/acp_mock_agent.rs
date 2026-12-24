@@ -17,6 +17,9 @@
 //! them all for a prompt ending in `recall`. A prompt ending in `reject` is
 //! refused before any output, and one ending in `exit now` kills the agent.
 //! `MOCK_LOAD_FAILS=1` makes `session/load` fail.
+//! With `MOCK_AUTO_MODE=1` a session starts in a mode of its own choosing, as
+//! Claude Code's does, and offers `default` to ask in; `MOCK_SET_MODE_FAILS=1`
+//! refuses the switch.
 //! The prompt `script:` plays messages the test wrote; see `mock_script`.
 
 use serde_json::{Value, json};
@@ -395,7 +398,12 @@ pub fn main() {
     let late_config = std::env::var_os("MOCK_LATE_CONFIG").is_some();
     let config_options = late_config || std::env::var("MOCK_CONFIG_OPTIONS").is_ok();
     let mut agent = Agent {
-        mode: if config_options { "build" } else { "default" }.to_owned(),
+        mode: match () {
+            () if config_options => "build",
+            () if std::env::var_os("MOCK_AUTO_MODE").is_some() => "auto",
+            () => "default",
+        }
+        .to_owned(),
         opencode: std::env::var_os("MOCK_OPENCODE_QUESTIONS").is_some(),
         steering: std::env::var_os("MOCK_STEERING").is_some(),
         ..Agent::default()
@@ -471,13 +479,18 @@ pub fn main() {
                 "models":{"currentModelId":"fast","availableModels":[
                     {"modelId":"fast","name":"Fast"},{"modelId":"smart","name":"Smart"}
                 ]},
-                "modes":{"currentModeId":"default","availableModes":[
-                    {"id":"default","name":"Default"},{"id":"plan","name":"Plan"}
+                "modes":{"currentModeId":agent.mode,"availableModes":[
+                    {"id":"default","name":"Default"},{"id":"plan","name":"Plan"},
+                    {"id":"auto","name":"Auto"}
                 ]}
             }})),
             "session/set_model" => {
                 agent.model = params["modelId"].as_str().map(str::to_owned);
                 write(json!({"jsonrpc":"2.0","id":id,"result":{}}));
+            }
+            "session/set_mode" if std::env::var_os("MOCK_SET_MODE_FAILS").is_some() => {
+                write(json!({"jsonrpc":"2.0","id":id,
+                    "error":{"code":-32603,"message":"mode refused"}}));
             }
             "session/set_mode" => {
                 agent.mode = params["modeId"].as_str().unwrap_or("default").to_owned();

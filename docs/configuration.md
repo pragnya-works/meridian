@@ -41,6 +41,8 @@ Meridian talks directly to `codex app-server`. The other presets use ACP over st
 
 Open **Settings**, choose **Agents**, and turn an installed agent on or off. Enable uses the command Meridian already knows for that agent, including the Claude Agent ACP bridge when `claude-agent-acp` itself is not installed but `claude` and `npx` are. An agent that is not on this machine stays off, and Enable does not ask for a path. Meridian writes `providers.json` and updates the running registry immediately.
 
+A thread set to **Ask first** or **Accept edits** puts an ACP agent that has a mode for asking, such as Claude Code's `default`, into that mode, whatever mode the agent would start in by itself. The turn does not run if the agent refuses the switch.
+
 For a single launch, pass `--acp my-agent=my-agent-cli,acp`. That process wins over the saved agent with the same id until restart. A hand-edited `providers.json` is picked up by **Rescan** in Agents, or by restarting:
 
 ```json

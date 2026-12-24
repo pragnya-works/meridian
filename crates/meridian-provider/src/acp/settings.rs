@@ -5,7 +5,7 @@ use super::config::{Discovery, LiveConfig, Setting};
 use super::{AcpSession, FixedModel, LaunchProfile, SETTING_WAIT, SETTLE_LIMIT, SETTLE_QUIET};
 use crate::{ProviderError, ProviderTurnRequest};
 use meridian_acp::AcpClient;
-use meridian_core::domain::InteractionMode;
+use meridian_core::domain::{InteractionMode, RuntimeMode};
 use serde_json::{Value, json};
 
 impl LaunchProfile {
@@ -76,9 +76,10 @@ impl LaunchProfile {
         }
 
         let discovery = session.discovery();
+        let asking = asking_mode(&request.thread.runtime_mode, &discovery.modes());
         let wanted_mode = match request.thread.interaction_mode {
             InteractionMode::Plan => discovery.plan_mode(),
-            InteractionMode::Default => settings.default_mode.clone(),
+            InteractionMode::Default => asking.clone().or_else(|| settings.default_mode.clone()),
         };
         if let Some(mode) = wanted_mode
             && discovery.current_mode().as_deref() != Some(mode.as_str())
@@ -101,6 +102,10 @@ impl LaunchProfile {
                         discovery.apply_reply(setting, &value, &reply);
                         true
                     });
+                }
+                // Whatever mode the session is in now may act without asking.
+                Err(error) if asking.is_some() => {
+                    return Err(session.failure("could not set the agent to ask first", error));
                 }
                 Err(error) => tracing::warn!(%error, mode, "ACP mode switch failed"),
             }
@@ -156,6 +161,21 @@ impl LaunchProfile {
         });
         Ok(())
     }
+}
+
+/// The mode in which the agent asks before it changes anything, for a thread
+/// that does not give it that say; what the thread does allow is then answered
+/// without the user. An agent's own default can be to decide by itself: Claude
+/// Code's lets it write in the workspace unasked.
+fn asking_mode(access: &RuntimeMode, offered: &[String]) -> Option<String> {
+    let asks = matches!(
+        access,
+        RuntimeMode::ApprovalRequired | RuntimeMode::AutoAcceptEdits
+    );
+    offered
+        .iter()
+        .find(|mode| asks && *mode == "default")
+        .cloned()
 }
 
 /// Waits for the agent's burst of setting reports to end. The session's

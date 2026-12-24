@@ -1166,3 +1166,61 @@ async fn launch_errors_distinguish_a_missing_agent_from_an_invalid_folder() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_thread_that_asks_first_moves_an_agent_that_decides_for_itself() {
+    let mut config = provider_config();
+    config.env = vec![("MOCK_AUTO_MODE".to_owned(), "1".to_owned())];
+    let provider = AcpProvider::new(config);
+    let thread_id = ThreadId::new();
+    // One session, as the thread's access is changed between turns.
+    for (access, reply) in [
+        (RuntimeMode::FullAccess, "acp mock: hi [mode=auto]"),
+        (RuntimeMode::ApprovalRequired, "acp mock: hi"),
+        (RuntimeMode::Auto, "acp mock: hi [mode=auto]"),
+        (RuntimeMode::AutoAcceptEdits, "acp mock: hi"),
+    ] {
+        let spec = TurnSpec {
+            runtime_mode: access.clone(),
+            ..TurnSpec::new("hi")
+        };
+        let events = run_turn_on(&provider, spec, thread_id.clone()).await;
+        assert_eq!(assistant_text(&events), reply, "{access:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_turn_that_cannot_make_the_agent_ask_does_not_run() {
+    let mut config = provider_config();
+    config.env = ["MOCK_AUTO_MODE", "MOCK_SET_MODE_FAILS"]
+        .map(|name| (name.to_owned(), "1".to_owned()))
+        .into();
+    let spec = TurnSpec {
+        runtime_mode: RuntimeMode::ApprovalRequired,
+        ..TurnSpec::new("hi")
+    };
+    let thread_id = ThreadId::new();
+    let (events, mut received) = mpsc::channel(64);
+    let request = request(&spec, thread_id);
+    let error = AcpProvider::new(config)
+        .start_turn(request, events)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("ask first"), "{error}");
+    assert!(
+        received.try_recv().is_err(),
+        "nothing was sent to the agent"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_mode_switch_does_not_stop_a_turn_that_asks_for_nothing() {
+    let mut config = provider_config();
+    config.env = vec![("MOCK_SET_MODE_FAILS".to_owned(), "1".to_owned())];
+    let spec = TurnSpec {
+        interaction_mode: InteractionMode::Plan,
+        ..TurnSpec::new("hi")
+    };
+    let events = run_turn(&AcpProvider::new(config), spec).await;
+    assert_eq!(assistant_text(&events), "acp mock: hi");
+}
