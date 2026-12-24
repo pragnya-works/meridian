@@ -187,7 +187,7 @@ The macOS preview runs on Apple Silicon and Intel Macs with macOS 13 or later. P
 - Local-first doesn't mean offline. Agents and configured model endpoints can still use the network and receive workspace content.
 - Meridian connects to Codex directly and to the other presets over ACP. Claude Code uses the Claude Agent ACP bridge.
 - A custom model needs OpenCode 2.x on the machine running Meridian. The endpoint must support streaming and tool calls over OpenAI Chat Completions or Anthropic Messages.
-- meridian serve listens on 127.0.0.1:7373 by default. meridian mcp starts a runtime for stdio clients. Use one runtime per database.
+- meridian serve listens on 127.0.0.1:7373 by default. meridian mcp serves stdio clients, also while the app is open. Their threads ask for approval unless --max-access allows more.
 - Meridian is open source under the MIT license. The source is at ${sourceRepo}, and issues go to ${sourceIssues}.
 
 ## Pages

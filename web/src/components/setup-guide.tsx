@@ -66,7 +66,7 @@ export function SetupGuide() {
               <h2 id="host-heading">Run Meridian separately from the app</h2>
               <p>For local CLI use, <code>meridian serve</code> listens on <code>127.0.0.1:7373</code> by default and prints an auth token. Set <code>MERIDIAN_AUTH_TOKEN</code> on the client, then connect:</p>
               <pre><code>meridian ui --connect ws://127.0.0.1:7373</code></pre>
-              <p><code>meridian mcp</code> starts a runtime for stdio clients. Use one Meridian runtime per database.</p>
+              <p><code>meridian mcp</code> serves stdio clients, also while the app is open. Their threads ask for approval by default. Pass <code>--max-access</code> to allow more.</p>
             </section>
           </div>
         </div>

@@ -576,7 +576,7 @@ test('feature demos disclose provider limits and what Meridian actually stores o
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toBeHidden();
   }
-  await expect(page.getByText('Use one runtime per database.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Their threads ask for approval unless you allow more.', { exact: false })).toBeVisible();
 });
 
 test('mobile navigation, demo, and FAQ work repeatedly with reduced motion', async ({ page }) => {

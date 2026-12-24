@@ -41,7 +41,7 @@ const cards: { icon: IconName; title: string; body: ReactNode }[] = [
   {
     icon: 'terminal',
     title: 'Scriptable over MCP',
-    body: <><code>meridian mcp</code> starts a runtime for stdio clients. Use one runtime per database.</>,
+    body: <><code>meridian mcp</code> serves stdio clients, also while the app is open. Their threads ask for approval unless you allow more.</>,
   },
 ];
 
