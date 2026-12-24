@@ -306,6 +306,14 @@ pub enum TurnItemStatus {
     Cancelled,
 }
 
+impl TurnItemStatus {
+    /// Whether the item is not over. Agents differ in what they call a step
+    /// that is under way, so both count.
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Pending | Self::Streaming)
+    }
+}
+
 /// A snapshot of the visible text received from the provider. Byte offsets
 /// identify the first chunk and the end of the measured prefix of the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

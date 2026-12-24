@@ -1069,9 +1069,11 @@ impl Orchestrator {
                     ));
                 }
 
-                for item in state.turn_items.iter().filter(|item| {
-                    item.run_id.as_ref() == Some(run_id) && item.status == TurnItemStatus::Streaming
-                }) {
+                for item in state
+                    .turn_items
+                    .iter()
+                    .filter(|item| item.run_id.as_ref() == Some(run_id) && item.status.is_open())
+                {
                     let mut item = item.clone();
                     item.status = match status {
                         // One still on its way did not arrive, unless the

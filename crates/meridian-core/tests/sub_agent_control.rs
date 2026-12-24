@@ -437,6 +437,31 @@ fn an_id_that_is_taken_is_no_retry() {
 }
 
 #[test]
+fn a_turn_that_ends_leaves_nothing_of_it_open() {
+    // Claude Code calls a command that runs "pending".
+    for status in [
+        TerminalRunStatus::Completed,
+        TerminalRunStatus::Failed,
+        TerminalRunStatus::Interrupted,
+    ] {
+        let mut turn = Turn::new();
+        let command = turn.call(None, TurnItemStatus::Pending);
+        turn.finish(status);
+        assert!(!turn.item(&command).status.is_open());
+    }
+}
+
+#[test]
+fn a_sub_agent_with_only_a_pending_step_still_works() {
+    let mut turn = Turn::new();
+    let launch = turn.call(None, DONE);
+    turn.update(&launch, LIVE);
+    turn.call(Some(&launch), TurnItemStatus::Pending);
+    turn.update(&launch, DONE);
+    assert_eq!(turn.stop(&launch).unwrap().effects.len(), 1);
+}
+
+#[test]
 fn a_message_needs_text_and_a_sub_agent_that_works_on() {
     let mut turn = Turn::new();
     let launch = turn.call(None, LIVE);

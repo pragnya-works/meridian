@@ -94,7 +94,7 @@ fn works(state: &ThreadState, launch: &TurnItem, ended: Option<&TurnItemId>) -> 
     // A plan stays open for as long as it can still change, and a message on
     // its way is the user's doing.
     let open = |item: &&TurnItem| {
-        item.status == TurnItemStatus::Streaming
+        item.status.is_open()
             && !matches!(item.kind, TurnItemKind::Plan | TurnItemKind::UserMessage)
             && Some(&item.id) != ended
     };

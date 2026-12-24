@@ -202,11 +202,8 @@ pub(super) fn turn_item(
     };
     // The provider knows nothing of what the user asked. It holds until the
     // sub-agent ends, so one that is launched again starts afresh.
-    let works = |status: &TurnItemStatus| {
-        matches!(status, TurnItemStatus::Pending | TurnItemStatus::Streaming)
-    };
-    let stopping = existing.is_some_and(|item| item.stop_requested() && works(&item.status));
-    let ended = !works(&item.status);
+    let stopping = existing.is_some_and(|item| item.stop_requested() && item.status.is_open());
+    let ended = !item.status.is_open();
     item.set_stop_requested(stopping && !ended);
     let stopped = if ended {
         sub_agents::completed_stops(state, &item, now).collect()

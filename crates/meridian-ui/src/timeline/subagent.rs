@@ -108,7 +108,7 @@ impl<'a> SubAgents<'a> {
     /// Whether the sub-agent still works. An agent can go on while its
     /// sub-agent works in the background, so the launch alone does not tell.
     fn is_live(&self, launch: &TurnItem) -> bool {
-        launch.status == TurnItemStatus::Streaming
+        launch.status.is_open()
             // A plan stays open for as long as it can still change, and a
             // message on its way is the user's doing.
             || self.items(&launch.id).any(|item| {
