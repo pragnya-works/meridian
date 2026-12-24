@@ -12,7 +12,6 @@ import kiroIcon from '../../assets/providers/kiro.svg';
 import opencodeIcon from '../../assets/providers/opencode.svg';
 import qwenIcon from '../../assets/providers/qwen.svg';
 
-/** The provider marks are single-colour SVGs; masking lets them take `currentColor`. */
 export function ProviderIcon({ src, size = 16, className }: { src: string; size?: number; className?: string }) {
   const image = `url("${src}")`;
   const style: CSSProperties = { width: size, height: size, WebkitMaskImage: image, maskImage: image };
@@ -33,10 +32,6 @@ export const providerIcons = {
   qwen: qwenIcon,
 };
 
-/**
- * Presets from crates/meridian-provider/src/catalog.rs, in catalog order.
- * `hint` is the preset's install hint, which `meridian doctor` prints when the agent is missing.
- */
 export const agents = [
   { id: 'claude', name: 'Claude Code', icon: claudeIcon, protocol: 'Acp', bin: 'claude-agent-acp', hint: 'npm i -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp' },
   { id: 'codex', name: 'Codex', icon: codexIcon, protocol: 'CodexAppServer', bin: 'codex', hint: 'npm i -g @openai/codex' },

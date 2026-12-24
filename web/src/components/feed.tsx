@@ -373,7 +373,6 @@ export function DemoDialog({ selection, onSelect }: { selection: DemoSelection |
 
 export function FeatureGallery({ onOpen, paused }: { onOpen: (selection: DemoSelection) => void; paused: boolean }) {
   const [filter, setFilter] = useState<Category>('highlights');
-  // Filtered-out demos stay in the document so the HTML includes every summary.
   const shown = new Set(visibleShots(filter).map((shot) => shot.id));
 
   return (

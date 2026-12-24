@@ -1,13 +1,3 @@
-/**
- * The hero film's storyboard. Everything on screen is a pure function of the
- * film time `t` in milliseconds, so the film can loop, pause and jump to a
- * chapter like a video, and the prerendered page shows a real frame of it.
- *
- * Coordinates are in the window's own pixels: the app window is laid out at a
- * fixed 1040 by 585 and a camera scales it into the stage. On narrow stages the
- * thread column reflows to 488 pixels and the camera uses the `tight` shots.
- */
-
 export const W = 1040;
 export const H = 585;
 
@@ -21,7 +11,6 @@ export const chapters = [
 ] as const;
 
 export const END = 40300;
-/** The frame shown before the film starts, without JavaScript and with reduced motion. */
 export const POSTER = chapters[2].poster;
 
 export function chapterAt(t: number) {
@@ -79,14 +68,10 @@ export const T = {
 export const draftText = 'Add a request ID to every response';
 export const followUp = 'Add a test for a missing header';
 
-// ---------- Easing and interpolation ----------
-
 export const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 export const easeInOut = (p: number) => (p < 0.5 ? 4 * p * p * p : 1 - (-2 * p + 2) ** 3 / 2);
-/** A hand on a trackpad: a soft start, a quick middle and a long settle. */
 export const easePointer = (p: number) => 1 - (1 - p ** 1.35) ** 3;
 
-/** A deterministic pseudo-random sequence, so typing jitter is the same on every loop. */
 function jitter(seed: number) {
   let state = seed;
   return () => {
@@ -95,7 +80,6 @@ function jitter(seed: number) {
   };
 }
 
-/** Per-character times for human-looking typing. */
 function typing(text: string, start: number, pace: number, seed: number) {
   const random = jitter(seed);
   let at = start;
@@ -115,7 +99,6 @@ const countBefore = (times: readonly number[], t: number) => {
   return count;
 };
 
-/** Words of a streamed reply that have arrived by `t`. */
 export function streamed(text: string, start: number, t: number, pace = 70) {
   if (t < start) return '';
   const words = text.split(' ');
@@ -124,8 +107,6 @@ export function streamed(text: string, start: number, t: number, pace = 70) {
 }
 
 export const between = (t: number, from: number, to: number) => t >= from && t < to;
-
-// ---------- Thread state ----------
 
 export type ThreadId = 'a' | 'b';
 export type ThreadStatus = 'working' | 'approval' | 'input' | 'idle';
@@ -165,8 +146,6 @@ export function elapsedLabel(since: number, t: number) {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-// ---------- Composer state ----------
-
 export function draftTyped(t: number) {
   return draftText.slice(0, countBefore(draftKeys, t));
 }
@@ -181,8 +160,6 @@ export const typingNow = (t: number) =>
 
 export const queued = (t: number) => between(t, T.queued, T.claim);
 
-// ---------- Reasoning effort ----------
-
 export const efforts = [
   { name: 'Low', detail: 'Fast responses with lighter reasoning' },
   { name: 'Medium', detail: 'Balances speed and reasoning depth' },
@@ -190,27 +167,21 @@ export const efforts = [
   { name: 'Extra high', detail: 'Extra depth for the hardest problems' },
 ] as const;
 
-/** Where the thread starts: the model's own default. */
 const defaultEffort = 1;
 const topEffort = efforts.length - 1;
 
-/** The thumb's place on the scale, fractional while it is dragged. */
 export function effortPosition(t: number) {
   const p = clamp01((t - T.effortDrag) / (T.effortDropped - T.effortDrag));
   return defaultEffort + (topEffort - defaultEffort) * easeInOut(p);
 }
 
-/** How brightly the track is lit, and for how long it has been. */
 export function effortLight(t: number) {
-  // The moments the thumb comes to read the two levels that light the track.
   const half = (T.effortDropped - T.effortDrag) / 2;
   const caught = T.effortDrag + half * 0.63;
   const full = T.effortDrag + half * 1.37;
   if (t < caught) return { glow: 0, age: 0 };
   return { glow: 0.55 + 0.45 * clamp01((t - full) / 250), age: (t - caught) / 1000 };
 }
-
-// ---------- Cursor ----------
 
 export type Point = readonly [number, number];
 export type Target =
@@ -268,21 +239,16 @@ export function moveIndex(t: number) {
   return index;
 }
 
-/** True once the pointer has settled on `target`, until it heads somewhere else. */
 export function hovering(t: number, target: Target) {
   const move = moves[moveIndex(t)];
   return move.to === target && t >= move.at + move.dur * 0.75;
 }
 
-/** True while the thumb is held down and dragged. */
 export const dragging = (t: number) => between(t, T.effortDrag - 50, T.effortDropped);
 
-/** True for the moment a click on `target` is held down. */
 export function pressing(t: number, target: Target) {
   return hovering(t, target) && clicks.some((at) => t >= at - 30 && t < at + 130);
 }
-
-// ---------- Camera ----------
 
 export type Rect = { x: number; y: number; w: number; h: number };
 type Shot = { at: number; dur: number; wide: Rect; tight?: Rect };
@@ -294,7 +260,6 @@ export const shots: Shot[] = [
   { at: 0, dur: 0, wide: full, tight: main },
   { at: 500, dur: 1100, wide: { x: 270, y: 105, w: 740, h: 345 }, tight: { x: 376, y: 115, w: 520, h: 345 } },
   { at: 2800, dur: 700, wide: { x: 270, y: 70, w: 740, h: 380 }, tight: { x: 404, y: 100, w: 520, h: 360 } },
-  // The other agent's models and the slider beside them need the most room.
   { at: 4200, dur: 600, wide: { x: 290, y: 24, w: 740, h: 420 }, tight: { x: 408, y: 24, w: 620, h: 420 } },
   { at: 7150, dur: 600, wide: { x: 270, y: 105, w: 740, h: 345 }, tight: { x: 376, y: 130, w: 520, h: 340 } },
   { at: 8450, dur: 1100, wide: full, tight: main },
@@ -308,7 +273,6 @@ export const shots: Shot[] = [
   { at: 38100, dur: 1200, wide: full, tight: main },
 ];
 
-/** The two framings the camera is between at `t`, and how far along it is. */
 export function cameraAt(t: number, narrow: boolean): { from: Rect; to: Rect; p: number } {
   let index = 0;
   for (let i = 0; i < shots.length; i += 1) if (shots[i].at <= t) index = i;
@@ -321,7 +285,6 @@ export function cameraAt(t: number, narrow: boolean): { from: Rect; to: Rect; p:
   };
 }
 
-/** Fades in after a loop or a fresh start, and out just before the loop. */
 export function loopFade(t: number) {
   if (t < 320) return 1 - t / 320;
   if (t > END - 260) return (t - (END - 260)) / 260;

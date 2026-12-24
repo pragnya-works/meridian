@@ -1,8 +1,6 @@
-/* The standalone 404 page. It loads only the shared tokens and this file, not Tailwind or the site stylesheet. */
 @import "./tokens.css";
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-/* Scroll containers keep scrolling but never show a bar. */
 * { scrollbar-width: none !important; }
 ::-webkit-scrollbar { display: none !important; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -12,7 +10,6 @@ code, kbd { font: inherit; font-family: var(--mono); }
 svg { display: block; flex: none; }
 
 :root {
-  /* Nothing is live on this page, so the eyebrow takes the failed lookup's red instead of the accent. */
   --nf-bad: light-dark(#d9474d, #ec6a6e);
 }
 body {
@@ -65,8 +62,6 @@ body {
 .nf-home:active { transform: scale(0.98); }
 .nf-home svg { transform: rotate(-90deg); }
 
-/* ---------- Stage and window ---------- */
-
 .nf-stage { padding: 40px; border: 1px solid var(--stage-border); border-radius: 20px; background: var(--stage-fill); }
 .nf-window {
   display: grid;
@@ -79,7 +74,6 @@ body {
   box-shadow: 0 0 0 1px light-dark(rgba(17, 18, 20, 0.12), #08090a), 0 0 0 5px light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.07)), 0 48px 90px -30px light-dark(rgba(38, 34, 26, 0.32), rgba(0, 0, 0, 0.7)), 0 16px 32px -12px light-dark(rgba(38, 34, 26, 0.16), rgba(0, 0, 0, 0.4));
 }
 .nf-titlebar { display: flex; align-items: center; gap: 14px; height: 40px; padding: 0 12px 0 14px; border-bottom: 1px solid var(--f-border); }
-/* An inactive macOS window shows grey lights. */
 .nf-lights { display: flex; gap: 7px; }
 .nf-lights i { width: 10px; height: 10px; border-radius: 50%; background: var(--f-border-strong); }
 .nf-titlebar strong { overflow: hidden; color: var(--f-strong); font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
@@ -90,7 +84,6 @@ body {
 .nf-bubble { display: flex; gap: 0.3em; justify-self: end; max-width: 82%; margin: 12px 0 8px; padding: 7px 12px; border: 1px solid var(--f-border); border-radius: 14px 14px 4px 14px; background: var(--f-raised); color: var(--f-strong); font-size: 13.5px; white-space: nowrap; }
 .nf-bubble code { min-width: 0; overflow: hidden; font-size: 12.5px; text-overflow: ellipsis; }
 
-/* 32px rows; the 15px glyph sits 8px down, so its centre is 7.5px across and a 1px rail at left 7px lands on whole pixels. */
 .nf-step { position: relative; display: grid; grid-template-columns: 15px auto minmax(0, 1fr) auto; align-items: center; column-gap: 8px; height: 32px; color: var(--f-muted); white-space: nowrap; }
 .nf-step:not(:last-child)::after { content: ""; position: absolute; top: 26px; left: 7px; width: 1px; height: 11px; background: var(--f-border-strong); transform-origin: top; }
 .nf-step .nf-chip { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -120,9 +113,6 @@ body {
 .nf-tools > span { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; }
 .nf-tools .nf-send { border-radius: 50%; background: var(--f-raised); color: var(--f-faint); }
 
-/* ---------- The run, played once ---------- */
-
-/* The default state is the final frame, so reduced motion and print show the settled thread. */
 @media (prefers-reduced-motion: no-preference) {
   .nf-bubble { animation: nf-rise 360ms var(--ease) both; }
   .nf-step { animation: nf-rise 280ms var(--ease) var(--at) both; }
@@ -147,8 +137,6 @@ body {
 @keyframes nf-turn { to { transform: rotate(360deg); } }
 @keyframes nf-pulse { 0% { opacity: 1; } 45% { opacity: 0.45; } 82% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes nf-blink { 50% { opacity: 0; } }
-
-/* ---------- Narrow screens ---------- */
 
 @media (max-width: 1149px) {
   .nf-main { grid-template-columns: minmax(0, 1fr) 520px; gap: 48px; }

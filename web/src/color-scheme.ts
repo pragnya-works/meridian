@@ -5,17 +5,10 @@ export type ColorScheme = 'light' | 'dark';
 const storageKey = 'meridian-color-scheme';
 const darkQuery = '(prefers-color-scheme: dark)';
 
-/** Browser chrome for each scheme, the same color as `--page` in styles.css. */
 export const themeColors: Record<ColorScheme, string> = { light: '#ffffff', dark: '#0e0f11' };
 
-/**
- * Runs in the head before first paint. Without a saved choice, or without
- * JavaScript, the page follows the system through `color-scheme: light dark`.
- * Mirrors `apply` for a saved choice.
- */
 export const colorSchemeScript = `try{var c=localStorage.getItem(${JSON.stringify(storageKey)});if(c==="light"||c==="dark"){document.documentElement.dataset.colorScheme=c;document.querySelector('meta[name="color-scheme"]').content=c;document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.content=${JSON.stringify(themeColors)}[c]})}}catch(e){}`;
 
-/** Head markup for every page, in order: the script updates the meta tags above it. */
 export const colorSchemeHead = [
   '<meta name="color-scheme" content="light dark">',
   `<meta name="theme-color" content="${themeColors.light}" media="(prefers-color-scheme: light)">`,
@@ -41,7 +34,6 @@ function currentScheme(): ColorScheme {
   return chosen === 'light' || chosen === 'dark' ? chosen : systemScheme();
 }
 
-/** Switches every color at once, so elements with color transitions don't trail the rest. */
 function apply(choice: ColorScheme | null) {
   const pause = document.createElement('style');
   pause.textContent = '*,*::before,*::after{transition:none!important}';
@@ -57,19 +49,16 @@ function apply(choice: ColorScheme | null) {
   pause.remove();
 }
 
-/** Saves a choice only while it differs from the system, so matching it follows the system again. */
 export function setColorScheme(scheme: ColorScheme) {
   const choice = scheme === systemScheme() ? null : scheme;
   try {
     if (choice) localStorage.setItem(storageKey, choice);
     else localStorage.removeItem(storageKey);
   } catch {
-    // Without storage the choice lasts until the page reloads.
   }
   apply(choice);
 }
 
-/** Applies choices made in other tabs. */
 export function followSavedColorScheme() {
   window.addEventListener('storage', (event) => {
     if (event.key === storageKey || event.key === null) apply(savedScheme());
@@ -87,7 +76,6 @@ function subscribe(notify: () => void) {
   };
 }
 
-/** The scheme on screen. The prerendered page assumes light until it hydrates. */
 export function useColorScheme() {
   return useSyncExternalStore<ColorScheme>(subscribe, currentScheme, () => 'light');
 }

@@ -171,8 +171,6 @@ test('the update manifest relays verbatim with no caching', async () => {
     const missing = await latestMacosManifest(bucket);
     expect(missing.status).toBe(404);
 
-    // Byte-for-byte relay, whatever the schema grows into: the signature
-    // inside is what authenticates the manifest, not the worker.
     const manifest = JSON.stringify({
       tag: 'v0.1.0-preview.9',
       build: 9,

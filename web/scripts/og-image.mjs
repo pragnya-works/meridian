@@ -1,7 +1,3 @@
-// Renders the social card from the built site's stylesheet and fonts. The
-// composition is deliberately static: a cropped workspace, parallel agent
-// threads, a passing test, and the resulting diff. Run `pnpm run build` first,
-// then `pnpm run og`.
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
@@ -33,7 +29,7 @@ const icons = Object.fromEntries(await Promise.all(Object.entries(iconFiles).map
   `data:image/svg+xml;base64,${(await readFile(file(path))).toString('base64')}`,
 ])));
 
-const css = /* css */ `
+const css = `
   @font-face { font-family: OGSans; src: local("AvenirNext-DemiBold"); }
   @font-face { font-family: OGSerif; src: local("HoeflerText-Regular"); }
   @font-face { font-family: OGSerifItalic; src: local("HoeflerText-Italic"); }
@@ -136,7 +132,6 @@ function paintDawn() {
     const yy = (y + 0.5) / 2;
     for (let x = 0; x < width; x += 1) {
       const xx = (x + 0.5) / 2;
-      // Blend two elliptical arcs, then light the ridges along their contours.
       const left = Math.hypot((xx - 680) * 0.94, (yy + 349) * 1.03) - 721;
       const right = Math.hypot((xx - 388) * 0.85, (yy + 594) * 1.04) - 902;
       const fold = Math.max(left, right) + 48 * Math.log1p(Math.exp(-Math.abs(left - right) / 48)) - 80 * gauss(xx - 630, 427) * gauss(yy - 168, 169);
@@ -147,7 +142,6 @@ function paintDawn() {
       const t = fold + 12 * face + 38 * gauss(yy - 420, 119) - 16 * gauss(xx - 1120, 132);
       const presence = Math.min(1, Math.max(0, (fold + 114) / 207)) * (1 - 0.87 * gauss(xx - 610, 385) * gauss(yy - 134, 128));
       const lift = gleam * (0.32 + 0.94 * gauss(t - 94, 74) + gauss(t - 251, 68)) + face * 1.2 - gauss(phase - 0.12, 0.16) * 0.37;
-      // Coordinate-based grain keeps regeneration deterministic.
       let hash = Math.imul(x + 1, 374761393) + Math.imul(y + 1, 668265263);
       hash = Math.imul(hash ^ (hash >>> 13), 1274126177);
       const grain = (((hash ^ (hash >>> 16)) >>> 0) / 4294967295 - 0.5) * 2.96;
@@ -224,7 +218,6 @@ try {
     viewport: { width: 2400, height: 1260 },
     reducedMotion: 'reduce',
   });
-  // Keep the app from hydrating. Disabling scripting also hides canvas in Chromium.
   await page.route('**/*.js', (route) => route.abort());
   await page.goto(server.resolvedUrls.local[0]);
   await page.evaluate(compose, { css, icons, threads, hunk });

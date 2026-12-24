@@ -54,11 +54,6 @@ const colorScheme: Plugin = {
   },
 };
 
-/**
- * Cloudflare serves 404.html for unknown paths at any depth, where the relative
- * URLs that `base: './'` produces would point below the missing path. The 404
- * page alone gets root-absolute URLs, and the build fails if one stays relative.
- */
 const missingPageUrls: Plugin = {
   name: 'meridian-404-urls',
   apply: 'build',

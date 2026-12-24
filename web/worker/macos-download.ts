@@ -55,9 +55,6 @@ function parseDmgPath(pathname: string) {
   return parts.length === 2 && tagPattern.test(parts[0]) && parts[1] === dmgName ? parts[0] : undefined;
 }
 
-// The update manifest relayed verbatim for the app's updater: the signature
-// inside is what authenticates it, so the worker stays a dumb pipe and any
-// future manifest fields flow through without a redeploy.
 export async function latestMacosManifest(bucket: DownloadBucket) {
   try {
     const manifest = await bucket.get(latestKey);
@@ -98,7 +95,6 @@ function artifactHeaders(object: StoredObject) {
   return headers;
 }
 
-// A single byte range per RFC 9110. Multiple or malformed ranges are ignored, so the full file is sent.
 function byteRange(header: string | null, size: number): ByteRange | 'unsatisfiable' | undefined {
   const match = header?.match(/^bytes=(\d*)-(\d*)$/);
   if (!match || (!match[1] && !match[2])) return undefined;

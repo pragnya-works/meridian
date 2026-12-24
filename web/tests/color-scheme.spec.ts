@@ -137,7 +137,6 @@ test('dark surfaces stay dark and keep readable text', async ({ page }) => {
   expect(report.mutedOnCard).toBeGreaterThan(4.5);
 });
 
-/** Relative luminance of a computed `rgb()` or `rgba()` color, from 0 (black) to 1 (white). */
 const luminance = (color: string) => {
   const [r, g, b] = color.match(/[\d.]+/g)!.slice(0, 3).map(Number).map((channel) => {
     const c = channel / 255;
@@ -146,7 +145,6 @@ const luminance = (color: string) => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 
-/** Each demo's surface color, resolved where the demo sets its palette. */
 const demoSurfaces = (page: Page, selector: string) => page.locator(selector).evaluateAll((media) => media.map((element) => {
   const probe = document.createElement('i');
   probe.style.backgroundColor = 'var(--s-bg)';
@@ -156,7 +154,6 @@ const demoSurfaces = (page: Page, selector: string) => page.locator(selector).ev
   return color;
 }));
 
-/** The average color of the halftone's drawn dots on the paper (left) half. */
 const halftoneInk = (page: Page) => page.locator('.download-art').evaluate((canvas: HTMLCanvasElement) => {
   const { data } = canvas.getContext('2d')!.getImageData(0, 0, Math.floor(canvas.width / 2), canvas.height);
   const sum = [0, 0, 0];

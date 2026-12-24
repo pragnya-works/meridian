@@ -1,11 +1,5 @@
 import { sourceRepo } from '../links';
 
-/**
- * The Meridian mark: a disc split along a meridian, its accent half raised
- * ahead. This is the small drawing from `design/brand/generate.py`, hinted to a
- * 32 px grid. The left half takes the text color; set `--mark-accent` to recolor
- * the right half on dark surfaces.
- */
 export function BrandMark({ size = 20, className }: { size?: number; className?: string }) {
   return (
     <svg className={className} width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" focusable="false">

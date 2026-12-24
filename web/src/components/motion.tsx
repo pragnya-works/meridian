@@ -29,18 +29,12 @@ export function useInView(ref: RefObject<Element | null>, rootMargin = '0px') {
   return inView;
 }
 
-/** True while the element is on screen and the visitor allows motion. */
 export function useLive(ref: RefObject<Element | null>) {
   const inView = useInView(ref, '-8% 0px');
   const reduced = useReducedMotion();
   return inView && !reduced;
 }
 
-/**
- * Steps through a looping storyboard while `live`. Each entry is how long that
- * step holds. Outside the loop the storyboard rests on `rest`, which is also
- * what the prerendered page shows.
- */
 export function useSequence(durations: readonly number[], live: boolean, rest = durations.length - 1) {
   const [step, setStep] = useState(rest);
   useEffect(() => {
@@ -64,7 +58,6 @@ export function useSequence(durations: readonly number[], live: boolean, rest = 
   return step;
 }
 
-/** Whole-second timer in the desktop app's "14s" format. */
 export function Elapsed({ live, from, className }: { live: boolean; from: number; className?: string }) {
   const [seconds, setSeconds] = useState(from);
   useEffect(() => {
@@ -88,7 +81,6 @@ const thinkGap = 50;
 
 type ThinkLine = { id: number; text: string; phase: 'live' | 'enter' | 'exit' };
 
-/** A status line that shimmers while a state holds, then swaps to the next one. */
 export function ThinkingStates({ states, live, className }: { states: readonly string[]; live: boolean; className?: string }) {
   const [lines, setLines] = useState<ThinkLine[]>([{ id: 0, text: states[0], phase: 'live' }]);
   const longest = states.reduce((widest, state) => (state.length > widest.length ? state : widest));
@@ -131,7 +123,6 @@ export function ThinkingStates({ states, live, className }: { states: readonly s
   );
 }
 
-/** `still` shows the finished check without replaying the entrance. */
 export function SuccessCheck({ state, size = 14, className }: { state: 'in' | 'out' | 'still'; size?: number; className?: string }) {
   return (
     <span className={cn('t-success-check', className)} data-state={state} aria-hidden="true">
@@ -142,11 +133,6 @@ export function SuccessCheck({ state, size = 14, className }: { state: 'in' | 'o
   );
 }
 
-/*
- * Pixel-grid loader adapted from Beautiful UI's Loading State
- * (https://beautifului.dev, MIT License, Copyright (c) Shane Levine).
- * A chevron wavefront drives right; the cycle is shorter than the sweep.
- */
 const chevronDelays = Array.from({ length: 9 }, (_, index) => {
   const row = Math.floor(index / 3);
   const column = index % 3;
@@ -163,11 +149,6 @@ export function LoaderGrid({ live, className }: { live: boolean; className?: str
   );
 }
 
-/*
- * Odometer digits adapted from Beautiful UI's Approval Card
- * (https://beautifului.dev, MIT License, Copyright (c) Shane Levine).
- * Each character that changes rolls up, or down when the number falls.
- */
 export function RollingDigits({ value }: { value: string }) {
   const previous = useRef(value);
   const [roll, setRoll] = useState<{ from: string; to: string; down: boolean; shifted: boolean } | null>(null);
@@ -214,7 +195,6 @@ export function RollingDigits({ value }: { value: string }) {
   );
 }
 
-/** Pointer cursor used in the storyboards. */
 export function FakeCursor({ className }: { className?: string }) {
   return (
     <svg className={cn('fake-cursor', className)} width="18" height="20" viewBox="0 0 18 20" aria-hidden="true">

@@ -73,7 +73,6 @@ for (const width of [320, 390, 490, 492, 540, 640, 720, 721, 768, 810, 899, 900,
         subjectInView: inside(card, view),
       };
     });
-    // The window keeps its proportions under the camera; the stage is 4:3 on phones.
     expect(filmLayout.frameError).toBeLessThan(0.5);
     expect(filmLayout.stageRatio).toBeCloseTo(width < 640 ? 4 / 3 : 16 / 9, 2);
     expect(filmLayout.railInStage).toBe(true);
@@ -444,7 +443,6 @@ for (const width of [390, 1440]) {
     });
     const expectedHeader = { top: 0, coversHeading: true, opaque: true, frontmost: true, pageSnapshot: false };
 
-    // Register before clicking so the test observes an actual animated card entrance.
     const animatedCard = cards.filter({ has: page.getByRole('button', { name: 'Follow a run as it happens' }) });
     await page.evaluate(() => {
       document.querySelector<HTMLElement>('.feature-grid')!.addEventListener('animationstart', (event) => {
@@ -627,7 +625,6 @@ test('starting the hero camera keeps the first paint stable', async ({ page, bro
   test.skip(browserName !== 'chromium', 'Layout Shift API is only available in Chromium');
   await page.setViewportSize({ width: 1350, height: 940 });
 
-  // Let the prerendered poster paint before starting React, as on a cold load.
   let startReact!: () => void;
   const hydrate = new Promise<void>((resolve) => { startReact = resolve; });
   await page.route('**/assets/index-*.js', async (route) => {
@@ -667,8 +664,6 @@ type FilmFrame = { started: boolean; opacity: number; approval: boolean; current
 for (const width of [390, 1440]) test(`the hero film fades in from its first frame without flashing the poster at ${width}px`, async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.setViewportSize({ width, height: 1100 });
-  // Record what every frame paints. The last requestAnimationFrame callback of a
-  // frame runs after the film's own tick, so its sample is what the browser draws.
   await page.addInitScript(() => {
     const frames = new Map<number, FilmFrame>();
     Object.assign(window, { filmFrames: frames });
@@ -676,7 +671,6 @@ for (const width of [390, 1440]) test(`the hero film fades in from its first fra
       const world = document.querySelector('.film-world');
       const stage = world?.closest('.film-stage');
       if (!world || !stage) return;
-      // The chapter fills, and the chapter label that replaces the titles on narrow stages.
       const progress = [...stage.querySelectorAll('.film-track i, .film-now')].filter((element) =>
         Number(getComputedStyle(element).opacity) > 0 && element.getBoundingClientRect().width > 0.5);
       frames.set(time, {
@@ -699,7 +693,6 @@ for (const width of [390, 1440]) test(`the hero film fades in from its first fra
     native(everyFrame);
   });
 
-  // Let the prerendered page paint before React starts, as on a slow connection.
   let startReact!: () => void;
   const hydrate = new Promise<void>((resolve) => { startReact = resolve; });
   await page.route('**/assets/index-*.js', async (route) => {
@@ -732,9 +725,7 @@ for (const width of [390, 1440]) test(`the hero film fades in from its first fra
   const before = frames.filter((frame) => !frame.started);
   const after = frames.filter((frame) => frame.started);
   expect(before.length).toBeGreaterThan(0);
-  // Until the film takes over, neither the poster nor the poster's chapter progress shows.
   expect(before.filter((frame) => frame.opacity > 0 || frame.progress > 0)).toEqual([]);
-  // Once it has, every frame is the opening chapter, fading in without a jump back.
   expect(after.filter((frame) => frame.approval || frame.current !== 'Start a thread')).toEqual([]);
   const opacities = after.map((frame) => frame.opacity);
   expect(opacities[0]).toBeLessThan(0.2);

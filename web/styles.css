@@ -2,7 +2,6 @@
 @import "./tokens.css";
 
 html { scroll-padding-top: calc(var(--header) + 12px); }
-/* Scroll containers keep scrolling but never show a bar. */
 * { scrollbar-width: none !important; }
 ::-webkit-scrollbar { display: none !important; }
 :where(h1, h2, h3, h4, h5, h6) { font-family: Newsreader, Georgia, serif; font-weight: 400; }
@@ -16,9 +15,6 @@ main:focus { outline: none; }
 .skip-link:focus { transform: translateY(0); }
 .icon-ne { transform: rotate(45deg); }
 
-/* ---------- Buttons ---------- */
-
-/* Presses answer with the control itself; no tap flash over it. */
 html { -webkit-tap-highlight-color: transparent; }
 .btn {
   display: inline-flex;
@@ -62,8 +58,6 @@ html { -webkit-tap-highlight-color: transparent; }
 .text-link { display: inline-flex; flex: none; align-items: center; gap: 5px; font-size: 13.5px; font-weight: 500; color: var(--ink-2); }
 .text-link:hover { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
 
-/* ---------- Header ---------- */
-
 .site-header {
   position: sticky;
   top: 0;
@@ -78,7 +72,6 @@ html { -webkit-tap-highlight-color: transparent; }
 .header-actions { display: flex; align-items: center; justify-self: end; gap: 8px; }
 .header-actions .icon-button { width: 36px; height: 36px; border-radius: 999px; }
 .header-source { background: transparent; box-shadow: none; }
-/* Both icons share one cell; light-dark() hides the one for the other scheme, so the prerendered button is right before hydration. */
 .color-scheme-toggle svg { grid-area: 1 / 1; }
 .color-scheme-moon { color: light-dark(var(--ink), transparent); }
 .color-scheme-sun { color: light-dark(transparent, var(--ink)); }
@@ -86,8 +79,6 @@ html { -webkit-tap-highlight-color: transparent; }
 .primary-nav a { padding: 8px 10px; border-radius: 8px; font-size: 13.5px; font-weight: 500; color: var(--muted); white-space: nowrap; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
 .primary-nav a:hover { background: var(--chip); color: var(--ink); }
 .menu-button { display: none; }
-
-/* ---------- Product hero ---------- */
 
 .product-hero { background: linear-gradient(light-dark(#faf9f6, #141519), var(--page) 74%); }
 .hero-copy { display: grid; justify-items: center; padding-block: clamp(48px, 4.8vw, 68px) clamp(28px, 3.2vw, 44px); text-align: center; }
@@ -119,9 +110,6 @@ html { -webkit-tap-highlight-color: transparent; }
   background: var(--stage-fill);
 }
 
-/* ---------- Product film ---------- */
-
-/* The window is laid out once at 1040 by 585 and a camera scales it into the stage. */
 .film-view { position: relative; min-height: 0; overflow: hidden; container-type: size; }
 .film-world {
   --film-fit: 0.86;
@@ -133,15 +121,11 @@ html { -webkit-tap-highlight-color: transparent; }
   border-radius: 12px;
   box-shadow: var(--window-shadow);
   transform-origin: 0 0;
-  /* Center the prerendered frame without moving the camera's layout origin. */
   transform: translate(calc(50cqw - 50% * var(--film-fit)), calc(50cqh - 50% * var(--film-fit))) scale(var(--film-fit));
 }
 @media (max-width: 1149px) { .film-world { --film-fit: 0.7; } }
 @media (max-width: 899px) { .film-world { --film-fit: 0.5; } }
 @media (max-width: 639px) { .film-world { --film-fit: 0.36; } }
-/* The prerendered poster is for visitors without JavaScript or motion. Everyone
-   else sees the film open on its first frame, so keep the poster and its chapter
-   progress hidden until the film takes over. */
 @media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
   .film-stage:not([data-started]) :is(.film-world, .film-now, .film-track i) { opacity: 0; }
   .film-now { transition: opacity 320ms var(--ease); }
@@ -363,8 +347,6 @@ li[data-on="true"] .film-check path { stroke-dashoffset: 0; }
 .film-swap { display: inline-block; animation: film-swap 260ms var(--ease) both; }
 .film-pick.film-swap { display: inline-flex; }
 
-/* The composer's model button and menu, in the film and the demos. The film's
-   colours are the fallbacks; the demos set their own. */
 .turn { position: relative; display: inline-flex; --turn-text: var(--f-muted, var(--s-muted)); --turn-strong: var(--f-strong, var(--s-strong)); --turn-faint: var(--f-faint, var(--s-muted)); --turn-hover: var(--f-hover, rgba(255, 255, 255, 0.06)); --turn-line: var(--f-border-strong, var(--s-line-strong)); --turn-accent: var(--f-accent-strong, var(--s-accent-strong)); }
 .turn-trigger { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px; color: var(--turn-text); font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: background-color 160ms var(--ease), color 160ms var(--ease), transform 120ms var(--ease), filter 120ms var(--ease); }
 .turn-trigger[data-hover="true"] { background: var(--turn-hover); color: var(--turn-strong); }
@@ -398,7 +380,6 @@ li[data-on="true"] .film-check path { stroke-dashoffset: 0; }
 .film-cursor { position: absolute; top: 0; left: 0; z-index: 20; opacity: 0; pointer-events: none; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.4)); }
 .film-cursor svg { display: block; }
 
-/* The bar is its own surface, so the picture ends on a clean edge instead of fading into it. */
 .film-rail {
   container: film-rail / inline-size;
   position: relative;
@@ -453,8 +434,6 @@ li[data-on="true"] .film-check path { stroke-dashoffset: 0; }
 .hero-agents li { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 16px; font-weight: 600; letter-spacing: -0.025em; }
 .hero-agents .text-link { margin-top: 3px; }
 
-/* ---------- Features ---------- */
-
 .features { padding-bottom: clamp(48px, 6vw, 80px); border-block: 1px solid var(--line); background: var(--soft); }
 .features .band-head h2 { line-height: 1.02; }
 .features .band-head > p { max-width: 42ch; }
@@ -481,7 +460,6 @@ li[data-on="true"] .film-check path { stroke-dashoffset: 0; }
 }
 .feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px var(--gap); isolation: isolate; }
 .shot { position: relative; min-width: 0; border-radius: 12px; background: var(--card); box-shadow: var(--card-ring); }
-/* Animate entering cards in the gallery, without snapshotting the sticky header. */
 @media (prefers-reduced-motion: no-preference) {
   .shot { animation: shot-enter 200ms var(--ease); }
   @keyframes shot-enter {
@@ -535,8 +513,6 @@ li[data-on="true"] .film-check path { stroke-dashoffset: 0; }
 .shot.is-clickable .shot-title::after { position: absolute; inset: 0; z-index: 5; border-radius: 12px; cursor: zoom-in; content: ""; }
 .shot-title:hover { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
 .shot-caption p { margin-top: 6px; font-size: 14px; line-height: 1.5; color: var(--muted); }
-
-/* ---------- Vignette tones ---------- */
 
 [data-tone="dark"], [data-tone="light"] {
   --s-bg: light-dark(#f1f1f3, var(--sd-bg));
@@ -614,8 +590,6 @@ li[data-on="true"] .film-check path { stroke-dashoffset: 0; }
   --s-shadow: 0 1px 2px light-dark(rgba(17, 18, 20, 0.05), rgba(0, 0, 0, 0.2)), 0 10px 28px light-dark(rgba(17, 18, 20, 0.08), rgba(0, 0, 0, 0.3));
 }
 .shot-stage, .shot-dialog-stage { font-size: 12px; line-height: 1.4; color: var(--s-text); }
-
-/* ---------- Vignette parts ---------- */
 
 .g-panel { padding: 12px; border: 1px solid var(--s-line); border-radius: 12px; background: var(--s-panel); box-shadow: var(--s-shadow); }
 .g-bubble { width: fit-content; max-width: 86%; margin-left: auto; padding: 7px 10px; border-radius: 11px 11px 3px 11px; background: var(--s-raised); color: var(--s-strong); }
@@ -696,7 +670,6 @@ li[data-on="true"] .film-check path { stroke-dashoffset: 0; }
 .q-radio::after { content: ""; position: absolute; inset: 2px; border-radius: 50%; background: var(--s-accent); transform: scale(0); transition: transform 200ms cubic-bezier(0.34, 1.36, 0.64, 1); }
 li[data-on="true"] .q-radio { border-color: var(--s-accent); }
 li[data-on="true"] .q-radio::after { transform: scale(1); }
-/* Checkbox check, transitions.dev (https://transitions.dev), adapted. */
 .q-check { display: grid; flex: none; place-items: center; width: 13px; height: 13px; border: 1.5px solid var(--s-line-strong); border-radius: 4px; transition: background-color 150ms var(--ease), border-color 150ms var(--ease); }
 .q-check svg, .v-plan-mark svg { width: 8px; height: 8px; overflow: visible; }
 .q-check path, .v-plan-mark path { fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 15; stroke-dashoffset: 15; transition: stroke-dashoffset 150ms var(--ease); }
@@ -791,9 +764,7 @@ li[data-on="true"] .q-check path { stroke-dashoffset: 0; transition: stroke-dash
 .v-model-result[data-hidden="true"] { opacity: 0; }
 
 .v-mcp > :first-child { zoom: 0.86; }
-/* Keep the embedded AICSS code block on the landing page's type system. */
 .v-mcp > :first-child * { font-family: inherit; }
-/* The AICSS code block keeps its own light colors on light pages and takes the light tone's graphite on dark ones. */
 .v-mcp {
   --cb-bg: light-dark(#fff, #212226);
   --cb-ring: light-dark(#ebebeb, #2f3036);
@@ -818,7 +789,6 @@ li[data-on="true"] .q-check path { stroke-dashoffset: 0; transition: stroke-dash
 .g-menu-check { color: var(--s-accent); opacity: 0; transition: opacity 200ms var(--ease); }
 .g-menu-row[data-on="true"] .g-menu-check { opacity: 1; }
 .g-pick-trigger { height: 24px; border: 1px solid var(--s-line); background: var(--s-panel); color: var(--s-text); font-size: 11px; }
-/* Text states swap, transitions.dev (https://transitions.dev), adapted. */
 .swap-in { display: inline-block; animation: swap-in 250ms var(--ease) both; }
 @keyframes swap-in { from { opacity: 0; transform: translateY(4px); filter: blur(2px); } }
 
@@ -835,9 +805,6 @@ li[data-state="active"] .v-plan-mark { border-color: var(--s-accent); }
 li[data-state="done"] .v-plan-mark { border-color: var(--s-ok); background: var(--s-ok); }
 li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-dashoffset: 0; transition: stroke-dashoffset 350ms var(--ease); }
 
-/* ---------- Motion pieces ---------- */
-
-/* Pixel-grid loader adapted from Beautiful UI (https://beautifului.dev, MIT, Shane Levine). */
 .pixel-grid { display: inline-grid; flex: none; grid-template-columns: repeat(3, 3px); gap: 1.5px; }
 .pixel-grid i { width: 3px; height: 3px; border-radius: 1px; background: currentColor; opacity: 0.2; }
 .pixel-grid[data-live="true"] i { animation: pixel-on 650ms ease-in-out var(--pixel-delay) infinite; }
@@ -846,13 +813,11 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
   40% { opacity: 1; }
 }
 
-/* Odometer digits adapted from Beautiful UI (https://beautifului.dev, MIT, Shane Levine). */
 .rolling { display: inline-flex; font-variant-numeric: tabular-nums; }
 .rolling-slot { position: relative; display: inline-block; height: 1em; overflow: hidden; line-height: 1em; vertical-align: -0.05em; }
 .rolling-reel { display: flex; flex-direction: column; transition: transform 350ms cubic-bezier(0.4, 0, 0.2, 1); }
 .rolling-reel > span { height: 1em; line-height: 1em; }
 
-/* Shimmer text, transitions.dev (https://transitions.dev). */
 .t-shimmer { position: relative; display: inline-block; color: var(--shimmer-base); }
 .t-shimmer::before {
   content: attr(data-text);
@@ -874,7 +839,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 }
 [data-live="false"] .t-shimmer::before { display: none; }
 
-/* Thinking states, transitions.dev (https://transitions.dev). */
 .t-think { position: relative; display: inline-block; }
 .t-think-sizer { display: block; visibility: hidden; white-space: nowrap; }
 .t-think-text {
@@ -912,7 +876,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 .t-think-text.is-exit { transform: translateY(-8px); filter: blur(2px); opacity: 0; }
 .t-think-text.is-enter-start { transition: none; transform: translateY(8px); filter: blur(2px); opacity: 0; }
 
-/* Success check, transitions.dev (https://transitions.dev). */
 .t-success-check { display: inline-block; flex: none; transform-origin: center; opacity: 0; }
 .t-success-check svg { display: block; overflow: visible; }
 .t-success-check svg path { stroke-dasharray: 20; stroke-dashoffset: 20; }
@@ -932,7 +895,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 @keyframes t-check-bob { from { translate: 0 10px; } to { translate: 0 0; } }
 @keyframes t-check-draw { to { stroke-dashoffset: 0; } }
 
-/* Toggle, transitions.dev (https://transitions.dev). */
 .t-toggle-thumb { translate: 0 0; }
 .t-toggle[data-on="true"] .t-toggle-thumb { translate: var(--toggle-travel) 0; }
 .t-toggle.is-init[data-on="true"] .t-toggle-thumb { animation: t-toggle-on 350ms cubic-bezier(0.34, 1.35, 0.64, 1) both; }
@@ -948,7 +910,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
   100% { translate: 0 0; }
 }
 
-/* Toast, transitions.dev (https://transitions.dev). */
 .t-toast {
   opacity: 0;
   transform: translateY(16px) scale(0.97);
@@ -963,8 +924,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 }
 
 @keyframes caret-blink { 50% { opacity: 0; } }
-
-/* ---------- Card dialog ---------- */
 
 .shot-dialog {
   position: fixed;
@@ -990,7 +949,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 }
 .shot-dialog.is-open::backdrop { opacity: 1; }
 .shot-dialog.is-closing::backdrop { opacity: 0; transition-duration: 150ms; }
-/* Modal open and close, transitions.dev (https://transitions.dev). */
 .shot-dialog .t-modal { opacity: 0; transform: scale(0.96); transition: transform 250ms var(--ease), opacity 250ms var(--ease); }
 .shot-dialog.is-open .t-modal { opacity: 1; transform: scale(1); }
 .shot-dialog.is-closing .t-modal { opacity: 0; transform: scale(0.96); transition-duration: 150ms; }
@@ -1056,8 +1014,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 .side-more-button:hover .side-more-arrow, .side-more-button:focus-visible .side-more-arrow { color: var(--ink); transform: translateX(2px); }
 .shot-dialog-tools { position: absolute; top: 16px; right: 32px; display: flex; gap: 6px; }
 .shot-dialog-tools .round-button { width: 32px; height: 32px; }
-
-/* ---------- Sections ---------- */
 
 .band { padding-top: 88px; }
 .band-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
@@ -1184,7 +1140,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 .faq-item button { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 16px 2px; color: var(--ink); font-size: 20px; line-height: 1.2; text-align: left; }
 .faq-item button:hover .t-acc-chevron { color: var(--ink); }
 .faq-item p { max-width: 64ch; padding: 0 2px 18px; font-size: 14px; line-height: 1.6; color: var(--muted); }
-/* Accordion, transitions.dev (https://transitions.dev), with visibility added so closed answers leave the accessibility tree. */
 .t-acc-panel { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 250ms var(--ease); }
 .t-acc[data-open="true"] .t-acc-panel { grid-template-rows: 1fr; }
 .t-acc-panel-inner { overflow: hidden; visibility: hidden; opacity: 0; filter: blur(2px); transition: opacity 250ms var(--ease), filter 250ms var(--ease), visibility 0s linear 250ms; }
@@ -1231,8 +1186,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 
 .provider-icon { display: inline-block; flex: none; background-color: currentColor; -webkit-mask-position: center; mask-position: center; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-size: contain; mask-size: contain; }
 
-/* ---------- Setup guide ---------- */
-
 .guide-shell { max-width: 1000px; }
 .guide-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; height: calc(var(--header) - 1px); }
 .guide-intro { padding-block: clamp(48px, 8vw, 96px) clamp(32px, 6vw, 56px); }
@@ -1262,10 +1215,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
   .guide-toc a { padding-block: 8px; }
 }
 
-/* ---------- Responsive ---------- */
-
-
-/* ---------- Changelog ---------- */
 
 .changelog-nav { display: flex; align-items: center; gap: 2px; margin-left: auto; margin-right: 8px; }
 .changelog-nav a { padding: 8px 10px; border-radius: 8px; color: var(--muted); font-size: 13.5px; font-weight: 500; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
@@ -1281,7 +1230,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 .chapter-head { position: sticky; top: calc(var(--header) + 32px); display: grid; justify-items: start; }
 .chapter-title { color: var(--ink); font-size: 34px; line-height: 1.08; letter-spacing: -0.035em; text-wrap: balance; }
 .chapter-kicker { display: block; margin-bottom: 10px; color: var(--muted); font-family: Geist, system-ui, sans-serif; font-size: 12px; font-weight: 600; line-height: 16px; letter-spacing: 0.015em; }
-/* Keeps the heading's accessible name equal to the full milestone title. */
 .chapter-colon { color: transparent; }
 .chapter-meter { display: flex; gap: 2px; width: 100%; max-width: 240px; height: 4px; margin-top: 20px; overflow: hidden; border-radius: 999px; }
 .chapter-meter span { flex: 1 1 0; min-width: 2px; background: var(--line-strong); }
@@ -1289,8 +1237,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 .chapter-meter [data-lane="building"] { background: var(--accent); }
 .chapter-caption { margin-top: 10px; color: var(--muted); font-size: 12.5px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .chapter-caption time { color: var(--ink-2); }
-/* Rows are 10px + 20px title + 4px + 16px meta + 10px = 60px; the 15px glyph sits 2px into the title line.
-   The glyph's centre is 7.5px, so a 1px rail at left 7px covers exactly one device pixel at 1x. */
 .chapter-items { --glyph-top: 12px; margin-block: -10px; }
 .release-item, .skeleton-row { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; grid-template-areas: "glyph title status" ". meta ."; column-gap: 14px; padding-block: 10px; }
 .release-item:not(:last-child)::after, .skeleton-row:not(:last-child)::after { content: ""; position: absolute; left: 30px; right: 0; bottom: 0; height: 1px; background: var(--line); }
@@ -1330,7 +1276,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 .noscript-note { margin: 20px auto; max-width: 640px; padding: 16px; text-align: center; }
 @media (prefers-reduced-motion: no-preference) {
   .changelog-feed[data-reveal] .release-item { animation: release-rise 300ms var(--ease) calc(var(--i) * 30ms) backwards; }
-  /* One clip sweeps the whole bar, so segments never open seams while they fill. */
   .changelog-feed[data-reveal] .chapter-meter { animation: meter-fill 420ms var(--ease) backwards; }
 }
 @keyframes release-rise { from { opacity: 0; transform: translateY(4px); } }
@@ -1346,7 +1291,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
 @media (max-width: 559px) {
   .chapter-title { font-size: 30px; }
   .release-item { grid-template-columns: 16px minmax(0, 1fr); grid-template-areas: "glyph title" ". meta"; }
-  /* The flex gap separates ID, priority and status, so a wrapped status never starts with punctuation. */
   .release-line { grid-area: meta; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 4px; }
   .release-meta { margin-top: 0; }
   .release-status { text-align: left; }
@@ -1378,7 +1322,6 @@ li[data-state="done"] .v-plan-mark path { stroke: var(--s-primary-ink); stroke-d
     background: var(--card);
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--edge) 8%, transparent), 0 14px 36px light-dark(rgba(17, 18, 20, 0.14), rgba(0, 0, 0, 0.5));
     transform-origin: top right;
-    /* Menu dropdown, transitions.dev (https://transitions.dev). */
     opacity: 0;
     visibility: hidden;
     transform: scale(0.99);

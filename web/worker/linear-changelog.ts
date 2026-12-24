@@ -149,12 +149,6 @@ type ChangelogIssuesPage = {
   };
 };
 
-/**
- * The public changelog may only ever show the configured project. Linear's
- * filter does the selection; this check fails the sync, keeping the last
- * published snapshot, if the ID names another project or any issue from
- * outside it comes back.
- */
 function ownProjectIssues(data: ChangelogIssuesPage, projectId: string, projectName: string) {
   if (data.project?.id !== projectId || data.project.name !== projectName) {
     throw new LinearServiceError('wrong_project', 'The configured Linear project is not the expected one');

@@ -36,7 +36,6 @@ function loadComponent(page: PublicPage) {
   return next;
 }
 
-/** Keep the head aligned with the tags the build injects from `seo.ts`. */
 function applyHead(page: View['page']) {
   const { path, title, description, social } = pages[page];
   const set = (selector: string, value: string, attribute = 'content') => document.head.querySelector(selector)?.setAttribute(attribute, value);

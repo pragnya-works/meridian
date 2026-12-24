@@ -2,14 +2,8 @@ import { useLayoutEffect, useRef, type CSSProperties } from 'react';
 import { efforts } from './film-script';
 import { Icon } from './icons';
 
-// The desktop app's effort control (`effort.rs` and `effort_field.rs` in
-// meridian-ui), drawn for the film. Everything here follows from its props, so
-// pausing or seeking the film holds it exactly.
-
-/** The brain beside the level's name, filled from the bottom as it rises. */
 export function EffortBrain({ position }: { position: number }) {
   const filled = 0.4 + 0.6 * (position / (efforts.length - 1));
-  // The drawing stops short of its box, so measure the fill on the drawing.
   const top = filled >= 1 ? 0 : 90 - 80 * filled;
   return (
     <span className="film-brain">
@@ -23,12 +17,10 @@ const trackWidth = 272;
 const trackHeight = 28;
 const thumbSize = 22;
 const inset = trackHeight / 2;
-/** Canvas pixels per point: sharp under the film camera's push-in. */
 const density = 3;
 
 export const thumbCentre = (position: number) => inset + (trackWidth - inset * 2) * (position / (efforts.length - 1));
 
-/** A stable value in [0, 1) for one cell, so each keeps its own rhythm. */
 function noise(column: number, row: number, salt: number) {
   let x = (Math.imul(column, 0x9e3779b9) + Math.imul(row, 0x85ebca6b) + Math.imul(salt, 0xc2b2ae35)) >>> 0;
   x = (x ^ (x >>> 15)) >>> 0;
@@ -48,7 +40,6 @@ const strong = [180, 184, 250];
 const ink = [242, 242, 244];
 const mix = (a: number[], b: number[], p: number) => a.map((value, index) => Math.round(value + (b[index] - value) * p));
 
-/** The pixel field: cells catch outward from the thumb, then twinkle. */
 function paintField(context: CanvasRenderingContext2D, head: number, glow: number, age: number) {
   const span = head * (0.45 + 0.55 * glow);
   if (span <= 0 || glow <= 0) return;

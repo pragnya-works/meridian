@@ -2,14 +2,9 @@ import type { ReactNode } from 'react';
 import { Icon } from './icons';
 import { ProviderIcon, providerIcons } from './provider-icon';
 
-// The desktop app's composer menu (`pickers/turn_menu.rs` in meridian-ui),
-// shared by the hero film and the demos. It holds no state: what is open and
-// what the pointer is on arrive as props.
-
 type Model = { name: string; about: string };
 type Agent = { id: string; name: string; icon: string; models: readonly Model[] };
 
-// The first model of each list is the agent's default.
 export const menuAgents = {
   claude: {
     id: 'claude',
@@ -52,7 +47,6 @@ type TriggerProps = {
   target?: string;
 };
 
-/** The composer's one button: the agent's mark, the model and its effort. */
 export function TurnTrigger({ agent, model = agent.models[0].name, effort, open, hover, pressed, target }: TriggerProps) {
   return (
     <span className="turn-trigger" data-film-target={target} data-hover={hover || open} data-pressed={pressed}>
@@ -66,12 +60,9 @@ export function TurnTrigger({ agent, model = agent.models[0].name, effort, open,
 
 type MenuProps = {
   agent: Agent;
-  /** The name of the model ticked; the agent's default when left out. */
   model?: string;
-  /** The effort row, with the brain that shows how deep the level is. */
   effort?: { name: string; brain: ReactNode };
   side?: 'agent' | 'effort' | null;
-  /** The effort slider, shown beside its row. */
   slider?: ReactNode;
   hover?: string | null;
 };

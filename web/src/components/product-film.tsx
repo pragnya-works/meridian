@@ -60,8 +60,6 @@ import { Icon, type IconName } from './icons';
 import { LoaderGrid, SuccessCheck, useLive, useReducedMotion } from './motion';
 import { ProviderIcon, providerIcons } from './provider-icon';
 
-// ---------- Clock ----------
-
 type Clock = { get: () => number; set: (t: number) => void; subscribe: (listener: () => void) => () => void };
 
 function createClock(initial: number): Clock {
@@ -82,18 +80,14 @@ function createClock(initial: number): Clock {
 
 const ClockContext = createContext<Clock>(createClock(POSTER));
 
-/** Re-renders only when the selected value changes, not on every frame. */
 function useFilm<V extends string | number | boolean | null>(select: (t: number) => V): V {
   const clock = useContext(ClockContext);
   return useSyncExternalStore(clock.subscribe, () => select(clock.get()), () => select(POSTER));
 }
 
-/** 0 before `at`, 2 just after it (entering), 1 once settled. */
 function useAppear(at: number) {
   return useFilm((t) => (t < at ? 0 : t - at < 480 ? 2 : 1));
 }
-
-// ---------- Small parts ----------
 
 function Rich({ text }: { text: string }) {
   return <>{text.split('`').map((part, index) => (index % 2 ? <code key={index}>{part}</code> : part))}</>;
@@ -157,8 +151,6 @@ function LiveStatus({ thread }: { thread: ThreadId }) {
   );
 }
 
-// ---------- Sidebar ----------
-
 function ThreadRow({ id, title, time, icon }: { id: 'a' | 'b' | 'c'; title: string; time: string; icon: string }) {
   const status = useFilm((t) => threadStatus(id, t));
   const selected = useFilm((t) => !isDraft(t) && selectedThread(t) === id);
@@ -207,8 +199,6 @@ function Sidebar() {
   );
 }
 
-// ---------- Header ----------
-
 function Header() {
   const view = useFilm((t) => (isDraft(t) ? 'draft' : selectedThread(t)));
   const thread = view === 'b'
@@ -231,14 +221,11 @@ function Header() {
   );
 }
 
-// ---------- Composer ----------
-
 type ComposerProps = {
   text: string;
   hint: string;
   focused: boolean;
   caret: boolean;
-  /** The model button, and the menu it opens. */
   turn: ReactNode;
   access: { icon: IconName; label: string };
   worktree?: boolean;
@@ -310,7 +297,6 @@ function ComposerView(props: ComposerProps) {
   );
 }
 
-/** The model button and its menu: the agent is switched, then the effort raised. */
 function Turn() {
   const open = useFilm((t) => between(t, T.pickerOpen, T.worktreeOn));
   const codex = useFilm((t) => t >= T.pickCodex);
@@ -383,8 +369,6 @@ function ComposerA() {
     />
   );
 }
-
-// ---------- Thread A: the Codex run ----------
 
 const replyA = 'Added a `request_id` middleware in `src/middleware.rs`. It keeps an incoming `x-request-id` or generates one, then sets it on every response. Running the tests next.';
 const replyDone = 'Every response now carries an `x-request-id` header, and all 42 tests pass.';
@@ -534,8 +518,6 @@ function ThreadA() {
   );
 }
 
-// ---------- Thread B: an OpenCode question ----------
-
 const lifetimes = ['Five minutes', 'One hour', 'Until the index changes'];
 const routes = ['/search', '/suggest', '/related'];
 
@@ -637,8 +619,6 @@ function ThreadB() {
   );
 }
 
-// Both threads stay mounted: building one from nothing on every switch costs
-// a long frame on a slow machine.
 function Pane() {
   const thread = useFilm(selectedThread);
   return (
@@ -649,8 +629,6 @@ function Pane() {
   );
 }
 
-// ---------- Cursor ----------
-
 const Cursor = ({ cursorRef }: { cursorRef: RefObject<HTMLDivElement | null> }) => (
   <div ref={cursorRef} className="film-cursor">
     <svg width="22" height="24" viewBox="0 0 18 20" aria-hidden="true">
@@ -658,8 +636,6 @@ const Cursor = ({ cursorRef }: { cursorRef: RefObject<HTMLDivElement | null> }) 
     </svg>
   </div>
 );
-
-// ---------- Chapter rail ----------
 
 function Rail({ railRef, playing, canPlay, onToggle, onSeek }: {
   railRef: RefObject<HTMLDivElement | null>;
@@ -704,18 +680,10 @@ function Rail({ railRef, playing, canPlay, onToggle, onSeek }: {
   );
 }
 
-// ---------- Film ----------
-
 const seekOut = 200;
 const seekIn = 320;
-/** How quickly the pointer closes on a target that the page moves under it. */
 const pointerEaseMs = 45;
 
-/**
- * Centres the window while it fits. Once a push-in makes it wider than the
- * view, the margin shrinks to zero so the frame crops into the window rather
- * than showing a sliver of backdrop beside it.
- */
 function place(offset: number, size: number, view: number, pad: number) {
   if (size + pad * 2 <= view) return (view - size) / 2;
   const margin = Math.min(pad, Math.max(0, pad - (size + pad * 2 - view) / 2));
@@ -759,7 +727,6 @@ export function ProductFilm({ paused }: { paused: boolean }) {
     if (!vw || !vh) return;
     const narrow = vw < 600;
     const pad = narrow ? 10 : 26;
-    // Push in on the action, but never so far that the window stops reading as a window.
     const fit = Math.min((vw - pad * 2) / W, (vh - pad * 2) / H);
     const frameFor = (shot: ShotRect) => {
       const scale = Math.min((vw - pad * 2) / shot.w, (vh - pad * 2) / shot.h, fit * (narrow ? 2.4 : 1.3));
@@ -769,9 +736,6 @@ export function ProductFilm({ paused }: { paused: boolean }) {
         y: place(vh / 2 - (shot.y + shot.h / 2) * scale, H * scale, vh, pad),
       };
     };
-    // Easing between two framings that already respect the edges keeps every
-    // frame inside them. Clamping the frame in flight instead stops the camera
-    // dead the moment it reaches an edge.
     const camera = cameraAt(t, narrow);
     const from = frameFor(camera.from);
     const to = frameFor(camera.to);
@@ -805,7 +769,6 @@ export function ProductFilm({ paused }: { paused: boolean }) {
         const bow = Math.sin(Math.PI * p) * 0.08;
         return [from[0] + dx * p - dy * bow, from[1] + dy * p + dx * bow];
       };
-      // Targets move as the page under them does; close on them smoothly.
       let [px, py] = pointAt(t);
       const last = pointerRef.current;
       if (last && t > last.t && t - last.t < 100) {
@@ -814,7 +777,6 @@ export function ProductFilm({ paused }: { paused: boolean }) {
         py = last.y + (py - last.y) * follow;
       }
       pointerRef.current = { t, x: px, y: py };
-      // Like the system pointer, it hides while it rests or while someone types.
       const move = moves[moveIndex(t)];
       const next = moves[moveIndex(t) + 1];
       const resting = t - (move.at + move.dur);
@@ -848,7 +810,6 @@ export function ProductFilm({ paused }: { paused: boolean }) {
       started.current = true;
       stageRef.current?.setAttribute('data-started', '');
       clock.set(0);
-      // Paint the opening frame in this task, so no frame draws it under the poster's camera.
       paint(0);
     }
     let frame = 0;

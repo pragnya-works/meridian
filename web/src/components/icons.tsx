@@ -1,5 +1,3 @@
-// Phosphor Icons (bold), MIT License. All but moon and sun are copied from crates/meridian-ui/assets/phosphor.
-// The pencil is Meridian's own outline, copied from crates/meridian-ui/assets/meridian/pencil.svg.
 import type { SVGProps } from 'react';
 
 const paths = {

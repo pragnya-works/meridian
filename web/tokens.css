@@ -1,6 +1,3 @@
-/* Fonts and design tokens shared by the site stylesheet and the standalone 404 page.
-   Font URLs are relative to this file, so keep it next to styles.css. */
-
 @font-face {
   font-family: Geist;
   src: url("assets/fonts/Geist-Regular.woff2") format("woff2");
@@ -36,10 +33,7 @@
   font-display: swap;
 }
 
-/* ---------- Tokens ---------- */
-
 :root {
-  /* Each color is light-dark(light, dark). The scheme follows the system unless a saved choice sets data-color-scheme. */
   color-scheme: light dark;
   --page: light-dark(#ffffff, #0e0f11);
   --ink: light-dark(#18191c, #ededef);
@@ -75,13 +69,11 @@
 @supports (font: -apple-system-body) {
   :root { --mono: "Geist Mono", ui-monospace, Menlo, monospace; }
 }
-/* Surfaces shared by the site stylesheet and the 404 page: the inverted ink fill of primary actions, then the product stage. */
 :root {
   --primary-ink: light-dark(#fff, #131416);
   --primary-fill: linear-gradient(180deg, light-dark(#2e2f35, #ffffff) 0%, light-dark(#18191c, #e6e6e9) 100%);
   --primary-fill-hover: linear-gradient(180deg, light-dark(#3b3c43, #ffffff) 0%, light-dark(#232428, #f1f1f3) 100%);
   --primary-shadow: inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.16), #fff), 0 0 0 1px light-dark(#111214, rgba(0, 0, 0, 0.5)), 0 1px 2px light-dark(rgba(17, 18, 20, 0.24), rgba(0, 0, 0, 0.35)), 0 3px 8px light-dark(rgba(17, 18, 20, 0.1), transparent);
-  /* The product stage and the dark app window that sits on it. */
   --stage-border: light-dark(#e4e1da, #26272b);
   --stage-fill:
     radial-gradient(circle, light-dark(#4b483122, #ffffff12) 0.7px, transparent 0.8px) center / 11px 11px,
@@ -96,7 +88,6 @@
 :root[data-color-scheme="light"] { color-scheme: light; }
 :root[data-color-scheme="dark"] { color-scheme: dark; }
 
-/* The product window palette. The 404 window follows the page scheme; the hero film pins `color-scheme: dark`. */
 :where(.film-window, .nf-window) {
   --f-sidebar: light-dark(#f6f6f7, #0e0f11);
   --f-bg: light-dark(#ffffff, #131416);

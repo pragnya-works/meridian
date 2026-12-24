@@ -36,7 +36,6 @@ const priorityLevel: Record<ChangelogPriority, number> = {
   none: 0,
 };
 
-/** Above this many items the per-item segments would be narrower than 2px in a 240px meter. */
 const maxMeterSegments = 60;
 const maxStagger = 8;
 
@@ -56,7 +55,6 @@ function changelogClient() {
   });
 }
 
-// The page copy is English, so dates and relative times use English too.
 const relativeFormatter = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
 const dayFormatter = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
 const dayYearFormatter = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -194,7 +192,6 @@ function SyncLine({ generatedAt, now }: { generatedAt?: string; now: number }) {
   );
 }
 
-/** An odd 15px box puts the centre at 7.5px, so the 1px rail at left 7px is centred on whole pixels. */
 function StatusGlyph({ lane }: { lane: ChangelogLane }) {
   return (
     <svg className="release-glyph" data-lane={lane} width="15" height="15" viewBox="0 0 15 15" aria-hidden="true" focusable="false">
@@ -258,7 +255,6 @@ function ReleaseItem({ item, order, now }: { item: ChangelogItem; order: number;
   );
 }
 
-/** Decorative: the caption beside it states the same progress as text, so screen readers hear it once. */
 function ChapterMeter({ chapter }: { chapter: Chapter }) {
   const total = chapter.items.length;
   const planned = total - chapter.shipped - chapter.building;

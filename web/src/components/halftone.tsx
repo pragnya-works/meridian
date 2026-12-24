@@ -3,7 +3,6 @@ import { useColorScheme, type ColorScheme } from '../color-scheme';
 import { prefersReducedMotion, useLive } from './motion';
 
 const spacing = 7;
-// Seam proportions from design/brand/generate.py, as fractions of the mark's box.
 const radiusRatio = 0.4504;
 const riseRatio = 0.0495;
 const halfGapRatio = 0.0214;
@@ -44,19 +43,12 @@ function clamp01(value: number) {
   return Math.min(1, Math.max(0, value));
 }
 
-/** Ease out with a small overshoot, so the halves settle like parts with weight. */
 function settle(t: number) {
   const overshoot = 1.15;
   const u = t - 1;
   return 1 + (overshoot + 1) * u * u * u + overshoot * u * u;
 }
 
-/**
- * The Seam mark drawn as halftone dots. Each half is a lit hemisphere whose dot
- * size carries the shading; on arrival the disc splits along its meridian and
- * the accent half rises. A pulse of light then runs down the seam on a loop.
- * The canvas sets `data-state="settled"` once the halves reach the mark's pose.
- */
 export function HalftoneMark({ className }: { className?: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const revealed = useRef(false);
@@ -72,7 +64,6 @@ export function HalftoneMark({ className }: { className?: string }) {
     let height = 0;
     let frame = 0;
     let started = 0;
-    // Until the visitor first sees it, the disc waits closed; reduced motion shows the settled mark.
     const animateSplit = !revealed.current && !prefersReducedMotion();
     const pointer = { x: -1e4, y: -1e4, inside: false };
     const lean = { x: 0, y: 0 };
@@ -109,7 +100,6 @@ export function HalftoneMark({ className }: { className?: string }) {
       const lightLength = Math.hypot(lx, ly, lz);
       const light = [lx / lightLength, ly / lightLength, lz / lightLength];
 
-      // The seam pulse: a point of light travelling down the meridian, top to bottom.
       const top = cy - rise - radius;
       const bottom = cy + rise + radius;
       let pulse = 0;
@@ -167,7 +157,6 @@ export function HalftoneMark({ className }: { className?: string }) {
         context.fill(path);
       }));
 
-      // The dotted meridian that runs through the seam.
       const seam = new Path2D();
       const seamBright = new Path2D();
       if (split > 0.6) {
@@ -194,7 +183,6 @@ export function HalftoneMark({ className }: { className?: string }) {
         context.fillRect(cx - 16, headY - 16, 32, 32);
       }
 
-      // The quiet field around the mark: a halo at the rim, and dots that wake near the pointer.
       const field = new Path2D();
       for (let y = spacing / 2; y < height; y += spacing) {
         for (let x = spacing / 2; x < width; x += spacing) {

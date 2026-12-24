@@ -1,8 +1,5 @@
 import { expect, test } from '@playwright/test';
 
-// Chromium on macOS stalls first paint for about 1.5 s the first time a page names a font
-// that is neither loaded nor installed, such as `ui-monospace` or `SFMono-Regular`.
-// Safari resolves `ui-monospace` natively, so only WebKit may see it.
 const knownFamilies = ['Geist', 'Geist Mono', 'Newsreader', 'Menlo', 'Georgia', 'system-ui', 'sans-serif', 'serif', 'monospace'];
 
 for (const path of ['/', '/setup/', '/changelog/', '/nope']) {

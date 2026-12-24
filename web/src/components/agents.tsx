@@ -14,10 +14,6 @@ function protocolLabel(agent: Agent) {
   return agent.id === 'claude' ? 'Claude Agent ACP bridge' : 'Agent Client Protocol';
 }
 
-/**
- * Rows exactly as `meridian doctor` prints them in crates/meridian-cli:
- * `  [{mark}] {id:<10} {name:<14} {protocol:<16} {status}`.
- */
 const doctorRows = agents.map((agent) => {
   const ok = installed.has(agent.id);
   const directory = agent.id === 'factory-droid' ? '/Users/you/.local/bin' : '/opt/homebrew/bin';
@@ -34,7 +30,6 @@ const preamble = [
 ];
 const totalRows = preamble.length + doctorRows.length;
 
-/** Keystroke times with a little human unevenness, the same on every visit. */
 const keystrokes = Array.from(command, (_, index) => 70 + ((index * 37) % 50) + (command[index - 1] === ' ' ? 90 : 0));
 
 function Prompt() {
@@ -63,7 +58,6 @@ function Doctor({ highlight }: { highlight: string | null }) {
     const at = (delay: number, run: () => void) => timers.push(window.setTimeout(run, delay));
     let clock = 500;
     keystrokes.forEach((pause, index) => at((clock += pause), () => setTyped(index + 1)));
-    // Return, then the CLI prints its header in one burst and the agent rows as it checks each one.
     clock += 420;
     at(clock, () => setShown(preamble.length));
     clock += 160;

@@ -110,7 +110,6 @@ test('chapter heads summarise progress and rows state their lane, date, and prio
 
   const phase = page.getByRole('region', { name: 'Phase 1: Complete coding workspace' });
   await expect(phase.getByRole('heading', { level: 2 })).toHaveText(/^Phase 1:\s?Complete coding workspace$/);
-  // The caption is the one accessible statement of progress; the meter draws it once per item and stays out of the accessibility tree.
   const phaseMeter = phase.locator('.chapter-meter');
   await expect(phaseMeter).toBeVisible();
   await expect(phaseMeter).toHaveAttribute('aria-hidden', 'true');
@@ -163,8 +162,6 @@ test('a failed sync shows the API error and recovers on Try again', async ({ pag
   });
 
   await page.goto('/changelog/');
-  // The query retries 5xx responses twice with its default 1s and 2s backoff before it reports the error,
-  // so wait for the third response itself instead of raising the assertion timeout over the backoff.
   await thirdFailureServed;
   const heading = page.getByRole('heading', { name: 'The roadmap could not sync.', level: 2 });
   await expect(heading).toBeVisible();

@@ -75,7 +75,6 @@ try {
       }
     }
   }, count);
-  // Warm React and the browser's JS engine before comparing equal workloads.
   for (let warmup = 0; warmup < 4; warmup += 1) await cycle();
   const snapshots = [await snapshot()];
   for (let pass = 0; pass < 4; pass += 1) {

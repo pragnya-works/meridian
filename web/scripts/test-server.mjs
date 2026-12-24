@@ -88,7 +88,6 @@ function initialIssues() {
 let issues = initialIssues();
 const requests = [];
 const projectNames = { [projectId]: 'Meridian', [otherProjectId]: 'Another project' };
-// Fault injection: a filter Linear ignores, or a renamed project.
 let ignoreProjectFilter = false;
 let projectNameOverride = null;
 

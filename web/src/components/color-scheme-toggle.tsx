@@ -1,7 +1,6 @@
 import { setColorScheme, useColorScheme } from '../color-scheme';
 import { Icon } from './icons';
 
-/** Both icons render, and the stylesheet shows the one for the scheme on screen before hydration. */
 export function ColorSchemeToggle() {
   const dark = useColorScheme() === 'dark';
   return (

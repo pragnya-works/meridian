@@ -3,7 +3,6 @@ import { expect, test } from '@playwright/test';
 const site = 'https://getmeridian-app.com';
 const repo = 'https://github.com/pragnya-works/meridian';
 
-/** Width and height from a baseline or progressive JPEG's start-of-frame marker. */
 function jpegSize(bytes: Buffer) {
   for (let at = 2; at + 9 < bytes.length; at += 2 + bytes.readUInt16BE(at + 2)) {
     const marker = bytes[at + 1];
