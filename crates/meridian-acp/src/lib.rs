@@ -1,11 +1,3 @@
-//! Agent Client Protocol JSON-RPC transport.
-//!
-//! ACP runs newline-delimited JSON-RPC over stdio. This crate implements the
-//! transport without provider-specific policy: requests are correlated,
-//! malformed input is isolated, EOF fails every pending request, and agent-to-
-//! client requests are exposed so permission and file-system policy can live
-//! in the provider layer.
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -21,13 +13,9 @@ pub const PROTOCOL_VERSION: u64 = 1;
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const STDERR_TAIL_BYTES: usize = 16 * 1024;
 
-/// Receiver for agent-initiated traffic. It is unbounded and has exactly one
-/// consumer so agent requests are never dropped under load; a dropped
-/// `session/request_permission` would leave the agent blocked forever.
 pub struct AcpEvents(mpsc::UnboundedReceiver<Incoming>);
 type EventSender = mpsc::UnboundedSender<Incoming>;
 
-/// A reply and its position among the agent's messages.
 type Response = (Result<Value, JsonRpcError>, u64);
 type Reply = oneshot::Sender<Response>;
 
@@ -84,11 +72,8 @@ pub struct ClientCapabilities {
     pub terminal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elicitation: Option<ElicitationCapabilities>,
-    /// The client follows sub-agents in sessions of their own, which ACP has
-    /// in draft.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<SubagentCapabilities>,
-    /// What the client says it follows of agents' own extensions.
     #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
 }
@@ -107,25 +92,14 @@ pub struct FormCapability {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewSession {
     pub session_id: String,
-    /// Full `session/new` result, including optional modes, models, and
-    /// config options advertised by the agent.
     pub result: Value,
-    /// Position of the reply among the agent's messages. See [`Sequenced`].
     pub seq: u64,
 }
 
-/// A result and the position of its message in what the agent sent.
-///
-/// Every message read from the agent is numbered in arrival order, from one.
-/// A reply and a notification can be handled on different tasks, so comparing
-/// their numbers is how a consumer knows which one the agent sent last.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sequenced {
     pub value: Value,
     pub seq: u64,
-    /// Position of the last message read before the request was sent. A
-    /// message numbered between this and `seq` arrived while the agent was
-    /// handling the request.
     pub sent_after: u64,
 }
 
@@ -166,7 +140,6 @@ pub enum AcpClientEvent {
         params: Value,
         #[serde(skip, default = "Instant::now")]
         received_at: Instant,
-        /// Position among the agent's messages. See [`Sequenced`].
         #[serde(skip, default)]
         seq: u64,
     },
@@ -198,7 +171,6 @@ enum OutgoingMessage {
 struct SharedState {
     pending: Mutex<HashMap<String, PendingReply>>,
     next_id: AtomicU64,
-    /// Position of the last message read from the agent.
     read_seq: AtomicU64,
     close_reason: Mutex<Option<String>>,
 }
@@ -237,7 +209,6 @@ impl SharedState {
     }
 }
 
-/// Bidirectional ACP JSON-RPC client.
 #[derive(Clone)]
 pub struct AcpClient {
     outgoing: mpsc::Sender<OutgoingMessage>,
@@ -324,7 +295,6 @@ impl AcpClient {
             .await
     }
 
-    /// Enqueues the request before returning its response future.
     pub async fn start_request(
         &self,
         method: impl Into<String>,
@@ -388,7 +358,6 @@ impl AcpClient {
             .map_err(|_| AcpError::TransportClosed("writer stopped".to_owned()))
     }
 
-    /// Unlike `respond`, wait until the response has been written to stdio.
     pub async fn respond_flushed(&self, id: Value, result: Value) -> AcpResult<()> {
         let (flushed, wait) = oneshot::channel();
         self.outgoing
@@ -414,8 +383,6 @@ impl AcpClient {
             .map_err(|_| AcpError::TransportClosed("writer stopped".to_owned()))
     }
 
-    /// Negotiates the protocol version and returns the agent's full
-    /// `initialize` result (capabilities, auth methods, agent info).
     pub async fn initialize(
         &self,
         client_name: &str,
@@ -450,7 +417,6 @@ impl AcpClient {
             .await
     }
 
-    /// `meta` is what an agent takes beyond the protocol, or null.
     pub async fn session_new(
         &self,
         cwd: impl Into<String>,
@@ -477,9 +443,6 @@ impl AcpClient {
         })
     }
 
-    /// Loads a saved session. The agent replays its history as updates before
-    /// it replies, so the reply is ready only once the event consumer has
-    /// taken those updates. The consumer must keep reading during the load.
     pub async fn session_load(
         &self,
         session_id: &str,
@@ -498,9 +461,6 @@ impl AcpClient {
             .await
     }
 
-    /// Sends a prompt and resolves with the turn result (`stopReason`) once
-    /// the agent finishes. Updates for the turn arrive on [`AcpEvents`] while
-    /// this future is pending.
     pub async fn prompt(&self, session_id: &str, prompt: Value) -> AcpResult<Value> {
         self.start_prompt(session_id, prompt)
             .await?
@@ -512,8 +472,6 @@ impl AcpClient {
         self.enqueue_prompt(session_id, prompt, false).await
     }
 
-    /// The response becomes ready once the event consumer has taken all
-    /// preceding agent updates. The consumer must keep reading during the prompt.
     pub async fn start_ordered_prompt(
         &self,
         session_id: &str,
@@ -771,8 +729,6 @@ fn id_key(id: &Value) -> String {
     serde_json::to_string(id).unwrap_or_else(|_| id.to_string())
 }
 
-/// Bounded tail of an agent's stderr, kept for diagnostics when a session
-/// fails. Older bytes are discarded so a noisy agent cannot grow memory.
 #[derive(Clone, Debug, Default)]
 pub struct StderrTail {
     bytes: Arc<Mutex<VecDeque<u8>>>,
@@ -860,7 +816,6 @@ pub fn spawn_process(
         stderr,
     })
 }
-/// `params` with `meta` as its `_meta`, if there is any.
 fn with_meta(mut params: Value, meta: Value) -> Value {
     if !meta.is_null() {
         params["_meta"] = meta;

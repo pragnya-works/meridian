@@ -199,7 +199,6 @@ async fn ordered_prompt_cannot_finish_before_the_event_consumer_takes_the_last_u
         )
         .await;
 
-        // The reader has already parsed both replies. Only the event pump is behind.
         fence.response().await.unwrap();
         let response = prompt.response();
         tokio::pin!(response);
@@ -299,7 +298,6 @@ async fn replies_and_notifications_carry_the_order_the_agent_sent_them() {
                     "sessionId":"session-1","update":{"sessionUpdate":text}
                 }})
             };
-            // One notification before the reply and one after it.
             write_json(&mut agent_writer, update("before")).await;
             write_json(
                 &mut agent_writer,
@@ -368,7 +366,6 @@ async fn session_load_replies_after_the_replayed_history_is_taken() {
                 .await
         }
     });
-    // The reply waits behind the replayed update until it is consumed.
     let replayed = timeout(Duration::from_secs(5), events.recv())
         .await
         .unwrap()
