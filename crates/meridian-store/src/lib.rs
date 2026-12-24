@@ -1,5 +1,9 @@
 //! SQLite-backed durable event store, projections, receipts, and outbox intents.
 
+mod search;
+
+pub use search::{MessageMatch, MessageMatches};
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use meridian_core::domain::{
     Attachment, Checkpoint, Message, Project, Run, RuntimeRequest, Thread, ThreadState, TurnItem,
@@ -9,11 +13,13 @@ use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
     CommandDecision, DomainEvent, DomainEventKind, EffectIntent, OrchestrationCommand,
 };
+use meridian_core::search::SearchQuery;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use tokio::sync::{mpsc, oneshot};
+use std::sync::Arc;
+use tokio::sync::{Semaphore, mpsc, oneshot};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -104,6 +110,11 @@ enum StoreRequest {
     ListProjects {
         reply: oneshot::Sender<StoreResult<Vec<Project>>>,
     },
+    SearchMessages {
+        query: SearchQuery,
+        limit: usize,
+        reply: oneshot::Sender<StoreResult<MessageMatches>>,
+    },
     EventsAfter {
         sequence: i64,
         limit: usize,
@@ -151,6 +162,8 @@ enum StoreRequest {
 pub struct Store {
     tx: mpsc::Sender<StoreRequest>,
     path: Option<PathBuf>,
+    /// Lets one search at a time read the database.
+    searches: Arc<Semaphore>,
 }
 
 impl Store {
@@ -201,7 +214,11 @@ impl Store {
                 Self::serve(&mut connection, &mut rx);
             })?;
         ready_rx.await.map_err(|_| StoreError::WorkerStopped)??;
-        Ok(Self { tx, path: None })
+        Ok(Self {
+            tx,
+            path: None,
+            searches: Arc::new(Semaphore::new(1)),
+        })
     }
 
     fn serve(connection: &mut Connection, rx: &mut mpsc::Receiver<StoreRequest>) {
@@ -260,6 +277,13 @@ impl Store {
                 }
                 StoreRequest::ListProjects { reply } => {
                     let _ = reply.send(list_projects(connection));
+                }
+                StoreRequest::SearchMessages {
+                    query,
+                    limit,
+                    reply,
+                } => {
+                    let _ = reply.send(search::search_messages(connection, &query, limit));
                 }
                 StoreRequest::EventsAfter {
                     sequence,

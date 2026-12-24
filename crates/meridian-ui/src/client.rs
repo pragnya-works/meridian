@@ -23,6 +23,7 @@ use meridian_server::terminal::{
     TerminalCloseInput, TerminalEvent, TerminalInput, TerminalOpenInput, TerminalResizeInput,
     TerminalSnapshot,
 };
+use meridian_server::transport::MessageSearchInput;
 use meridian_server::transport::{
     CheckpointInput, GitCommitInput, GitDiffInput, GitDraftCommitInput, GitPullRequestInput,
     GitPushInput, RevertInput, ServerEnvelope, SteerMessageInput, SubAgentInput,
@@ -33,6 +34,7 @@ use meridian_server::workspace_files::folders::{FolderListing, FolderQuery};
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, UpdateThreadInput, WorkspaceBranch,
 };
+use meridian_store::MessageMatches;
 use meridian_store::StoredEvent;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -126,6 +128,11 @@ pub enum ClientUpdate {
     WorkspaceBranch {
         cwd: String,
         branch: Option<String>,
+    },
+    /// The server's answer to a [`ClientCommand::SearchMessages`] query.
+    MessagesFound {
+        query: String,
+        result: Result<MessageMatches, String>,
     },
     /// The server's answer to a [`ClientCommand::ListFolders`] query.
     Folders {
@@ -263,6 +270,10 @@ pub enum ClientCommand {
     },
     /// What a typed path names or completes to, for adding a project.
     ListFolders {
+        query: String,
+    },
+    /// The threads that said what the words of `query` name.
+    SearchMessages {
         query: String,
     },
     Git {
@@ -465,6 +476,7 @@ enum Pending {
     Thread(ThreadId, u64),
     WorkspaceBranch(String),
     Folders(String),
+    Search(String),
     WorkspaceFile(ThreadId, String),
     ProjectCreated(ProjectId),
     ProjectDeleted(ProjectId),
@@ -736,6 +748,14 @@ where
                     query: query.clone(),
                 };
                 self.call("workspace.folders", encode(input)?, Pending::Folders(query))
+                    .await?;
+            }
+            ClientCommand::SearchMessages { query } => {
+                let input = MessageSearchInput {
+                    query: query.clone(),
+                    limit: None,
+                };
+                self.call("message.search", encode(input)?, Pending::Search(query))
                     .await?;
             }
             ClientCommand::Git { thread_id, request } => {
@@ -1096,6 +1116,10 @@ where
                 let result = result.and_then(decode);
                 notifier.send(ClientUpdate::Folders { query, result });
             }
+            (Pending::Search(query), result) => {
+                let result = result.and_then(decode);
+                notifier.send(ClientUpdate::MessagesFound { query, result });
+            }
             (
                 Pending::ProjectCreated(project_id) | Pending::Projects(Some(project_id)),
                 Err(message),
@@ -1230,6 +1254,7 @@ impl Pending {
             Self::Thread(..) => "thread.get",
             Self::WorkspaceBranch(_) => "workspace.branch",
             Self::Folders(_) => "workspace.folders",
+            Self::Search(_) => "search messages",
             Self::WorkspaceFile(..) => "workspace.file",
             Self::Git(..) => "git",
             Self::RevertPreview(_) | Self::RevertRequested(_) => "revert files",

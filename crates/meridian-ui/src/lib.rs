@@ -18,6 +18,7 @@ pub mod file_inspector;
 mod local_open;
 mod markdown;
 pub mod model;
+mod palette;
 mod pickers;
 mod plan_dock;
 pub mod preview;

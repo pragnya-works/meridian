@@ -25,6 +25,18 @@ A client's threads ask for approval by default. To allow more, pass `--max-acces
 
 The connection goes through `mcp.sock` in the data directory, which only your user account can open. Socket paths are limited to about 100 bytes. If the data directory's path is longer than that, `meridian mcp` runs only while Meridian is closed, and only one client at a time.
 
+## Search and the command palette
+
+Press ⌘K (Ctrl K off macOS), or click **Search** in the sidebar. Arrows move, Return picks and Esc closes. Off macOS, Ctrl K in a terminal that has the keyboard stays with the shell.
+
+- Before you type, the palette lists actions and your 12 most recent threads.
+- Typing finds projects, threads by their title, project or branch, and messages by what you or the agent said. Every word must occur, in any order and either case. Picking a project starts a new thread in it, and picking a message opens its thread at that message.
+- Start with `>` to list actions only.
+
+Message search shows the newest match of each thread, for up to 20 threads, archived ones included. It reads the messages of a thread's own agent: not what sub-agents said, tool output, reasoning or attached files, and not a queued message you took back. Letters with accents match only when both are written the same way in Unicode.
+
+The palette's sections and their order, `>` for actions only, and the recent threads shown before you type follow the command palette of [T3 Code](https://github.com/pingdotgg/t3code) (MIT).
+
 ## Archived threads
 
 Archiving hides a thread and stops new turns. Thirty days after a thread is archived, the host deletes it, and you can also delete an archived thread from its menu. Deleting removes the thread's messages, attachments, and checkpoints from the data directory, along with the worktree Meridian created for it. The thread's `meridian/<id>` branch stays in your repository. A worktree you chose yourself is never removed. If a Meridian worktree has uncommitted changes, automatic deletion skips the thread, and deleting it from the menu discards those changes. Unarchiving a thread restarts its 30 days.

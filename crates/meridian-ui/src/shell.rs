@@ -13,6 +13,7 @@ use crate::deletion::{self, ProjectDelete};
 use crate::emoji::cluster::{Editable, Field};
 use crate::file_inspector::{self, Inspector};
 use crate::model::{AppModel, ConnectionState, ThreadStatus};
+use crate::palette::Palette;
 use crate::pickers;
 use crate::plan_dock;
 use crate::preview::{Preview, PreviewJobs};
@@ -47,6 +48,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 mod draft_heading;
+mod launcher;
 mod side_panel;
 use side_panel::AgentsPanel;
 
@@ -96,6 +98,10 @@ pub struct ViewState {
     custom_model: Option<CustomModelDialog>,
     settings: Option<Settings>,
     pub(crate) show_archived: bool,
+    palette: Option<Palette>,
+    refocus: Option<launcher::Refocus>,
+    /// The message to bring into view once its thread is drawn.
+    jump_to: Option<MessageId>,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
     pub(crate) inspector: Inspector,
     agents: AgentsPanel,
@@ -242,6 +248,9 @@ impl Shell {
                 status.refresh_at = Some(Instant::now() + BRANCH_REFRESH_INTERVAL);
             }
             return;
+        }
+        if let Some(palette) = &mut self.view.palette {
+            palette.apply(&update);
         }
         self.view.question_drafts.observe(&update);
         self.view.queue_edit.observe(&update);
@@ -547,6 +556,8 @@ impl Shell {
         }
         self.apply_theme(ui);
         let now = self.clock.unwrap_or_else(Utc::now);
+        self.return_keyboard(&context);
+        let presses = self.palette_keys(&context);
         if self.view.preview.is_none()
             && context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::N))
         {
@@ -630,6 +641,7 @@ impl Shell {
         {
             self.view.revert = None;
         }
+        self.show_palette(&context, &presses);
         self.toasts(&context);
         if let Some(pick) = self.view.adds.show(&context, &self.model, &mut self.outbox) {
             self.pick_project(pick);
@@ -763,6 +775,7 @@ impl Shell {
     fn handle_sidebar(&mut self, action: SidebarAction) {
         match action {
             SidebarAction::Settings => self.open_settings(),
+            SidebarAction::Search => self.open_palette(None),
             SidebarAction::NewThread(project) => self.start_draft(project),
             SidebarAction::DeleteProject(id) => {
                 self.view.delete_project = Some(ProjectDelete::new(id));
@@ -796,6 +809,7 @@ impl Shell {
             && self.view.preview.is_none()
             && self.view.delete.is_none()
             && self.view.delete_project.is_none()
+            && self.view.palette.is_none()
     }
 
     /// Folders dropped on the window and the folder-panel shortcut, read
@@ -1293,6 +1307,7 @@ impl Shell {
                                 agent: &mut agent,
                                 control,
                                 revert: &mut self.view.revert,
+                                jump_to: self.view.jump_to.take(),
                                 now,
                                 motion: self.motion,
                             };

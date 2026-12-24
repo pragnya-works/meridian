@@ -65,6 +65,7 @@ icons! {
     Queue => "../../assets/phosphor/stack-plus.svg",
     Undo => "../../assets/phosphor/arrow-counter-clockwise.svg",
     Command => "../../assets/phosphor/command.svg",
+    Chat => "../../assets/phosphor/chat-circle.svg",
     Trash => "../../assets/phosphor/trash.svg",
     Gear => "../../assets/phosphor/gear-six.svg",
     Palette => "../../assets/phosphor/palette.svg",

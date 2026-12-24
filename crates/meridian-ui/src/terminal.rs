@@ -361,6 +361,7 @@ impl Terminal {
             response.request_focus();
         }
         let focused = response.has_focus();
+        ui.data_mut(|data| data.insert_temp(focus_slot(), focused.then_some(response.id)));
         if focused {
             // Tab, arrows and Escape belong to the shell, not to egui's focus
             // navigation; without this they move focus out of the terminal.
@@ -784,6 +785,18 @@ impl Terminal {
             }
         }
     }
+}
+
+/// Where the terminal notes the id it last had the keyboard with.
+fn focus_slot() -> egui::Id {
+    egui::Id::unique("terminal-keyboard")
+}
+
+/// Whether the keyboard is the terminal's.
+pub(crate) fn has_keyboard(context: &egui::Context) -> bool {
+    let noted = context.data(|data| data.get_temp::<Option<egui::Id>>(focus_slot()));
+    let focused = context.memory(|memory| memory.focused());
+    focused.is_some() && noted.flatten() == focused
 }
 
 fn key_bytes(key: Key, modifiers: egui::Modifiers, application_cursor: bool) -> Option<Vec<u8>> {

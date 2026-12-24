@@ -12,6 +12,7 @@ mod project_delete;
 mod projects;
 mod retention;
 mod reverts;
+pub mod search;
 mod source_control;
 mod sub_agents;
 pub mod terminal;

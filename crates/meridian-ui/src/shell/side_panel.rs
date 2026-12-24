@@ -144,6 +144,7 @@ impl Shell {
             agent: &mut self.view.agents.agent,
             control: self.model.agent_control(state, &mut self.view.agent_drafts),
             revert: &mut self.view.revert,
+            jump_to: None,
             now,
             motion: self.motion,
         };

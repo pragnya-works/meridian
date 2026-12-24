@@ -53,6 +53,8 @@ pub enum SidebarAction {
     AddProject,
     CustomModels,
     Settings,
+    /// Opens the command palette.
+    Search,
 }
 
 const ROW: f32 = 32.0;
@@ -66,6 +68,8 @@ const ACTION: f32 = 24.0;
 const ACTION_GAP: f32 = 4.0;
 const GROUP_GAP: f32 = 8.0;
 const FOOTER_GAP: f32 = 8.0;
+/// Search, custom models and settings.
+const FOOTER_ROWS: f32 = 3.0;
 
 pub fn show(
     ui: &mut Ui,
@@ -151,7 +155,9 @@ pub fn show(
     ui.add_space(4.0);
 
     let connected = model.connection == ConnectionState::Connected;
-    let footer = FOOTER_GAP + ROW * if connected { 2.0 } else { 3.0 };
+    // The connection line joins them while there is none.
+    let rows = FOOTER_ROWS + if connected { 0.0 } else { 1.0 };
+    let footer = FOOTER_GAP + ROW * rows;
     // The list reaches into the panel's right margin so its floating
     // scrollbar sits in that gutter instead of over the timestamps.
     let content = ui.available_rect_before_wrap();
@@ -390,6 +396,16 @@ pub fn show(
             theme::text_muted(),
         );
     }
+    let search = footer_row(ui, Icon::Search, "Search");
+    if search.clicked() {
+        action = Some(SidebarAction::Search);
+    }
+    let keys = if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl K"
+    };
+    search.on_hover_ui(|ui| widgets::shortcut_tooltip(ui, "Search", &[keys]));
     if footer_row(ui, Icon::Sliders, "Custom models").clicked() {
         action = Some(SidebarAction::CustomModels);
     }

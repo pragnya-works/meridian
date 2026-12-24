@@ -21,6 +21,7 @@ use meridian_core::ids::{
     CheckpointId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
     TurnItemId,
 };
+use meridian_core::search::MAX_QUERY_BYTES;
 use meridian_core::user_input::Answers;
 use meridian_store::StoredEvent;
 use serde::{Deserialize, Serialize};
@@ -143,6 +144,15 @@ impl WireError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadGetInput {
     pub thread_id: ThreadId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSearchInput {
+    /// Words that a message must all contain.
+    pub query: String,
+    /// The most threads to name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -592,6 +602,7 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
                         | "git.diff"
                         | "git.draftCommit"
                         | "git.draftPullRequest"
+                        | "message.search"
                 ) =>
             {
                 // Let Send and Stop pass slow lookups.
@@ -906,6 +917,22 @@ async fn dispatch_request(
             to_value(
                 runtime
                     .delete_thread(input.thread_id)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "message.search" => {
+            let input: MessageSearchInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            if input.query.len() > MAX_QUERY_BYTES {
+                return Err(WireError {
+                    code: -32602,
+                    message: format!("a search takes at most {MAX_QUERY_BYTES} bytes"),
+                });
+            }
+            to_value(
+                runtime
+                    .search_messages(&input.query, input.limit)
                     .await
                     .map_err(WireError::internal)?,
             )

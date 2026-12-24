@@ -174,6 +174,7 @@ impl AppModel {
             | ClientUpdate::QueuedRunEdited { .. }
             | ClientUpdate::WorkspaceBranch { .. }
             | ClientUpdate::Folders { .. }
+            | ClientUpdate::MessagesFound { .. }
             | ClientUpdate::WorkspaceFile { .. }
             | ClientUpdate::RevertPreview { .. }
             | ClientUpdate::RevertRequested { .. }

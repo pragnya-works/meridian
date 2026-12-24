@@ -29,14 +29,14 @@ use crate::widgets::{self, Icon, PixelLoader};
 use chrono::{DateTime, Utc};
 use egui::{
     Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2,
-    vec2,
+    style::ScrollAnimation, vec2,
 };
 use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{
     Checkpoint, CheckpointStatus, Message, ProviderRequestKind, Run, RunStatus, RuntimeRequest,
     ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
-use meridian_core::ids::TurnItemId;
+use meridian_core::ids::{MessageId, TurnItemId};
 use serde_json::Value;
 use std::collections::HashSet;
 use subagent::SubAgents;
@@ -58,6 +58,8 @@ pub struct TimelineContext<'a> {
     pub control: AgentControl<'a>,
     /// The revert under review. A turn's card opens one.
     pub revert: &'a mut Option<RevertDialog>,
+    /// A message to bring into view, as a search result asks.
+    pub jump_to: Option<MessageId>,
     pub now: DateTime<Utc>,
     pub motion: theme::Motion,
 }
@@ -305,8 +307,19 @@ fn show_rows(
             }
         }
         index += 1;
+        let top = ui.cursor().top();
         let node = match entry {
-            Entry::Item(item) => show_item(ui, item, entries.get(index), state, agents, cx),
+            Entry::Item(item) => {
+                let node = show_item(ui, item, entries.get(index), state, agents, cx);
+                if cx
+                    .jump_to
+                    .as_ref()
+                    .is_some_and(|message| shows(item, message))
+                {
+                    bring_into_view(ui, top);
+                }
+                node
+            }
             Entry::Request(request) => {
                 request::show(ui, request, subagent::asker(state, request), cx);
                 None
@@ -323,6 +336,31 @@ fn show_rows(
         rail = connect(ui, rail, node);
     }
     rail
+}
+
+/// Whether `item` is how the timeline shows `message`.
+fn shows(item: &TurnItem, message: &MessageId) -> bool {
+    matches!(
+        item.kind,
+        TurnItemKind::UserMessage | TurnItemKind::AssistantMessage
+    ) && item
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("message_id"))
+        .and_then(serde_json::Value::as_str)
+        == Some(message.as_str())
+}
+
+/// Scrolls what was drawn from `top` down into the middle of the view, or to
+/// its start if it is taller than the view.
+fn bring_into_view(ui: &Ui, top: f32) {
+    let drawn = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.min_rect().bottom());
+    let align = if drawn.height() < ui.clip_rect().height() {
+        Align::Center
+    } else {
+        Align::TOP
+    };
+    ui.scroll_to_rect_animation(drawn, Some(align), ScrollAnimation::none());
 }
 
 /// Carries the rail past an expanded row's details to the next row. Icons of

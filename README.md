@@ -28,6 +28,7 @@ Thread history is saved locally in SQLite. A thread can use its own Git worktree
 - **The whole run, visible.** Responses, reasoning, tool calls, commands, and file edits as they happen.
 - **Control without friction.** Approve the actions that matter, or choose how much freedom the agent has.
 - **Conversation that keeps moving.** Answer questions in place and queue the next instruction while work continues.
+- **Find anything.** Press ⌘K to search threads and what was said in them, or to run an action.
 - **Room for parallel work.** Give a thread its own Git worktree instead of sharing one checkout.
 - **Review and ship.** Inspect turn, uncommitted, and branch diffs, then commit, push, and open a pull request.
 - **Custom model endpoints.** Connect compatible OpenAI or Anthropic endpoints through OpenCode 2.x.
@@ -69,6 +70,10 @@ cargo run -p meridian-cli -- doctor
 - [Host configuration](docs/configuration.md)
 - [macOS packaging](docs/macos-packaging.md)
 - [Development rules](AGENTS.md)
+
+## Credits
+
+- The [command palette](docs/configuration.md#search-and-the-command-palette) follows the one in [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools (MIT).
 
 ## License
 
