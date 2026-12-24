@@ -8,7 +8,7 @@
 use async_trait::async_trait;
 use meridian_acp::{AcpClient, AcpClientEvent, AcpError, JsonRpcError, StderrTail, spawn_process};
 use meridian_core::domain::{ContextUsage, InteractionMode, Message, RuntimeMode};
-use meridian_core::ids::{RunId, ThreadId};
+use meridian_core::ids::{RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -30,11 +30,11 @@ use crate::inbox::Inbox;
 use crate::user_input::InputRequests;
 use crate::{
     IsolatedPrompt, ModelOption, ProviderCapabilities, ProviderDescriptor, ProviderDriver,
-    ProviderError, ProviderEvent, ProviderTurnRequest, SteerDelivery, turn_cwd,
+    ProviderError, ProviderEvent, ProviderTurnRequest, SteerDelivery, SubAgentMessage, turn_cwd,
 };
 use router::{Router, spawn_pump};
 use stream::ItemStream;
-use subagents::SubAgent;
+use subagents::{SubAgent, Workers};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_MODEL_PAGES: usize = 20;
@@ -82,6 +82,38 @@ impl AppServer {
         });
     }
 
+    /// Adds `input` to a running turn, given as Codex thread id and turn id.
+    async fn steer(
+        &self,
+        (thread_id, turn_id): (&str, &str),
+        message_id: &str,
+        input: Vec<Value>,
+    ) -> Result<SteerDelivery, ProviderError> {
+        let params = json!({
+            "threadId": thread_id,
+            "expectedTurnId": turn_id,
+            "clientUserMessageId": message_id,
+            "input": input,
+        });
+        let reply = self.client.request("turn/steer", params);
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, reply).await {
+            Ok(Ok(result)) if result.get("turnId").and_then(Value::as_str) == Some(turn_id) => {
+                Ok(SteerDelivery::Accepted)
+            }
+            Ok(Err(AcpError::JsonRpc(code, message)))
+                if matches!(code, -32601 | -32602)
+                    || message == "no active turn to steer"
+                    || message.starts_with("expected active turn id ")
+                    || message.contains("does not accept steering") =>
+            {
+                Ok(SteerDelivery::Unavailable)
+            }
+            _ => Err(ProviderError::Runtime(
+                "Codex did not confirm whether it received the steering message.".into(),
+            )),
+        }
+    }
+
     fn failure(&self, context: &str, error: impl Display) -> ProviderError {
         let stderr = self.stderr.snapshot();
         let detail = if stderr.is_empty() {
@@ -107,6 +139,47 @@ struct CodexThread {
     active: std::sync::Mutex<Option<ActiveTurn>>,
 }
 
+impl CodexThread {
+    /// Gives the agent of the conversation more input during `run_id`.
+    async fn tell(
+        &self,
+        run_id: &RunId,
+        message_id: &str,
+        input: Vec<Value>,
+    ) -> Result<SteerDelivery, ProviderError> {
+        let Some((mut turn_id, resume)) = self
+            .active
+            .lock()
+            .expect("codex turn mutex poisoned")
+            .as_ref()
+            .filter(|active| active.run_id == *run_id && !*active.cancel.borrow())
+            .map(|active| {
+                let resume = active.answered.then(|| active.resume.clone());
+                (active.turn_id.subscribe(), resume)
+            })
+        else {
+            return Ok(SteerDelivery::Unavailable);
+        };
+        if let Some(resume) = resume {
+            let (reply, delivery) = oneshot::channel();
+            let _ = resume.send(Resume { input, reply });
+            // A run that ends before it takes the message drops it unanswered.
+            return delivery.await.unwrap_or(Ok(SteerDelivery::Unavailable));
+        }
+        let expected = match tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            turn_id.wait_for(Option::is_some),
+        )
+        .await
+        {
+            Ok(Ok(id)) => id.clone().expect("turn id is present"),
+            _ => return Ok(SteerDelivery::Unavailable),
+        };
+        let turn = (self.codex_id.as_str(), expected.as_str());
+        self.server.steer(turn, message_id, input).await
+    }
+}
+
 struct ActiveTurn {
     run_id: RunId,
     turn_id: watch::Sender<Option<String>>,
@@ -115,9 +188,8 @@ struct ActiveTurn {
     answered: bool,
     /// Takes messages for the agent once it is done.
     resume: mpsc::UnboundedSender<Resume>,
-    /// The sub-agent turns running now, as Codex thread id and turn id.
-    /// Codex does not stop them with the turn that launched them.
-    sub_agents: HashMap<String, String>,
+    /// Codex does not stop these with the turn that launched them.
+    sub_agents: Workers,
 }
 
 /// A message for an agent that is done while its sub-agents still work. It
@@ -129,10 +201,10 @@ struct Resume {
 
 impl ActiveTurn {
     /// Marks the turn as stopped and names the Codex turns still running.
-    fn cancel(&self) -> (Option<String>, HashMap<String, String>) {
+    fn cancel(&self) -> (Option<String>, Vec<(String, String)>) {
         self.cancel.send_replace(true);
         let own = self.turn_id.borrow().clone().filter(|_| !self.answered);
-        (own, self.sub_agents.clone())
+        (own, self.sub_agents.running())
     }
 }
 
@@ -196,10 +268,12 @@ impl Drop for PromptGuard {
     }
 }
 
+fn text_input(text: &str) -> Value {
+    json!({ "type": "text", "text": text, "text_elements": [] })
+}
+
 fn turn_input(message: &Message, attachments: &[crate::ProviderAttachment]) -> Vec<Value> {
-    let mut input = vec![json!({
-        "type": "text", "text": crate::prompt_text(&message.text, attachments), "text_elements": [],
-    })];
+    let mut input = vec![text_input(&crate::prompt_text(&message.text, attachments))];
     input.extend(
         attachments
             .iter()
@@ -417,6 +491,8 @@ impl ProviderDriver for CodexProvider {
             capabilities: ProviderCapabilities {
                 interrupt: true,
                 steer: true,
+                stop_sub_agents: true,
+                message_sub_agents: true,
                 approvals: true,
                 plan_mode: true,
                 model_selection: true,
@@ -523,7 +599,7 @@ impl ProviderDriver for CodexProvider {
             cancel: cancel_tx,
             answered: false,
             resume,
-            sub_agents: HashMap::new(),
+            sub_agents: Workers::default(),
         });
         let _guard = TurnGuard(thread.clone());
 
@@ -907,64 +983,8 @@ impl ProviderDriver for CodexProvider {
         let Some(thread) = self.threads.lock().await.get(thread_id).cloned() else {
             return Ok(SteerDelivery::Unavailable);
         };
-        let Some((mut turn_id, resume)) = thread
-            .active
-            .lock()
-            .expect("codex turn mutex poisoned")
-            .as_ref()
-            .filter(|active| active.run_id == *run_id && !*active.cancel.borrow())
-            .map(|active| {
-                let resume = active.answered.then(|| active.resume.clone());
-                (active.turn_id.subscribe(), resume)
-            })
-        else {
-            return Ok(SteerDelivery::Unavailable);
-        };
-        if let Some(resume) = resume {
-            let (reply, delivery) = oneshot::channel();
-            let input = turn_input(message, attachments);
-            let _ = resume.send(Resume { input, reply });
-            // A run that ends before it takes the message drops it unanswered.
-            return delivery.await.unwrap_or(Ok(SteerDelivery::Unavailable));
-        }
-        let expected = match tokio::time::timeout(
-            HANDSHAKE_TIMEOUT,
-            turn_id.wait_for(Option::is_some),
-        )
-        .await
-        {
-            Ok(Ok(id)) => id.clone().expect("turn id is present"),
-            _ => return Ok(SteerDelivery::Unavailable),
-        };
-        let params = json!({
-            "threadId": thread.codex_id,
-            "expectedTurnId": expected,
-            "clientUserMessageId": message.id,
-            "input": turn_input(message, attachments),
-        });
-        match tokio::time::timeout(
-            HANDSHAKE_TIMEOUT,
-            thread.server.client.request("turn/steer", params),
-        )
-        .await
-        {
-            Ok(Ok(result))
-                if result.get("turnId").and_then(Value::as_str) == Some(expected.as_str()) =>
-            {
-                Ok(SteerDelivery::Accepted)
-            }
-            Ok(Err(AcpError::JsonRpc(code, message)))
-                if matches!(code, -32601 | -32602)
-                    || message == "no active turn to steer"
-                    || message.starts_with("expected active turn id ")
-                    || message.contains("does not accept steering") =>
-            {
-                Ok(SteerDelivery::Unavailable)
-            }
-            _ => Err(ProviderError::Runtime(
-                "Codex did not confirm whether it received the steering message.".into(),
-            )),
-        }
+        let input = turn_input(message, attachments);
+        thread.tell(run_id, message.id.as_str(), input).await
     }
 
     async fn interrupt_turn(
@@ -999,6 +1019,26 @@ impl ProviderDriver for CodexProvider {
                 .map_err(|error| thread.server.failure("turn/interrupt failed", error))?;
         }
         Ok(())
+    }
+
+    async fn stop_sub_agent(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        launch: &TurnItemId,
+    ) -> Result<SteerDelivery, ProviderError> {
+        self.stop_worker(thread_id, run_id, launch).await
+    }
+
+    async fn message_sub_agent(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        launch: &TurnItemId,
+        message: SubAgentMessage<'_>,
+    ) -> Result<SteerDelivery, ProviderError> {
+        self.message_worker(thread_id, run_id, launch, message)
+            .await
     }
 
     async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {

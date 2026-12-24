@@ -5,7 +5,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{Checkpoint, CheckpointFile, CheckpointStatus, ThreadState};
 use meridian_core::ids::{CheckpointId, RunId, ThreadId};
 use meridian_ui::theme::Motion;
-use meridian_ui::timeline::{self, TimelineContext};
+use meridian_ui::timeline::{self, AgentControl, AgentDrafts, TimelineContext};
 
 #[test]
 fn message_actions_copy_source_text_and_show_rates_only_when_complete() {
@@ -87,6 +87,7 @@ fn message_actions_copy_source_text_and_show_rates_only_when_complete() {
                         preview_jobs: &Default::default(),
                         file_selection: &mut file_selection,
                         agent: &mut None,
+                        control: AgentControl::none(&mut AgentDrafts::default()),
                         revert: &mut None,
                         now,
                         motion: Motion::Full,
@@ -277,6 +278,7 @@ fn timeline_shows_file_changes_and_failures_but_not_empty_checkpoints() {
                             preview_jobs: &Default::default(),
                             file_selection: &mut file_selection,
                             agent: &mut None,
+                            control: AgentControl::none(&mut AgentDrafts::default()),
                             revert: &mut None,
                             now,
                             motion: Motion::Full,
@@ -377,6 +379,7 @@ fn user_messages_anchor_to_the_right_and_keep_left_aligned_text() {
                     preview_jobs: &Default::default(),
                     file_selection: &mut file_selection,
                     agent: &mut None,
+                    control: AgentControl::none(&mut AgentDrafts::default()),
                     revert: &mut None,
                     now,
                     motion: Motion::Full,
@@ -488,6 +491,7 @@ fn markdown_list_markers_align_with_the_first_line_at_both_display_scales() {
                         preview_jobs: &Default::default(),
                         file_selection: &mut file_selection,
                         agent: &mut None,
+                        control: AgentControl::none(&mut AgentDrafts::default()),
                         revert: &mut None,
                         now,
                         motion: Motion::Full,
@@ -592,6 +596,7 @@ fn markdown_shapes_bengali_in_mixed_language_messages() {
                     preview_jobs: &Default::default(),
                     file_selection: &mut file_selection,
                     agent: &mut None,
+                    control: AgentControl::none(&mut AgentDrafts::default()),
                     revert: &mut None,
                     now,
                     motion: Motion::Full,
@@ -674,6 +679,7 @@ fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
                         preview_jobs: &Default::default(),
                         file_selection: &mut file_selection,
                         agent: &mut None,
+                        control: AgentControl::none(&mut AgentDrafts::default()),
                         revert: &mut None,
                         now,
                         motion: Motion::Full,
@@ -861,6 +867,7 @@ fn a_running_turn_shows_the_pixel_loader_beside_a_shimmering_label_and_timer() {
                         preview_jobs: &Default::default(),
                         file_selection: &mut file_selection,
                         agent: &mut None,
+                        control: AgentControl::none(&mut AgentDrafts::default()),
                         revert: &mut None,
                         now,
                         motion: Motion::Full,
@@ -1013,6 +1020,7 @@ fn streaming_chain_harness(assistant_text: &str) -> Harness<'static, ThreadState
                         preview_jobs: &Default::default(),
                         file_selection: &mut file_selection,
                         agent: &mut None,
+                        control: AgentControl::none(&mut AgentDrafts::default()),
                         revert: &mut None,
                         now,
                         motion: Motion::Full,
@@ -1208,6 +1216,7 @@ fn chain_harness(
                         preview_jobs: &Default::default(),
                         file_selection: &mut file_selection,
                         agent: &mut None,
+                        control: AgentControl::none(&mut AgentDrafts::default()),
                         revert: &mut None,
                         now,
                         motion: Motion::Full,
@@ -1459,6 +1468,7 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
                         preview_jobs: &Default::default(),
                         file_selection: &mut file_selection,
                         agent: &mut None,
+                        control: AgentControl::none(&mut AgentDrafts::default()),
                         revert: &mut None,
                         now,
                         motion: Motion::Full,

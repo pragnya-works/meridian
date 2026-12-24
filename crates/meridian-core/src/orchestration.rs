@@ -24,6 +24,7 @@ mod delete;
 mod git_operations;
 mod provider_items;
 mod reverts;
+mod sub_agents;
 
 pub use command::OrchestrationCommand;
 use git_operations::{git_decision, git_operation, request_git_operation};
@@ -185,6 +186,19 @@ pub enum EffectIntent {
         thread_id: ThreadId,
         checkpoint_id: CheckpointId,
     },
+    /// Stops the sub-agent that the tool call `item_id` launched.
+    StopSubAgent {
+        thread_id: ThreadId,
+        run_id: RunId,
+        item_id: TurnItemId,
+    },
+    /// Delivers the item `message_id` to the sub-agent that `item_id` launched.
+    MessageSubAgent {
+        thread_id: ThreadId,
+        run_id: RunId,
+        item_id: TurnItemId,
+        message_id: TurnItemId,
+    },
     /// Executes a commit, push or pull request recorded on the thread.
     RunGitOperation {
         thread_id: ThreadId,
@@ -246,6 +260,10 @@ pub enum CommandRejection {
     EmptyPullRequestTitle,
     #[error("the agent is working; try again after the turn finishes")]
     AgentWorking,
+    #[error("this sub-agent does not exist")]
+    SubAgentMissing,
+    #[error("this sub-agent is no longer working")]
+    SubAgentNotWorking,
     #[error("the turn’s file snapshot does not exist")]
     CheckpointMissing,
     #[error("no file changes were recorded for this turn")]
@@ -326,6 +344,12 @@ impl Orchestrator {
             state,
             thread_id,
             run_id,
+            now,
+        };
+        let sub_agent = |thread_id, item_id| sub_agents::Target {
+            state,
+            thread_id,
+            item_id,
             now,
         };
         let revert_of = |thread_id, checkpoint_id| reverts::Target {
@@ -1037,12 +1061,16 @@ impl Orchestrator {
                 }) {
                     let mut item = item.clone();
                     item.status = match status {
+                        // One still on its way did not arrive, unless the
+                        // worker that has it reports otherwise.
+                        _ if item.is_sub_agent_message() => TurnItemStatus::Cancelled,
                         TerminalRunStatus::Completed => TurnItemStatus::Completed,
                         TerminalRunStatus::Failed => TurnItemStatus::Failed,
                         TerminalRunStatus::Cancelled | TerminalRunStatus::Interrupted => {
                             TurnItemStatus::Cancelled
                         }
                     };
+                    item.set_stop_requested(false);
                     item.updated_at = now;
                     decision.events.push(DomainEvent::new(
                         thread_id.clone(),
@@ -1145,6 +1173,28 @@ impl Orchestrator {
                 result,
                 ..
             } => reverts::settled(revert_of(thread_id, checkpoint_id), result),
+            OrchestrationCommand::SubAgentStop {
+                thread_id, item_id, ..
+            } => sub_agents::stop(sub_agent(thread_id, item_id)),
+            OrchestrationCommand::SubAgentStopFailed {
+                thread_id,
+                item_id,
+                error,
+                ..
+            } => sub_agents::stop_failed(sub_agent(thread_id, item_id), error),
+            OrchestrationCommand::SubAgentMessage {
+                thread_id,
+                item_id,
+                message_id,
+                text,
+                ..
+            } => sub_agents::message(sub_agent(thread_id, item_id), message_id, text),
+            OrchestrationCommand::SubAgentMessageSettled {
+                thread_id,
+                item_id,
+                error,
+                ..
+            } => sub_agents::message_settled(sub_agent(thread_id, item_id), error.as_deref()),
             OrchestrationCommand::GitOperationRequest {
                 thread_id,
                 operation_id,
@@ -1324,10 +1374,11 @@ fn interrupt_effect(run: &Run) -> EffectIntent {
 }
 
 fn user_item<'a>(state: &'a ThreadState, run_id: &RunId) -> Option<&'a TurnItem> {
-    state
-        .turn_items
-        .iter()
-        .find(|item| item.kind == TurnItemKind::UserMessage && item.run_id.as_ref() == Some(run_id))
+    state.turn_items.iter().find(|item| {
+        item.kind == TurnItemKind::UserMessage
+            && !item.is_sub_agent_message()
+            && item.run_id.as_ref() == Some(run_id)
+    })
 }
 
 fn run_decision(run: Run, now: DateTime<Utc>) -> CommandDecision {

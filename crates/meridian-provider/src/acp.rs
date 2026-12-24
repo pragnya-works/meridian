@@ -909,6 +909,8 @@ impl ProviderDriver for AcpProvider {
             capabilities: ProviderCapabilities {
                 interrupt: true,
                 steer: true,
+                stop_sub_agents: false,
+                message_sub_agents: false,
                 approvals: true,
                 plan_mode: catalog.plan_mode().is_some(),
                 model_selection: profile.fixed_model.is_some() || !catalog.models.is_empty(),

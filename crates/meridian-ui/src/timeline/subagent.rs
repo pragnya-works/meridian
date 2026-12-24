@@ -24,6 +24,8 @@ pub(super) enum Phase {
     Working,
     /// Stands still until the user approves or answers.
     Waiting(&'static str),
+    /// The user stopped it, and it has not ended yet.
+    Stopping,
     Done,
     Failed,
     Stopped,
@@ -31,13 +33,14 @@ pub(super) enum Phase {
 
 impl Phase {
     pub(super) fn is_live(self) -> bool {
-        matches!(self, Self::Working | Self::Waiting(_))
+        matches!(self, Self::Working | Self::Waiting(_) | Self::Stopping)
     }
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Working => "Working",
             Self::Waiting(what) => what,
+            Self::Stopping => "Stopping",
             Self::Done => "Done",
             Self::Failed => "Failed",
             Self::Stopped => "Stopped",
@@ -48,7 +51,7 @@ impl Phase {
         match self {
             Self::Waiting(_) => theme::warning(),
             Self::Failed => theme::danger(),
-            Self::Working | Self::Done | Self::Stopped => theme::text_faint(),
+            Self::Working | Self::Stopping | Self::Done | Self::Stopped => theme::text_faint(),
         }
     }
 
@@ -56,6 +59,7 @@ impl Phase {
     pub(super) fn mark(self, ui: &Ui, slot: Rect) {
         match self {
             Self::Working => widgets::paint_spinner(ui, slot.shrink(0.5), theme::accent()),
+            Self::Stopping => widgets::paint_spinner(ui, slot.shrink(0.5), self.color()),
             Self::Waiting(_) => {
                 ui.painter().circle_filled(slot.center(), 3.5, self.color());
             }
@@ -105,13 +109,18 @@ impl<'a> SubAgents<'a> {
     /// sub-agent works in the background, so the launch alone does not tell.
     fn is_live(&self, launch: &TurnItem) -> bool {
         launch.status == TurnItemStatus::Streaming
-            // A plan stays open for as long as it can still change.
-            || self
-                .items(&launch.id)
-                .any(|item| item.kind != TurnItemKind::Plan && self.is_live(item))
+            // A plan stays open for as long as it can still change, and a
+            // message on its way is the user's doing.
+            || self.items(&launch.id).any(|item| {
+                !matches!(item.kind, TurnItemKind::Plan | TurnItemKind::UserMessage)
+                    && self.is_live(item)
+            })
     }
 
     pub(super) fn phase(&self, launch: &TurnItem) -> Phase {
+        if launch.stop_requested() && self.is_live(launch) {
+            return Phase::Stopping;
+        }
         match self.waiting.get(&launch.id) {
             Some(ProviderRequestKind::UserInput) => Phase::Waiting("Waiting for your answer"),
             Some(_) => Phase::Waiting("Waiting for your approval"),
@@ -163,7 +172,7 @@ impl<'a> SubAgents<'a> {
         let work = || {
             self.items(launch)
                 .rev()
-                .filter(|item| item.kind != TurnItemKind::Plan)
+                .filter(|item| !matches!(item.kind, TurnItemKind::Plan | TurnItemKind::UserMessage))
         };
         // Of several calls at once, a finished one is no longer it.
         let Some(item) = work()

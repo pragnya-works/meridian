@@ -22,6 +22,9 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
+#[path = "subagents/control.rs"]
+mod control;
+
 const DEADLINE: Duration = Duration::from_secs(20);
 
 /// Answers every approval the same way, or never.

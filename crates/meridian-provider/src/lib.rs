@@ -290,6 +290,12 @@ pub struct ProviderCapabilities {
     pub interrupt: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steer: bool,
+    /// One sub-agent can be stopped while the turn goes on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_sub_agents: bool,
+    /// The user can write to one sub-agent while it works.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub message_sub_agents: bool,
     pub approvals: bool,
     pub plan_mode: bool,
     pub model_selection: bool,
@@ -300,6 +306,13 @@ pub struct ProviderCapabilities {
     /// The provider can answer an isolated one-shot prompt.
     #[serde(default)]
     pub isolated_prompts: bool,
+}
+
+/// What a user writes to one sub-agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubAgentMessage<'a> {
+    pub id: &'a TurnItemId,
+    pub text: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -404,6 +417,28 @@ pub trait ProviderDriver: Send + Sync {
         _run_id: RunId,
     ) -> Result<(), ProviderError> {
         Ok(())
+    }
+
+    /// Asks the sub-agent that the tool call `launch` started, and those
+    /// below it, to stop. Its items report when it has.
+    async fn stop_sub_agent(
+        &self,
+        _thread_id: &ThreadId,
+        _run_id: &RunId,
+        _launch: &TurnItemId,
+    ) -> Result<SteerDelivery, ProviderError> {
+        Ok(SteerDelivery::Unavailable)
+    }
+
+    /// Gives the working sub-agent that `launch` started a message.
+    async fn message_sub_agent(
+        &self,
+        _thread_id: &ThreadId,
+        _run_id: &RunId,
+        _launch: &TurnItemId,
+        _message: SubAgentMessage<'_>,
+    ) -> Result<SteerDelivery, ProviderError> {
+        Ok(SteerDelivery::Unavailable)
     }
 
     /// Answers a prompt outside the thread's session. `None` means the
@@ -566,6 +601,12 @@ impl ProviderRegistry {
         }
     }
 
+    /// The driver that runs `run_id` now, if any does.
+    pub fn driver_running(&self, run_id: &RunId) -> Option<Arc<dyn ProviderDriver>> {
+        let turns = self.turns.read().expect("provider registry poisoned");
+        turns.get(run_id).map(|turn| Arc::clone(&turn.driver))
+    }
+
     /// The driver that started `run_id`, or the one currently registered
     /// when that turn never took a lease.
     pub fn driver_for_turn(
@@ -573,16 +614,10 @@ impl ProviderRegistry {
         run_id: &RunId,
         instance_id: &str,
     ) -> Result<Arc<dyn ProviderDriver>, ProviderError> {
-        let leased = self
-            .turns
-            .read()
-            .expect("provider registry poisoned")
-            .get(run_id)
-            .map(|binding| Arc::clone(&binding.driver));
-        if let Some(driver) = leased {
-            return Ok(driver);
+        match self.driver_running(run_id) {
+            Some(driver) => Ok(driver),
+            None => self.get(instance_id),
         }
-        self.get(instance_id)
     }
 
     /// True when `driver` is the Arc currently registered for `instance_id`.

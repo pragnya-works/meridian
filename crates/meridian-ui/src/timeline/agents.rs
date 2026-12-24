@@ -2,6 +2,7 @@
 //! is doing now, and for the one that is open, what it was asked, every step
 //! it took and what it reported.
 
+use super::sub_agent_composer;
 use super::subagent::{self, Phase, SubAgents, name};
 use super::{Entry, TimelineContext, entries, prose_styles, show_rows};
 use crate::selection;
@@ -231,7 +232,8 @@ fn row(
         let label = format!("Open {title}: {detail}");
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
     });
-    let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
+    let hovered = ui.rect_contains_pointer(rect);
+    let hover = widgets::ease(ui, response.id.with("hover"), hovered);
     let shape = rect.shrink2(vec2(PAD - 4.0, 0.0));
     let radius = CornerRadius::same(theme::RADIUS);
     ui.painter().rect_filled(
@@ -258,17 +260,20 @@ fn row(
         ),
     );
     let right = shape.right() - PAD;
+    let stops = stop_button(ui, launch, phase, pos2(right - 8.0, upper), hovered, cx);
     let time = ui.painter().layout_no_wrap(
         clock(agents.millis(launch, cx.now)),
         theme::mono(11.5),
         theme::text_faint(),
     );
     let time_left = right - time.size().x;
-    ui.painter().galley(
-        pos2(time_left, upper - time.size().y / 2.0),
-        time,
-        theme::text_faint(),
-    );
+    if !stops {
+        ui.painter().galley(
+            pos2(time_left, upper - time.size().y / 2.0),
+            time,
+            theme::text_faint(),
+        );
+    }
     let text = left + 24.0;
     let line = |label: &str, font, color, right: f32, y: f32| {
         let galley = widgets::single_line(ui, label, font, color, right - text);
@@ -295,6 +300,37 @@ fn row(
     }
 }
 
+/// Stops a sub-agent from the list. The button takes the place of the time
+/// while the pointer is over the row or the button has focus. Returns whether
+/// it shows.
+fn stop_button(
+    ui: &mut Ui,
+    launch: &TurnItem,
+    phase: Phase,
+    center: egui::Pos2,
+    hovered: bool,
+    cx: &mut TimelineContext<'_>,
+) -> bool {
+    if !cx.control.stop || !cx.control.connected || !phase.is_live() || phase == Phase::Stopping {
+        return false;
+    }
+    let focus = Id::unique((&launch.id, "stop-focus"));
+    let shows = hovered || ui.data(|data| data.get_temp(focus).unwrap_or(false));
+    ui.scope(|ui| {
+        if !shows {
+            ui.set_opacity(0.0);
+        }
+        let label = format!("Stop {}", name(launch));
+        let button = widgets::icon_button_at(ui, center, Icon::StopSolid, 24.0, &label);
+        let focused = button.has_focus();
+        ui.data_mut(|data| data.insert_temp(focus, focused));
+        if button.clicked() {
+            sub_agent_composer::stop(launch, cx);
+        }
+    });
+    shows
+}
+
 /// Everything there is to one sub-agent, oldest first like the chat.
 fn agent(
     ui: &mut Ui,
@@ -305,6 +341,7 @@ fn agent(
 ) {
     let below = agents.below(&launch.id).unwrap_or_default();
     let phase = agents.phase(launch);
+    sub_agent_composer::show(ui, launch, phase, cx);
     egui::ScrollArea::vertical()
         .id_salt(("agent", launch.id.as_str()))
         .auto_shrink([false, false])

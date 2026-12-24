@@ -19,6 +19,7 @@ use meridian_core::domain::PermissionDecision;
 use meridian_core::git::GitAction;
 use meridian_core::ids::{
     CheckpointId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
+    TurnItemId,
 };
 use meridian_core::user_input::Answers;
 use meridian_store::StoredEvent;
@@ -211,6 +212,22 @@ pub struct RevertInput {
     pub checkpoint_id: CheckpointId,
     /// From the preview the user confirmed.
     pub plan: String,
+}
+
+/// Names a sub-agent by the tool call that launched it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubAgentInput {
+    pub thread_id: ThreadId,
+    pub item_id: TurnItemId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubAgentMessageInput {
+    pub thread_id: ThreadId,
+    pub item_id: TurnItemId,
+    /// Chosen by the client, so sending a request again is safe.
+    pub message_id: TurnItemId,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -816,6 +833,26 @@ async fn dispatch_request(
             to_value(
                 runtime
                     .undo_revert(input.thread_id, input.checkpoint_id)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "sub-agent.stop" => {
+            let input: SubAgentInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .stop_sub_agent(input.thread_id, input.item_id)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "sub-agent.message" => {
+            let input: SubAgentMessageInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .message_sub_agent(input.thread_id, input.item_id, input.message_id, input.text)
                     .await
                     .map_err(WireError::internal)?,
             )

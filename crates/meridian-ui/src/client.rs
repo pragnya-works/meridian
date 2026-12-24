@@ -11,6 +11,7 @@ use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
 use meridian_core::git::PullRequestDraft;
 use meridian_core::ids::{
     CheckpointId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
+    TurnItemId,
 };
 use meridian_core::revert::RevertPreview;
 use meridian_provider::agents::{AgentDraft, AgentInventory, AgentProbe, AgentProbeInput};
@@ -24,8 +25,8 @@ use meridian_server::terminal::{
 };
 use meridian_server::transport::{
     CheckpointInput, GitCommitInput, GitDiffInput, GitDraftCommitInput, GitPullRequestInput,
-    GitPushInput, RevertInput, ServerEnvelope, SteerMessageInput, UserInputResolveInput,
-    WithAttachments,
+    GitPushInput, RevertInput, ServerEnvelope, SteerMessageInput, SubAgentInput,
+    SubAgentMessageInput, UserInputResolveInput, WithAttachments,
 };
 use meridian_server::workspace_files::WorkspaceFile;
 use meridian_server::workspace_files::folders::{FolderListing, FolderQuery};
@@ -78,6 +79,11 @@ pub enum ClientUpdate {
     },
     UserInputResolved {
         request_id: RuntimeRequestId,
+        result: Result<(), String>,
+    },
+    /// Whether the server took a message for a sub-agent.
+    SubAgentMessageSent {
+        message_id: TurnItemId,
         result: Result<(), String>,
     },
     /// The server's answer to an edit of a queued follow-up.
@@ -277,6 +283,17 @@ pub enum ClientCommand {
         thread_id: ThreadId,
         checkpoint_id: CheckpointId,
     },
+    /// Stops the sub-agent that the tool call `item_id` launched.
+    StopSubAgent {
+        thread_id: ThreadId,
+        item_id: TurnItemId,
+    },
+    MessageSubAgent {
+        thread_id: ThreadId,
+        item_id: TurnItemId,
+        message_id: TurnItemId,
+        text: String,
+    },
     LoadModels {
         provider_instance_id: String,
         model: Option<String>,
@@ -459,6 +476,7 @@ enum Pending {
     Git(ThreadId, GitPending),
     RevertPreview(CheckpointId),
     RevertRequested(CheckpointId),
+    SubAgentMessage(TurnItemId),
 }
 
 struct Connection<S> {
@@ -766,6 +784,32 @@ where
                         checkpoint_id,
                     })?,
                     Pending::Ack("undo revert"),
+                )
+                .await?;
+            }
+            ClientCommand::StopSubAgent { thread_id, item_id } => {
+                self.call(
+                    "sub-agent.stop",
+                    encode(SubAgentInput { thread_id, item_id })?,
+                    Pending::Ack("stop sub-agent"),
+                )
+                .await?;
+            }
+            ClientCommand::MessageSubAgent {
+                thread_id,
+                item_id,
+                message_id,
+                text,
+            } => {
+                self.call(
+                    "sub-agent.message",
+                    encode(SubAgentMessageInput {
+                        thread_id,
+                        item_id,
+                        message_id: message_id.clone(),
+                        text,
+                    })?,
+                    Pending::SubAgentMessage(message_id),
                 )
                 .await?;
             }
@@ -1121,6 +1165,12 @@ where
                     result: result.map(drop),
                 });
             }
+            (Pending::SubAgentMessage(message_id), result) => {
+                notifier.send(ClientUpdate::SubAgentMessageSent {
+                    message_id,
+                    result: result.map(drop),
+                });
+            }
             (pending, Err(message)) => {
                 notifier.send(ClientUpdate::Error(format!(
                     "{}: {message}",
@@ -1183,6 +1233,7 @@ impl Pending {
             Self::WorkspaceFile(..) => "workspace.file",
             Self::Git(..) => "git",
             Self::RevertPreview(_) | Self::RevertRequested(_) => "revert files",
+            Self::SubAgentMessage(_) => "message sub-agent",
             Self::ProjectCreated(_) => "project.create",
             Self::ProjectDeleted(_) => "project.delete",
             Self::Submit(_) => "send message",

@@ -13,6 +13,7 @@ mod projects;
 mod retention;
 mod reverts;
 mod source_control;
+mod sub_agents;
 pub mod terminal;
 pub mod transport;
 mod turn_context;

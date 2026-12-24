@@ -339,9 +339,37 @@ pub struct TurnItem {
     pub updated_at: DateTime<Utc>,
 }
 
+const STOP_REQUESTED: &str = "stopRequested";
+
 impl TurnItem {
     pub fn assistant_stream_timing(&self) -> Option<AssistantStreamTiming> {
         AssistantStreamTiming::deserialize(self.payload.as_ref()?.get("stream_timing")?).ok()
+    }
+
+    /// Whether the user asked for the sub-agent that this call launched to
+    /// stop, and it has not yet.
+    pub fn stop_requested(&self) -> bool {
+        let payload = self.payload.as_ref();
+        payload.is_some_and(|payload| payload[STOP_REQUESTED] == true)
+    }
+
+    pub(crate) fn set_stop_requested(&mut self, requested: bool) {
+        if requested {
+            let payload = self
+                .payload
+                .get_or_insert_with(|| Value::Object(Default::default()));
+            if let Some(fields) = payload.as_object_mut() {
+                fields.insert(STOP_REQUESTED.to_owned(), Value::Bool(true));
+            }
+        } else if let Some(Value::Object(fields)) = &mut self.payload {
+            fields.remove(STOP_REQUESTED);
+        }
+    }
+
+    /// Whether this is a message the user sent to a sub-agent rather than to
+    /// the agent of the thread.
+    pub fn is_sub_agent_message(&self) -> bool {
+        self.kind == TurnItemKind::UserMessage && self.parent_item_id.is_some()
     }
 }
 

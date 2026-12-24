@@ -44,3 +44,8 @@ tokio = { workspace = true, features = ["test-util"] }
 name = "continuity"
 # The binary is also the ACP agent it starts, so stdout must carry only JSON-RPC.
 harness = false
+
+[[test]]
+name = "sub_agents"
+# The binary is also the Codex server it starts, so stdout must carry only JSON-RPC.
+harness = false

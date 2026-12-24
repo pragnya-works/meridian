@@ -8,7 +8,7 @@ use crate::turn_events::{TurnOrigin, coalesce, provider_event_command};
 use crate::worktree::PreparedWorktree;
 use crate::{
     PermissionBroker, RuntimeError, RuntimeRequest, RuntimeResult, WorkspaceEffects, reverts,
-    source_control, submit_command, turn_context, turn_snapshots, worktree,
+    source_control, sub_agents, submit_command, turn_context, turn_snapshots, worktree,
 };
 use meridian_core::domain::RunStatus;
 use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
@@ -321,6 +321,31 @@ async fn execute_effect(
                 &workspace_effects.hosting,
             )
             .await
+        }
+        EffectIntent::StopSubAgent {
+            thread_id,
+            run_id,
+            item_id: launch,
+        } => {
+            let target = sub_agents::Target {
+                thread_id,
+                run_id,
+                launch,
+            };
+            sub_agents::stop(target, &store, &providers, tx).await
+        }
+        EffectIntent::MessageSubAgent {
+            thread_id,
+            run_id,
+            item_id: launch,
+            message_id,
+        } => {
+            let target = sub_agents::Target {
+                thread_id,
+                run_id,
+                launch,
+            };
+            sub_agents::message(target, message_id, &store, &providers, tx).await
         }
         EffectIntent::InterruptProviderTurn { thread_id, run_id } => {
             let state = store.load_thread(thread_id.clone()).await?;

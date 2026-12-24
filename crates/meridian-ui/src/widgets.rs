@@ -1856,55 +1856,7 @@ mod tests {
 
     #[test]
     fn icons_rasterize_at_the_painted_size_without_clipping() {
-        let icons = [
-            Icon::ChevronRight,
-            Icon::ChevronDown,
-            Icon::ChevronLeft,
-            Icon::Check,
-            Icon::Copy,
-            Icon::Cross,
-            Icon::Plus,
-            Icon::ArrowUp,
-            Icon::Stop,
-            Icon::Terminal,
-            Icon::Pencil,
-            Icon::File,
-            Icon::Paperclip,
-            Icon::Search,
-            Icon::Globe,
-            Icon::Sliders,
-            Icon::Wrench,
-            Icon::List,
-            Icon::Alert,
-            Icon::Folder,
-            Icon::Dots,
-            Icon::Shield,
-            Icon::Hand,
-            Icon::LockKeyhole,
-            Icon::Question,
-            Icon::Image,
-            Icon::Download,
-            Icon::Branch,
-            Icon::Code,
-            Icon::Brain,
-            Icon::LockOpen,
-            Icon::Steer,
-            Icon::Archive,
-            Icon::Queue,
-            Icon::Undo,
-            Icon::Command,
-            Icon::Trash,
-            Icon::Gear,
-            Icon::Palette,
-            Icon::Sun,
-            Icon::Moon,
-            Icon::Sidebar,
-            Icon::Monitor,
-            Icon::Bot,
-            Icon::Agents,
-            Icon::PullRequest,
-            Icon::Refresh,
-        ];
+        let icons = Icon::ALL;
         for scale in [1.0, 2.0] {
             let ctx = egui::Context::default();
             egui_extras::install_image_loaders(&ctx);
@@ -1921,7 +1873,7 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 for size in sizes {
                     ui.horizontal(|ui| {
-                        for glyph in icons {
+                        for &glyph in icons {
                             icon(ui, glyph, size, Color32::WHITE);
                         }
                     });
@@ -1945,7 +1897,7 @@ mod tests {
             for ((rect, id), (size, glyph)) in painted.into_iter().zip(
                 sizes
                     .into_iter()
-                    .flat_map(|size| icons.map(|glyph| (size, glyph))),
+                    .flat_map(|size| icons.iter().map(move |glyph| (size, *glyph))),
             ) {
                 let px = (size * scale) as usize;
                 let info = format!("{glyph:?}, {size} pt at {scale}×");

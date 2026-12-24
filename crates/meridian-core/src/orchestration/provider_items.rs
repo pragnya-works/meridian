@@ -172,7 +172,7 @@ pub(super) fn turn_item(
     if existing.is_none() && parent_item_id.is_some_and(|parent| !report.launched(parent)) {
         return Err(CommandRejection::ParentItemMissing);
     }
-    let item = TurnItem {
+    let mut item = TurnItem {
         id: update.item_id.clone(),
         thread_id: thread_id.clone(),
         run_id: Some(run_id.clone()),
@@ -198,6 +198,16 @@ pub(super) fn turn_item(
         created_at: existing.map(|item| item.created_at).unwrap_or(now),
         updated_at: now,
     };
+    // The provider knows nothing of what the user asked. It holds until the
+    // sub-agent ends, so one that is launched again starts afresh.
+    let works = |status| {
+        matches!(
+            status,
+            &TurnItemStatus::Pending | &TurnItemStatus::Streaming
+        )
+    };
+    let stopping = existing.is_some_and(|item| item.stop_requested() && works(&item.status));
+    item.set_stop_requested(stopping && works(&item.status));
     Ok(report.decision([DomainEventKind::TurnItemUpdated { item }]))
 }
 

@@ -3,7 +3,8 @@
 //! one place that tests can drive without a window.
 
 use crate::client::{ClientCommand, ClientUpdate};
-use meridian_core::domain::{Project, ProviderRequestKind, Thread, ThreadState};
+use crate::timeline::{AgentControl, AgentDrafts};
+use meridian_core::domain::{Project, ProviderRequestKind, RunStatus, Thread, ThreadState};
 use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::{DomainEvent, DomainEventKind};
 use meridian_provider::ProviderDescriptor;
@@ -176,6 +177,7 @@ impl AppModel {
             | ClientUpdate::WorkspaceFile { .. }
             | ClientUpdate::RevertPreview { .. }
             | ClientUpdate::RevertRequested { .. }
+            | ClientUpdate::SubAgentMessageSent { .. }
             | ClientUpdate::Git { .. } => {}
             ClientUpdate::Projects(mut projects) => {
                 projects.retain(|project| !self.deleted_projects.contains(&project.id));
@@ -327,6 +329,26 @@ impl AppModel {
         self.activity
             .get(thread_id)
             .map_or(ThreadStatus::Idle, Activity::status)
+    }
+
+    /// What the user can do with the sub-agents of `state` now.
+    pub(crate) fn agent_control<'a>(
+        &self,
+        state: &ThreadState,
+        drafts: &'a mut AgentDrafts,
+    ) -> AgentControl<'a> {
+        let agent = state.thread.as_ref().and_then(|thread| {
+            let active = state.active_run()?;
+            let ends = matches!(active.status, RunStatus::Queued | RunStatus::Interrupting);
+            (!ends).then(|| self.provider(&thread.model_selection.provider_instance_id))?
+        });
+        let can = agent.map(|agent| &agent.capabilities);
+        AgentControl {
+            drafts,
+            connected: self.connection == ConnectionState::Connected,
+            stop: can.is_some_and(|can| can.stop_sub_agents),
+            message: can.is_some_and(|can| can.message_sub_agents),
+        }
     }
 
     pub fn provider(&self, instance_id: &str) -> Option<&ProviderDescriptor> {

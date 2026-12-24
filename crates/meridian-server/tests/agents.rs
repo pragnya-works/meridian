@@ -8,7 +8,7 @@ use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{
     InteractionMode, Message, MessageStatus, ModelSelection, RunStatus, RuntimeMode,
 };
-use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
+use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput, TerminalRunStatus};
 use meridian_provider::agents::LaunchAgent;
 use meridian_provider::{
@@ -402,6 +402,36 @@ async fn disabling_a_running_agent_still_stops_and_steers_the_original_driver() 
     );
     assert_eq!(held.starts.load(Ordering::SeqCst), 1);
     assert!(!held.closed(&other));
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_reach_its_sub_agents_refuses_before_anything_is_recorded() {
+    let held = Held::new("gate", "Held");
+    let mut providers = ProviderRegistry::default();
+    providers.register(held.clone());
+    let store = Store::open_in_memory().await.unwrap();
+    let runtime = Runtime::new(store, providers).await.unwrap();
+    let project_id = project(&runtime).await;
+    let (thread_id, run_id) = open_thread(&runtime, &project_id, "gate", "work").await;
+    let mut events = runtime.subscribe_events();
+    held.release_start();
+    wait_for_run_status(&mut events, &run_id, RunStatus::Running).await;
+    let state = runtime.load_thread(thread_id.clone()).await.unwrap();
+    let item = state.turn_items[0].id.clone();
+    let stop = runtime.stop_sub_agent(thread_id.clone(), item.clone());
+    let error = stop.await.unwrap_err().to_string();
+    assert!(
+        error.contains("cannot stop one of its sub-agents"),
+        "{error}"
+    );
+    let id = TurnItemId::new();
+    let message = runtime.message_sub_agent(thread_id.clone(), item, id, "hi".into());
+    let error = message.await.unwrap_err().to_string();
+    assert!(error.contains("does not take messages"), "{error}");
+    let after = runtime.load_thread(thread_id.clone()).await.unwrap();
+    assert_eq!(after, state);
+    held.finish_all();
+    wait_for_run_status(&mut events, &run_id, RunStatus::Completed).await;
 }
 
 #[tokio::test]

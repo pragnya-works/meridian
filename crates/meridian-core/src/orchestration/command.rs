@@ -284,6 +284,36 @@ pub enum OrchestrationCommand {
         checkpoint_id: CheckpointId,
         result: RevertResult,
     },
+    /// A user stops one sub-agent and those below it; the turn goes on.
+    /// `item_id` is the tool call that launched it.
+    SubAgentStop {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        item_id: TurnItemId,
+    },
+    SubAgentStopFailed {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        item_id: TurnItemId,
+        error: String,
+    },
+    /// A user writes to one sub-agent while it works. `message_id` is the
+    /// item the message gets, chosen by the client.
+    SubAgentMessage {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        item_id: TurnItemId,
+        message_id: TurnItemId,
+        text: String,
+    },
+    /// Whether the message `item_id` reached its sub-agent.
+    SubAgentMessageSettled {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        item_id: TurnItemId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// A user asks for a commit, push or pull request on the thread's
     /// checkout. `operation_id` is chosen by the client so a retried request
     /// cannot start the operation twice.
@@ -367,6 +397,10 @@ impl OrchestrationCommand {
             | Self::CheckpointRevertUndo { command_id, .. }
             | Self::CheckpointRevertStarted { command_id, .. }
             | Self::CheckpointRevertSettled { command_id, .. }
+            | Self::SubAgentStop { command_id, .. }
+            | Self::SubAgentStopFailed { command_id, .. }
+            | Self::SubAgentMessage { command_id, .. }
+            | Self::SubAgentMessageSettled { command_id, .. }
             | Self::GitOperationRequest { command_id, .. }
             | Self::GitOperationStarted { command_id, .. }
             | Self::GitOperationSettled { command_id, .. } => command_id,
@@ -406,6 +440,10 @@ impl OrchestrationCommand {
             | Self::CheckpointRevertUndo { thread_id, .. }
             | Self::CheckpointRevertStarted { thread_id, .. }
             | Self::CheckpointRevertSettled { thread_id, .. }
+            | Self::SubAgentStop { thread_id, .. }
+            | Self::SubAgentStopFailed { thread_id, .. }
+            | Self::SubAgentMessage { thread_id, .. }
+            | Self::SubAgentMessageSettled { thread_id, .. }
             | Self::GitOperationRequest { thread_id, .. }
             | Self::GitOperationStarted { thread_id, .. }
             | Self::GitOperationSettled { thread_id, .. } => thread_id,
@@ -448,6 +486,10 @@ impl OrchestrationCommand {
             Self::CheckpointRevertUndo { .. } => "checkpoint.undo-revert",
             Self::CheckpointRevertStarted { .. } => "checkpoint.revert-started",
             Self::CheckpointRevertSettled { .. } => "checkpoint.revert-settled",
+            Self::SubAgentStop { .. } => "sub-agent.stop",
+            Self::SubAgentStopFailed { .. } => "sub-agent.stop-failed",
+            Self::SubAgentMessage { .. } => "sub-agent.message",
+            Self::SubAgentMessageSettled { .. } => "sub-agent.message-settled",
             Self::GitOperationRequest { .. } => "git.request",
             Self::GitOperationStarted { .. } => "git.started",
             Self::GitOperationSettled { .. } => "git.settled",

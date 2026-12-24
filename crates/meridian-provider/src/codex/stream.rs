@@ -70,6 +70,10 @@ impl ItemStream {
     }
 
     /// An empty timeline for the sub-agent that `launch` started.
+    pub(super) fn run_id(&self) -> &RunId {
+        &self.run_id
+    }
+
     pub(super) fn below(&self, launch: TurnItemId) -> Self {
         Self {
             parent: Some(launch),

@@ -1,15 +1,19 @@
 //! The sub-agents of a Codex turn. Each runs in a thread of its own; its work
 //! goes under the tool call that launched it.
 
+mod control;
+
 use super::router::codex_thread_id;
 use super::stream::ItemStream;
 use super::{CodexTurn, turn_outcome};
-use crate::ProviderError;
+use crate::{ProviderError, SteerDelivery};
 use meridian_core::domain::{TurnItemKind, TurnItemStatus};
 use meridian_core::ids::TurnItemId;
 use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
+use tokio::sync::oneshot;
 
 pub(super) struct SubAgent {
     launch: TurnItemId,
@@ -19,6 +23,110 @@ pub(super) struct SubAgent {
     /// The turn it finished last. What trails that turn must not reopen it.
     ended: Option<String>,
     last_error: Option<String>,
+}
+
+/// Where a sub-agent stands, for whoever wants to stop or message it.
+struct Worker {
+    launch: TurnItemId,
+    /// The sub-agent thread that launched it, unless the agent itself did.
+    parent: Option<String>,
+    /// The Codex turn it is working on.
+    turn_id: Option<String>,
+    /// It has finished a turn before.
+    ended: bool,
+}
+
+/// The sub-agents of a running turn, by Codex thread id.
+#[derive(Default)]
+pub(super) struct Workers {
+    threads: HashMap<String, Worker>,
+    /// Launches under way whose sub-agents Codex has yet to name.
+    launching: HashSet<TurnItemId>,
+    /// The launches whose sub-agents the user stopped. One of them can still
+    /// begin after that: a launch is shown before its sub-agent starts.
+    stopped: HashSet<TurnItemId>,
+    /// Who waits for the agent to pass a message on, by the thread it is for.
+    relays: HashMap<String, oneshot::Sender<SteerDelivery>>,
+}
+
+impl Workers {
+    /// The Codex turns running now, as thread id and turn id.
+    pub(super) fn running(&self) -> Vec<(String, String)> {
+        self.running_where(|_, _| true)
+    }
+
+    fn running_where(&self, take: impl Fn(&str, &Worker) -> bool) -> Vec<(String, String)> {
+        self.threads
+            .iter()
+            .filter(|(thread, worker)| take(thread, worker))
+            .filter_map(|(thread, worker)| Some((thread.clone(), worker.turn_id.clone()?)))
+            .collect()
+    }
+
+    /// Whether `launch` started the sub-agent `thread` or one above it.
+    fn is_below(&self, thread: &str, launch: &TurnItemId) -> bool {
+        let mut next = self.threads.get(thread);
+        while let Some(worker) = next {
+            if worker.launch == *launch {
+                return true;
+            }
+            let parent = worker.parent.as_ref();
+            next = parent.and_then(|parent| self.threads.get(parent));
+        }
+        false
+    }
+
+    /// Notes that `thread` works on `turn_id`. Returns whether the user
+    /// stopped it before it began.
+    fn begin(&mut self, thread: &str, turn_id: &str) -> bool {
+        let Some(worker) = self.threads.get_mut(thread) else {
+            return false;
+        };
+        worker.turn_id = Some(turn_id.to_owned());
+        if worker.ended {
+            // Its agent gave it more to do after it was stopped.
+            self.stopped.remove(&worker.launch);
+            return false;
+        }
+        let mut stopped = self.stopped.iter();
+        stopped.any(|launch| self.is_below(thread, launch))
+    }
+
+    /// Notes that the agent wrote to `thread`.
+    fn passed_on(&mut self, thread: &str) {
+        let Some(relay) = self.relays.remove(thread) else {
+            return;
+        };
+        let worker = self.threads.get(thread);
+        let _ = relay.send(match worker.and_then(|worker| worker.turn_id.as_ref()) {
+            Some(_) => SteerDelivery::Accepted,
+            None => SteerDelivery::Unavailable,
+        });
+    }
+
+    fn end(&mut self, thread: &str) {
+        if let Some(worker) = self.threads.get_mut(thread) {
+            worker.turn_id = None;
+            worker.ended = true;
+        }
+    }
+
+    /// Notes that the user stopped what `launch` started and returns the
+    /// turns to interrupt, or `None` if all of it is done.
+    fn stop(&mut self, launch: &TurnItemId) -> Option<Vec<(String, String)>> {
+        let mut running = self.running_where(|thread, _| self.is_below(thread, launch));
+        // One that has yet to begin is stopped when it does.
+        let mut threads = self.threads.values();
+        let awaited = self.launching.contains(launch)
+            || threads.any(|worker| worker.launch == *launch && !worker.ended);
+        if running.is_empty() && !awaited {
+            return None;
+        }
+        // The sub-agent itself goes first, so it launches no more.
+        running.sort_by_key(|(thread, _)| self.threads[thread].launch != *launch);
+        self.stopped.insert(launch.clone());
+        Some(running)
+    }
 }
 
 /// The threads a Codex item puts to work: the ones whose activity belongs
@@ -44,6 +152,11 @@ fn launched_threads(item: &Value) -> Vec<&str> {
         .flatten()
         .filter_map(Value::as_str)
         .collect()
+}
+
+/// Whether a call to a multi-agent tool is about to start a sub-agent.
+fn launches(item: &Value) -> bool {
+    item["tool"] == "spawnAgent" && item["status"] == "inProgress"
 }
 
 fn item_status(status: TerminalRunStatus) -> TurnItemStatus {
@@ -77,6 +190,20 @@ impl CodexTurn {
         let Some(codex_id) = item["id"].as_str() else {
             return;
         };
+        if item["type"] == "collabAgentToolCall"
+            && let Some(launch) = self.thread_of(from).0.item_id(codex_id).cloned()
+        {
+            self.workers(|workers| match launches(item) {
+                true => workers.launching.insert(launch),
+                false => workers.launching.remove(&launch),
+            });
+        }
+        if from.is_none()
+            && item["kind"] == "interacted"
+            && let Some(thread) = item["agentThreadId"].as_str()
+        {
+            self.workers(|workers| workers.passed_on(thread));
+        }
         for thread in launched_threads(item) {
             // A sub-agent may also message the thread that launched it.
             if thread == self.thread.codex_id || self.sub_agents.contains_key(thread) {
@@ -85,11 +212,20 @@ impl CodexTurn {
             let Some(launch) = self.thread_of(from).0.item_id(codex_id).cloned() else {
                 return;
             };
-            self.place(thread, launch);
+            self.place(thread, launch, from);
         }
     }
 
-    fn place(&mut self, thread: &str, launch: TurnItemId) {
+    fn place(&mut self, thread: &str, launch: TurnItemId, parent: Option<&str>) {
+        self.workers(|workers| {
+            let worker = Worker {
+                launch: launch.clone(),
+                parent: parent.map(str::to_owned),
+                turn_id: None,
+                ended: false,
+            };
+            workers.threads.insert(thread.to_owned(), worker);
+        });
         let agent = SubAgent {
             stream: self.stream.below(launch.clone()),
             launch,
@@ -98,6 +234,16 @@ impl CodexTurn {
             last_error: None,
         };
         self.sub_agents.insert(thread.to_owned(), agent);
+    }
+
+    /// Shares a change with whoever stops or messages a sub-agent.
+    fn workers<T>(&self, change: impl FnOnce(&mut Workers) -> T) -> Option<T> {
+        let mut active = self
+            .thread
+            .active
+            .lock()
+            .expect("codex turn mutex poisoned");
+        active.as_mut().map(|active| change(&mut active.sub_agents))
     }
 
     /// Notes that a sub-agent works on the Codex turn `params` names. One
@@ -115,7 +261,7 @@ impl CodexTurn {
                 false,
             ))
             .await?;
-            self.place(thread, launch);
+            self.place(thread, launch, None);
         }
         let turn_id = params
             .get("turnId")
@@ -135,25 +281,24 @@ impl CodexTurn {
         agent.turn_id = Some(turn_id.to_owned());
         agent.last_error = None;
         let launch = agent.launch.clone();
-        // The user may stop the turn at any time. Either that finds the
-        // sub-agent here, or the sub-agent finds the turn stopped.
-        let stopped = {
-            let mut active = self
-                .thread
-                .active
-                .lock()
-                .expect("codex turn mutex poisoned");
-            if let Some(active) = active.as_mut() {
-                active
-                    .sub_agents
-                    .insert(thread.to_owned(), turn_id.to_owned());
-            }
-            *self.cancel.borrow()
-        };
-        if stopped {
+        // The user may stop the turn or the sub-agent at any time. Either
+        // that finds the sub-agent here, or the sub-agent finds itself stopped.
+        let cancelled = *self.cancel.borrow();
+        let (stopped, reported) = self
+            .workers(|workers| {
+                let stopped = workers.begin(thread, turn_id);
+                (stopped, stopped && workers.stopped.contains(&launch))
+            })
+            .unwrap_or_default();
+        if stopped || cancelled {
             self.thread
                 .server
                 .interrupt(thread.to_owned(), turn_id.to_owned());
+        }
+        if reported && !cancelled {
+            let (conversation, thread) = (self.thread.clone(), thread.to_owned());
+            let run_id = self.stream.run_id().clone();
+            tokio::spawn(async move { conversation.report_stop(&run_id, &thread).await });
         }
         self.show_launch(launch, TurnItemStatus::Streaming).await
     }
@@ -270,15 +415,7 @@ impl CodexTurn {
                 ))
                 .await?;
         }
-        if let Some(active) = self
-            .thread
-            .active
-            .lock()
-            .expect("codex turn mutex poisoned")
-            .as_mut()
-        {
-            active.sub_agents.remove(thread);
-        }
+        self.workers(|workers| workers.end(thread));
         self.show_launch(launch, item_status(status)).await
     }
 

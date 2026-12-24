@@ -5,10 +5,13 @@ mod activity;
 mod agents;
 mod checkpoint;
 mod request;
+mod sub_agent_composer;
+mod sub_agent_message;
 mod subagent;
 mod tool_label;
 
 pub(crate) use agents::{at_work as agents_at_work, show as show_agents};
+pub use sub_agent_composer::{Control as AgentControl, Drafts as AgentDrafts};
 pub(crate) use subagent::{asker, label as asker_label};
 
 use crate::client::ClientCommand;
@@ -52,6 +55,7 @@ pub struct TimelineContext<'a> {
     pub file_selection: &'a mut Option<FileSelection>,
     /// The sub-agent shown beside the chat. A row that opens one sets it.
     pub agent: &'a mut Option<TurnItemId>,
+    pub control: AgentControl<'a>,
     /// The revert under review. A turn's card opens one.
     pub revert: &'a mut Option<RevertDialog>,
     pub now: DateTime<Utc>,
@@ -119,6 +123,7 @@ fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
     let mut agents = SubAgents::default();
     for item in state.turn_items.iter().filter(|item| {
         item.kind != TurnItemKind::UserMessage
+            || item.is_sub_agent_message()
             || (item.status != TurnItemStatus::Cancelled
                 && item
                     .run_id
@@ -696,6 +701,9 @@ fn show_item(
                 Some(_) => subagent::show(ui, item, agents, cx),
                 None => tool_call(ui, item, cx),
             });
+        }
+        TurnItemKind::UserMessage if item.is_sub_agent_message() => {
+            sub_agent_message::show(ui, item, state, cx);
         }
         TurnItemKind::UserMessage => {
             let message = item

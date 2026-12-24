@@ -367,7 +367,7 @@ pub fn show(
             });
         Frame::new()
             .inner_margin(Margin::symmetric(8, 0))
-            .show(ui, |ui| show_draft_error(ui, input.draft));
+            .show(ui, |ui| show_draft_error(ui, input.draft.error.as_deref()));
         ui.add_space(if input.compact { 4.0 } else { 10.0 });
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -624,8 +624,9 @@ pub(crate) fn edge_fade(ui: &Ui, rect: Rect, top: bool, surface: Color32) {
     ui.painter().add(mesh);
 }
 
-fn show_draft_error(ui: &mut Ui, draft: &Draft) {
-    let Some(error) = draft.error.as_deref() else {
+/// Why what is typed was not sent, or cannot be.
+pub(crate) fn show_draft_error(ui: &mut Ui, error: Option<&str>) {
+    let Some(error) = error else {
         return;
     };
     ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
@@ -850,13 +851,13 @@ fn queued_row(
     action
 }
 
-enum RoundGlyph {
+pub(crate) enum RoundGlyph {
     Icon(Icon),
     Stop,
 }
 
 /// Circular composer action. The primary one is off-white once it can act.
-fn round_button(
+pub(crate) fn round_button(
     ui: &mut Ui,
     glyph: RoundGlyph,
     primary: bool,

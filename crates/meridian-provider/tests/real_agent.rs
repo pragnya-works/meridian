@@ -10,16 +10,17 @@ use chrono::Utc;
 use meridian_core::domain::PermissionDecision;
 use meridian_core::domain::{
     InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, Run, RunStatus,
-    RuntimeMode, Thread,
+    RuntimeMode, Thread, TurnItemKind, TurnItemStatus,
 };
-use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
+use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
 use meridian_provider::codex::{CodexConfig, CodexProvider};
 use meridian_provider::{
     AutoPermissionHandler, PermissionHandler, PermissionRequest, ProviderDriver, ProviderError,
-    ProviderEvent, ProviderTurnRequest,
+    ProviderEvent, ProviderTurnRequest, SteerDelivery, SubAgentMessage,
 };
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
@@ -161,6 +162,95 @@ async fn real_codex_asks_before_writing() {
     assert!(surfaced > 0, "codex wrote without asking");
     assert_eq!(handler.0.lock().unwrap().len(), surfaced);
     assert!(!workspace.join("approval.txt").exists());
+}
+
+#[tokio::test]
+#[ignore = "requires an installed, signed-in Codex CLI"]
+async fn real_codex_sub_agents_take_messages_and_stop() {
+    let provider = Arc::new(codex_provider());
+    let mut request = smoke_request(
+        "Use your sub-agent tool to spawn exactly two sub-agents at once, and do no work \
+         yourself. The task of the first: \"Run the shell command `sleep 25`. If the user has \
+         sent you a code word by then, reply with only that code word, otherwise reply NONE.\" \
+         The task of the second: \"Run the shell command `sleep 170`, then reply LATE.\" Wait \
+         for both to end, however they end, never start them again, then reply with only: done",
+    );
+    request.thread.runtime_mode = RuntimeMode::FullAccess;
+    let (thread_id, run_id) = (request.thread.id.clone(), request.run.id.clone());
+    let (events, mut rx) = mpsc::channel(4096);
+    let turn = {
+        let provider = provider.clone();
+        tokio::spawn(async move { provider.start_turn(request, events).await })
+    };
+    let mut statuses = HashMap::new();
+    let mut sleeping = HashMap::<String, TurnItemId>::new();
+    let mut said = HashMap::<TurnItemId, String>::new();
+    let mut outcome = None;
+    timeout(Duration::from_secs(160), async {
+        while let Some(event) = rx.recv().await {
+            match event {
+                ProviderEvent::TurnItemUpdate {
+                    item_id,
+                    parent_item_id,
+                    kind,
+                    status,
+                    title,
+                    text,
+                    append_text,
+                    ..
+                } => {
+                    statuses.insert(item_id.clone(), status);
+                    let Some(launch) = parent_item_id else {
+                        continue;
+                    };
+                    let title = title.unwrap_or_default();
+                    for (command, stop) in [("sleep 25", false), ("sleep 170", true)] {
+                        if !title.contains(command) || sleeping.contains_key(command) {
+                            continue;
+                        }
+                        eprintln!("at work: {title}");
+                        sleeping.insert(command.to_owned(), launch.clone());
+                        let delivery = if stop {
+                            provider.stop_sub_agent(&thread_id, &run_id, &launch).await
+                        } else {
+                            let message = SubAgentMessage {
+                                id: &TurnItemId::new(),
+                                text: "The code word is MARIGOLD.",
+                            };
+                            provider
+                                .message_sub_agent(&thread_id, &run_id, &launch, message)
+                                .await
+                        };
+                        assert_eq!(delivery.unwrap(), SteerDelivery::Accepted);
+                    }
+                    if kind == TurnItemKind::AssistantMessage
+                        && let Some(text) = text
+                    {
+                        let said = said.entry(launch).or_default();
+                        if !append_text {
+                            said.clear();
+                        }
+                        said.push_str(&text);
+                    }
+                }
+                ProviderEvent::TurnFinished { status, .. } => outcome = Some(status),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the turn timed out, so the stop did not take");
+    turn.await.unwrap().unwrap();
+    provider.close_thread(thread_id).await.unwrap();
+    let (told, stopped) = (&sleeping["sleep 25"], &sleeping["sleep 170"]);
+    eprintln!(
+        "said={said:?} statuses={:?} {:?}",
+        statuses[told], statuses[stopped]
+    );
+    assert_eq!(outcome, Some(TerminalRunStatus::Completed));
+    assert_eq!(statuses[stopped], TurnItemStatus::Cancelled);
+    assert_eq!(statuses[told], TurnItemStatus::Completed);
+    assert!(said[told].contains("MARIGOLD"));
 }
 
 fn codex_provider() -> CodexProvider {

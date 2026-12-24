@@ -5,7 +5,10 @@
 //! `turn/interrupt`, `fail` ends the turn with an error, `early` completes the
 //! turn before answering `turn/start`, `unknown` sends an unsupported request,
 //! `crash` exits mid-turn, and `script:` plays messages the test wrote (see
-//! `mock_script`), where `$ROOT` and `$TURN` name the thread and turn. Replies echo the policy, model, and thread so
+//! `mock_script`), where `$ROOT` and `$TURN` name the thread and turn. During
+//! one, the threads `gone` and `stuck` cannot be interrupted, the messages
+//! `too late` and `refused` cannot be delivered, and sub-agents whose threads
+//! start with `kept-` take input from their agent alone. Replies echo the policy, model, and thread so
 //! tests can see what the client sent.
 
 use serde_json::{Value, json};
@@ -21,6 +24,12 @@ fn write(value: Value) {
     serde_json::to_writer(&mut stdout, &value).unwrap();
     stdout.write_all(b"\n").unwrap();
     stdout.flush().unwrap();
+}
+
+/// Whether a request names a sub-agent that only its agent can write to.
+fn keeps_to_agent(params: &Value) -> bool {
+    let thread = params["threadId"].as_str();
+    thread.is_some_and(|thread| thread.starts_with("kept-"))
 }
 
 fn notify(method: &str, params: Value) {
@@ -195,6 +204,13 @@ fn assert_image_attachment(input: &Value) {
 }
 
 impl Server {
+    fn tell_script(&mut self, message: Value) {
+        if let Some(script) = &mut self.script {
+            script.receive(message);
+            script.play(write);
+        }
+    }
+
     fn on_turn_start(&mut self, id: Value, params: &Value) {
         self.next_turn += 1;
         let thread = params["threadId"].as_str().unwrap_or("").to_owned();
@@ -434,6 +450,21 @@ impl Server {
             }
             "thread/unsubscribe" => write(json!({ "id": id, "result": {} })),
             "turn/start" => self.on_turn_start(id, params),
+            "turn/steer" if self.script.is_some() && self.waiting.is_none() => {
+                let text = params["input"][0]["text"].as_str().unwrap_or_default();
+                write(match text {
+                    _ if keeps_to_agent(&params) => json!({ "id": id, "error": {
+                        "code": -32600, "message":
+                        "direct app-server input is not allowed for multi-agent v2 sub-agents" } }),
+                    "too late" => json!({ "id": id, "error": {
+                        "code": -32600, "message": "no active turn to steer" } }),
+                    "refused" => json!({ "id": id, "error": {
+                        "code": -32603, "message": "internal error" } }),
+                    _ => json!({ "id": id, "result": { "turnId": params["expectedTurnId"] } }),
+                });
+                self.tell_script(json!({ "steer": params["threadId"],
+                    "turn": params["expectedTurnId"], "text": text }));
+            }
             "turn/steer" => {
                 let text = params["input"][0]["text"].as_str().unwrap_or_default();
                 if text.starts_with("change direction\n\nAttached files") {
@@ -463,12 +494,28 @@ impl Server {
                 }
                 self.waiting = None;
             }
+            "thread/read" => {
+                let thread = params["threadId"].as_str().unwrap_or_default();
+                write(match thread {
+                    "old" => json!({ "id": id, "error": {
+                        "code": -32601, "message": "method not found" } }),
+                    _ => json!({ "id": id, "result": { "thread": {
+                        "id": thread,
+                        "canAcceptDirectInput": !keeps_to_agent(&params),
+                        "source": { "subAgent": { "thread_spawn": {
+                            "agent_path": format!("/root/{thread}") } } },
+                    } } }),
+                });
+            }
             "turn/interrupt" => {
-                write(json!({ "id": id, "result": {} }));
-                if let Some(script) = &mut self.script {
-                    script.receive(json!({ "interrupt": params["threadId"] }));
-                    script.play(write);
-                }
+                write(match params["threadId"].as_str() {
+                    Some("gone") => json!({ "id": id, "error": {
+                        "code": -32600, "message": "no active turn to interrupt" } }),
+                    Some("stuck") => json!({ "id": id, "error": {
+                        "code": -32603, "message": "internal error" } }),
+                    _ => json!({ "id": id, "result": {} }),
+                });
+                self.tell_script(json!({ "interrupt": params["threadId"] }));
                 if let Some(turn) = self.waiting.take()
                     && params["turnId"].as_str() == Some(turn.id.as_str())
                 {
@@ -482,7 +529,7 @@ impl Server {
     }
 }
 
-fn main() {
+pub fn main() {
     let mut server = Server::default();
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };

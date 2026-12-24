@@ -3,6 +3,9 @@
 
 mod support;
 
+#[path = "sub_agents/control.rs"]
+mod control;
+
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use meridian_core::domain::{

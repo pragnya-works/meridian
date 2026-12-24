@@ -923,6 +923,12 @@ fn append_command_tx(
             EffectIntent::DeleteThreadFiles { .. } => (None, "delete_thread_files"),
             EffectIntent::RunGitOperation { .. } => (None, "run_git_operation"),
             EffectIntent::RevertFiles { .. } => (None, "revert_files"),
+            EffectIntent::StopSubAgent { run_id, .. } => {
+                (Some(run_id.to_string()), "stop_sub_agent")
+            }
+            EffectIntent::MessageSubAgent { run_id, .. } => {
+                (Some(run_id.to_string()), "message_sub_agent")
+            }
             EffectIntent::DeliverUserInput { run_id, .. } => {
                 (Some(run_id.to_string()), "deliver_user_input")
             }
@@ -938,6 +944,8 @@ fn append_command_tx(
             | EffectIntent::DeleteThreadFiles { thread_id, .. }
             | EffectIntent::DeliverUserInput { thread_id, .. }
             | EffectIntent::RevertFiles { thread_id, .. }
+            | EffectIntent::StopSubAgent { thread_id, .. }
+            | EffectIntent::MessageSubAgent { thread_id, .. }
             | EffectIntent::RunGitOperation { thread_id, .. } => thread_id.to_string(),
         };
         tx.execute(
@@ -1451,6 +1459,13 @@ fn claim_effects(connection: &mut Connection, limit: usize) -> StoreResult<Vec<O
                   SELECT 1 FROM outbox_effects earlier JOIN projection_runs prior ON prior.run_id=earlier.run_id
                    WHERE earlier.thread_id=job.thread_id AND earlier.status IN ('pending','running')
                      AND earlier.effect_type='steer_provider_turn' AND prior.ordinal < run.ordinal
+                ))
+                -- Messages reach each sub-agent in the order they were written.
+                AND (job.effect_type <> 'message_sub_agent' OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects earlier WHERE earlier.thread_id=job.thread_id
+                    AND earlier.effect_type='message_sub_agent' AND earlier.status IN ('pending','running')
+                    AND json_extract(earlier.input_json,'$.item_id')=json_extract(job.input_json,'$.item_id')
+                    AND earlier.rowid < job.rowid
                 ))
               ORDER BY job.created_at,job.rowid LIMIT ?1",
         )?;

@@ -99,6 +99,7 @@ pub struct ViewState {
     pub(crate) collapsed_projects: HashSet<ProjectId>,
     pub(crate) inspector: Inspector,
     agents: AgentsPanel,
+    agent_drafts: timeline::AgentDrafts,
     terminals: HashMap<ThreadId, Terminal>,
 }
 
@@ -244,6 +245,7 @@ impl Shell {
         }
         self.view.question_drafts.observe(&update);
         self.view.queue_edit.observe(&update);
+        self.view.agent_drafts.observe(&update);
         if let Some(dialog) = &mut self.view.delete_project
             && dialog.apply(&update)
         {
@@ -473,6 +475,7 @@ impl Shell {
         self.view.delete.take_if(|id| id == thread_id);
         // The server ends a deleted thread's shell itself.
         self.view.terminals.remove(thread_id);
+        self.view.agent_drafts.forget(thread_id);
     }
 
     /// Drops view state for a deleted project and its threads.
@@ -1268,6 +1271,7 @@ impl Shell {
                 transcript =
                     transcript.vertical_scroll_offset((end.content - viewport_height).max(0.0));
             }
+            let control = self.model.agent_control(state, &mut self.view.agent_drafts);
             let scrolled = ui
                 .scope(|ui| {
                     if pin.is_some() {
@@ -1287,6 +1291,7 @@ impl Shell {
                                 preview_jobs: &self.preview_jobs,
                                 file_selection: &mut file_selection,
                                 agent: &mut agent,
+                                control,
                                 revert: &mut self.view.revert,
                                 now,
                                 motion: self.motion,

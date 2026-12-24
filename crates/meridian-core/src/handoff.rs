@@ -281,6 +281,13 @@ fn describe(
         ("You", "Your plan", "Tool call")
     };
     match item.kind {
+        TurnItemKind::UserMessage if item.is_sub_agent_message() => {
+            let sent = item.status == TurnItemStatus::Completed;
+            sent.then(|| {
+                let entry = format!("User to a sub-agent: {}", excerpt(text, request_cap));
+                (entry, Keep::Work)
+            })
+        }
         TurnItemKind::UserMessage => {
             // A steering message the agent never took.
             if item.status == TurnItemStatus::Failed {
