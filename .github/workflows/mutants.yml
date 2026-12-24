@@ -18,12 +18,12 @@ jobs:
       matrix:
         shard: ["1/4", "2/4", "3/4", "4/4"]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - name: Restore pinned test tools
         id: mutation-tools-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .test-tools
           key: test-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/test-tools.env', 'rust-toolchain.toml') }}
@@ -35,11 +35,11 @@ jobs:
           cargo install cargo-mutants --version "$CARGO_MUTANTS_VERSION" --locked --root .test-tools
       - name: Save pinned mutation tools
         if: github.ref == 'refs/heads/main' && matrix.shard == '1/4' && steps.mutation-tools-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .test-tools
           key: test-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/test-tools.env', 'rust-toolchain.toml') }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: false
       - name: Run meridian-core mutation shard ${{ matrix.shard }}

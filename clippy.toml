@@ -1,4 +1,3 @@
-# Scroll bars stay hidden everywhere; `theme::install` owns the scroll style.
 disallowed-methods = [
     { path = "egui::ScrollArea::scroll_bar_visibility", reason = "scroll bars stay hidden; theme::install sets the scroll style" },
     { path = "egui::style::ScrollStyle::solid", reason = "scroll bars stay hidden; theme::install sets the scroll style" },

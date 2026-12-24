@@ -1,6 +1,5 @@
 name: ci-followup
 
-# After every ci run: prune caches to 2.5 GB, then re-run macOS jobs that never got a runner.
 on:
   workflow_run:
     workflows: [ci]
@@ -19,10 +18,9 @@ concurrency:
 jobs:
   followup:
     runs-on: ubuntu-24.04
-    # Four retry attempts of up to 15 minutes queued, plus the build.
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           sparse-checkout: |
             scripts/prune-ci-caches.py
@@ -33,7 +31,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: python3 scripts/prune-ci-caches.py
-      # A failed prune must not cost a starved run its retry.
       - name: Re-run jobs that never got a runner
         if: ${{ !cancelled() && (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') }}
         env:

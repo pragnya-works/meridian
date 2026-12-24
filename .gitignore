@@ -10,6 +10,5 @@ artifacts/
 
 fuzz/target/
 
-# Local cargo-mutants output
 mutants.out*/
 __pycache__/
