@@ -1,7 +1,3 @@
-//! Whether an agent session holds its thread's conversation. Every adapter
-//! that keeps sessions uses this, so none can send a bare follow-up to a
-//! session that never received what came before it.
-
 use crate::{ProviderError, ProviderEvent};
 use meridian_core::handoff::Conversation;
 use meridian_core::ids::{RunId, ThreadId};
@@ -10,17 +6,12 @@ use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Holds {
-    /// A new session, or one that has not yet answered a prompt.
     #[default]
     Nothing,
-    /// Reopened by id: it may lack the end of the conversation.
     Reopened,
-    /// The agent has answered in this session since it was opened.
     Everything,
 }
 
-/// What a turn's prompt must carry, and whether its answer proves the session
-/// took it.
 pub(crate) struct Preamble<'a> {
     pub text: Option<&'a str>,
     pub confirms: bool,
@@ -34,7 +25,6 @@ impl SessionMemory {
         Self(Mutex::new(holds))
     }
 
-    /// Carries what a session held into the process that reopens it.
     pub fn reopened(&self) -> Holds {
         match *self.lock() {
             Holds::Nothing => Holds::Nothing,
@@ -48,8 +38,6 @@ impl SessionMemory {
             Holds::Reopened => conversation.catch_up.as_deref(),
             Holds::Everything => conversation.missed.as_deref(),
         };
-        // A slash command must open the prompt, so what the session lacks
-        // waits for the next message.
         let deferred = text.is_some() && is_command(message);
         Preamble {
             text: text.filter(|_| !deferred),
@@ -57,19 +45,15 @@ impl SessionMemory {
         }
     }
 
-    /// The agent answered a prompt that carried its preamble.
     pub fn confirm(&self) {
         *self.lock() = Holds::Everything;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Holds> {
-        // A single value, so there is no half-written state to distrust.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// A turn's claim on its session, open until the agent shows it took the
-/// prompt.
 pub(crate) struct Binding {
     thread_id: ThreadId,
     run_id: RunId,
@@ -85,8 +69,6 @@ impl Binding {
         }
     }
 
-    /// The first time `answered` holds, the session is known to have the
-    /// conversation and is reported so a later turn can reopen it.
     pub async fn report(
         &mut self,
         answered: bool,
@@ -109,7 +91,6 @@ impl Binding {
     }
 }
 
-/// `/name` or `/name arguments`, as opposed to a message that opens with a path.
 fn is_command(message: &str) -> bool {
     message
         .strip_prefix('/')
@@ -117,7 +98,6 @@ fn is_command(message: &str) -> bool {
         .is_some_and(|name| !name.contains('/'))
 }
 
-/// The prompt an agent receives: what its session lacks, then the message.
 pub(crate) fn with_preamble(preamble: Option<&str>, message: &str) -> String {
     match preamble {
         Some(preamble) => format!("{preamble}\n\n{message}"),
@@ -143,14 +123,12 @@ mod tests {
         let conversation = conversation();
         let memory = SessionMemory::default();
         for _ in 0..2 {
-            // A prompt that failed before any answer changes nothing.
             let preamble = memory.preamble(&conversation, "continue");
             assert_eq!(preamble.text, Some("history"));
             assert!(preamble.confirms);
         }
         assert_eq!(memory.reopened(), Holds::Nothing);
         memory.confirm();
-        // Turns that never reached any agent are still owed to this one.
         assert_eq!(
             memory.preamble(&conversation, "continue").text,
             Some("missed")

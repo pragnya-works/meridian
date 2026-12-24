@@ -1,9 +1,3 @@
-//! Known agent presets, user provider configuration, and executable lookup.
-//!
-//! Desktop launches inherit a minimal PATH, so lookup also searches the
-//! directories agent installers commonly use, and spawned agents receive the
-//! same search path.
-
 use crate::ProviderDriver;
 use crate::acp::{AcpProvider, AcpProviderConfig};
 use crate::codex::{CodexConfig, CodexProvider};
@@ -13,22 +7,17 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Wire protocol an agent speaks over stdio.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Protocol {
     #[default]
     Acp,
-    /// `codex app-server` JSON-RPC.
     CodexAppServer,
 }
 
-/// How an agent is reached when its preferred ACP binary is missing.
 #[derive(Clone, Copy, Debug)]
 pub struct NpxFallback {
-    /// npm package that implements the ACP adapter.
     pub package: &'static str,
-    /// CLI the adapter drives; it must be installed and signed in.
     pub requires: &'static str,
 }
 
@@ -148,12 +137,10 @@ pub const PRESETS: &[AgentPreset] = &[
     },
 ];
 
-/// User provider configuration, stored as JSON next to the database.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProvidersFile {
     #[serde(default)]
     pub providers: Vec<CustomProvider>,
-    /// Preset ids that should not be registered even when installed.
     #[serde(default)]
     pub disabled: Vec<String>,
 }
@@ -172,7 +159,6 @@ pub struct CustomProvider {
     pub mcp_servers: Vec<serde_json::Value>,
     #[serde(default)]
     pub protocol: Protocol,
-    /// When false the agent stays in the file and is not launched.
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
 }
@@ -208,12 +194,10 @@ impl ProvidersFile {
     }
 }
 
-/// A preset or custom agent resolved against this machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedAgent {
     pub id: String,
     pub name: String,
-    /// Launch command when available, otherwise `None` with a reason.
     pub command: Option<Vec<String>>,
     pub source: AgentSource,
     pub protocol: Protocol,
@@ -287,7 +271,6 @@ impl Catalog {
         }
     }
 
-    /// Distinguishes a missing program from one that exists but cannot be launched.
     pub fn diagnose(&self, program: &str) -> CommandCheck {
         let expanded = self.expand_user_path(program);
         if command_is_explicit(program) {
@@ -355,8 +338,6 @@ impl Catalog {
         }
     }
 
-    /// Resolves every preset and custom provider. Custom entries replace a
-    /// preset with the same id.
     pub fn resolve_all(&self, file: &ProvidersFile) -> Vec<ResolvedAgent> {
         let mut agents = PRESETS
             .iter()
@@ -397,7 +378,6 @@ impl Catalog {
         agents
     }
 
-    /// Builds the driver for an available agent, speaking its protocol.
     pub fn driver(
         &self,
         agent: &ResolvedAgent,
@@ -416,7 +396,6 @@ impl Catalog {
         })
     }
 
-    /// Builds the launch config for an available agent.
     pub fn acp_config(
         &self,
         agent: &ResolvedAgent,
@@ -451,7 +430,6 @@ impl Catalog {
     }
 }
 
-/// Why a program string can or cannot be launched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandCheck {
     Found(PathBuf),

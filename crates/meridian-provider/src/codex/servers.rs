@@ -1,9 +1,5 @@
-//! The MCP servers a thread's agent is offered, as Codex configuration.
-
 use serde_json::{Map, Value, json};
 
-/// `servers`, given in ACP's form, as overrides of a thread's configuration.
-/// Each is set by its own key, which leaves the user's configured servers.
 pub(super) fn overrides(servers: &[Value]) -> Value {
     let mut overrides = Map::new();
     for server in servers {

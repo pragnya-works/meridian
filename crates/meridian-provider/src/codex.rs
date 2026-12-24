@@ -1,10 +1,3 @@
-//! Native Codex adapter over `codex app-server`.
-//!
-//! Codex speaks newline-delimited JSON-RPC over stdio, so the ACP transport
-//! carries it unchanged. One app-server process serves every Meridian thread
-//! of a provider instance, and agent traffic is routed to the owning turn by
-//! its Codex thread id.
-
 use async_trait::async_trait;
 use meridian_acp::{AcpClient, AcpClientEvent, AcpError, JsonRpcError, StderrTail, spawn_process};
 use meridian_core::domain::{ContextUsage, InteractionMode, Message, RuntimeMode};
@@ -40,7 +33,6 @@ use subagents::{SubAgent, Workers};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_MODEL_PAGES: usize = 20;
-/// How long Codex may take to reopen a thread before a new one replaces it.
 const RESUME_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
@@ -72,8 +64,6 @@ impl AppServer {
         self.client.close_reason().is_some()
     }
 
-    /// Stops a Codex turn without holding up the event loop that needs to
-    /// keep reading while Codex answers.
     fn interrupt(&self, thread_id: String, turn_id: String) {
         let client = self.client.clone();
         tokio::spawn(async move {
@@ -84,7 +74,6 @@ impl AppServer {
         });
     }
 
-    /// Adds `input` to a running turn, given as Codex thread id and turn id.
     async fn steer(
         &self,
         (thread_id, turn_id): (&str, &str),
@@ -110,7 +99,6 @@ impl AppServer {
             {
                 Ok(SteerDelivery::Unavailable)
             }
-            // An invalid request is turned down before it does anything.
             Ok(Err(AcpError::JsonRpc(-32600, message))) => Err(ProviderError::Runtime(format!(
                 "Codex refused the message: {message}"
             ))),
@@ -148,7 +136,6 @@ struct CodexThread {
 }
 
 impl CodexThread {
-    /// Gives the agent of the conversation more input during `run_id`.
     async fn tell(
         &self,
         run_id: &RunId,
@@ -176,7 +163,6 @@ impl CodexThread {
                 input,
                 reply,
             });
-            // A run that ends before it takes the message drops it unanswered.
             return delivery.await.unwrap_or(Ok(SteerDelivery::Unavailable));
         }
         let expected = match tokio::time::timeout(
@@ -197,16 +183,11 @@ struct ActiveTurn {
     run_id: RunId,
     turn_id: watch::Sender<Option<String>>,
     cancel: watch::Sender<bool>,
-    /// The agent itself is done; only its sub-agents still work.
     answered: bool,
-    /// Takes messages for the agent once it is done.
     resume: mpsc::UnboundedSender<Resume>,
-    /// Codex does not stop these with the turn that launched them.
     sub_agents: Workers,
 }
 
-/// A message for an agent that is done while its sub-agents still work. It
-/// starts another Codex turn in the same run.
 struct Resume {
     message_id: String,
     input: Vec<Value>,
@@ -214,7 +195,6 @@ struct Resume {
 }
 
 impl ActiveTurn {
-    /// Marks the turn as stopped and names the Codex turns still running.
     fn cancel(&self) -> (Option<String>, Vec<(String, String)>) {
         self.cancel.send_replace(true);
         let own = self.turn_id.borrow().clone().filter(|_| !self.answered);
@@ -222,7 +202,6 @@ impl ActiveTurn {
     }
 }
 
-/// Unregisters a turn's route and interrupt handle, including on early return.
 struct TurnGuard(Arc<CodexThread>);
 
 impl Drop for TurnGuard {
@@ -234,8 +213,6 @@ impl Drop for TurnGuard {
     }
 }
 
-/// Removes a hidden prompt thread's route and stops its turn if the caller is
-/// cancelled or times out. Normal completion flips `active` off first.
 struct PromptGuard {
     server: Arc<AppServer>,
     codex_id: String,
@@ -297,7 +274,6 @@ fn turn_input(message: &Message, attachments: &[crate::ProviderAttachment]) -> V
     input
 }
 
-/// Codex approval and sandbox settings for a Meridian runtime mode.
 struct Policy {
     approval: &'static str,
     sandbox: &'static str,
@@ -419,8 +395,6 @@ impl CodexProvider {
         if !request.tool_servers.is_empty() {
             settings["config"] = servers::overrides(&request.tool_servers);
         }
-        // Codex persists its threads, so one can be reopened after the
-        // app-server, or Meridian itself, restarts.
         let resume = match &previous {
             Some(thread) => Some((thread.codex_id.clone(), thread.memory.reopened())),
             None => request
@@ -486,8 +460,6 @@ impl CodexProvider {
     }
 }
 
-/// Codex sizes the context by its latest model request; `total` sums every
-/// request in the thread and would overstate it.
 fn codex_context_usage(usage: &Value) -> Option<ContextUsage> {
     let used = usage.pointer("/last/totalTokens")?.as_u64()?;
     let window = usage.get("modelContextWindow").and_then(Value::as_u64);
@@ -760,7 +732,6 @@ impl ProviderDriver for CodexProvider {
                     turn.resume(resume, &params).await;
                 }
             }
-            // Codex records the input in its thread once it starts the turn.
             turn.binding
                 .report(
                     turn.turn_id.is_some(),
@@ -769,8 +740,6 @@ impl ProviderDriver for CodexProvider {
                     &turn.events,
                 )
                 .await?;
-            // What sub-agents report and ask reaches the user only while the
-            // turn lasts, so it lasts until the last of them is done.
             if inbox.is_empty()
                 && !turn.sub_agents_work()
                 && let Some(outcome) = turn.outcome.take()
@@ -802,9 +771,6 @@ impl ProviderDriver for CodexProvider {
         request: IsolatedPrompt,
     ) -> Result<Option<String>, ProviderError> {
         let server = self.server().await?;
-        // Use an empty workspace as well as a read-only sandbox. The model has
-        // no project files to inspect even if quoted conversation text tries
-        // to redirect it.
         let directory = tempfile::Builder::new()
             .prefix("meridian-prompt-")
             .tempdir()
@@ -814,11 +780,8 @@ impl ProviderDriver for CodexProvider {
         let cwd = directory.path().to_string_lossy().into_owned();
         let mut settings = json!({
             "cwd": cwd,
-            // A hidden prompt turn may never write or ask for approval. This
-            // bounds prompt-injection damage from quoted conversation text.
             "approvalPolicy": "never",
             "sandbox": "read-only",
-            // Prompt threads must never appear in the user's Codex history.
             "ephemeral": true,
         });
         if let Some(model) = request.thread.model_selection.model.as_deref() {
@@ -858,9 +821,6 @@ impl ProviderDriver for CodexProvider {
         if let Some(model) = request.thread.model_selection.model.as_deref() {
             params["model"] = json!(model);
         }
-        // Isolated replies are short; force the cheapest advertised reasoning level
-        // when the model advertises one. Model discovery is local app-server
-        // traffic and is cached by the provider.
         let selection = &request.thread.model_selection;
         if let Ok(models) = self.list_models(&cwd).await {
             let model = selection
@@ -1022,8 +982,6 @@ impl ProviderDriver for CodexProvider {
         for (sub_agent, turn_id) in sub_agents {
             thread.server.interrupt(sub_agent, turn_id);
         }
-        // Without a turn id yet, the turn interrupts itself as soon as
-        // `turn/start` answers; see `CodexTurn::adopt_turn_id`.
         if let Some(turn_id) = turn_id {
             thread
                 .server
@@ -1071,8 +1029,6 @@ impl ProviderDriver for CodexProvider {
                 tracing::debug!(%error, "codex thread/unsubscribe failed");
             }
         }
-        // Held while looking, so a thread that is being opened either counts
-        // or starts a server of its own.
         let mut running = self.server.lock().await;
         if self.threads.is_empty()
             && let Some(server) = running.take()
@@ -1086,7 +1042,6 @@ impl ProviderDriver for CodexProvider {
 
 type Outcome = (TerminalRunStatus, Option<String>);
 
-/// Waits until the user stops the turn.
 async fn stopped(cancel: &mut watch::Receiver<bool>) {
     let _ = cancel.wait_for(|stopped| *stopped).await;
 }
@@ -1105,7 +1060,6 @@ struct CodexTurn {
     stream: ItemStream,
     sub_agents: HashMap<String, SubAgent>,
     last_error: Option<String>,
-    /// How the agent itself ended, once it has.
     outcome: Option<Outcome>,
 }
 
@@ -1117,8 +1071,6 @@ impl CodexTurn {
             .map_err(|_| ProviderError::EventConsumerStopped)
     }
 
-    /// Records the Codex turn id. An interrupt that arrived before the id
-    /// was known is delivered now.
     fn adopt_turn_id(&mut self, turn_id: &str) {
         if self.turn_id.is_some() {
             return;
@@ -1142,7 +1094,6 @@ impl CodexTurn {
         }
     }
 
-    /// Gives the agent another message after it was done.
     async fn resume(&mut self, resume: Resume, params: &Value) {
         let mut params = params.clone();
         params["input"] = json!(resume.input);
@@ -1174,7 +1125,6 @@ impl CodexTurn {
         let _ = resume.reply.send(delivery);
     }
 
-    /// Records how the agent itself ended.
     fn answered(&mut self, outcome: Outcome) {
         self.outcome = Some(outcome);
         if let Some(active) = self
@@ -1276,8 +1226,6 @@ impl CodexTurn {
     }
 }
 
-/// How a Codex turn ended. `last_error` stands in when the turn itself does
-/// not say what went wrong.
 fn turn_outcome(turn: &Value, stopped: bool, last_error: Option<String>) -> Outcome {
     let error = turn
         .pointer("/error/message")

@@ -1,7 +1,3 @@
-//! Each way an agent session can be lost, driven through real agent processes:
-//! the conversation must reach the agent either by reopening its session or by
-//! carrying Meridian's record to a new one.
-
 use chrono::Utc;
 use meridian_core::domain::{
     InteractionMode, Message, MessageRole, MessageStatus, ModelSelection, Run, RunStatus,
@@ -46,7 +42,6 @@ fn codex(env: &[&str]) -> CodexProvider {
     })
 }
 
-/// What the server would pass for a thread whose earlier turns it recorded.
 fn record(session_id: Option<&str>) -> Conversation {
     Conversation {
         session_id: session_id.map(str::to_owned),
@@ -171,7 +166,6 @@ async fn a_restarted_app_reloads_the_agents_own_session() {
     .await;
     assert_eq!(first.bound, ["mock-session"]);
 
-    // A new provider is what a restarted app has: no live sessions.
     let restarted = acp(&env);
     let second = say(&restarted, &thread, "recall", record(Some("mock-session"))).await;
     assert!(
@@ -188,7 +182,6 @@ async fn a_restarted_app_reloads_the_agents_own_session() {
     );
     assert_eq!(second.bound, ["mock-session"]);
 
-    // Once the reloaded session has answered, nothing is repeated to it.
     let third = say(&restarted, &thread, "recall", record(Some("mock-session"))).await;
     assert_eq!(third.reply.matches("<catch-up:").count(), 1);
 }

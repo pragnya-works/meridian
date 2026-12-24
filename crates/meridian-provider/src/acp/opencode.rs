@@ -1,10 +1,3 @@
-//! OpenCode's sub-agents. It runs each as a session below the one that
-//! launched it, and a client that asks for them hears
-//! `opencode/session/child_update`: a status, or a `session/update` of the
-//! child. Its sub-agents run in the background, so it answers the prompt while
-//! they work, wakes the parent with each one's report, and says nothing when
-//! the parent is done with them.
-
 use super::children::{Announced, Protocol};
 use super::tool_calls::ToolCall;
 use super::{STEER_METHOD, STEER_TIMEOUT, TurnState};
@@ -16,17 +9,12 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// What a client says to be sent child sessions.
 pub(super) const CAPABILITY: &str = "opencode/child-session-updates";
 pub(super) const UPDATE_METHOD: &str = "opencode/session/child_update";
 
-/// How long the parent is left before it is asked again whether it works.
 const PROBE_GAP: Duration = Duration::from_millis(250);
-/// How often in a row it has to be idle. Once could fall between a
-/// sub-agent's end and the parent's waking to it.
 const IDLE_PROBES: u8 = 2;
 
-/// Whether the parent may still work on what a finished sub-agent reported.
 #[derive(Default)]
 pub(super) struct Wake {
     due: Option<Instant>,
@@ -34,13 +22,11 @@ pub(super) struct Wake {
 }
 
 impl Wake {
-    /// A sub-agent ended, so the parent is about to hear of it.
     pub(super) fn arm(&mut self) {
         self.due = Some(Instant::now() + PROBE_GAP);
         self.idle = 0;
     }
 
-    /// The parent said or did something, so it was not done.
     pub(super) fn heard(&mut self) {
         if self.pending() {
             self.arm();
@@ -51,7 +37,6 @@ impl Wake {
         self.due.is_some()
     }
 
-    /// When to ask next.
     pub(super) fn due(&self) -> Option<Instant> {
         self.due
     }
@@ -62,10 +47,6 @@ impl Wake {
     }
 }
 
-/// Whether `session` is running. OpenCode's steering answers `promptRequired`
-/// for a session that is not. To one that is, a prompt it cannot read is an
-/// invalid request, which leaves the session as it was: an image with neither
-/// data nor an address is such a prompt.
 async fn is_running(client: &AcpClient, session: &str) -> bool {
     let params = json!({
         "sessionId": session,
@@ -79,9 +60,6 @@ async fn is_running(client: &AcpClient, session: &str) -> bool {
 }
 
 impl TurnState {
-    /// Starts a new reply where OpenCode's own message id changes. A
-    /// sub-agent can end while the parent is mid-sentence, so its end says
-    /// nothing about where one reply stops and the next begins.
     pub(super) fn follow_message(&mut self, update: &Value) {
         let source = update["messageId"].as_str();
         if self.session.opencode && source != self.message_source.as_deref() {
@@ -90,7 +68,6 @@ impl TurnState {
         }
     }
 
-    /// Takes a `child_update` of one of this session's sub-agents.
     pub(super) async fn on_opencode_child(&mut self, params: &Value) -> Result<(), ProviderError> {
         if params["rootSessionId"].as_str() != Some(&self.session.session_id) {
             return Ok(());
@@ -118,7 +95,6 @@ impl TurnState {
         }
         self.remember_child(session);
         match params["type"].as_str() {
-            // A sub-agent that was created is about to run.
             Some("status") => match params["status"].as_str() {
                 Some("created" | "running") => self.child_started(session).await,
                 Some("completed") => self.child_stopped(session, TurnItemStatus::Completed).await,
@@ -141,7 +117,6 @@ impl TurnState {
         update: &Value,
     ) -> Result<(), ProviderError> {
         let mut update = update.clone();
-        // What a sub-agent does is shown below the call that launched it.
         let awaits = self.unlinked_launches(session).next().is_some()
             && self
                 .children
@@ -151,7 +126,6 @@ impl TurnState {
         let Some(child) = self.children.sessions.get_mut(session) else {
             return Ok(());
         };
-        // OpenCode names the sub-agent in front of each of its calls.
         if let Some(title) = &child.announced.title
             && let Some(own) = update["title"]
                 .as_str()
@@ -166,9 +140,6 @@ impl TurnState {
         self.on_child_update(session, &update).await
     }
 
-    /// The session that asks. OpenCode asks for its sub-agents on the
-    /// parent's session, and names the one that asks in a permission's
-    /// metadata, and at the head of the id of the call that asks.
     pub(super) fn asking_session<'a>(&self, request: &'a Value) -> &'a str {
         let call = request["toolCall"]["toolCallId"]
             .as_str()
@@ -183,8 +154,6 @@ impl TurnState {
             .unwrap_or_default()
     }
 
-    /// The calls of `session`'s parent that launch a sub-agent and have yet
-    /// to say which.
     fn unlinked_launches<'a>(
         &'a self,
         session: &str,
@@ -205,8 +174,6 @@ impl TurnState {
         })
     }
 
-    /// The one call that launches a sub-agent under `session`'s name, for one
-    /// that must be shown before the call has returned.
     pub(super) fn launch_named(&self, session: &str) -> Option<String> {
         let title = self
             .children
@@ -223,8 +190,6 @@ impl TurnState {
         named.next().is_none().then(|| call.clone())
     }
 
-    /// Ties a sub-agent to the call that launched it, which OpenCode says in
-    /// the result of that call.
     pub(super) async fn link_child(&mut self, call: &str) -> Result<(), ProviderError> {
         let Some(session) = self
             .tools
@@ -252,13 +217,11 @@ impl TurnState {
         self.emit_above(&session).await
     }
 
-    /// Records what a sub-agent did before its launch was known.
     pub(super) async fn release_held(&mut self, session: &str) -> Result<(), ProviderError> {
         let Some(child) = self.children.sessions.get_mut(session) else {
             return Ok(());
         };
         for update in std::mem::take(&mut child.held) {
-            // Recording a call can link another sub-agent, which comes here.
             Box::pin(self.on_child_update(session, &update)).await?;
         }
         Ok(())
@@ -283,8 +246,6 @@ impl TurnState {
         self.emit(event.launched_by(Some(parent))).await
     }
 
-    /// Asks whether the parent still works on a sub-agent's report. After the
-    /// user stopped the turn it may not, so it is interrupted.
     pub(super) async fn probe_wake(&mut self) {
         let busy = is_running(&self.session.client, &self.session.session_id).await;
         if busy
@@ -296,8 +257,6 @@ impl TurnState {
         self.children.wake.answered(busy);
     }
 
-    /// Closing a session interrupts it, whoever woke it; resuming it takes the
-    /// next prompt as before.
     async fn interrupt_wake(&mut self) -> Result<(), ProviderError> {
         let session = &self.session;
         self.close_session(&session.session_id).await?;

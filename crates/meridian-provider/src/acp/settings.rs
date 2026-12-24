@@ -1,6 +1,3 @@
-//! Bringing a session to what its thread asks for: model, mode and reasoning
-//! level, and back to the agent's own values when the thread stops asking.
-
 use super::config::{Discovery, LiveConfig, Setting};
 use super::{AcpSession, FixedModel, LaunchProfile, SETTING_WAIT, SETTLE_LIMIT, SETTLE_QUIET};
 use crate::{ProviderError, ProviderTurnRequest};
@@ -24,7 +21,6 @@ impl LaunchProfile {
             .as_ref()
             .map(|fixed| fixed.model.id.as_str())
             .or(selection.model.as_deref());
-        // Settings this turn asks for may still be on their way from the agent.
         if asked_model.is_some() {
             live.wait_until(session_id, wait, Discovery::has_models)
                 .await;
@@ -103,7 +99,6 @@ impl LaunchProfile {
                         true
                     });
                 }
-                // Whatever mode the session is in now may act without asking.
                 Err(error) if asking.is_some() => {
                     return Err(session.failure("could not set the agent to ask first", error));
                 }
@@ -163,10 +158,6 @@ impl LaunchProfile {
     }
 }
 
-/// The mode in which the agent asks before it changes anything, for a thread
-/// that does not give it that say; what the thread does allow is then answered
-/// without the user. An agent's own default can be to decide by itself: Claude
-/// Code's lets it write in the workspace unasked.
 fn asking_mode(access: &RuntimeMode, offered: &[String]) -> Option<String> {
     let asks = matches!(
         access,
@@ -178,8 +169,6 @@ fn asking_mode(access: &RuntimeMode, offered: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// Waits for the agent's burst of setting reports to end. The session's
-/// current values then count as the agent's defaults.
 pub(super) async fn settle(live: &LiveConfig, session_id: &str) {
     live.settle(SETTLE_QUIET, tokio::time::Instant::now() + SETTLE_LIMIT)
         .await;
@@ -188,7 +177,6 @@ pub(super) async fn settle(live: &LiveConfig, session_id: &str) {
     });
 }
 
-/// Switches the session's model the way the agent advertised it.
 pub(super) async fn select_model(
     client: &AcpClient,
     live: &LiveConfig,

@@ -1,7 +1,3 @@
-//! What sub-agents do is reported under the tool call that launched them, and
-//! what they ask reaches the user. The message sequences follow recorded
-//! Codex 0.156 sessions and the Claude Code ACP adapter.
-
 use async_trait::async_trait;
 use chrono::Utc;
 use meridian_core::domain::{
@@ -31,7 +27,6 @@ mod opencode;
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
-/// Answers every approval the same way, or never.
 #[derive(Debug)]
 struct Decision(Option<PermissionDecision>);
 
@@ -69,7 +64,6 @@ fn claude() -> Arc<dyn ProviderDriver> {
     }))
 }
 
-/// One conversation with a mock agent that plays scripts.
 struct Session {
     provider: Arc<dyn ProviderDriver>,
     thread_id: ThreadId,
@@ -148,7 +142,6 @@ impl Session {
         }
     }
 
-    /// Starts a turn that plays `script` and calls `on_event` as it reports.
     async fn play_with(
         &self,
         script: Value,
@@ -176,7 +169,6 @@ impl Session {
         self.play_with(script, |_, _| {}).await
     }
 
-    /// Plays `script` and stops the turn at the first event `when` picks.
     async fn stop(&self, script: Value, when: impl Fn(&ProviderEvent) -> bool) -> Report {
         let mut stopped = false;
         self.play_with(script, |event, run_id| {
@@ -203,13 +195,11 @@ struct Item {
     text: String,
 }
 
-/// What a turn reported, folded the way the thread's record folds it.
 #[derive(Default)]
 struct Report {
     items: Vec<Item>,
     replies: Vec<(MessageId, String)>,
     asked: Vec<(Option<TurnItemId>, ProviderRequestKind, String)>,
-    /// How many approvals the agent took back.
     withdrawn: usize,
     usage_reports: usize,
     outcome: Option<TerminalRunStatus>,
@@ -280,7 +270,6 @@ impl Report {
         }
     }
 
-    /// The items as an indented outline, sub-agents below their launch.
     fn outline(&self) -> Vec<String> {
         let mut below: HashMap<Option<&TurnItemId>, Vec<&Item>> = HashMap::new();
         for item in &self.items {
@@ -315,7 +304,6 @@ impl Report {
         self.replies.iter().map(|reply| reply.1.as_str()).collect()
     }
 
-    /// The title of the launch each request was shown under.
     fn askers(&self) -> Vec<Option<&str>> {
         self.asked
             .iter()
@@ -331,7 +319,6 @@ impl Report {
     }
 }
 
-/// Claude Code's updates, sent on behalf of the sub-agent behind `launch`.
 mod acp {
     use super::*;
 
@@ -406,7 +393,6 @@ async fn claude_sub_agents_that_run_at_once_stay_apart() {
             acp::calls(one, "c1", "Read lexer.rs"),
             acp::says(two, "is small."),
             acp::thinks(None, " for them"),
-            // Claude Code leaves the tag out of some later updates.
             acp::call_ends("c1"),
             acp::says(one, "Found it."),
             acp::update(
@@ -468,10 +454,8 @@ async fn claude_sub_agents_nest_and_unknown_launches_get_a_row() {
             acp::calls(None, "a1", "Outer"),
             acp::calls(Some("a1"), "a2", "Inner"),
             acp::says(Some("a2"), "Deep."),
-            // Launched by an earlier turn, so never announced in this one.
             acp::says(Some("gone"), "Still here."),
             acp::calls(Some("gone"), "c1", "Read notes"),
-            // Announced after its sub-agent already reported.
             acp::says(Some("late"), "Early."),
             acp::calls(None, "late", "Late launch"),
             acp::call_ends("late"),
@@ -513,7 +497,6 @@ async fn a_tag_that_names_no_launch_leaves_work_with_the_agent() {
         assert_eq!(report.outline(), ["tool Odd tag (streaming)"]);
         assert_eq!(report.said(), ["Hi"]);
     }
-    // Two calls that claim to have launched each other still form a tree.
     let report = Session::new(claude())
         .play(json!([
             acp::calls(Some("b"), "a", "A"),
@@ -565,7 +548,6 @@ async fn a_claude_sub_agent_asks_under_its_launch_in_every_access_mode() {
                 .all(|asker| *asker == Some("Fix the build"))
         );
         assert!(report.said()[0].contains(r#""optionId":"yes""#));
-        // The agent was not the one interrupted, so its thought goes on.
         assert_eq!(
             report.outline().last().unwrap(),
             "thought Next up (completed)"
@@ -583,7 +565,6 @@ async fn the_agents_own_request_names_no_sub_agent() {
         .play(json!([
             acp::calls(None, "a1", "Explore"),
             acp::calls(None, "own", "Build"),
-            // The call was announced as the agent's, whatever the request says.
             acp::asks(Some("a1"), "own", "execute"),
             {"await": 1},
             acp::ends("end_turn"),
@@ -634,7 +615,6 @@ async fn steering_closes_what_claude_sub_agents_had_open() {
     let steer = message(&format!(
         "script:{}",
         json!([
-            // The cancelled sub-agent says one more thing.
             acp::says(Some("a1"), "Stopping."),
             acp::says(None, "Changed course."),
             acp::ends("end_turn"),
@@ -685,7 +665,6 @@ async fn steering_closes_what_claude_sub_agents_had_open() {
     assert_eq!(report.said(), ["Changed course."]);
 }
 
-/// Codex app-server messages about a thread and one of its turns.
 mod cx {
     use super::*;
 
@@ -736,7 +715,6 @@ mod cx {
         )
     }
 
-    /// How Codex's second multi-agent version reports a launch.
     pub fn spawned(thread: &str, turn: &str, child: &str, name: &str) -> Value {
         item(
             thread,
@@ -747,7 +725,6 @@ mod cx {
         )
     }
 
-    /// How the first version reports a call to a multi-agent tool.
     pub fn collab(done: bool, id: &str, tool: &str, receivers: &[&str]) -> Value {
         let status = if done { "completed" } else { "inProgress" };
         item(
@@ -805,7 +782,6 @@ async fn codex_sub_agents_that_run_at_once_stay_apart() {
             cx::started("t2", "u2"),
             cx::item("t1", "u1", true, json!({"type": "userMessage", "id": "p1"})),
             cx::collab(false, "w1", "wait", &["t1", "t2"]),
-            // Codex numbers items per thread, so ids can repeat.
             cx::notify(
                 "t1",
                 "u1",
@@ -837,7 +813,6 @@ async fn codex_sub_agents_that_run_at_once_stay_apart() {
                 json!({"plan": [{"step": "Read", "status": "completed"}]})
             ),
             cx::ended("t1", "u1", "completed"),
-            // What trails a finished turn does not reopen it.
             cx::notify(
                 "t1",
                 "u1",
@@ -863,7 +838,6 @@ async fn codex_sub_agents_that_run_at_once_stay_apart() {
         ]
     );
     assert_eq!(report.said(), ["Root done"]);
-    // The context meter is the conversation's.
     assert_eq!(report.usage_reports, 1);
     assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
 }
@@ -893,7 +867,6 @@ async fn a_nested_codex_sub_agent_asks_and_is_answered() {
         {"await": 2},
         cx::activity("relay", "rt", "done-writer", "completed", "writer"),
         cx::ended("writer", "wt", "completed"),
-        // A sub-agent may message the thread that launched it.
         cx::activity("relay", "rt", "note", "interacted", "$ROOT"),
         cx::ended("relay", "rt", "completed"),
         cx::said("$ROOT", "$TURN", "m", "$RECEIVED"),
@@ -918,7 +891,6 @@ async fn a_nested_codex_sub_agent_asks_and_is_answered() {
                 .iter()
                 .all(|asker| *asker == Some("Delegate to writer"))
         );
-        // Every request is answered, whether or not the user had to.
         assert_eq!(
             report.said()[0].matches(r#""decision":"accept""#).count(),
             2
@@ -1008,13 +980,11 @@ async fn a_codex_sub_agent_continues_in_a_later_turn() {
         .await;
     let report = session
         .play(json!([
-            // Resumed on purpose: its work goes under the call that did it.
             cx::collab(true, "r", "resumeAgent", &["t1"]),
             cx::collab(true, "i", "sendInput", &["t1"]),
             cx::started("t1", "u3"),
             cx::said("t1", "u3", "m", "Continued."),
             cx::ended("t1", "u3", "completed"),
-            // Only starts now: no call in this turn accounts for it.
             cx::said("t2", "u2", "m", "Still going."),
             cx::ended("t2", "u2", "completed"),
             cx::ended("$ROOT", "$TURN", "completed"),
@@ -1045,7 +1015,6 @@ async fn stopping_a_codex_turn_stops_its_sub_agents() {
                 cx::spawned("$ROOT", "$TURN", "slow", "slow"),
                 cx::command("busy", "bt", "make", "inProgress"),
                 {"await": 2},
-                // This one only starts once the user has stopped the turn.
                 cx::started("slow", "st"),
                 {"await": 3},
                 cx::said("$ROOT", "$TURN", "m", "$RECEIVED"),
@@ -1125,7 +1094,6 @@ async fn a_codex_turn_lasts_until_its_sub_agents_are_done() {
     assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
 }
 
-/// The first report of the command `run make`.
 fn works(event: &ProviderEvent) -> bool {
     matches!(event, ProviderEvent::TurnItemUpdate { title: Some(title), .. } if title == "run make")
 }
@@ -1273,7 +1241,6 @@ async fn an_answered_approval_is_not_taken_back() {
         .play(json!([
             cx::asks("$ROOT", "$TURN", "make"),
             {"await": 1},
-            // Codex reports every request it is done with.
             cx::notify("$ROOT", "$TURN", "serverRequest/resolved", json!({"requestId": 40})),
             cx::ended("$ROOT", "$TURN", "completed"),
         ]))

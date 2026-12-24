@@ -1,6 +1,3 @@
-//! What a user asks of one sub-agent in a session of its own, or of all of
-//! them when the turn is stopped.
-
 use super::children::{Child, Protocol};
 use super::{AcpProvider, AcpSession, TurnState, native_steer};
 use crate::{ProviderError, SteerDelivery};
@@ -12,12 +9,10 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-/// How long an agent may take to close or resume a session.
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) type Delivery = oneshot::Sender<Result<SteerDelivery, ProviderError>>;
 
-/// What the user asks of the sub-agent that the item `launch` shows.
 pub(super) enum ChildRequest {
     Stop {
         launch: TurnItemId,
@@ -30,17 +25,12 @@ pub(super) enum ChildRequest {
     },
 }
 
-/// How long sub-agents that were told to end may take to say they did.
 const ENDING_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What a turn that has sub-agents has been told about ending.
 #[derive(Default)]
 pub(super) struct Ending {
-    /// Its sub-agents were told to end.
     pub(super) cancelled: bool,
-    /// The user stopped it while it only waited for them.
     pub(super) stopped_waiting: bool,
-    /// When it stops waiting for them to say they did.
     give_up: Option<Instant>,
 }
 
@@ -49,7 +39,6 @@ impl Ending {
         self.give_up.is_some_and(|at| Instant::now() >= at)
     }
 
-    /// Ready once it is time to stop waiting for stopped sub-agents.
     pub(super) async fn given_up(&self) {
         match self.give_up {
             Some(at) => tokio::time::sleep_until(at).await,
@@ -59,8 +48,6 @@ impl Ending {
 }
 
 impl TurnState {
-    /// Tells every sub-agent to end. `waiting` says that the prompt had
-    /// returned, so that they were all the turn still did.
     pub(super) async fn end_children(&mut self, ending: &mut Ending, waiting: bool) {
         ending.cancelled = true;
         ending.stopped_waiting = waiting;
@@ -68,21 +55,17 @@ impl TurnState {
         self.cancel_children().await;
     }
 
-    /// Whether the turn is over, now that its prompt ended with `result`.
     pub(super) async fn ends(
         &mut self,
         ending: &mut Ending,
         result: &Result<Value, AcpError>,
     ) -> bool {
-        // A prompt the agent refused leaves its session up, and with it
-        // sub-agents that no one would see once the turn is over.
         let refused = matches!(result, Err(AcpError::JsonRpc(..)));
         if refused && !ending.cancelled && self.children.any_running() {
             self.end_children(ending, false).await;
         }
         match result {
             Err(_) if !refused => true,
-            // Stopped sub-agents still say how they ended.
             _ if ending.cancelled || refused => !self.children.drains() || ending.gave_up(),
             _ => !self.children.busy(),
         }
@@ -114,7 +97,6 @@ impl TurnState {
             .map(|(session, child)| (session.as_str(), child))
     }
 
-    /// Ends the sub-agent that the item `launch` shows, and those below it.
     pub(super) async fn stop_child(
         &mut self,
         launch: &TurnItemId,
@@ -133,7 +115,6 @@ impl TurnState {
         Ok(SteerDelivery::Accepted)
     }
 
-    /// Ends every sub-agent, when the user stops the turn.
     pub(super) async fn cancel_children(&mut self) {
         let all = self.sessions_below(None);
         let at_work = self.running(&all);
@@ -143,8 +124,6 @@ impl TurnState {
         }
     }
 
-    /// `ancestor` and the sessions below it, or all of them, the deepest
-    /// first: one that hears its own sub-agent ended would otherwise go on.
     fn sessions_below(&self, ancestor: Option<&str>) -> Vec<String> {
         let mut sessions = self
             .children
@@ -181,14 +160,12 @@ impl TurnState {
         }
     }
 
-    /// The user spoke to the agent again, which may start a sub-agent over.
     pub(super) fn forget_stops(&mut self) {
         for child in self.children.sessions.values_mut() {
             child.stopping = false;
         }
     }
 
-    /// Ends each of `sessions`, and reports the first that could not be.
     pub(super) async fn end_sessions(&self, sessions: Vec<String>) -> Result<(), ProviderError> {
         let mut ended = Ok(());
         for session in sessions {
@@ -225,8 +202,6 @@ impl TurnState {
         .await
     }
 
-    /// Gives the working sub-agent that `launch` shows a message. OpenCode
-    /// takes it once the sub-agent's session is resumed here.
     fn message_child(&self, launch: &TurnItemId, prompt: Value, reply: Delivery) {
         let session = self
             .session_shown_by(launch)
@@ -246,7 +221,6 @@ impl TurnState {
             let delivery = match session_request(&parent, "session/resume", params).await {
                 Ok(()) => native_steer(&parent.client, &session, prompt)
                     .await
-                    // The message was sent, so it may have arrived.
                     .map_err(|error| match error {
                         ProviderError::Runtime(reason) => ProviderError::Unconfirmed(reason),
                         other => other,
@@ -280,8 +254,6 @@ async fn session_request(
 }
 
 impl AcpProvider {
-    /// Hands the running turn what the user asks of one of its sub-agents, and
-    /// waits for its answer.
     pub(super) async fn ask_of_child<F>(
         &self,
         thread_id: &ThreadId,
@@ -308,7 +280,6 @@ impl AcpProvider {
         if requests.send(request(session, reply).await?).is_err() {
             return Ok(SteerDelivery::Unavailable);
         }
-        // A turn that ends first drops it unanswered.
         answered.await.unwrap_or(Ok(SteerDelivery::Unavailable))
     }
 }

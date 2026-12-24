@@ -1,12 +1,8 @@
-//! OpenCode's sub-agents, in the orders that are hard to get from OpenCode
-//! itself. The messages are those of OpenCode 2.6.
-
 use super::control::during;
 use super::*;
 
 const ROOT: &str = "$SESSION";
 
-/// The mock as an OpenCode that steers, with `env` on top.
 fn opencode(env: &[(&str, &str)]) -> Arc<dyn ProviderDriver> {
     let env = [("MOCK_OPENCODE", "1")]
         .iter()
@@ -39,14 +35,12 @@ fn says(message: &str, text: &str) -> Value {
                           "messageId": message, "content": content}))
 }
 
-/// The parent's call that launches a sub-agent, before it returns.
 fn launches(call: &str, name: &str) -> Value {
     session_update(json!({"sessionUpdate": "tool_call", "toolCallId": call,
         "name": "subagent", "title": "subagent", "status": "pending",
         "rawInput": {"description": name}}))
 }
 
-/// The launch returns, and names the session it started.
 fn launched(call: &str, child: &str) -> Value {
     session_update(
         json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
@@ -64,7 +58,6 @@ fn child_of(parent: &str, child: &str, name: &str, mut rest: Value) -> Value {
     json!({"jsonrpc": "2.0", "method": "opencode/session/child_update", "params": rest})
 }
 
-/// A status of the sub-agent `child`, which is called like its session.
 fn status(child: &str, status: &str) -> Value {
     child_of(
         ROOT,
@@ -83,7 +76,6 @@ fn inside(child: &str, update: Value) -> Value {
     )
 }
 
-/// A command of `child`, named after it as OpenCode does.
 fn command(child: &str, status: &str) -> Value {
     inside(
         child,
@@ -106,7 +98,6 @@ fn answered() -> Value {
     acp::ends("end_turn")
 }
 
-/// The request's `n`th message from the client has come.
 fn after(n: u64) -> Value {
     json!({"await": n})
 }
@@ -133,7 +124,6 @@ async fn work_done_before_the_launch_returned_shows_below_it() {
             says("m1", "Launched."),
             answered(),
             status("alpha", "completed"),
-            // The parent is still busy with the report when first asked.
             after(1),
             says("m2", "All done."),
         ]))
@@ -187,7 +177,6 @@ async fn a_request_made_before_the_launch_returned_shows_under_its_sub_agent() {
         ]))
         .await;
     assert_eq!(report.askers(), [Some("beta")]);
-    // The row it was shown under is the launch's own, not a second one.
     let rows = report.outline();
     assert_eq!(
         rows.iter().filter(|row| row.contains("beta")).count(),
@@ -220,7 +209,6 @@ async fn a_stop_closes_those_below_first_and_holds_if_one_starts_over() {
                 "rawOutput": {"metadata": {"sessionID": "deep"}}}),
             ),
             command("alpha", "in_progress"),
-            // Two closes, the grandchild's first.
             after(2),
             child_of(
                 "alpha",
@@ -228,7 +216,6 @@ async fn a_stop_closes_those_below_first_and_holds_if_one_starts_over() {
                 "deep",
                 json!({"type": "status", "status": "interrupted"}),
             ),
-            // The sub-agent goes on to hear of it, and is closed again.
             status("alpha", "running"),
             after(3),
             status("alpha", "interrupted"),
@@ -273,7 +260,6 @@ async fn a_close_that_is_refused_is_reported() {
         aim.stop("alpha").await
     })
     .await;
-    // The script ends on its own, so the refusal is all that is left to see.
     let refused = match stopped {
         Err(error) => error.to_string(),
         Ok(delivery) => format!("{delivery:?}"),
@@ -344,7 +330,6 @@ async fn a_stopped_turn_interrupts_the_parent_that_reads_a_report() {
             status("alpha", "completed"),
             answered(),
             command("beta", "in_progress"),
-            // The close of the one still working.
             after(1),
             status("beta", "interrupted"),
         ],

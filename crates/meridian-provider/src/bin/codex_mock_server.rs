@@ -1,19 +1,3 @@
-//! Scripted `codex app-server` used by provider tests.
-//!
-//! Prompt keywords select behavior: `approve` and `patch` request command and
-//! file-change approval, `wait` streams one delta and blocks until
-//! `turn/interrupt`, `fail` ends the turn with an error, `early` completes the
-//! turn before answering `turn/start`, `unknown` sends an unsupported request,
-//! `crash` exits mid-turn, and `script:` plays messages the test wrote (see
-//! `mock_script`), where `$ROOT` and `$TURN` name the thread and turn. During
-//! one, the threads `gone` and `stuck` cannot be interrupted, the messages
-//! listed in `steer_refusal` cannot be delivered, `another turn` is taken by a
-//! turn nobody meant, and sub-agents whose threads start with `kept-` take
-//! input from their agent alone, which for `kept-refused` starts no turn to
-//! pass it on. Like Codex, it says when the agent reads what it is sent: at
-//! once, or for `kept-slow` only when the script waits again. Replies echo the policy, model, and thread so tests
-//! can see what the client sent.
-
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
@@ -29,13 +13,11 @@ fn write(value: Value) {
     stdout.flush().unwrap();
 }
 
-/// Whether a request names a sub-agent that only its agent can write to.
 fn keeps_to_agent(params: &Value) -> bool {
     let thread = params["threadId"].as_str();
     thread.is_some_and(|thread| thread.starts_with("kept-"))
 }
 
-/// How Codex turns down the message `text`, as error code and message.
 fn steer_refusal(text: &str, params: &Value) -> Option<(i32, &'static str)> {
     match text {
         _ if keeps_to_agent(params) => Some((
@@ -51,7 +33,6 @@ fn steer_refusal(text: &str, params: &Value) -> Option<(i32, &'static str)> {
     }
 }
 
-/// The agent of a thread reads what the client sent it.
 fn reads(thread: &Value, turn: &Value, client_id: &Value) {
     let item = json!({ "type": "userMessage", "id": format!("read-{client_id}"),
         "clientId": client_id, "content": [] });
@@ -131,7 +112,6 @@ impl Turn {
         );
     }
 
-    /// An agent that was done passes a message on in a turn of its own.
     fn pass_on(&self, to: &str, client_id: &Value) {
         self.started();
         reads(&json!(self.thread), &json!(self.id), client_id);
@@ -175,7 +155,6 @@ impl Turn {
                 "type": "reasoning", "id": "r-1", "summary": summary, "content": content
             }})),
         );
-        // A delta that trails the completion must not reopen the thought.
         let mut late = reasoning.clone();
         late["delta"] = json!(" again");
         notify("item/reasoning/summaryTextDelta", late);
@@ -192,7 +171,6 @@ impl Turn {
             self.params(json!({ "itemId": "cmd-ls", "delta": "Cargo.toml\n" })),
         );
         self.command("cmd-ls", "ls", "completed", Some("Cargo.toml\n"));
-        // Traffic for a thread with no active turn must be dropped.
         notify(
             "item/agentMessage/delta",
             json!({ "threadId": "thr-other", "turnId": "turn-x", "itemId": "m", "delta": "LEAK" }),
@@ -207,7 +185,6 @@ impl Turn {
                 "total": breakdown(90_000), "last": breakdown(30_000), "modelContextWindow": 258_400
             }})),
         );
-        // A count Codex cannot have meant is dropped, not shown as zero.
         notify(
             "thread/tokenUsage/updated",
             self.params(json!({ "tokenUsage": { "total": {}, "last": { "totalTokens": -1 } } })),

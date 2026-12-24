@@ -1,6 +1,3 @@
-//! Tool calls as an agent reports them: one item each, whose payload is every
-//! field the agent has sent for it so far.
-
 use super::TurnState;
 use super::wire::{tool_status, tool_text};
 use crate::ProviderError;
@@ -10,7 +7,6 @@ use serde_json::{Map, Value};
 
 pub(super) struct ToolCall {
     pub item_id: TurnItemId,
-    /// The launch of the sub-agent that made this call.
     pub parent: Option<TurnItemId>,
     pub payload: Map<String, Value>,
 }
@@ -50,25 +46,19 @@ impl TurnState {
                 }
             }
         }
-        // A launch that returned names the sub-agent it started.
         self.link_child(external_id).await?;
         let status = self.tool_status(external_id);
         let open = status.is_open();
         let asks = |tool: &ToolCall| tool.payload.get("name") == Some(&Value::from("question"));
         if self.session.opencode && open && self.tools.get(external_id).is_some_and(asks) {
-            // OpenCode starts the tool before asking. Only show the tool
-            // if it finishes without an elicitation to replace it.
             return Ok(());
         }
         if !open {
-            // A launch that returned has the last word of its sub-agent.
             self.settle_subagent(external_id, None).await?;
         }
         self.emit_tool(external_id).await
     }
 
-    /// A launch whose sub-agent has a session of its own lasts as long as that
-    /// does, whatever the call says.
     pub(super) fn tool_status(&self, call: &str) -> TurnItemStatus {
         self.children.status_of(call).unwrap_or_else(|| {
             let tool = self.tools.get(call);
@@ -77,7 +67,6 @@ impl TurnState {
         })
     }
 
-    /// Records the tool call `call` as it now stands.
     pub(super) async fn emit_tool(&mut self, call: &str) -> Result<(), ProviderError> {
         let Some(tool) = self.tools.get(call) else {
             return Ok(());

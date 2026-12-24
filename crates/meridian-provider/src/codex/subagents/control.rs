@@ -1,9 +1,3 @@
-//! Stopping and messaging one sub-agent at the user's request.
-//!
-//! Codex lets a client stop any sub-agent. Whether it takes input for one from
-//! a client depends on the model: where it does not, only the agent can write
-//! to its sub-agents, so the agent is asked to pass the message on.
-
 use super::super::{CodexProvider, CodexThread, HANDSHAKE_TIMEOUT, text_input};
 use super::{Relay, Workers};
 use crate::{ProviderError, SteerDelivery, SubAgentMessage};
@@ -13,11 +7,8 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
-/// How a sub-agent can be reached.
 struct Reach {
-    /// Codex takes input for it from a client.
     direct: bool,
-    /// What the agents of the conversation call it.
     name: String,
 }
 
@@ -25,7 +16,6 @@ impl CodexThread {
     async fn reach(&self, sub_agent: &str) -> Reach {
         let params = json!({ "threadId": sub_agent });
         let reply = self.server.client.request("thread/read", params);
-        // Versions that cannot say take input for every sub-agent.
         let thread = match tokio::time::timeout(HANDSHAKE_TIMEOUT, reply).await {
             Ok(Ok(mut read)) => read["thread"].take(),
             _ => serde_json::Value::Null,
@@ -40,8 +30,6 @@ impl CodexThread {
         }
     }
 
-    /// What `pick` finds in the sub-agents of `run_id`, unless that turn is
-    /// over or being stopped.
     fn pick<T>(&self, run_id: &RunId, pick: impl FnOnce(&mut Workers) -> Option<T>) -> Option<T> {
         let mut active = self.active.lock().expect("codex turn mutex poisoned");
         let active = active
@@ -50,13 +38,10 @@ impl CodexThread {
         pick(&mut active.sub_agents)
     }
 
-    /// Tells whoever launched `sub_agent` that the user stopped it. Codex does
-    /// not, and an agent that waits for it would go on waiting.
     pub(super) async fn report_stop(&self, run_id: &RunId, sub_agent: &str) {
         let Some(parent) = self.pick(run_id, |workers| {
             let parent = workers.threads.get(sub_agent)?.parent.clone();
             Some(match parent {
-                // One that is done waits for nothing.
                 Some(parent) => {
                     let turn_id = workers.threads.get(&parent)?.turn_id.clone()?;
                     Some((parent, turn_id))
@@ -94,13 +79,11 @@ impl CodexThread {
         log(told.await);
     }
 
-    /// Whether the agent is done and only its sub-agents still work.
     fn has_answered(&self) -> bool {
         let active = self.active.lock().expect("codex turn mutex poisoned");
         active.as_ref().is_none_or(|active| active.answered)
     }
 
-    /// Has the agent pass a message on, and returns once it did.
     async fn relay(
         &self,
         run_id: &RunId,
@@ -134,7 +117,6 @@ impl CodexThread {
         }
         match relayed.await {
             Ok(true) => Ok(SteerDelivery::Accepted),
-            // Codex keeps it for the sub-agent, and may put that to work again.
             Ok(false) => Err(ProviderError::Unconfirmed(
                 "The sub-agent was done when the agent passed this message on.".into(),
             )),
@@ -152,8 +134,6 @@ fn log(told: Result<SteerDelivery, ProviderError>) {
 }
 
 impl CodexProvider {
-    /// The Codex thread of a conversation and what `pick` finds among the
-    /// sub-agents of its running turn.
     async fn with_workers<T>(
         &self,
         thread_id: &ThreadId,
@@ -189,10 +169,8 @@ impl CodexProvider {
             let params = json!({ "threadId": sub_agent, "turnId": turn_id });
             let reply = thread.server.client.request("turn/interrupt", params);
             match tokio::time::timeout(HANDSHAKE_TIMEOUT, reply).await {
-                // Those below it were launched by one that is stopped as well.
                 Ok(Ok(_)) if own => stopped.push(sub_agent),
                 Ok(Ok(_)) => {}
-                // It ended by itself, which its own report says.
                 Ok(Err(AcpError::JsonRpc(_, message)))
                     if message.starts_with("no active turn")
                         || message.starts_with("expected active turn id ") => {}
@@ -206,7 +184,6 @@ impl CodexProvider {
         match failure {
             None => Ok(SteerDelivery::Accepted),
             Some(error) => {
-                // One that has yet to begin is no longer to be stopped.
                 thread.pick(run_id, |workers| Some(workers.stopped.remove(launch)));
                 Err(ProviderError::Runtime(error))
             }
@@ -226,7 +203,6 @@ impl CodexProvider {
         let Some((thread, running)) = running.await else {
             return Ok(SteerDelivery::Unavailable);
         };
-        // One call can put several sub-agents to work.
         let mut delivery = SteerDelivery::Unavailable;
         for (sub_agent, turn_id) in &running {
             let reach = thread.reach(sub_agent).await;

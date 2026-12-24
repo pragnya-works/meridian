@@ -1,12 +1,3 @@
-//! Session settings an ACP agent reports: models, modes and reasoning levels.
-//!
-//! An agent reports them in its `session/new` and `session/load` replies, in
-//! replies to setting changes, and in `session/update` notifications that may
-//! arrive at any time, including after the session reply. Kiro, for example,
-//! replies to `session/new` with no model setting and sends its model list in a
-//! `config_option_update` a moment later. Each report is kept with its position
-//! in the agent's output, so a report handled late never replaces a newer one.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +31,6 @@ impl ReasoningControl {
         self.choices.iter().any(|choice| choice.id == level)
     }
 
-    /// The value `session/set_config_option` takes for `level`.
     pub fn wire_value(&self, level: &str) -> Value {
         if self.boolean {
             Value::Bool(level == "true")
@@ -96,43 +86,28 @@ fn is_reasoning(option: &Value) -> bool {
     )
 }
 
-/// Which setting a `session/set_*` request changed.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Setting<'a> {
-    /// A `configOptions` entry, set with `session/set_config_option`.
     Config(&'a str),
-    /// The model, set with `session/set_model`.
     LegacyModel,
-    /// The mode, set with `session/set_mode`.
     LegacyMode,
 }
 
-/// Everything one session has reported, each source with the position of the
-/// message it came from.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Discovery {
-    /// The latest complete `configOptions` list.
     config: Vec<Value>,
     config_seq: u64,
-    /// The `models` field of the session API that predates config options.
     legacy_models: Vec<ModelOption>,
     legacy_current_model: Option<String>,
     models_seq: u64,
-    /// The `modes` field of the same older API.
     legacy_modes: Vec<String>,
     legacy_current_mode: Option<String>,
     modes_seq: u64,
-    /// Meridian chose this session's model or reasoning level, or the session
-    /// carries choices from an earlier run, so its current values are not the
-    /// agent's defaults.
     pub chosen: bool,
-    /// The agent's first burst of reports is over, so its current values
-    /// are complete.
     pub settled: bool,
 }
 
 impl Discovery {
-    /// Applies a `session/new` or `session/load` reply.
     pub fn apply_session(&mut self, result: &Value, seq: u64) -> bool {
         let mut changed = false;
         if let Some(models) = result.get("models").filter(|models| models.is_object())
@@ -160,7 +135,6 @@ impl Discovery {
         changed
     }
 
-    /// Applies one `session/update`. Updates that carry no settings are ignored.
     pub fn apply_update(&mut self, update: &Value, seq: u64) -> bool {
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("config_option_update") => self.apply_config(&update["configOptions"], seq),
@@ -176,13 +150,6 @@ impl Discovery {
         }
     }
 
-    /// Applies the reply to a request that set `setting` to `value`.
-    ///
-    /// The protocol requires a complete `configOptions` list in the reply to
-    /// `session/set_config_option`, and that list is authoritative. When a
-    /// reply has none, Meridian records the value it set itself. A config
-    /// report the agent sent while it handled the request is taken as the
-    /// state after the change, and anything sent before the request is stale.
     pub fn apply_reply(&mut self, setting: Setting<'_>, value: &Value, reply: &Sequenced) {
         if self.apply_config(&reply.value["configOptions"], reply.seq) {
             if let Setting::LegacyModel = setting {
@@ -209,7 +176,6 @@ impl Discovery {
             }
             Setting::Config(_) => false,
         };
-        // The levels one model offered cannot be reused for another.
         if switches_model && !reported_during {
             self.config_seq = self.config_seq.max(reply.sent_after);
             self.config.retain(|option| !is_reasoning(option));
@@ -244,8 +210,6 @@ impl Discovery {
         true
     }
 
-    /// The first option of `category`, as the protocol ranks options by order.
-    /// An option without a category counts when its id names the setting.
     fn config_option(&self, category: &str) -> Option<&Value> {
         self.config
             .iter()
@@ -266,7 +230,6 @@ impl Discovery {
         self.config_option("mode")
     }
 
-    /// Config options supersede the older fields when an agent sends both.
     pub fn models(&self) -> Vec<ModelOption> {
         match self.model_option() {
             Some(option) => options(option.get("options"), "value", "name"),
@@ -289,8 +252,6 @@ impl Discovery {
         self.model_option().is_some() || !self.legacy_models.is_empty()
     }
 
-    /// The config option that selects the model, or `None` when the agent
-    /// takes `session/set_model`.
     pub fn model_setting(&self) -> Setting<'_> {
         self.model_option()
             .and_then(|option| option["id"].as_str())
@@ -337,22 +298,16 @@ fn plan_mode(modes: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// What an agent offers, merged from every session it has reported to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Catalog {
     pub models: Vec<ModelOption>,
-    /// The model a session starts with.
     pub default_model: Option<String>,
     pub modes: Vec<String>,
-    /// Reasoning levels of the default model.
     pub reasoning: Option<ReasoningControl>,
-    /// A discovery session ran to the end, so whatever is missing here the
-    /// agent does not offer.
     pub probed: bool,
 }
 
 impl Catalog {
-    /// The catalog of one session, for a model chosen in it.
     pub fn of(discovery: &Discovery) -> Self {
         Self {
             models: discovery.models(),
@@ -363,11 +318,6 @@ impl Catalog {
         }
     }
 
-    /// Takes in what a session reported. Returns whether anything changed.
-    ///
-    /// Lists replace the old ones only when the session reported them, so a
-    /// session that has not reported yet cannot empty a catalog. Defaults come
-    /// only from settled sessions whose values are still the agent's own.
     pub fn learn(&mut self, discovery: &Discovery) -> bool {
         let before = self.clone();
         if discovery.has_models() {
@@ -386,7 +336,6 @@ impl Catalog {
         *self != before
     }
 
-    /// Something worth showing is known: a model list or reasoning levels.
     pub fn knows_models(&self) -> bool {
         !self.models.is_empty() || self.reasoning.is_some()
     }
@@ -395,8 +344,6 @@ impl Catalog {
         plan_mode(&self.modes)
     }
 
-    /// Model options for the picker. An agent with reasoning levels and no
-    /// model list gets one unnamed entry that carries them.
     pub fn options(&self) -> Vec<ModelOption> {
         let mut models = self.models.clone();
         if models.is_empty() && self.reasoning.is_some() {
@@ -423,18 +370,14 @@ impl Catalog {
     }
 }
 
-/// The settings of every session on one agent process, kept current by the
-/// process's event pump and by the replies to Meridian's own requests.
 pub(super) struct LiveConfig {
     sessions: Mutex<HashMap<String, Discovery>>,
-    /// Counts changes so waiters can tell that something new arrived.
     revision: watch::Sender<u64>,
     closed: AtomicBool,
     learn: Box<dyn Fn(&Discovery) + Send + Sync>,
 }
 
 impl LiveConfig {
-    /// `learn` sees each session after every change to it.
     pub fn new(learn: impl Fn(&Discovery) + Send + Sync + 'static) -> Self {
         Self {
             sessions: Mutex::default(),
@@ -444,7 +387,6 @@ impl LiveConfig {
         }
     }
 
-    /// Runs `change` on the session; `change` returns whether it changed it.
     pub fn update(&self, session_id: &str, change: impl FnOnce(&mut Discovery) -> bool) {
         let mut sessions = self.sessions.lock().expect("ACP config mutex poisoned");
         let discovery = sessions.entry(session_id.to_owned()).or_default();
@@ -467,14 +409,11 @@ impl LiveConfig {
         }
     }
 
-    /// The agent process is gone, so nothing more will arrive.
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.revision.send_modify(|revision| *revision += 1);
     }
 
-    /// Waits until `ready` holds for the session, the deadline passes, or
-    /// the agent exits. Returns whether `ready` holds.
     pub async fn wait_until(
         &self,
         session_id: &str,
@@ -496,12 +435,6 @@ impl LiveConfig {
         }
     }
 
-    /// Waits until no setting has changed for `quiet`, or until `deadline`.
-    ///
-    /// An agent may report its settings in several updates in a row, for
-    /// example a model list and then the levels of the current model.
-    /// Reading after the first one would take a partial state as the
-    /// agent's defaults.
     pub async fn settle(&self, quiet: Duration, deadline: Instant) {
         let mut changes = self.revision.subscribe();
         while !self.closed.load(Ordering::SeqCst) {
@@ -567,9 +500,6 @@ mod tests {
         json!({"sessionUpdate":"config_option_update","configOptions":options})
     }
 
-    /// Like Kiro CLI 3.9.0, the reply has only a mode and the model list
-    /// follows in an update. A second update then switches to a model with
-    /// reasoning levels, as an agent restoring a saved choice would.
     fn late_reports(discovery: &mut Discovery) {
         let mode = json!({"id":"mode","category":"mode","type":"select","currentValue":"vibe",
                           "options":[{"value":"vibe","name":"Default"},{"value":"plan","name":"Plan"}]});
@@ -612,10 +542,8 @@ mod tests {
     fn an_older_report_handled_late_does_not_replace_a_newer_one() {
         let mut discovery = Discovery::default();
         discovery.apply_update(&config_update(json!([model_option("opus")])), 12);
-        // The reply was sent first but reached its handler after the update.
         assert!(!discovery.apply_session(&json!({"configOptions":[model_option("auto")]}), 10));
         assert_eq!(discovery.current_model().as_deref(), Some("opus"));
-        // Each source is ordered separately: a reply's older-API fields still apply.
         assert!(discovery.apply_session(
             &json!({"modes":{"currentModeId":"code","availableModes":[{"id":"code"}]}}),
             10
@@ -645,7 +573,6 @@ mod tests {
         );
         assert_eq!(discovery.current_model().as_deref(), Some("opus"));
         assert!(discovery.reasoning().is_none());
-        // The agent then reports the new model's levels.
         discovery.apply_update(
             &config_update(json!([model_option("opus"), effort_option("high")])),
             3,
@@ -668,7 +595,6 @@ mod tests {
 
     #[test]
     fn levels_reported_while_the_agent_switches_models_are_kept() {
-        // Handled in order: the update lands before the reply.
         let mut discovery = legacy_session();
         discovery.apply_update(&config_update(json!([effort_option("high")])), 3);
         discovery.apply_reply(Setting::LegacyModel, &json!("b"), &reply(json!({}), 2, 4));
@@ -678,7 +604,6 @@ mod tests {
             Some("high")
         );
 
-        // Handled late: the reply lands first and the update still counts.
         let mut discovery = legacy_session();
         discovery.apply_reply(Setting::LegacyModel, &json!("b"), &reply(json!({}), 2, 4));
         assert!(discovery.reasoning().is_none());
@@ -688,7 +613,6 @@ mod tests {
             Some("high")
         );
 
-        // A report sent before the request describes the old model.
         let mut discovery = legacy_session();
         discovery.apply_reply(Setting::LegacyModel, &json!("b"), &reply(json!({}), 2, 4));
         assert!(!discovery.apply_update(&config_update(json!([effort_option("low")])), 2));

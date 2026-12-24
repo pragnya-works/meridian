@@ -1,5 +1,3 @@
-//! Translation between ACP wire values and Meridian's types.
-
 use meridian_acp::JsonRpcError;
 use meridian_core::domain::{PermissionDecision, TurnItemStatus};
 use meridian_core::orchestration::TerminalRunStatus;

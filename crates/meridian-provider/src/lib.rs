@@ -1,5 +1,3 @@
-//! Provider driver contracts and deterministic local providers.
-
 pub mod acp;
 pub mod agents;
 mod approvals;
@@ -35,7 +33,6 @@ pub enum ProviderError {
     Runtime(String),
     #[error("{0}")]
     Workspace(String),
-    /// Nobody can tell whether the agent got what it was sent.
     #[error("{0}")]
     Unconfirmed(String),
     #[error("provider event consumer stopped")]
@@ -50,19 +47,10 @@ pub struct ProviderTurnRequest {
     pub attachments: Vec<ProviderAttachment>,
     pub workspace_root: String,
     pub permission_handler: Arc<dyn PermissionHandler>,
-    /// What came before this turn. A driver whose session does not hold it
-    /// must give it to the agent.
     pub conversation: Conversation,
-    /// MCP servers that the host offers this thread's agent, on top of those
-    /// the user configured, in ACP's form. A driver whose agent cannot take
-    /// them ignores them.
     pub tool_servers: Vec<serde_json::Value>,
 }
 
-/// A one-shot prompt answered outside the thread's provider session: a
-/// title, a commit message or a pull request description. It never joins the
-/// session, so it cannot consume conversation context or alter the coding
-/// agent's behavior. Drivers run it without tools that write or execute.
 #[derive(Clone)]
 pub struct IsolatedPrompt {
     pub thread: Thread,
@@ -70,13 +58,9 @@ pub struct IsolatedPrompt {
     pub limit: OutputLimit,
 }
 
-/// How much of the reply the caller uses. The agent protocols have no
-/// max-output field, so drivers stop the turn once the limit is reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputLimit {
-    /// One short line, such as a title.
     Line,
-    /// Text up to this many bytes.
     Bytes(usize),
 }
 
@@ -97,7 +81,6 @@ pub struct ProviderAttachment {
 
 impl ProviderAttachment {
     pub(crate) fn native_image(&self) -> bool {
-        // Bound native payloads even when a message contains multiple images.
         self.metadata.size <= 4 * 1024 * 1024
             && matches!(
                 self.metadata.media_type.as_str(),
@@ -106,7 +89,6 @@ impl ProviderAttachment {
     }
 }
 
-/// A one-line reply is cut near this byte count.
 const LINE_OUTPUT_BYTES: usize = 256;
 
 pub(crate) fn prompt_text(text: &str, attachments: &[ProviderAttachment]) -> String {
@@ -125,8 +107,6 @@ pub(crate) fn prompt_text(text: &str, attachments: &[ProviderAttachment]) -> Str
     prompt
 }
 
-/// Directory the agent works in for a turn: the thread's worktree when it
-/// has one, otherwise the project root.
 pub(crate) fn turn_cwd(request: &ProviderTurnRequest) -> String {
     request
         .thread
@@ -135,7 +115,6 @@ pub(crate) fn turn_cwd(request: &ProviderTurnRequest) -> String {
         .unwrap_or_else(|| request.workspace_root.clone())
 }
 
-/// Whether a runtime mode grants a request kind without asking the user.
 pub(crate) fn auto_approves(mode: &RuntimeMode, kind: &ProviderRequestKind) -> bool {
     match mode {
         RuntimeMode::FullAccess | RuntimeMode::Auto => true,
@@ -173,7 +152,6 @@ pub trait PermissionHandler: Send + Sync + Debug {
     fn abandon_user_input(&self, _id: &RuntimeRequestId) {}
 }
 
-/// Non-interactive fallback used in tests and unattended execution.
 #[derive(Clone, Debug, Default)]
 pub struct AutoPermissionHandler;
 
@@ -194,8 +172,6 @@ pub enum ProviderEvent {
         thread_id: ThreadId,
         run_id: RunId,
     },
-    /// The agent took this turn in the session it calls `session_id`, which
-    /// a later turn can reopen.
     SessionBound {
         thread_id: ThreadId,
         run_id: RunId,
@@ -213,8 +189,6 @@ pub enum ProviderEvent {
         thread_id: ThreadId,
         run_id: RunId,
         item_id: TurnItemId,
-        /// The tool call that launched the sub-agent this belongs to. The
-        /// provider reports that call first, in the same turn.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_item_id: Option<TurnItemId>,
         kind: TurnItemKind,
@@ -222,7 +196,6 @@ pub enum ProviderEvent {
         title: Option<String>,
         text: Option<String>,
         payload: Option<serde_json::Value>,
-        /// Append `text` to the item instead of replacing it.
         #[serde(default)]
         append_text: bool,
     },
@@ -230,15 +203,12 @@ pub enum ProviderEvent {
         thread_id: ThreadId,
         run_id: RunId,
         request_id: RuntimeRequestId,
-        /// The tool call that launched the sub-agent this belongs to. The
-        /// provider reports that call first, in the same turn.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_item_id: Option<TurnItemId>,
         kind: ProviderRequestKind,
         prompt: String,
         payload: Option<serde_json::Value>,
     },
-    /// The agent no longer waits for an approval it asked for.
     PermissionWithdrawn {
         thread_id: ThreadId,
         request_id: RuntimeRequestId,
@@ -248,8 +218,6 @@ pub enum ProviderEvent {
         request_id: RuntimeRequestId,
         status: InputStatus,
     },
-    /// The conversation's current context window use. Each report replaces
-    /// the previous one.
     ContextUsage {
         thread_id: ThreadId,
         run_id: RunId,
@@ -264,7 +232,6 @@ pub enum ProviderEvent {
 }
 
 impl ProviderEvent {
-    /// Records an item under the tool call that launched its sub-agent.
     fn launched_by(mut self, parent: Option<TurnItemId>) -> Self {
         if let Self::TurnItemUpdate { parent_item_id, .. } = &mut self {
             *parent_item_id = parent;
@@ -291,34 +258,25 @@ impl AssistantStream {
     }
 }
 
-/// What a provider can do. Orchestration and clients branch on these, never
-/// on provider names.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderCapabilities {
     pub interrupt: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steer: bool,
-    /// Any sub-agent can be stopped while the turn goes on. An agent that can
-    /// stop only some marks their launches, see
-    /// [`meridian_core::domain::TurnItem::stoppable`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_sub_agents: bool,
-    /// The user can write to one sub-agent while it works.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub message_sub_agents: bool,
     pub approvals: bool,
     pub plan_mode: bool,
     pub model_selection: bool,
     pub reasoning: bool,
-    /// The provider accepts a per-turn reasoning effort option.
     #[serde(default)]
     pub reasoning_effort: bool,
-    /// The provider can answer an isolated one-shot prompt.
     #[serde(default)]
     pub isolated_prompts: bool,
 }
 
-/// What a user writes to one sub-agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubAgentMessage<'a> {
     pub id: &'a TurnItemId,
@@ -328,7 +286,6 @@ pub struct SubAgentMessage<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SteerDelivery {
     Accepted,
-    /// The provider definitively did not accept the input.
     Unavailable,
 }
 
@@ -336,7 +293,6 @@ pub enum SteerDelivery {
 pub struct ProviderDescriptor {
     pub instance_id: String,
     pub display_name: String,
-    /// Driver family, for display and diagnostics only.
     pub driver: String,
     pub capabilities: ProviderCapabilities,
 }
@@ -355,7 +311,6 @@ impl ReasoningEffortOption {
     }
 }
 
-/// The `description` an agent sent with a model or level, or nothing.
 pub(crate) fn description_of(value: &serde_json::Value) -> String {
     value["description"].as_str().unwrap_or_default().to_owned()
 }
@@ -364,7 +319,6 @@ pub(crate) fn description_of(value: &serde_json::Value) -> String {
 pub struct ModelOption {
     pub id: String,
     pub name: String,
-    /// One line about the model in the agent's own words, when it sends one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -373,7 +327,6 @@ pub struct ModelOption {
     pub default_reasoning_effort: Option<String>,
     #[serde(default)]
     pub is_default: bool,
-    /// The provider must select this model before it can report its options.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reasoning_discovery_pending: bool,
 }
@@ -391,8 +344,6 @@ pub trait ProviderDriver: Send + Sync {
         }
     }
 
-    /// Models the provider offers for a workspace. Drivers may start the
-    /// agent briefly to discover them; results are cached by the driver.
     async fn list_models(&self, _cwd: &str) -> Result<Vec<ModelOption>, ProviderError> {
         Ok(vec![])
     }
@@ -429,8 +380,6 @@ pub trait ProviderDriver: Send + Sync {
         Ok(())
     }
 
-    /// Asks the sub-agent that the tool call `launch` started, and those
-    /// below it, to stop. Its items report when it has.
     async fn stop_sub_agent(
         &self,
         _thread_id: &ThreadId,
@@ -440,7 +389,6 @@ pub trait ProviderDriver: Send + Sync {
         Ok(SteerDelivery::Unavailable)
     }
 
-    /// Gives the working sub-agent that `launch` started a message.
     async fn message_sub_agent(
         &self,
         _thread_id: &ThreadId,
@@ -451,9 +399,6 @@ pub trait ProviderDriver: Send + Sync {
         Ok(SteerDelivery::Unavailable)
     }
 
-    /// Answers a prompt outside the thread's session. `None` means the
-    /// driver has no isolated completion channel; callers then fall back
-    /// rather than paying for a full coding turn.
     async fn answer_isolated_prompt(
         &self,
         _request: IsolatedPrompt,
@@ -465,14 +410,9 @@ pub trait ProviderDriver: Send + Sync {
         Ok(())
     }
 
-    /// Called when the driver is registered. A driver whose models or
-    /// capabilities can change after it first reports them calls
-    /// [`ProviderChanges::notify`] each time they do.
     fn watch_changes(&self, _changes: ProviderChanges) {}
 }
 
-/// Tells clients that a provider's descriptor or model catalog changed and
-/// should be read again.
 #[derive(Clone, Debug)]
 pub struct ProviderChanges {
     instance_id: String,
@@ -481,7 +421,6 @@ pub struct ProviderChanges {
 
 impl ProviderChanges {
     pub fn notify(&self) {
-        // No subscriber means no client is connected to refresh.
         let _ = self.sender.send(self.instance_id.clone());
     }
 }
@@ -489,11 +428,7 @@ impl ProviderChanges {
 #[derive(Clone)]
 pub struct ProviderRegistry {
     drivers: Arc<std::sync::RwLock<BTreeMap<String, Arc<dyn ProviderDriver>>>>,
-    /// Instance ids of providers whose catalog changed.
     changes: broadcast::Sender<String>,
-    /// The driver that owns each in-flight turn. Removing an agent from
-    /// `drivers` hides it from new work, and this map keeps the process that
-    /// is already running reachable until that turn releases it.
     turns: Arc<std::sync::RwLock<HashMap<RunId, TurnBinding>>>,
 }
 
@@ -502,7 +437,6 @@ struct TurnBinding {
     holders: usize,
 }
 
-/// Keeps a [`ProviderRegistry::bind_turn`] entry alive until the turn returns.
 #[must_use = "dropping the lease releases the driver before the turn finishes"]
 pub struct TurnLease {
     registry: ProviderRegistry,
@@ -540,7 +474,6 @@ impl ProviderRegistry {
             .insert(driver.instance_id().to_owned(), driver);
     }
 
-    /// Instance ids of registered providers whose catalog changed, as they change.
     pub fn subscribe_changes(&self) -> broadcast::Receiver<String> {
         self.changes.subscribe()
     }
@@ -562,14 +495,6 @@ impl ProviderRegistry {
             .is_some()
     }
 
-    /// Remembers `driver` as the process that owns `run_id`.
-    ///
-    /// A later [`Self::unregister`] or [`Self::register`] of a different
-    /// driver does not drop this one. Interrupt, steer, and close look it up
-    /// with [`Self::driver_for_turn`] until every lease for the run is gone.
-    /// Binding the same driver again only adds a holder. Binding a different
-    /// driver while one is live leaves the live one in place: the returned
-    /// lease then releases nothing.
     pub fn bind_turn(&self, run_id: RunId, driver: Arc<dyn ProviderDriver>) -> TurnLease {
         let mut turns = self.turns.write().expect("provider registry poisoned");
         match turns.get_mut(&run_id) {
@@ -611,14 +536,11 @@ impl ProviderRegistry {
         }
     }
 
-    /// The driver that runs `run_id` now, if any does.
     pub fn driver_running(&self, run_id: &RunId) -> Option<Arc<dyn ProviderDriver>> {
         let turns = self.turns.read().expect("provider registry poisoned");
         turns.get(run_id).map(|turn| Arc::clone(&turn.driver))
     }
 
-    /// The driver that started `run_id`, or the one currently registered
-    /// when that turn never took a lease.
     pub fn driver_for_turn(
         &self,
         run_id: &RunId,
@@ -630,7 +552,6 @@ impl ProviderRegistry {
         }
     }
 
-    /// True when `driver` is the Arc currently registered for `instance_id`.
     pub fn is_current(&self, instance_id: &str, driver: &Arc<dyn ProviderDriver>) -> bool {
         self.drivers
             .read()
@@ -639,8 +560,6 @@ impl ProviderRegistry {
             .is_some_and(|current| Arc::ptr_eq(current, driver))
     }
 
-    /// Distinct drivers that still own a turn for `instance_id` after the
-    /// registered one was removed or replaced.
     pub fn leased_drivers(&self, instance_id: &str) -> Vec<Arc<dyn ProviderDriver>> {
         let turns = self.turns.read().expect("provider registry poisoned");
         let mut drivers = Vec::new();
@@ -675,8 +594,6 @@ impl ProviderRegistry {
     }
 }
 
-/// Deterministic provider used by tests and local development. It performs no
-/// model or process I/O and produces the same response shape for every prompt.
 pub struct ReplayProvider {
     instance_id: String,
 }
@@ -700,8 +617,6 @@ impl ReplayProvider {
         format!("Replay response to: {prompt}")
     }
 
-    /// A deterministic commit message or pull request naming the changed
-    /// files listed in the drafting prompt.
     fn draft(prompt: &str) -> String {
         let files = prompt
             .split("Changed files:\n")
@@ -804,9 +719,6 @@ impl ProviderDriver for ReplayProvider {
         if let OutputLimit::Bytes(_) = request.limit {
             return Ok(Some(Self::draft(&request.prompt)));
         }
-        // Extract the first user request rather than echoing the instructions.
-        // This keeps replay output deterministic while exercising the same
-        // scheduling, sanitization, persistence, and event path as a model.
         let arc_title = request
             .prompt
             .split("User request arc:\n")

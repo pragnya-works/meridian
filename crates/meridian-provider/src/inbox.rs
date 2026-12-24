@@ -1,11 +1,6 @@
-//! The agent's messages for one turn.
-
 use meridian_acp::{AcpClient, AcpClientEvent, JsonRpcError};
 use tokio::sync::mpsc;
 
-/// Receives a turn's messages. An agent waits for the answer to a request, so
-/// the ones the turn never got to are refused when it ends. Later ones no
-/// longer get in here, which leaves them to whoever sends.
 pub(crate) struct Inbox {
     messages: mpsc::UnboundedReceiver<AcpClientEvent>,
     client: AcpClient,
@@ -47,8 +42,6 @@ impl Drop for Inbox {
     }
 }
 
-/// Answers a request that no turn takes, so the agent does not wait for it.
-/// Other messages need no answer.
 pub(crate) async fn refuse(client: &AcpClient, event: AcpClientEvent) {
     let AcpClientEvent::Request { id, method, .. } = event else {
         return;
@@ -94,7 +87,6 @@ mod tests {
             assert_eq!(answer["id"], id);
             assert!(answer["error"]["message"].is_string(), "{answer}");
         }
-        // Whoever sends learns that the turn is over.
         assert!(sender.send(request(3)).is_err());
     }
 }

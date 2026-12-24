@@ -391,7 +391,6 @@ async fn thoughts_append_and_plan_renders_checklist() {
             (TurnItemStatus::Completed, None, false),
         ]
     );
-    // The thought settles as soon as the agent moves on, not when the turn ends.
     let settled = events.iter().position(|event| {
         matches!(
             event,
@@ -729,7 +728,6 @@ fn steer_message(turn: &ProviderTurnRequest, text: &str) -> Message {
     }
 }
 
-/// Collects events up to and including the first one that matches.
 async fn events_until(
     rx: &mut mpsc::Receiver<ProviderEvent>,
     done: impl Fn(&ProviderEvent) -> bool,
@@ -831,8 +829,6 @@ async fn agents_with_native_steering_take_the_message_into_the_running_turn() {
 
 #[tokio::test]
 async fn native_steering_without_a_turn_to_join_leaves_the_message_queued() {
-    // The mock only takes steers while it streams; awaiting approval it
-    // answers `promptRequired`, as agents do with no turn to inject into.
     let provider = Arc::new(steering_provider(true));
     let thread_id = ThreadId::new();
     let spec = TurnSpec {
@@ -895,7 +891,6 @@ async fn agents_without_native_steering_continue_the_same_run_with_the_message()
         .unwrap()
         .unwrap();
 
-    // The cancel made for the steer is not the run's outcome.
     assert_eq!(finished(&seen), Some(TerminalRunStatus::Completed));
     assert_eq!(
         seen.iter()
@@ -905,7 +900,6 @@ async fn agents_without_native_steering_continue_the_same_run_with_the_message()
     );
     assert_eq!(assistant_text(&seen), "waitingacp mock: change direction");
     assert_eq!(message_ids(&seen).len(), 2);
-    // The command the cancel stopped is closed; the agent may reuse its id.
     let tools = seen
         .iter()
         .filter_map(|event| match event {
@@ -967,8 +961,6 @@ async fn steering_never_cancels_a_question_the_user_is_answering() {
 #[tokio::test]
 async fn acp_title_generation_uses_an_isolated_plan_mode_session() {
     let provider = provider();
-    // A normal turn discovers and remembers the agent's modes, just as the
-    // runtime does before it schedules a title job.
     run_turn(&provider, TurnSpec::new("seed the session")).await;
     assert!(provider.descriptor().capabilities.isolated_prompts);
 
@@ -990,8 +982,6 @@ async fn acp_title_generation_uses_an_isolated_plan_mode_session() {
     );
 }
 
-/// An agent that reports its models only after the `session/new` reply, as
-/// Kiro CLI 3.9.0 does, in two updates whose first is not the final default.
 fn late_config_provider() -> AcpProvider {
     AcpProvider::new(AcpProviderConfig {
         env: vec![("MOCK_LATE_CONFIG".to_owned(), "1".to_owned())],
@@ -1051,9 +1041,6 @@ async fn a_turn_selects_a_model_the_agent_reports_after_the_session_reply() {
         assistant_text(&events),
         "acp mock: hi [model=fast] [effort=extra]"
     );
-    // With no model asked for, the thread returns to the agent's default,
-    // not the model it reported first. The switch puts the agent on that
-    // model's default level, so no level is sent.
     let events = run_turn_on(&provider, TurnSpec::new("back"), thread).await;
     assert_eq!(assistant_text(&events), "acp mock: back [model=smart]");
 }
@@ -1174,7 +1161,6 @@ async fn a_thread_that_asks_first_moves_an_agent_that_decides_for_itself() {
     config.env = vec![("MOCK_AUTO_MODE".to_owned(), "1".to_owned())];
     let provider = AcpProvider::new(config);
     let thread_id = ThreadId::new();
-    // One session, as the thread's access is changed between turns.
     for (access, reply) in [
         (RuntimeMode::FullAccess, "acp mock: hi [mode=auto]"),
         (RuntimeMode::ApprovalRequired, "acp mock: hi"),

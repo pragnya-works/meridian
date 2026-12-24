@@ -1,9 +1,3 @@
-//! User-managed agents.
-//!
-//! The functions here only validate a draft and update [`ProvidersFile`].
-//! They do not read the disk or spawn a process. The server persists the
-//! file and reconciles the live provider registry.
-
 use crate::catalog::{Catalog, CommandCheck, CustomProvider, PRESETS, Protocol, ProvidersFile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,11 +26,6 @@ pub enum AgentOrigin {
     Launch,
 }
 
-/// What a client may see about an agent.
-///
-/// Environment values and MCP configuration stay in `providers.json` and are
-/// applied when the driver is built. They are not fields of this record,
-/// because list, reload, save, and enable return it over the API.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRecord {
     pub id: String,
@@ -75,7 +64,6 @@ impl std::fmt::Debug for AgentRecord {
     }
 }
 
-/// An agent registered for this process only, from `--acp`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchAgent {
     pub id: String,
@@ -91,8 +79,6 @@ pub struct AgentInventory {
     pub warning: Option<String>,
 }
 
-/// A create or update. Environment values are accepted and stored, and
-/// [`Debug`] prints only their names.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentDraft {
     pub id: String,
@@ -169,8 +155,6 @@ pub struct RemoveAgent {
     pub id: String,
 }
 
-/// A stable id derived from a display name. Empty when the name has no
-/// usable characters.
 pub fn slug_id(name: &str) -> String {
     let mut slug = String::new();
     let mut hyphen = false;
@@ -193,10 +177,6 @@ pub fn slug_id(name: &str) -> String {
     slug
 }
 
-/// Splits one command line into a program and arguments.
-///
-/// Single quotes are literal. Double quotes and backslashes follow the usual
-/// shell rules closely enough to paste `my-agent acp --name "My agent"`.
 pub fn split_command_line(input: &str) -> Result<Vec<String>, String> {
     let mut parts = Vec::new();
     let mut current = String::new();
@@ -265,7 +245,6 @@ fn push_part(parts: &mut Vec<String>, current: &mut String) -> Result<(), String
     Ok(())
 }
 
-/// Rejects a file that cannot be applied unambiguously.
 pub fn check_file(file: &ProvidersFile) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     if file.providers.len() > MAX_CUSTOM_AGENTS {
@@ -291,7 +270,6 @@ pub fn check_file(file: &ProvidersFile) -> Result<(), String> {
     Ok(())
 }
 
-/// Trims the draft and rejects anything the host should not store.
 pub fn prepare_draft(draft: &mut AgentDraft, launches: &BTreeSet<String>) -> Result<(), String> {
     draft.id = draft.id.trim().to_owned();
     draft.name = draft.name.trim().to_owned();

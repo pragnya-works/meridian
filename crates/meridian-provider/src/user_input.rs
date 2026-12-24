@@ -15,7 +15,6 @@ use tokio::task::{AbortHandle, JoinSet};
 
 struct Pending {
     request_id: RuntimeRequestId,
-    /// The launch of the sub-agent that asks.
     parent_item_id: Option<TurnItemId>,
     task: AbortHandle,
     form: QuestionForm,
@@ -133,7 +132,6 @@ impl InputRequests {
         Ok(InputAdmission::Opened)
     }
 
-    /// No question is waiting for the user.
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
@@ -196,8 +194,6 @@ impl InputRequests {
         Ok(())
     }
 
-    /// Takes back what the sub-agent behind `launch` asked, for an agent that
-    /// ends it without saying so.
     pub async fn withdraw_below(&mut self, launch: &TurnItemId) -> Result<(), ProviderError> {
         let asked = self
             .pending
@@ -426,8 +422,6 @@ fn options(schema: &Value) -> Option<Vec<(QuestionOption, Value)>> {
         .collect()
 }
 
-/// OpenCode's optional `_custom` field replaces a single selection or extends
-/// a multi-selection. Claude's bridge uses it for either a custom answer or a note.
 pub(crate) fn acp_form(params: &Value, opencode: bool) -> Option<(QuestionForm, Reply)> {
     if params
         .get("mode")

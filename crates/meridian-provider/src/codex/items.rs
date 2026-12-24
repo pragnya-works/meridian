@@ -1,11 +1,6 @@
-//! Summaries of Codex tool items: the title, text and payload a timeline
-//! row shows. Output and diffs are cut so the event log stays bounded.
-
 use meridian_core::domain::TurnItemStatus;
 use serde_json::{Map, Value, json};
 
-/// Command output and tool results are summarized, not streamed, so the
-/// event log stays bounded no matter how much a command prints.
 const OUTPUT_TAIL_BYTES: usize = 8 * 1024;
 const DIFF_BYTES: usize = 64 * 1024;
 
@@ -124,7 +119,6 @@ impl ToolSummary {
                     _ => "Delegate to agent",
                 };
                 if prompt.is_some() {
-                    // What the agent is asked to do, not what the call gave.
                     details.insert("textIsBrief".to_owned(), json!(true));
                 }
                 if str_field("tool") == "spawnAgent" {
@@ -133,7 +127,6 @@ impl ToolSummary {
                 (title.to_owned(), prompt, details, "other")
             }
             "subAgentActivity" => {
-                // An agent path reads like "/root/reviewer".
                 let name = str_field("agentPath").rsplit('/').next();
                 let name = name.filter(|name| !name.is_empty()).unwrap_or("agent");
                 let verb = match str_field("kind") {
@@ -160,8 +153,6 @@ impl ToolSummary {
     }
 }
 
-/// One file of a Codex patch: its path, kind, cut diff, and the destination
-/// of an update that also renames it.
 fn file_change(change: &Value) -> Value {
     let mut entry = json!({
         "path": change.get("path").cloned().unwrap_or(Value::Null),
@@ -273,7 +264,6 @@ mod tests {
 
     #[test]
     fn file_changes_keep_kind_and_rename_destination() {
-        // Codex 0.177's PatchChangeKind: add, delete, or update with move_path.
         let item = json!({"type": "fileChange", "id": "p", "status": "completed", "changes": [
             {"path": "/w/new.rs", "kind": {"type": "add"}, "diff": "fn a() {}\n"},
             {"path": "/w/gone.rs", "kind": {"type": "delete"}, "diff": "fn b() {}\n"},

@@ -1,10 +1,3 @@
-//! What the mock does as OpenCode, with `MOCK_OPENCODE=1`: it closes and
-//! resumes sessions, takes a message for any session, and answers whether one
-//! works. What the client did is passed to the script, which can wait for it.
-//!
-//! `MOCK_OPENCODE_BUSY=<n>` makes it say for the first `n` times that it is
-//! asked that the session works, and `MOCK_CLOSE_FAILS=1` refuses to close.
-
 use super::mock_script::Script;
 use serde_json::{Value, json};
 
@@ -23,7 +16,6 @@ impl OpenCode {
         })
     }
 
-    /// Answers a request of OpenCode's own, and says whether it was one.
     pub fn handle(
         &mut self,
         method: &str,

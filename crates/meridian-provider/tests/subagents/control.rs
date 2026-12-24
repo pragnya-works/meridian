@@ -1,5 +1,3 @@
-//! Stopping one Codex sub-agent, and writing to it, while the turn goes on.
-
 use super::*;
 use meridian_provider::SubAgentMessage;
 use std::future::Future;
@@ -7,12 +5,10 @@ use tokio::sync::oneshot;
 
 type Delivered = Result<SteerDelivery, ProviderError>;
 
-/// Who a request is about.
 pub(super) struct Aim {
     pub(super) provider: Arc<dyn ProviderDriver>,
     pub(super) thread_id: ThreadId,
     pub(super) run_id: RunId,
-    /// The launches the turn has shown so far, by title.
     pub(super) launches: HashMap<String, TurnItemId>,
 }
 
@@ -37,8 +33,6 @@ impl Aim {
     }
 }
 
-/// Plays `script`, runs `act` once the call `cue` shows, and returns what the
-/// turn reported and what `act` found.
 pub(super) async fn during<T, F>(
     session: &Session,
     script: Value,
@@ -79,13 +73,10 @@ where
     (report, outcome.await.expect("the cue never came"))
 }
 
-/// What Codex was sent during the turn.
 fn heard(report: &Report) -> Vec<Value> {
     serde_json::from_str(report.said()[0]).unwrap()
 }
 
-/// Asserts that `heard` tells `to`, or the agent of the conversation, that the
-/// user stopped `name`.
 fn assert_told_of_stop(heard: &Value, to: Option<&str>, name: &str) {
     match to {
         Some(to) => assert_eq!(heard["steer"], to),
@@ -127,7 +118,6 @@ async fn stopping_one_sub_agent_leaves_the_others_and_the_turn() {
     )
     .await;
     assert_eq!(stopped, SteerDelivery::Accepted);
-    // The agent would wait for it in vain, so it is told.
     let heard = heard(&report);
     assert_eq!(heard.len(), 2);
     assert_eq!(heard[0], json!({"interrupt": "one"}));
@@ -170,7 +160,6 @@ async fn stopping_a_sub_agent_stops_those_below_it_and_no_other() {
         "run make",
         |aim| async move {
             let stopped = aim.stop("Delegate to outer").await.unwrap();
-            // Any further word of the stop would come ahead of this.
             aim.tell("Delegate to other", "go on").await.unwrap();
             stopped
         },
@@ -178,7 +167,6 @@ async fn stopping_a_sub_agent_stops_those_below_it_and_no_other() {
     .await;
     assert_eq!(stopped, SteerDelivery::Accepted);
     let said = report.said().concat();
-    // The one that could launch more goes first.
     assert!(said.starts_with(r#"[{"interrupt":"outer"}"#), "{said}");
     for thread in ["inner", "deep"] {
         assert!(
@@ -187,7 +175,6 @@ async fn stopping_a_sub_agent_stops_those_below_it_and_no_other() {
         );
     }
     assert!(!said.contains(r#"{"interrupt":"other"}"#), "{said}");
-    // Those below went with it, which nobody needs to be told.
     assert_eq!(said.matches("The user stopped").count(), 1, "{said}");
     assert_eq!(
         report.outline(),
@@ -222,7 +209,6 @@ async fn one_launched_below_a_stopped_sub_agent_goes_without_a_word() {
     let session = Session::new(codex());
     let (report, _) = during(&session, script, "run make", |aim| async move {
         aim.stop("Delegate to outer").await.unwrap();
-        // Any further word of a stop would come ahead of the last of these.
         for text in ["one", "two"] {
             aim.tell("Delegate to other", text).await.unwrap();
         }
@@ -236,12 +222,10 @@ async fn one_launched_below_a_stopped_sub_agent_goes_without_a_word() {
 #[tokio::test]
 async fn a_sub_agent_stopped_before_it_begins_never_gets_to_work() {
     let calls = [
-        // Announced before Codex names the thread the call starts.
         (
             cx::collab(false, "s1", "spawnAgent", &[]),
             Some(cx::collab(true, "s1", "spawnAgent", &["late"])),
         ),
-        // Named at once, a moment before the thread begins.
         (cx::spawned("$ROOT", "$TURN", "late", "late"), None),
     ];
     for (call, named) in calls {
@@ -263,7 +247,6 @@ async fn a_sub_agent_stopped_before_it_begins_never_gets_to_work() {
             let launch = aim.launches.keys().find(|title| *title != "run wait");
             let launch = launch.unwrap().clone();
             let stopped = aim.stop(&launch).await.unwrap();
-            // Lets the script go on now that the stop is known.
             aim.provider
                 .steer_turn(&aim.thread_id, &aim.run_id, &session_note(), &[])
                 .await
@@ -283,7 +266,6 @@ async fn a_sub_agent_stopped_before_it_begins_never_gets_to_work() {
     }
 }
 
-/// A message to the agent of the conversation itself.
 fn session_note() -> Message {
     Session::new(codex()).request("go on".into()).prompt
 }
@@ -310,7 +292,6 @@ async fn a_stopped_sub_agent_can_be_put_to_work_again() {
         |aim| async move { aim.stop("Delegate to helper").await.unwrap() },
     )
     .await;
-    // The agent asked for more of it, which the earlier stop does not cover.
     let interrupts = report.said().concat().matches("interrupt\"").count();
     assert_eq!(interrupts, 1);
     assert_eq!(report.outline()[0], "tool Delegate to helper (completed)");
@@ -335,7 +316,6 @@ async fn only_a_working_sub_agent_can_be_stopped_or_told_anything() {
     let session = Session::new(codex());
     let (report, outcomes) = during(&session, script, "run own", |mut aim| async move {
         let mut outcomes = vec![];
-        // Those that are done, and calls that started none.
         assert_eq!(aim.launches.len(), 4);
         for title in aim.launches.keys() {
             outcomes.push(aim.stop(title).await.unwrap());
@@ -409,7 +389,6 @@ async fn a_stop_codex_refuses_is_reported_and_forgotten() {
     )
     .await;
     assert!(stopped.contains("internal error"), "{stopped}");
-    // One launched after that is not stopped on account of it.
     assert_eq!(report.said(), [r#"[{"interrupt":"stuck"}]"#]);
     assert_eq!(report.outline()[0], "tool Delegate to stuck (completed)");
 }
@@ -445,7 +424,6 @@ async fn a_message_reaches_the_one_sub_agent_it_is_for() {
         said,
         json!([{"steer": "two", "turn": "t2", "text": "script: \"quotes\"\nand lines"}])
     );
-    // It is not the agent's to answer and shows in no reply of its own.
     assert_eq!(report.replies.len(), 1);
 }
 
@@ -458,7 +436,6 @@ async fn the_agent_passes_on_what_codex_takes_from_nobody_else() {
         cx::started("kept-two", "t2"),
         cx::command("kept-two", "t2", "make", "inProgress"),
         {"await": 1},
-        // A word to another sub-agent is not the message.
         cx::activity("$ROOT", "$TURN", "a1", "interacted", "kept-one"),
         cx::ended("kept-one", "t1", "completed"),
         cx::activity("$ROOT", "$TURN", "a2", "interacted", "kept-two"),
@@ -484,10 +461,8 @@ async fn the_agent_passes_on_what_codex_takes_from_nobody_else() {
 async fn a_message_counts_as_passed_on_only_if_it_was() {
     let passing = cx::activity("$ROOT", "$TURN", "a", "interacted", "kept-child");
     let ending = cx::ended("kept-child", "c1", "completed");
-    // Codex tells the agent of the end by itself.
     let told = cx::activity("$ROOT", "$TURN", "end", "completed", "kept-child");
     let cases = [
-        // Codex keeps it for a sub-agent that is done, which may yet read it.
         (vec![ending.clone(), passing], true),
         (vec![ending, told], false),
     ];
@@ -528,7 +503,6 @@ async fn what_the_agent_wrote_before_it_read_the_message_is_not_the_message() {
             cx::started("kept-slow", "c1"),
             cx::command("kept-slow", "c1", "make", "inProgress"),
             json!({"await": 1}),
-            // It was already writing this when the user's message came in.
             cx::activity("$ROOT", "$TURN", "own", "interacted", "kept-slow"),
             json!({"await": 2}),
         ];
@@ -625,7 +599,6 @@ async fn an_agent_that_is_done_is_not_woken_over_a_stop() {
     let session = Session::new(codex());
     let (report, _) = during(&session, script, "run make", |aim| async move {
         aim.stop("Delegate to helper").await.unwrap();
-        // It would come after word of the stop.
         aim.tell("Delegate to helper", "last").await.unwrap()
     })
     .await;
@@ -670,7 +643,6 @@ async fn a_message_that_does_not_arrive_says_why() {
         ("next turn", Fate::NotWorking),
         ("review", Fate::NotWorking),
         ("too long", Fate::Refused),
-        // It may have arrived for all anyone knows.
         ("refused", Fate::Unconfirmed),
         ("another turn", Fate::Unconfirmed),
     ] {
@@ -735,7 +707,6 @@ async fn a_turn_being_stopped_takes_no_more_requests() {
 
 #[tokio::test]
 async fn an_agent_that_cannot_do_it_says_so_up_front() {
-    // An ACP agent decides for each sub-agent, not for all of them.
     let can = claude().descriptor().capabilities;
     assert!(!can.stop_sub_agents && !can.message_sub_agents);
     let can = codex().descriptor().capabilities;

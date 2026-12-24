@@ -1,29 +1,3 @@
-//! Scripted ACP v1 agent used by provider and runtime tests.
-//!
-//! Prompt keywords select behavior: `permission` asks for approval, `read:<path>`
-//! reads a file through the client, `unknown` sends an unsupported request,
-//! and `wait` streams one chunk and then blocks until `session/cancel`.
-//! With `MOCK_CONFIG_OPTIONS=1` the agent advertises model and mode as
-//! `configOptions` selects, like OpenCode, instead of `models`/`modes`.
-//! With `MOCK_STEERING=1` it serves `_session/steering`, which answers a
-//! waiting turn with `steered: <text>`; without it, steering is unknown.
-//! With `MOCK_LATE_CONFIG=1` the `session/new` reply carries only the mode,
-//! as Kiro CLI's does, and the models follow in updates: one lists them with
-//! `fast` current, and a second switches to the saved default `smart` and adds
-//! its reasoning levels. The prompt `add model` then adds a model and reports
-//! it mid-session.
-//! With `MOCK_SESSION_STORE=<dir>` sessions outlive the process: the agent
-//! advertises `loadSession`, remembers each prompt it was given, and reports
-//! them all for a prompt ending in `recall`. A prompt ending in `reject` is
-//! refused before any output, and one ending in `exit now` kills the agent.
-//! `MOCK_LOAD_FAILS=1` makes `session/load` fail.
-//! With `MOCK_AUTO_MODE=1` a session starts in a mode of its own choosing, as
-//! Claude Code's does, and offers `default` to ask in; `MOCK_SET_MODE_FAILS=1`
-//! refuses the switch.
-//! The prompt `script:` plays messages the test wrote; see `mock_script`. In
-//! one, `$CLIENT` tells whether the client follows sub-agent sessions and asked
-//! to be told the agent's state.
-
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
@@ -71,12 +45,8 @@ struct Agent {
     cwd: String,
     cwd_fixture_writes: usize,
     steering: bool,
-    /// A `wait` prompt is running and can take a steer.
     waiting: bool,
-    /// Messages a `script:` prompt plays, where `$SESSION` names the session
-    /// and `$PROMPT` the request to answer.
     script: Option<Script>,
-    /// Models added by `add model`.
     added_models: Vec<String>,
 }
 
@@ -154,7 +124,6 @@ impl Agent {
         }
         let split = response.len().div_ceil(2);
         text_chunk(&response[..split]);
-        // Usage lands mid-message, as agents report it after each model call.
         update(
             json!({"sessionUpdate":"usage_update","used":53_000,"size":200_000,
             "cost":{"amount":0.12,"currency":"USD"}}),
@@ -359,12 +328,10 @@ impl Agent {
     }
 }
 
-/// Where the one mock session keeps what it was told.
 fn session_store() -> Option<std::path::PathBuf> {
     std::env::var_os("MOCK_SESSION_STORE").map(|dir| std::path::Path::new(&dir).join(SESSION))
 }
 
-/// Reloads the session, replaying its history first as real agents do.
 fn load_session(id: Value) {
     let saved = session_store().filter(|store| store.exists());
     if saved.is_none() || std::env::var_os("MOCK_LOAD_FAILS").is_some() {
@@ -376,8 +343,6 @@ fn load_session(id: Value) {
     write(json!({"jsonrpc":"2.0","id":id,"result":{}}));
 }
 
-/// Records a prompt in a stored session. True when the prompt was one of the
-/// stored-session commands and has been answered.
 fn remember(id: &Value, params: &Value) -> bool {
     let Some(store) = session_store() else {
         return false;
@@ -403,8 +368,6 @@ fn remember(id: &Value, params: &Value) -> bool {
     true
 }
 
-/// Public so end-to-end tests in other crates can run this agent as a child
-/// of their own test binary.
 pub fn main() {
     let late_config = std::env::var_os("MOCK_LATE_CONFIG").is_some();
     let config_options = late_config || std::env::var("MOCK_CONFIG_OPTIONS").is_ok();
@@ -522,8 +485,6 @@ pub fn main() {
                     agent.on_prompt(id, &params);
                 }
             }
-            // A sub-agent is cancelled by its own session, and the agent's
-            // turn goes on. The script is told which.
             "session/cancel" if params["sessionId"] != SESSION => {
                 if let Some(script) = &mut agent.script {
                     script.receive(json!({"cancel": params["sessionId"]}));

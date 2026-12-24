@@ -1,14 +1,3 @@
-//! ACP v1 provider adapter.
-//!
-//! One agent process and ACP session is kept per Meridian thread. A pump task
-//! owns the agent's event stream for the life of the process and routes it to
-//! the active turn, so agent requests are always answered even between turns.
-//!
-//! Every agent can be steered. Agents that advertise the `_session/steering`
-//! extension take the message into the running turn. For the rest, the turn
-//! is cancelled at the agent and continued in the same run with a new prompt
-//! carrying the message, which the agent reads with the work done so far.
-
 use async_trait::async_trait;
 use meridian_acp::{
     AcpClient, AcpClientEvent, AcpError, AcpEvents, ClientCapabilities, FsCapabilities,
@@ -58,10 +47,8 @@ use crate::{
     ProviderTurnRequest, SteerDelivery, SubAgentMessage, auto_approves, turn_cwd,
 };
 
-/// How long an agent may take to reload a session before a new one replaces it.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const STEER_METHOD: &str = "_session/steering";
-/// How long a steer may wait for the agent to confirm it or to stop for it.
 const STEER_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
@@ -83,10 +70,7 @@ pub struct AcpProvider {
 struct LaunchProfile {
     config: AcpProviderConfig,
     catalog: std::sync::Mutex<Catalog>,
-    /// One discovery session at a time; the others wait for its result.
     discovery: Mutex<()>,
-    /// Shared with profiles that replace this one, so clients keep hearing
-    /// about changes.
     changes: Arc<std::sync::Mutex<Option<ProviderChanges>>>,
     fixed_model: Option<FixedModel>,
 }
@@ -99,17 +83,11 @@ struct FixedModel {
 
 type TurnSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<AcpClientEvent>>>>;
 
-/// How long discovery waits for an agent to report models or reasoning levels
-/// after its session starts.
 const DISCOVERY_WAIT: Duration = Duration::from_secs(5);
-/// How long a turn waits for the agent to report the settings it asks for.
 const SETTING_WAIT: Duration = Duration::from_secs(5);
-/// Settings are complete once the agent has reported nothing new for this long.
 const SETTLE_QUIET: Duration = Duration::from_millis(150);
-/// The longest an agent that keeps reporting can delay a session.
 const SETTLE_LIMIT: Duration = Duration::from_secs(2);
 
-/// An agent process whose events are being read.
 struct Connection {
     child: Child,
     client: AcpClient,
@@ -128,9 +106,7 @@ struct AcpSession {
     opencode: bool,
     images: bool,
     memory: SessionMemory,
-    /// The MCP servers this session is opened and reopened with.
     mcp_servers: Value,
-    /// The agent serves `_session/steering` for its running turn.
     native_steering: bool,
     turn_lock: Mutex<()>,
     sink: TurnSink,
@@ -139,18 +115,15 @@ struct AcpSession {
     stderr: StderrTail,
     live: Arc<LiveConfig>,
     settings: Mutex<SessionSettings>,
-    /// The sub-agent sessions announced so far, by session id.
     children: std::sync::Mutex<HashMap<String, Announced>>,
 }
 
-/// An initialized agent process that has no session yet.
 struct Launched {
     inner: AcpSession,
     loads_sessions: bool,
     auth_hint: String,
 }
 
-/// Handles for the turn in flight. Its receivers close when the turn ends.
 struct ActiveTurn {
     run_id: RunId,
     cancel: watch::Sender<bool>,
@@ -163,9 +136,6 @@ struct Steer {
     reply: oneshot::Sender<Result<SteerDelivery, ProviderError>>,
 }
 
-/// The values a session started with, which a thread returns to when it
-/// stops asking for others. Each follows what the agent reports until
-/// Meridian first changes that setting.
 #[derive(Default)]
 struct SessionSettings {
     default_mode: Option<String>,
@@ -201,8 +171,6 @@ fn failure(
     ProviderError::Runtime(format!("{agent_name}: {context}: {error}{detail}"))
 }
 
-/// Unregisters a turn when it ends, including early returns. A sub-agent can
-/// still wait for an approval then; losing the turn cancels it.
 struct TurnGuard(Arc<AcpSession>);
 
 impl Drop for TurnGuard {
@@ -231,8 +199,6 @@ impl AcpProvider {
         }
     }
 
-    /// Pin this instance to the configured model. The resource owns any
-    /// isolated launch configuration needed while the driver is registered.
     pub fn with_fixed_model(
         mut self,
         id: &str,
@@ -255,8 +221,6 @@ impl AcpProvider {
         self
     }
 
-    /// Replace a fixed model's launch configuration without interrupting a turn.
-    /// Both profiles must use the same agent session storage.
     pub fn replace_fixed_model(&self, updated: Self) {
         let mut updated = updated
             .profile
@@ -299,8 +263,6 @@ impl AcpProvider {
             }
             let _turn = session.turn_lock.lock().await;
             let _ = session.child.lock().await.kill().await;
-            // A session stays with its directory: loading it from another
-            // checkout can retain the old one.
             if same_cwd {
                 resume = Some((session.session_id.clone(), session.memory.reopened()));
             }
@@ -320,8 +282,6 @@ impl LaunchProfile {
             .clone()
     }
 
-    /// Merges what a session reported into the catalog and tells clients
-    /// when that changes what they show.
     fn learn(&self, discovery: &Discovery) {
         let changed = self
             .catalog
@@ -339,7 +299,6 @@ impl LaunchProfile {
         }
     }
 
-    /// Starts the agent and its event pump, and negotiates the protocol.
     async fn connect(self: &Arc<Self>, cwd: &str) -> Result<Connection, ProviderError> {
         let process = match spawn_process(
             &self.config.program,
@@ -394,7 +353,6 @@ impl LaunchProfile {
         })
     }
 
-    /// Starts the agent just long enough to read its session options.
     async fn probe(
         self: &Arc<Self>,
         cwd: &str,
@@ -421,7 +379,6 @@ impl LaunchProfile {
             live.update(session_id, |discovery| {
                 discovery.apply_session(&created.result, created.seq)
             });
-            // Agents may report their settings after the session reply.
             let reported = |discovery: &Discovery| match model {
                 Some(model) => discovery.offers_model(model),
                 None => discovery.has_models() || discovery.reasoning().is_some(),
@@ -461,7 +418,6 @@ impl LaunchProfile {
         Ok(discovery)
     }
 
-    /// The servers the user configured, then those the host offers.
     fn mcp_servers(&self, offered: &[Value]) -> Value {
         let configured = self.config.mcp_servers.as_array().cloned();
         let mut servers = configured.unwrap_or_default();
@@ -472,7 +428,6 @@ impl LaunchProfile {
     async fn spawn_error(&self, cwd: &str, error: std::io::Error) -> ProviderError {
         use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
 
-        // A failed chdir and a missing executable can produce the same spawn error.
         if matches!(error.kind(), NotFound | NotADirectory | PermissionDenied) {
             let message = match tokio::fs::metadata(cwd).await {
                 Err(err) if err.kind() == NotFound => Some(format!(
@@ -499,8 +454,6 @@ impl LaunchProfile {
         ))
     }
 
-    /// A session for `cwd`: the one named by `resume` when the agent can
-    /// reload it, and otherwise a new one.
     async fn open_session(
         self: &Arc<Self>,
         cwd: String,
@@ -513,8 +466,6 @@ impl LaunchProfile {
         {
             match self.load_session(&mut session.inner, &id, holds).await {
                 Ok(()) => return Ok(session.inner),
-                // Deleted or unreadable on the agent's side. The turn carries
-                // the conversation to a new session instead.
                 Err(error) => {
                     tracing::warn!(%error, "ACP session/load failed; starting a new session");
                     let _ = session.inner.child.lock().await.kill().await;
@@ -531,15 +482,10 @@ impl LaunchProfile {
         id: &str,
         holds: Holds,
     ) -> Result<(), ProviderError> {
-        // The loaded session keeps the choices of its earlier runs, so none
-        // of its values are the agent's defaults. Mark it before the replayed
-        // history arrives.
         session.live.update(id, |discovery| {
             discovery.chosen = true;
             false
         });
-        // No turn is running, so the replayed history is dropped: Meridian
-        // already has it. The reply waits until the pump has taken it.
         let load = session.client.session_load(
             id,
             &session.cwd,
@@ -555,7 +501,6 @@ impl LaunchProfile {
         session.live.update(id, |discovery| {
             discovery.apply_session(&loaded.value, loaded.seq)
         });
-        // Agents may report settings after the reply; read them once they stop.
         settle(&session.live, &session.session_id).await;
         Ok(())
     }
@@ -581,8 +526,6 @@ impl LaunchProfile {
         Ok(session)
     }
 
-    /// Starts the agent and describes what it supports. The session itself
-    /// does not exist yet.
     async fn launch(
         self: &Arc<Self>,
         cwd: String,
@@ -646,7 +589,6 @@ fn client_capabilities() -> ClientCapabilities {
     }
 }
 
-/// The message text plus native images the agent accepts, and the image bytes sent.
 async fn prompt_blocks(
     session: &AcpSession,
     text: &str,
@@ -676,13 +618,10 @@ async fn prompt_blocks(
     Ok((Value::Array(prompt), native_image_bytes))
 }
 
-/// Waits until the user stops the turn.
 async fn stopped(cancel: &mut watch::Receiver<bool>) {
     let _ = cancel.wait_for(|stopped| *stopped).await;
 }
 
-/// Delivers a steer through the agent's `_session/steering` extension. The
-/// agent keeps the input when it has no turn to put it in.
 async fn native_steer(
     client: &AcpClient,
     session_id: &str,
@@ -696,7 +635,6 @@ async fn native_steer(
     match tokio::time::timeout(STEER_TIMEOUT, client.request(STEER_METHOD, params)).await {
         Ok(Ok(result)) => match result.get("outcome").and_then(Value::as_str) {
             Some("injected" | "startedNewTurn") => Ok(SteerDelivery::Accepted),
-            // `failed` means the agent did not apply the input.
             Some("promptRequired" | "failed") => Ok(SteerDelivery::Unavailable),
             other => Err(ProviderError::Runtime(format!(
                 "The agent answered the steering message with an unknown outcome: {}",
@@ -710,9 +648,6 @@ async fn native_steer(
     }
 }
 
-/// Reads the agent's events for the life of its process. Setting reports are
-/// applied whether or not a turn is running; everything is then passed to the
-/// running turn, and agent requests with no turn to answer them are refused.
 fn spawn_pump(client: AcpClient, mut events: AcpEvents, sink: TurnSink, live: Arc<LiveConfig>) {
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
@@ -769,9 +704,6 @@ impl ProviderDriver for AcpProvider {
                 model_selection: profile.fixed_model.is_some() || !catalog.models.is_empty(),
                 reasoning: true,
                 reasoning_effort: catalog.reasoning.is_some(),
-                // ACP has no completion API. Meridian uses a fresh session only
-                // when the agent advertises a plan/read-only mode that can be
-                // enforced for the isolated prompt.
                 isolated_prompts: catalog.plan_mode().is_some(),
             },
         }
@@ -889,7 +821,6 @@ impl ProviderDriver for AcpProvider {
         .await?;
 
         let mut prompt_future = Box::pin(prompt.response());
-        // How the last prompt ended, once it has. Sub-agents can outlast it.
         let mut outcome = None;
         let mut cancelled = turn.cancel.clone();
         let mut ending = Ending::default();
@@ -897,7 +828,6 @@ impl ProviderDriver for AcpProvider {
         let result = loop {
             if let Some(result) = outcome.take() {
                 if turn.ends(&mut ending, &result).await {
-                    // What has already arrived still belongs to the turn.
                     while let Some(event) = inbox.try_recv() {
                         turn.handle(event).await?;
                     }
@@ -923,7 +853,6 @@ impl ProviderDriver for AcpProvider {
                     if outcome.is_none() {
                         turn.steer(steer).await?;
                     } else {
-                        // The agent only waits, so this is its next prompt.
                         let next = session
                             .client
                             .start_ordered_prompt(&session.session_id, steer.prompt)
@@ -956,15 +885,12 @@ impl ProviderDriver for AcpProvider {
                     continue;
                 }
                 _ = tokio::time::sleep_until(deadline), if turn.resend.is_some() => {
-                    // The agent has not stopped yet. The message goes back to
-                    // the queue and runs as the next turn instead.
                     if let Some((steer, _)) = turn.resend.take() {
                         let _ = steer.reply.send(Ok(SteerDelivery::Unavailable));
                     }
                     continue;
                 }
             };
-            // The pump has forwarded every update that preceded the response.
             while let Some(event) = inbox.try_recv() {
                 turn.handle(event).await?;
             }
@@ -976,7 +902,6 @@ impl ProviderDriver for AcpProvider {
                 let _ = steer.reply.send(Ok(SteerDelivery::Unavailable));
                 break result;
             }
-            // The agent stopped for the steer; the run continues with it.
             let next = session
                 .client
                 .start_ordered_prompt(&session.session_id, steer.prompt)
@@ -995,7 +920,6 @@ impl ProviderDriver for AcpProvider {
                 }
             }
         };
-        // A refused or cancelled prompt may be dropped from the agent's history.
         let answered = result.as_ref().is_ok_and(|result| {
             matches!(
                 result.get("stopReason").and_then(Value::as_str),
@@ -1007,11 +931,9 @@ impl ProviderDriver for AcpProvider {
             .await?;
         let interrupted = *turn.cancel.borrow();
         let (status, error) = match result {
-            // Stopped while the agent only waited for its sub-agents.
             Ok(_) if interrupted && (ending.stopped_waiting || turn.children.busy()) => {
                 (TerminalRunStatus::Interrupted, None)
             }
-            // Only a steer that gave up cancelled this prompt; the run is done.
             Ok(result)
                 if turn.cancelled_for_steer
                     && !interrupted
@@ -1057,10 +979,6 @@ impl ProviderDriver for AcpProvider {
         let Some(plan_mode) = profile.catalog().plan_mode() else {
             return Ok(None);
         };
-        // ACP has no lightweight completion endpoint. Run the isolated prompt
-        // in a disposable directory, with MCP servers disabled and plan mode
-        // enforced, so quoted conversation text cannot turn into file writes
-        // or command execution through a prompt-injection attack.
         let directory = tempfile::Builder::new()
             .prefix("meridian-prompt-")
             .tempdir()
@@ -1234,7 +1152,6 @@ impl ProviderDriver for AcpProvider {
         if steer.send(Steer { prompt, reply }).is_err() {
             return Ok(SteerDelivery::Unavailable);
         }
-        // A turn that ends before taking the steer drops it unanswered.
         delivery.await.unwrap_or(Ok(SteerDelivery::Unavailable))
     }
 
@@ -1330,8 +1247,6 @@ impl LaunchProfile {
         Ok(vec![model])
     }
 
-    /// The catalog, after a discovery session when no session has reported
-    /// models yet and none has looked.
     async fn discovered_catalog(self: &Arc<Self>, cwd: &str) -> Result<Catalog, ProviderError> {
         let unknown = |catalog: &Catalog| !catalog.knows_models() && !catalog.probed;
         if unknown(&self.catalog()) {
@@ -1355,11 +1270,7 @@ struct TurnState {
     workspace_root: PathBuf,
     attachment_paths: Vec<PathBuf>,
     cancel: watch::Receiver<bool>,
-    /// Assistant text after a tool call or thought starts a new message so
-    /// the timeline keeps text and activity interleaved as the agent sent it.
     message: Option<(MessageId, AssistantStream)>,
-    /// The agent's own id of the message being received, from one that runs
-    /// sub-agents beside its replies.
     message_source: Option<String>,
     reasoning: Option<TurnItemId>,
     plan: Option<TurnItemId>,
@@ -1368,9 +1279,7 @@ struct TurnState {
     children: Children,
     question_tools: std::collections::HashSet<String>,
     approvals: Approvals,
-    /// A steer waiting for the cancelled prompt to end, and its deadline.
     resend: Option<(Steer, tokio::time::Instant)>,
-    /// This turn's prompt was cancelled for a steer that never resumed it.
     cancelled_for_steer: bool,
 }
 
@@ -1382,8 +1291,6 @@ impl TurnState {
             .map_err(|_| ProviderError::EventConsumerStopped)
     }
 
-    /// ACP has no end-of-thought update: a thought is over once the agent
-    /// sends anything else, so it is completed then rather than at turn end.
     async fn settle_reasoning(&mut self) -> Result<(), ProviderError> {
         let Some(item_id) = self.reasoning.take() else {
             return Ok(());
@@ -1406,7 +1313,6 @@ impl TurnState {
             return Ok(());
         }
         if self.session.native_steering {
-            // Output after the steer is a new reply, whatever the agent says.
             self.settle_reasoning().await?;
             self.message = None;
             let client = self.session.client.clone();
@@ -1417,7 +1323,6 @@ impl TurnState {
             });
             return Ok(());
         }
-        // Cancelling would also cancel what the user is answering.
         if !self.input.is_empty() || !self.approvals.is_empty() {
             let _ = steer.reply.send(Ok(SteerDelivery::Unavailable));
             return Ok(());
@@ -1432,9 +1337,6 @@ impl TurnState {
         Ok(())
     }
 
-    /// Starts tracking a follow-up prompt in the same run. Tool calls the
-    /// cancelled prompt left open are closed, and tool ids may be reused.
-    /// Sub-agents with a session of their own work on through it.
     async fn begin_prompt(&mut self) -> Result<(), ProviderError> {
         self.cancelled_for_steer = false;
         self.settle_reasoning().await?;
@@ -1475,7 +1377,6 @@ impl TurnState {
             } if method == "session/update" => {
                 let session = params["sessionId"].as_str().unwrap_or_default();
                 let own = session == self.session.session_id;
-                // OpenCode reports its sub-agents' work as child updates.
                 if !own && (!self.children.knows(session) || self.children.is_opencode(session)) {
                     return Ok(());
                 }
@@ -1512,8 +1413,6 @@ impl TurnState {
                 self.on_update(update, received_at).await
             }
             AcpClientEvent::Request { id, method, params } => {
-                // Asking the client for anything is an answer too, unless a
-                // sub-agent left over from an earlier turn asks.
                 self.binding
                     .report(
                         launch_tag(&params["toolCall"]).is_none(),
@@ -1559,7 +1458,6 @@ impl TurnState {
             return self.on_subagent_update(&launch, &update).await;
         }
         match update.get("sessionUpdate").and_then(Value::as_str) {
-            // The pump applied them before passing the update on.
             Some("config_option_update" | "current_mode_update") => Ok(()),
             Some("usage_update") => {
                 let Some(used) = update.get("used").and_then(Value::as_u64) else {

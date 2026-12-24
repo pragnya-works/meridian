@@ -1,12 +1,3 @@
-//! Opt-in smoke tests against real agents installed on this machine.
-//!
-//! MERIDIAN_ACP_SMOKE="opencode acp" cargo test -p meridian-provider --test real_agent -- --ignored --nocapture
-//! cargo test -p meridian-provider --test real_agent real_codex -- --ignored --nocapture
-//!
-//! Set MERIDIAN_ACP_SMOKE_MODEL to exercise the agent's model switch,
-//! MERIDIAN_CODEX_SMOKE to point at a specific `codex` binary, and
-//! MERIDIAN_CLAUDE_SMOKE at the Claude adapter's command.
-
 use chrono::Utc;
 use meridian_core::domain::PermissionDecision;
 use meridian_core::domain::{
@@ -70,8 +61,6 @@ async fn real_codex_keeps_a_conversation_across_restarts() {
     keeps_a_conversation_across_restarts(|| Box::new(codex_provider())).await;
 }
 
-/// The agent's own session survives its process, and a new session accepts the
-/// record Meridian gives it instead. Each `agent` call is a fresh process.
 async fn keeps_a_conversation_across_restarts(agent: impl Fn() -> Box<dyn ProviderDriver>) {
     let first = smoke_request("Remember the code word MARIGOLD. Reply with only: ok");
     let workspace = first.workspace_root.clone();
@@ -339,7 +328,6 @@ fn codex_provider() -> CodexProvider {
     })
 }
 
-/// A turn request in a fresh workspace that lives as long as the process.
 fn smoke_request(prompt: &str) -> ProviderTurnRequest {
     let workspace = tempfile::tempdir().unwrap().keep();
     let now = Utc::now();
@@ -403,7 +391,6 @@ fn smoke_request(prompt: &str) -> ProviderTurnRequest {
     }
 }
 
-/// Runs one turn and returns the reply and the session the agent took it in.
 async fn smoke(
     provider: &dyn ProviderDriver,
     request: ProviderTurnRequest,

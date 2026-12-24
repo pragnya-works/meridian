@@ -1,5 +1,3 @@
-//! Requests Codex makes of the user, and how each one is answered.
-
 use super::CodexTurn;
 use crate::approvals::Approval;
 use crate::user_input::{Reply as InputReply, codex_form};
@@ -144,8 +142,6 @@ impl CodexTurn {
             .await
     }
 
-    /// Closes a request that Codex settled without the user, such as one of a
-    /// sub-agent that was closed.
     pub(super) async fn withdraw(&mut self, id: &Value) -> Result<(), ProviderError> {
         self.approvals.withdraw(id).await?;
         self.input.withdraw(id).await
@@ -165,12 +161,9 @@ impl CodexTurn {
     }
 }
 
-/// How an approval decision is encoded for each Codex request family.
 #[derive(Clone, Copy)]
 enum Reply {
-    /// v2 `item/*/requestApproval`.
     Decision,
-    /// Legacy `execCommandApproval` / `applyPatchApproval`.
     Review,
     Permissions,
     Elicitation,
@@ -215,9 +208,6 @@ impl Reply {
     }
 }
 
-/// Accepts an elicitation with the schema's defaults. Forms that need input
-/// Meridian cannot collect yet are declined rather than answered with
-/// invented values.
 fn elicitation_accept(params: &Value) -> Value {
     if params.get("mode").and_then(Value::as_str) == Some("url") {
         return json!({ "action": "accept" });

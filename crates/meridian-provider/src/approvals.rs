@@ -1,5 +1,3 @@
-//! The approvals a turn waits for.
-
 use crate::{
     PermissionHandler, PermissionRequest, ProviderError, ProviderEvent, ProviderTurnRequest,
 };
@@ -11,23 +9,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, watch};
 
-/// What the agent wants to do.
 pub(crate) struct Approval {
-    /// The launch of the sub-agent that asks.
     pub parent_item_id: Option<TurnItemId>,
     pub kind: ProviderRequestKind,
     pub prompt: String,
     pub payload: Value,
 }
 
-/// The requests whose answer has not reached the agent, by the id the agent
-/// gave them. One that already has its answer can no longer be withdrawn, so
-/// it holds `None`.
 type Open = HashMap<String, Option<Asked>>;
 
 struct Asked {
     request_id: RuntimeRequestId,
-    /// The launch of the sub-agent that asks.
     parent_item_id: Option<TurnItemId>,
 }
 
@@ -56,13 +48,10 @@ impl Approvals {
         }
     }
 
-    /// Whether nothing waits for the user.
     pub fn is_empty(&self) -> bool {
         lock(&self.open).is_empty()
     }
 
-    /// Asks the user. An answer can take minutes, so the agent gets it, as
-    /// `reply` encodes it, while the turn goes on.
     pub async fn ask(
         &self,
         client: &AcpClient,
@@ -122,9 +111,6 @@ impl Approvals {
         Ok(())
     }
 
-    /// Takes back a request that the agent no longer waits on, such as one of
-    /// a sub-agent that was closed. Agents also report the ones they got an
-    /// answer to.
     pub async fn withdraw(&self, id: &Value) -> Result<(), ProviderError> {
         let withdrawn = lock(&self.open)
             .get_mut(&id.to_string())
@@ -135,8 +121,6 @@ impl Approvals {
         }
     }
 
-    /// Takes back what the sub-agent behind `launch` asked, for an agent that
-    /// ends it without saying so.
     pub async fn withdraw_below(&self, launch: &TurnItemId) -> Result<(), ProviderError> {
         let asked = lock(&self.open)
             .values_mut()

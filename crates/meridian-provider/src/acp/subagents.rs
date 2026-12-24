@@ -1,9 +1,3 @@
-//! Telling a sub-agent's work apart from the agent's own.
-//!
-//! Claude Code runs sub-agents inside the session that launched them. Their
-//! updates differ from the agent's own only by a tag that names the launching
-//! tool call, and later updates of the same tool call may leave the tag out.
-
 use super::TurnState;
 use super::tool_calls::ToolCall;
 use super::wire::{content_text, plan_text};
@@ -13,7 +7,6 @@ use meridian_core::ids::TurnItemId;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
-/// The tool call that launched the sub-agent `value` came from.
 pub(super) fn launch_tag(value: &Value) -> Option<&str> {
     value
         .pointer("/_meta/claudeCode/parentToolUseId")
@@ -21,7 +14,6 @@ pub(super) fn launch_tag(value: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// What one sub-agent has open in the timeline.
 #[derive(Default)]
 struct Lane {
     message: Option<TurnItemId>,
@@ -29,18 +21,13 @@ struct Lane {
     plan: Option<TurnItemId>,
 }
 
-/// The sub-agents of a prompt, by the tool call that launched each.
 #[derive(Default)]
 pub(super) struct Subagents {
     lanes: HashMap<String, Lane>,
-    /// The launch each sub-agent tool call was first seen under.
     calls: HashMap<String, String>,
 }
 
 impl TurnState {
-    /// The launch behind an update or a tool call in a request, or `None`
-    /// for the agent's own. A tool call belongs to whoever it was first seen
-    /// with, so an update without the tag cannot move it.
     pub(super) fn launch_of(&mut self, value: &Value) -> Option<String> {
         let tag = launch_tag(value);
         let Some(call) = value.get("toolCallId").and_then(Value::as_str) else {
@@ -57,9 +44,6 @@ impl TurnState {
         Some(launch)
     }
 
-    /// The timeline item of a launch. A sub-agent can outlive the turn or
-    /// prompt that launched it, so one that is not known here gets a row of
-    /// its own rather than passing for the agent.
     pub(super) async fn launch_item(&mut self, launch: &str) -> Result<TurnItemId, ProviderError> {
         if let Some(tool) = self.tools.get(launch) {
             return Ok(tool.item_id.clone());
@@ -91,8 +75,6 @@ impl TurnState {
         Ok(item_id)
     }
 
-    /// Records an update as the work of the sub-agent behind `launch`. The
-    /// agent's own reply, thought and plan stay as they are.
     pub(super) async fn on_subagent_update(
         &mut self,
         launch: &str,
@@ -140,8 +122,6 @@ impl TurnState {
         self.emit(event.launched_by(Some(parent))).await
     }
 
-    /// Closes the text and thought a sub-agent has open, except one of kind
-    /// `keep` that is about to grow. Nothing announces their end.
     pub(super) async fn settle_subagent(
         &mut self,
         launch: &str,
@@ -176,8 +156,6 @@ impl TurnState {
         Ok(())
     }
 
-    /// Forgets the sub-agents of a prompt that ended for a follow-up, all but
-    /// those whose launch is among the calls still `working`.
     pub(super) async fn end_subagents(
         &mut self,
         working: &HashSet<String>,
@@ -197,10 +175,6 @@ impl TurnState {
         Ok(())
     }
 
-    /// Prepares the timeline for the request `call`, whose tool call and
-    /// session say who asks, and returns the item to show it under when a
-    /// sub-agent does. Only the asker was cut off, so only its open thought
-    /// ends.
     pub(super) async fn begin_request(
         &mut self,
         call: &Value,

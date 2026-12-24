@@ -1,10 +1,3 @@
-//! Delivers app-server traffic to the turn it belongs to.
-//!
-//! One app-server speaks for every Codex thread. A turn receives its own
-//! thread's messages and those of every sub-agent thread below it. Codex does
-//! not announce sub-agent threads on their own; the items of the thread that
-//! launched them name them.
-
 use crate::inbox::refuse;
 use meridian_acp::{AcpClient, AcpClientEvent, AcpEvents};
 use serde_json::Value;
@@ -14,17 +7,11 @@ use tokio::sync::mpsc;
 
 #[derive(Default)]
 struct Table {
-    /// Who takes a thread's messages at the moment.
     inboxes: HashMap<String, mpsc::UnboundedSender<AcpClientEvent>>,
-    /// The conversation each thread belongs to; a conversation's own thread
-    /// belongs to itself. It outlives a turn because a sub-agent can.
     owners: HashMap<String, String>,
 }
 
 impl Table {
-    /// Records that `parent` runs `child`, if `parent` is part of a
-    /// conversation. A thread never changes owners: sub-agents also name the
-    /// thread that launched them.
     fn adopt(&mut self, parent: &str, child: &str) {
         if self.inboxes.contains_key(child) || self.owners.contains_key(child) {
             return;
@@ -67,7 +54,6 @@ impl Router {
         self.0.lock().expect("codex routes mutex poisoned")
     }
 
-    /// Takes the messages of a conversation: `thread` and its sub-agents.
     pub(super) fn open_conversation(
         &self,
         thread: &str,
@@ -78,7 +64,6 @@ impl Router {
         self.open(thread)
     }
 
-    /// Takes the messages of `thread` alone.
     pub(super) fn open(&self, thread: &str) -> mpsc::UnboundedReceiver<AcpClientEvent> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.table().inboxes.insert(thread.to_owned(), tx);
@@ -89,14 +74,12 @@ impl Router {
         self.table().inboxes.remove(thread);
     }
 
-    /// Drops a conversation that is over, with its sub-agents.
     pub(super) fn forget(&self, thread: &str) {
         let mut table = self.table();
         table.inboxes.remove(thread);
         table.owners.retain(|_, owner| owner != thread);
     }
 
-    /// Hands an event to its turn, or returns it if no turn takes it.
     fn deliver(&self, event: AcpClientEvent) -> Option<AcpClientEvent> {
         let mut table = self.table();
         let inbox = match &event {
@@ -123,8 +106,6 @@ impl Router {
     }
 }
 
-/// Routes traffic for the life of the app-server and refuses requests nobody
-/// is waiting on, so Codex never blocks on them.
 pub(super) fn spawn_pump(client: AcpClient, mut events: AcpEvents, router: Router) {
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
@@ -142,7 +123,6 @@ pub(super) fn codex_thread_id(params: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-/// The other threads an item is about.
 fn named_threads(item: &Value) -> impl Iterator<Item = &str> {
     let receivers = item
         .get("receiverThreadIds")
@@ -188,7 +168,6 @@ mod tests {
         let spawned = json!({"threadId": "root", "item": {"receiverThreadIds": ["child"]}});
         assert!(router.deliver(notify("item/completed", spawned)).is_none());
         assert!(router.deliver(names("child", "grandchild")).is_none());
-        // A sub-agent that messages its parent does not become its owner.
         assert!(router.deliver(names("grandchild", "root")).is_none());
         for thread in ["root", "child", "grandchild"] {
             assert!(router.deliver(work(thread)).is_none());
@@ -202,10 +181,8 @@ mod tests {
         let mut other = router.open_conversation("other");
         drop(router.open_conversation("root"));
         router.close("root");
-        // A thread left running can launch another while no turn listens.
         assert!(router.deliver(names("root", "child")).is_some());
         assert!(router.deliver(names("child", "grandchild")).is_some());
-        // Another conversation cannot take over a thread that has an owner.
         assert!(router.deliver(names("other", "child")).is_none());
         other.try_recv().unwrap();
 

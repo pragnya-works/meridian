@@ -1,10 +1,6 @@
-//! Sub-agents in sessions of their own, as Claude Code runs them for a client
-//! that follows them. The messages are those of claude-agent-acp 0.119.2.
-
 use super::control::during;
 use super::*;
 
-/// The turn's own session, which the mock fills in.
 const ROOT: &str = "$SESSION";
 
 fn update(session: &str, update: Value) -> Value {
@@ -12,7 +8,6 @@ fn update(session: &str, update: Value) -> Value {
            "params": {"sessionId": session, "update": update}})
 }
 
-/// What a session says of the agent's own state.
 fn state(state: &str) -> Value {
     state_of(ROOT, state)
 }
@@ -24,7 +19,6 @@ fn state_of(session: &str, state: &str) -> Value {
     }})
 }
 
-/// The prompt returns.
 fn answered() -> Value {
     json!({"jsonrpc": "2.0", "id": "$PROMPT", "result": {"stopReason": "end_turn"}})
 }
@@ -53,9 +47,6 @@ fn announced(parent: &str, child: &str, capabilities: Value) -> Value {
     )
 }
 
-/// A sub-agent launched by the call `launch {child}` of `parent`: the call,
-/// the new session, the message that ties the two, and the call's return,
-/// which does not wait for the sub-agent.
 fn launched(parent: &str, child: &str) -> [Value; 4] {
     let call = format!("call-{child}");
     [
@@ -91,12 +82,10 @@ fn script<const N: usize>(parts: [Vec<Value>; N]) -> Value {
     parts.into_iter().flatten().collect()
 }
 
-/// What the agent was sent during the turn.
 fn heard(report: &Report) -> String {
     report.said().concat()
 }
 
-/// Says what the client sent so far.
 fn received() -> Value {
     says(ROOT, "$RECEIVED")
 }
@@ -112,7 +101,6 @@ async fn the_turn_lasts_until_the_sub_agents_are_done_and_the_agent_is_idle() {
             says("one", "made it"),
             idle(ROOT, "one", "end_turn"),
         ],
-        // The agent goes on once it hears that its sub-agent is done.
         vec![says(ROOT, "all done"), state("idle")],
     ]);
     let mut launch = vec![];
@@ -139,7 +127,6 @@ async fn the_turn_lasts_until_the_sub_agents_are_done_and_the_agent_is_idle() {
             "  said made it (completed)",
         ]
     );
-    // It can be stopped while it works, and works on after its call returned.
     let working = (TurnItemStatus::Streaming, true);
     assert_eq!(
         launch.iter().filter(|seen| **seen == working).count(),
@@ -163,7 +150,6 @@ async fn an_agent_that_says_nothing_of_its_state_is_done_with_its_sub_agents() {
 
 #[tokio::test]
 async fn an_agent_without_sub_agents_is_done_when_its_prompt_returns() {
-    // Claude says it is idle only after it answered.
     let script = script([vec![state("running"), says(ROOT, "hi"), answered()]]);
     let report = Session::new(claude()).play(script).await;
     assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
@@ -269,7 +255,6 @@ async fn only_a_working_sub_agent_that_says_so_can_be_stopped() {
     );
 }
 
-/// A message to the agent itself.
 fn note() -> Message {
     Session::new(claude()).request("go on".into()).prompt
 }
@@ -279,7 +264,6 @@ async fn stopping_the_turn_stops_the_sub_agents_that_outlasted_the_prompt() {
     let script = script([
         launched(ROOT, "one").into(),
         vec![answered(), command("one", "make", "pending")],
-        // The cancel of the turn's session and that of the sub-agent's.
         vec![json!({"await": 2})],
     ]);
     let report = Session::new(claude())
@@ -318,7 +302,6 @@ async fn a_message_while_only_sub_agents_work_is_the_next_prompt() {
     assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
 }
 
-/// A prompt that makes the mock play `steps`.
 fn script_of(steps: &[Value]) -> String {
     format!("script:{}", json!(steps))
 }
@@ -383,7 +366,6 @@ async fn a_sub_agent_of_an_earlier_turn_is_known_when_it_works_again() {
         vec![idle(ROOT, "one", "end_turn"), answered()],
     ]);
     session.play(first).await;
-    // Only what changed is told of it now.
     let report = update(
         ROOT,
         json!({"sessionUpdate": "subagent_update", "sessionId": "one",
@@ -413,7 +395,6 @@ async fn an_earlier_turns_sub_agents_do_not_keep_a_later_turn_open() {
         vec![idle(ROOT, "one", "end_turn"), answered()],
     ]);
     session.play(first).await;
-    // The agent has yet to say that it is idle, which no sub-agent waits on.
     let later = script([vec![state("running"), says(ROOT, "hi"), answered()]]);
     let report = session.play(later).await;
     assert_eq!(report.said(), ["hi"]);
@@ -426,7 +407,6 @@ async fn the_agent_is_told_that_its_sub_agent_sessions_are_followed() {
     assert_eq!(report.said(), ["follows: true, state: true"]);
 }
 
-/// A request the agent makes of the client, which it waits for.
 fn asks(method: &str, params: Value) -> [Value; 2] {
     [
         json!({"jsonrpc": "2.0", "id": 41, "method": method, "params": params}),
@@ -442,8 +422,6 @@ async fn the_turn_waits_for_what_the_agent_does_once_its_sub_agents_are_done() {
         vec![state("running")],
         launched(ROOT, "one").into(),
         vec![answered(), idle(ROOT, "one", "end_turn")],
-        // Nobody is at work by the look of the sessions, and the agent is not
-        // done: it answers only after a word from the client.
         asks("fs/read_text_file", read).into(),
         vec![state_of("one", "idle"), says(ROOT, "all done")],
         vec![state("idle")],
@@ -472,7 +450,6 @@ async fn a_steer_that_restarts_the_prompt_keeps_the_sub_agents_at_work() {
     let script = script([
         launched(ROOT, "one").into(),
         vec![command("one", "make", "pending"), says("one", "on it")],
-        // The mock does not steer, so the prompt is cancelled and sent anew.
         vec![json!({"await": 1})],
         vec![json!({"jsonrpc": "2.0", "id": "$PROMPT", "result": {"stopReason": "cancelled"}})],
     ]);
@@ -537,7 +514,6 @@ async fn stopping_one_sub_agent_leaves_the_others_and_their_calls_alone() {
         vec![command("two", "test", "pending")],
         vec![command("one", "make", "pending"), json!({"await": 1})],
         vec![received(), idle(ROOT, "one", "cancelled")],
-        // What `two` has open is left to its own end to close.
         vec![idle(ROOT, "two", "end_turn"), answered()],
     ]);
     let session = Session::new(claude());
@@ -599,7 +575,6 @@ async fn a_later_message_to_a_sub_agent_does_not_move_it() {
     };
     let [call, announced, message, returned] = launched(ROOT, "one");
     let script = script([
-        // A message no call is named after ties the session to none.
         vec![call, announced, tell("unknown"), message, returned],
         vec![command(ROOT, "send", "completed"), tell("send")],
         vec![
@@ -654,7 +629,6 @@ async fn a_prompt_the_agent_gives_up_on_by_itself_is_not_completed() {
 
 #[tokio::test]
 async fn a_stop_that_meets_a_finished_reply_leaves_the_turn_completed() {
-    // The agent had finished when the cancellation reached it.
     let script = script([vec![says(ROOT, "done"), json!({"await": 1}), answered()]]);
     let report = Session::new(claude())
         .stop(script, |event| {

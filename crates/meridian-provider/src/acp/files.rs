@@ -1,6 +1,3 @@
-//! The file access an agent has through the client: reads and writes of the
-//! workspace, and reads of what the user attached.
-
 use super::TurnState;
 use super::wire::{invalid_params, io_error, normalize};
 use meridian_acp::JsonRpcError;

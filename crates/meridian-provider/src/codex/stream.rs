@@ -1,6 +1,3 @@
-//! The timeline of one Codex thread: its messages, thoughts, tool calls and
-//! plan. The conversation's thread has one, and so does each sub-agent.
-
 use super::items::ToolSummary;
 use crate::{AssistantStream, ProviderError, ProviderEvent};
 use meridian_core::domain::{TurnItemKind, TurnItemStatus};
@@ -20,8 +17,6 @@ enum ReasoningSource {
 enum Tracked {
     Message {
         id: MessageId,
-        /// The row a sub-agent's message gets. It is activity rather than a
-        /// reply, so it is not part of the conversation.
         item_id: TurnItemId,
         open: bool,
         streamed: usize,
@@ -37,7 +32,6 @@ enum Tracked {
 }
 
 impl Tracked {
-    /// A message that has text on screen and has not ended.
     fn shown_open(&self) -> bool {
         matches!(self, Self::Message { open: true, streamed, .. } if *streamed > 0)
     }
@@ -47,7 +41,6 @@ pub(super) struct ItemStream {
     events: mpsc::Sender<ProviderEvent>,
     thread_id: ThreadId,
     run_id: RunId,
-    /// The tool call that launched this thread, when it is a sub-agent's.
     parent: Option<TurnItemId>,
     items: HashMap<String, Tracked>,
     plan: Option<TurnItemId>,
@@ -73,7 +66,6 @@ impl ItemStream {
         &self.run_id
     }
 
-    /// An empty timeline for the sub-agent that `launch` started.
     pub(super) fn below(&self, launch: TurnItemId) -> Self {
         Self {
             parent: Some(launch),
@@ -85,12 +77,10 @@ impl ItemStream {
         }
     }
 
-    /// The tool call that launched the thread behind this timeline.
     pub(super) fn launch(&self) -> Option<&TurnItemId> {
         self.parent.as_ref()
     }
 
-    /// The timeline item of a Codex item seen before.
     pub(super) fn item_id(&self, codex_id: &str) -> Option<&TurnItemId> {
         match self.items.get(codex_id)? {
             Tracked::Item { id, .. } => Some(id),
@@ -130,8 +120,6 @@ impl ItemStream {
         }
     }
 
-    /// Records progress on an item or the plan. Other notifications are not
-    /// about items.
     pub(super) async fn on_notification(
         &mut self,
         method: &str,
@@ -201,8 +189,6 @@ impl ItemStream {
         }
     }
 
-    /// Emits the part of an agent message not yet streamed. Completed items
-    /// carry the full text, which covers servers that skip deltas.
     async fn message_suffix(
         &mut self,
         codex_id: &str,
@@ -262,9 +248,6 @@ impl ItemStream {
         self.emit(event).await
     }
 
-    /// Codex may stream both a reasoning summary and raw reasoning for the
-    /// same item; the first stream seen is kept so text is not duplicated.
-    /// Deltas after the item completed are dropped so it is not reopened.
     async fn reasoning_text(
         &mut self,
         codex_id: &str,
@@ -314,7 +297,6 @@ impl ItemStream {
                 }
                 Ok(())
             }
-            // The sub-agent's own thread already told how it ended.
             "subAgentActivity"
                 if matches!(item["kind"].as_str(), Some("completed" | "interrupted")) =>
             {
@@ -391,7 +373,6 @@ impl ItemStream {
         }
     }
 
-    /// Ends a sub-agent's message. The thread's own replies end with the turn.
     async fn close_message(&mut self, codex_id: &str) -> Result<(), ProviderError> {
         if self.parent.is_none() {
             return Ok(());
@@ -417,8 +398,6 @@ impl ItemStream {
         .await
     }
 
-    /// Items Codex never completed (for example after an interrupt) are
-    /// closed so clients do not show them as running forever.
     pub(super) async fn settle_open_items(
         &mut self,
         status: TerminalRunStatus,
