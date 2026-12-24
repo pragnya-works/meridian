@@ -159,7 +159,7 @@ impl Store {
     }
 
     pub async fn open_in_memory() -> StoreResult<Self> {
-        Self::spawn(|| Ok(Connection::open_in_memory()?)).await
+        Self::spawn(|| migrated(Connection::open_in_memory()?)).await
     }
 
     async fn open_with_worker(path: PathBuf) -> StoreResult<Self> {
@@ -170,7 +170,8 @@ impl Store {
             }
             #[cfg(unix)]
             protect_database(&path)?;
-            Ok(Connection::open(path)?)
+            let _setup = lock_setup(&path)?;
+            migrated(Connection::open(&path)?)
         })
         .await?;
         store.path = Some(database.canonicalize()?);
@@ -187,10 +188,7 @@ impl Store {
         std::thread::Builder::new()
             .name("meridian-store".to_owned())
             .spawn(move || {
-                let mut connection = match open().and_then(|mut connection| {
-                    migrate(&mut connection)?;
-                    Ok(connection)
-                }) {
+                let mut connection = match open() {
                     Ok(connection) => {
                         let _ = ready_tx.send(Ok(()));
                         connection
@@ -538,6 +536,21 @@ impl Store {
     }
 }
 
+/// Lets one opener of `database` at a time set it up, until the file is
+/// dropped. SQLite does not wait for another connection that is switching a new
+/// database to WAL; it fails the statement as locked.
+fn lock_setup(database: &Path) -> std::io::Result<File> {
+    let mut name = database.as_os_str().to_owned();
+    name.push(".setup-lock");
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(name)?;
+    file.lock()?;
+    Ok(file)
+}
+
 #[cfg(unix)]
 fn protect_database(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -558,6 +571,11 @@ fn protect_database(path: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn migrated(mut connection: Connection) -> StoreResult<Connection> {
+    migrate(&mut connection)?;
+    Ok(connection)
 }
 
 fn migrate(connection: &mut Connection) -> StoreResult<()> {

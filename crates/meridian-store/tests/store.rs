@@ -812,3 +812,19 @@ async fn a_command_waits_for_another_writer_instead_of_failing() {
     writing.commit().unwrap();
     append.await.unwrap();
 }
+
+/// MCP hosts, the desktop and `meridian serve` can start at the same moment.
+#[tokio::test]
+async fn a_new_database_opened_by_several_at_once_opens_for_all() {
+    for _ in 0..50 {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("state.sqlite");
+        let mut opens = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            opens.spawn(Store::open(path.clone()));
+        }
+        while let Some(opened) = opens.join_next().await {
+            opened.unwrap().unwrap();
+        }
+    }
+}
