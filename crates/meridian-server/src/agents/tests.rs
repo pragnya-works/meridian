@@ -90,16 +90,18 @@ async fn save_registers_updates_keep_the_process_and_removal_restores_a_preset()
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.path().join("providers.json"))
+        let mode = tokio::fs::metadata(dir.path().join("providers.json"))
+            .await
             .unwrap()
             .permissions()
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
-        std::fs::set_permissions(
+        tokio::fs::set_permissions(
             dir.path().join("providers.json"),
             std::fs::Permissions::from_mode(0o644),
         )
+        .await
         .unwrap();
         let exposed = agents.list().await;
         let exposed_body = serde_json::to_string(&exposed).unwrap();
@@ -110,7 +112,9 @@ async fn save_registers_updates_keep_the_process_and_removal_restores_a_preset()
         assert!(!warning.contains("secret-value"));
         assert!(!warning.contains("mcp-token"));
     }
-    let stored = std::fs::read_to_string(dir.path().join("providers.json")).unwrap();
+    let stored = tokio::fs::read_to_string(dir.path().join("providers.json"))
+        .await
+        .unwrap();
     assert!(stored.contains("secret-value"));
     assert!(stored.contains("mcp-token"));
 
@@ -143,7 +147,9 @@ async fn save_registers_updates_keep_the_process_and_removal_restores_a_preset()
 
     agents.remove("mine").await.unwrap();
     assert!(registry.get("mine").is_err());
-    let file = std::fs::read_to_string(dir.path().join("providers.json")).unwrap();
+    let file = tokio::fs::read_to_string(dir.path().join("providers.json"))
+        .await
+        .unwrap();
     assert!(!file.contains("secret-value"));
     assert!(!file.contains("mcp-token"));
 }
@@ -168,7 +174,9 @@ async fn reload_waits_for_an_in_flight_save() {
     });
     written.await.unwrap();
     read.await.unwrap();
-    let file = std::fs::read_to_string(dir.path().join("providers.json")).unwrap();
+    let file = tokio::fs::read_to_string(dir.path().join("providers.json"))
+        .await
+        .unwrap();
     let disabled = file.contains("\"goose\"");
     let view = agents.list().await;
     let enabled = view
@@ -247,19 +255,25 @@ async fn a_launch_flag_is_not_replaced_or_removed() {
 async fn corrupt_and_duplicate_files_are_refused_without_being_rewritten() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("providers.json");
-    std::fs::write(&path, "{").unwrap();
+    tokio::fs::write(&path, "{").await.unwrap();
     let error = expect_err(Agents::open(path.clone(), ProviderRegistry::default()).await);
     assert!(error.contains("invalid provider config"));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+    assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), "{");
 
-    std::fs::write(
+    tokio::fs::write(
         &path,
         r#"{"providers":[{"id":"mine","command":"agent"},{"id":"mine","command":"other"}]}"#,
     )
+    .await
     .unwrap();
     let error = expect_err(Agents::open(path.clone(), ProviderRegistry::default()).await);
     assert!(error.contains("more than once"));
-    assert!(std::fs::read_to_string(&path).unwrap().contains("other"));
+    assert!(
+        tokio::fs::read_to_string(&path)
+            .await
+            .unwrap()
+            .contains("other")
+    );
 }
 
 #[tokio::test]
