@@ -83,11 +83,12 @@ pub(crate) fn coalesce(
                 }
                 match (text.as_mut(), next_text) {
                     (Some(text), Some(next_text)) if next_append => text.push_str(&next_text),
-                    (_, Some(next_text)) => *text = Some(next_text),
+                    (_, Some(next_text)) => {
+                        *text = Some(next_text);
+                        *append_text = next_append;
+                    }
+                    // Only a status changed, so earlier text is still appended.
                     (_, None) => {}
-                }
-                if !next_append {
-                    *append_text = false;
                 }
             }
             (
@@ -296,6 +297,28 @@ mod tests {
         assert!(matches!(
             merged,
             ProviderEvent::TurnItemUpdate { ref text, append_text: false, .. } if text.as_deref() == Some("final")
+        ));
+    }
+
+    #[test]
+    fn closing_an_item_keeps_the_text_still_being_appended() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let id = TurnItemId::new();
+        let mut closed = item(&id, "", false);
+        if let ProviderEvent::TurnItemUpdate { status, text, .. } = &mut closed {
+            *status = TurnItemStatus::Completed;
+            *text = None;
+        }
+        tx.try_send(closed).unwrap();
+        let (merged, _) = coalesce(item(&id, "last words", true), &mut rx);
+        assert!(matches!(
+            merged,
+            ProviderEvent::TurnItemUpdate {
+                ref text,
+                status: TurnItemStatus::Completed,
+                append_text: true,
+                ..
+            } if text.as_deref() == Some("last words")
         ));
     }
 
