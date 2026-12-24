@@ -185,25 +185,31 @@ fn a_terminal_flood_stays_bounded_and_the_view_resyncs_to_the_end() {
     open_live_terminal(&mut desktop);
 
     const OVERFLOW_CHUNKS: u64 = 4096;
+    const OVERFLOW_BYTES: u64 = 48 * 1024 * 1024;
     let mut server_side = orchestration.terminal_events();
     terminal_type(&mut desktop, "yes flood-line");
     terminal_key(&mut desktop, egui::Key::Enter);
     runtime.block_on(async {
-        let mut chunks = 0;
+        let (mut chunks, mut bytes, mut chunk_bytes) = (0, 0, 0);
         tokio::time::timeout(Duration::from_secs(60), async {
-            while chunks < OVERFLOW_CHUNKS {
+            while chunks < OVERFLOW_CHUNKS || bytes < OVERFLOW_BYTES {
                 match server_side.recv().await {
-                    Ok(TerminalEvent::Output { .. }) => chunks += 1,
+                    Ok(TerminalEvent::Output { data, .. }) => {
+                        chunk_bytes = data.len() as u64;
+                        chunks += 1;
+                        bytes += chunk_bytes;
+                    }
                     Ok(TerminalEvent::Exit { .. }) => panic!("the shell exited"),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         chunks += skipped;
+                        bytes += skipped * chunk_bytes;
                     }
                     Err(error) => panic!("terminal events closed: {error}"),
                 }
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("only {chunks} chunks of flood output"));
+        .unwrap_or_else(|_| panic!("only {chunks} chunks, {bytes} bytes of flood output"));
     });
     let stop = |text: &str| {
         use base64::Engine as _;
