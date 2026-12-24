@@ -126,6 +126,7 @@ fn request(spec: &Spec<'_>, thread_id: ThreadId, handler: Arc<Recorded>) -> Prov
         workspace_root: std::env::temp_dir().display().to_string(),
         permission_handler: handler,
         conversation: Default::default(),
+        tool_servers: Vec::new(),
     }
 }
 

@@ -144,6 +144,7 @@ impl Session {
             workspace_root: std::env::temp_dir().display().to_string(),
             permission_handler: Arc::new(Decision(self.decision.clone())),
             conversation: Default::default(),
+            tool_servers: Vec::new(),
         }
     }
 

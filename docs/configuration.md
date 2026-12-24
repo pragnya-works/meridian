@@ -80,7 +80,7 @@ Meridian stores custom model settings in `custom-models.json`. Saved keys are no
 
 ## Sub-agents
 
-**Agents** beside the chat lists every sub-agent of the thread and shows what each one does. You can also step in while one works, as far as its agent allows:
+**Agents** beside the chat lists every sub-agent of the thread and shows what each one does. Sub-agents come from the agent itself, or are [run by Meridian](#sub-agents-that-meridian-runs). You can also step in while one works. For an agent's own sub-agents, only as far as that agent allows:
 
 - **Stop** ends one sub-agent and those it launched. The others and the turn go on, and the agent that launched it is told, so that it does not wait. Codex stops any of its sub-agents, one that has not begun yet as soon as it does. So does OpenCode 2.x. Claude Code, and other ACP agents that run sub-agents in sessions of their own, say which ones can be stopped.
 - With Codex and OpenCode 2.2.7 or newer, write to a sub-agent in the box below its steps. Return sends and Shift Return adds a line.
@@ -93,7 +93,25 @@ A message shows **Not delivered** when the sub-agent did not get it, and **Not c
 
 OpenCode runs its sub-agents in the background. A turn lasts until they are done and OpenCode has replied to what they reported. It asks for one approval at a time, so the next shows once you answer. It does not say when its own reply to a report is over, so Meridian asks it until it is idle, which needs 2.2.7 or newer. With an older 2.x, a reply that comes after the last sub-agent ends is lost.
 
-A turn lasts until its sub-agents are done, also once the agent has replied. An agent that does not report its sub-agents to Meridian, such as OpenCode 1.x, shows the call that launched each one and nothing more.
+A turn lasts until its sub-agents are done, also once the agent has replied. Of the sub-agents an agent does not report to Meridian, such as those of OpenCode 1.x, you see the call that launched each one and nothing more.
+
+### Sub-agents that Meridian runs
+
+Meridian offers every agent an MCP server, `meridian-agents`, with three tools: `delegate_task` starts a sub-agent, `task_status` reads one and `cancel_task` stops one. So an agent without sub-agents of its own can have them, and any agent can hand a task to another one you have set up. Ask for sub-agents and name the tools if the agent picks its own instead. An agent that ignores the MCP servers it is offered does not get them.
+
+A sub-agent is a session of its own in the same folder, with the thread's access mode and, unless it is given to another agent, the same model. It sees only the task it is given. Its approvals and questions appear in the thread. Results go back to the agent that started it once they are all in, or with your next message if that comes first. An agent is given at most 16 KiB of each result, and the timeline keeps all of it.
+
+You can stop any of them and write to any of them. A message to one that is **Queued** goes with its task. An agent that cannot take input while it works is interrupted, then given your message.
+
+The limits, per turn:
+
+- 24 sub-agents.
+- Six work at once, and four at once among those that sub-agents started. The rest are queued.
+- A sub-agent can start sub-agents, and those cannot.
+
+Stopping the turn stops all of them. Quitting Meridian ends them, and they are not resumed.
+
+Agents reach the tools through a port that only listens on this computer, with a token made for their thread. A call is refused unless that thread's agent is at work. Each agent you delegate to is billed by its own provider.
 
 ## Git
 

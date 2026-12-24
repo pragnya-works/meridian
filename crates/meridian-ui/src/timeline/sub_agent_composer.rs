@@ -207,7 +207,7 @@ fn sentence(error: &str) -> String {
 pub(super) fn can_message(launch: &TurnItem, control: &Control<'_>) -> bool {
     control.takes_messages(launch)
         && control.connected
-        && launch.status == TurnItemStatus::Streaming
+        && (launch.status == TurnItemStatus::Streaming || launch.is_queued())
         && !launch.stop_requested()
 }
 
@@ -342,10 +342,14 @@ fn note(
         "Stopping…"
     } else if !takes_messages {
         phase.label()
-    } else if !phase.is_live() || launch.status != TurnItemStatus::Streaming {
+    } else if !phase.is_live()
+        || !(launch.status == TurnItemStatus::Streaming || launch.is_queued())
+    {
         "No longer working, so it can’t read this"
     } else if !reachable {
         "Waiting to reconnect"
+    } else if launch.is_queued() {
+        "It reads this when it starts"
     } else {
         "Reaches it while it works"
     };

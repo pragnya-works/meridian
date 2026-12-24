@@ -376,6 +376,12 @@ impl TurnItem {
         payload.is_some_and(|payload| payload[MESSAGEABLE] == true)
     }
 
+    /// Whether the sub-agent that this call launched has yet to start, and
+    /// takes messages to read when it does.
+    pub fn is_queued(&self) -> bool {
+        self.status == TurnItemStatus::Pending && self.launches_agent() && self.messageable()
+    }
+
     /// Whether the user asked for the sub-agent that this call launched to
     /// stop, and it has not yet.
     pub fn stop_requested(&self) -> bool {

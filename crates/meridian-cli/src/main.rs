@@ -11,8 +11,8 @@ use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
 use meridian_provider::agents::LaunchAgent;
 use meridian_provider::catalog::{Catalog, ProvidersFile};
 use meridian_provider::{ProviderRegistry, ReplayProvider};
-use meridian_server::Runtime;
 use meridian_server::transport::{TransportConfig, serve};
+use meridian_server::{RelayCommand, Runtime};
 use meridian_store::Store;
 use std::io::IsTerminal;
 use std::net::SocketAddr;
@@ -58,6 +58,10 @@ enum Command {
         #[arg(long, default_value = "approval-required", value_parser = parse_access)]
         max_access: RuntimeMode,
     },
+    /// Connect an agent to the running Meridian's sub-agent tools. The agents
+    /// Meridian runs start it themselves.
+    #[command(hide = true)]
+    McpDelegate,
     /// Own the database for `meridian mcp` clients. They start it themselves.
     #[command(hide = true)]
     McpHost {
@@ -125,6 +129,12 @@ fn main() {
             acp_providers,
             max_access,
         } => block_on(mcp::run(data_dir, acp_providers, max_access)),
+        Command::McpDelegate => block_on(async {
+            meridian_server::relay(tokio::io::stdin(), tokio::io::stdout()).await?;
+            // A read of standard input can still be waiting, which would
+            // keep the process alive behind an agent that has gone.
+            std::process::exit(0)
+        }),
         Command::McpHost {
             data_dir,
             acp_providers,
@@ -161,7 +171,7 @@ impl Cli {
             | Some(Command::Doctor { data_dir }) => {
                 data_dir.clone().unwrap_or_else(default_data_dir)
             }
-            None => default_data_dir(),
+            Some(Command::McpDelegate) | None => default_data_dir(),
         }
     }
 }
@@ -329,7 +339,26 @@ async fn build_runtime(
     let runtime =
         Runtime::with_workspace(store, providers, data_dir.to_owned(), checkpoints).await?;
     runtime.protect_launch_agents(launches).await;
+    enable_delegation(&runtime).await;
     Ok((runtime, database))
+}
+
+/// Gives ACP agents Meridian's sub-agents. The app works without them, so a
+/// failure is only logged.
+async fn enable_delegation(runtime: &Runtime) {
+    let enabled = match std::env::current_exe() {
+        Ok(program) => {
+            let relay = RelayCommand {
+                program: program.to_string_lossy().into_owned(),
+                args: vec!["mcp-delegate".to_owned()],
+            };
+            runtime.enable_delegation(relay).await
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = enabled {
+        tracing::warn!(%error, "sub-agents run by Meridian are unavailable");
+    }
 }
 
 fn build_providers(

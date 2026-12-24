@@ -4,6 +4,7 @@
 
 use crate::attachments::AttachmentCache;
 use crate::database_lock::DatabaseLock;
+use crate::delegation::Delegation;
 use crate::turn_events::{TurnOrigin, coalesce, provider_event_command};
 use crate::worktree::PreparedWorktree;
 use crate::{
@@ -22,7 +23,7 @@ use meridian_provider::{
     IsolatedPrompt, OutputLimit, ProviderRegistry, ProviderTurnRequest, SteerDelivery,
 };
 use meridian_store::{OutboxEffect, Store};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 
@@ -39,6 +40,7 @@ pub(crate) struct OutboxWorker {
     pub(crate) permissions: PermissionBroker,
     pub(crate) workspace_effects: WorkspaceEffects,
     pub(crate) attachment_cache: Arc<AttachmentCache>,
+    pub(crate) delegation: Arc<OnceLock<Delegation>>,
     pub(crate) ready: Arc<Notify>,
     pub(crate) _database_lock: Arc<DatabaseLock>,
 }
@@ -78,16 +80,7 @@ impl OutboxWorker {
             } => Some((thread_id.clone(), run_id.clone())),
             _ => None,
         };
-        let result = execute_effect(
-            effect.intent,
-            self.store.clone(),
-            self.providers.clone(),
-            self.tx.clone(),
-            self.permissions.clone(),
-            self.workspace_effects.clone(),
-            self.attachment_cache.clone(),
-        )
-        .await;
+        let result = execute_effect(effect.intent, self.clone()).await;
         // A commit or a revert was accepted after this turn was claimed but
         // before it left the queue. The turn goes back unrun, and the claim
         // rules hold it until that settles; that effect's completion wakes
@@ -202,15 +195,17 @@ async fn submit_checkpoint(
     Ok(())
 }
 
-async fn execute_effect(
-    effect: EffectIntent,
-    store: Store,
-    providers: Arc<ProviderRegistry>,
-    tx: mpsc::Sender<RuntimeRequest>,
-    permissions: PermissionBroker,
-    workspace_effects: WorkspaceEffects,
-    attachment_cache: Arc<AttachmentCache>,
-) -> RuntimeResult<()> {
+async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeResult<()> {
+    let OutboxWorker {
+        store,
+        providers,
+        tx,
+        permissions,
+        workspace_effects,
+        attachment_cache,
+        delegation,
+        ..
+    } = worker;
     match effect {
         EffectIntent::OpenProviderSession { .. } => Ok(()),
         EffectIntent::DeliverUserInput {
@@ -589,12 +584,18 @@ async fn execute_effect(
             }
             let provider_instance_id = thread.model_selection.provider_instance_id.clone();
             let provider = providers.get(&provider_instance_id)?;
+            // What runs this turn: the provider, with Meridian's sub-agents
+            // on top when the app offers them.
+            let driver = match delegation.get() {
+                Some(delegation) => delegation.wrap(Arc::clone(&provider)),
+                None => Arc::clone(&provider),
+            };
             // Bound before the next await. A disable that lands while
             // attachments are prepared, or while the turn is running, removes
             // the driver from the registry. Interrupt and steer still find
             // this Arc. A new turn calls `get` and cannot start on it.
-            let lease = providers.bind_turn(run_id.clone(), Arc::clone(&provider));
-            let turn_provider = Arc::clone(&provider);
+            let lease = providers.bind_turn(run_id.clone(), Arc::clone(&driver));
+            let turn_provider = driver;
             let turn_instance_id = provider_instance_id.clone();
             let conversation_instance_id = provider_instance_id.clone();
             let thread_to_close = thread_id.clone();
@@ -651,6 +652,7 @@ async fn execute_effect(
                     attachments,
                     workspace_root,
                     permission_handler: Arc::new(permissions),
+                    tool_servers: Vec::new(),
                 };
 
                 let (provider_events, mut provider_rx) = mpsc::channel(256);
@@ -1020,6 +1022,7 @@ mod tests {
             providers: Arc::new(providers),
             tx: tx.clone(),
             permissions: PermissionBroker::default(),
+            delegation: Arc::default(),
             workspace_effects: WorkspaceEffects {
                 worktrees: None,
                 checkpoints: None,

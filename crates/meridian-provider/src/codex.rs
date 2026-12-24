@@ -21,12 +21,14 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 mod items;
 mod requests;
 mod router;
+mod servers;
 mod stream;
 mod subagents;
 
 use crate::approvals::Approvals;
 use crate::continuity::{Binding, Holds, SessionMemory, with_preamble};
 use crate::inbox::Inbox;
+use crate::slots::Slots;
 use crate::user_input::InputRequests;
 use crate::{
     IsolatedPrompt, ModelOption, ProviderCapabilities, ProviderDescriptor, ProviderDriver,
@@ -53,7 +55,7 @@ pub struct CodexConfig {
 pub struct CodexProvider {
     config: CodexConfig,
     server: Mutex<Option<Arc<AppServer>>>,
-    threads: Mutex<HashMap<ThreadId, Arc<CodexThread>>>,
+    threads: Slots<Arc<CodexThread>>,
     models: std::sync::Mutex<Option<Vec<ModelOption>>>,
 }
 
@@ -334,7 +336,7 @@ impl CodexProvider {
         Self {
             config,
             server: Mutex::new(None),
-            threads: Mutex::new(HashMap::new()),
+            threads: Slots::default(),
             models: std::sync::Mutex::new(None),
         }
     }
@@ -396,8 +398,8 @@ impl CodexProvider {
         &self,
         request: &ProviderTurnRequest,
     ) -> Result<Arc<CodexThread>, ProviderError> {
-        let mut threads = self.threads.lock().await;
-        let previous = threads.get(&request.thread.id).cloned();
+        let mut current = self.threads.open(&request.thread.id).await;
+        let previous = current.clone();
         if let Some(thread) = &previous
             && !thread.server.closed()
         {
@@ -413,6 +415,9 @@ impl CodexProvider {
         });
         if let Some(model) = request.thread.model_selection.model.as_deref() {
             settings["model"] = json!(model);
+        }
+        if !request.tool_servers.is_empty() {
+            settings["config"] = servers::overrides(&request.tool_servers);
         }
         // Codex persists its threads, so one can be reopened after the
         // app-server, or Meridian itself, restarts.
@@ -476,7 +481,7 @@ impl CodexProvider {
             turn_lock: Mutex::new(()),
             active: std::sync::Mutex::new(None),
         });
-        threads.insert(request.thread.id.clone(), thread.clone());
+        *current = Some(thread.clone());
         Ok(thread)
     }
 }
@@ -992,7 +997,7 @@ impl ProviderDriver for CodexProvider {
         message: &Message,
         attachments: &[crate::ProviderAttachment],
     ) -> Result<SteerDelivery, ProviderError> {
-        let Some(thread) = self.threads.lock().await.get(thread_id).cloned() else {
+        let Some(thread) = self.threads.get(thread_id).await else {
             return Ok(SteerDelivery::Unavailable);
         };
         let input = turn_input(message, attachments);
@@ -1004,7 +1009,7 @@ impl ProviderDriver for CodexProvider {
         thread_id: ThreadId,
         run_id: RunId,
     ) -> Result<(), ProviderError> {
-        let Some(thread) = self.threads.lock().await.get(&thread_id).cloned() else {
+        let Some(thread) = self.threads.get(&thread_id).await else {
             return Ok(());
         };
         let (turn_id, sub_agents) = {
@@ -1054,8 +1059,7 @@ impl ProviderDriver for CodexProvider {
     }
 
     async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        let mut threads = self.threads.lock().await;
-        if let Some(thread) = threads.remove(&thread_id)
+        if let Some(thread) = self.threads.remove(&thread_id).await
             && !thread.server.closed()
         {
             thread.server.router.forget(&thread.codex_id);
@@ -1067,8 +1071,11 @@ impl ProviderDriver for CodexProvider {
                 tracing::debug!(%error, "codex thread/unsubscribe failed");
             }
         }
-        if threads.is_empty()
-            && let Some(server) = self.server.lock().await.take()
+        // Held while looking, so a thread that is being opened either counts
+        // or starts a server of its own.
+        let mut running = self.server.lock().await;
+        if self.threads.is_empty()
+            && let Some(server) = running.take()
             && let Err(error) = server.child.lock().await.kill().await
         {
             tracing::warn!(%error, "failed to stop codex app-server");

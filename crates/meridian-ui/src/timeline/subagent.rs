@@ -21,6 +21,8 @@ pub(super) struct SubAgents<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
+    /// Waits its turn to start.
+    Queued,
     Working,
     /// Stands still until the user approves or answers.
     Waiting(&'static str),
@@ -33,11 +35,15 @@ pub(super) enum Phase {
 
 impl Phase {
     pub(super) fn is_live(self) -> bool {
-        matches!(self, Self::Working | Self::Waiting(_) | Self::Stopping)
+        matches!(
+            self,
+            Self::Queued | Self::Working | Self::Waiting(_) | Self::Stopping
+        )
     }
 
     pub(super) fn label(self) -> &'static str {
         match self {
+            Self::Queued => "Queued",
             Self::Working => "Working",
             Self::Waiting(what) => what,
             Self::Stopping => "Stopping",
@@ -51,7 +57,9 @@ impl Phase {
         match self {
             Self::Waiting(_) => theme::warning(),
             Self::Failed => theme::danger(),
-            Self::Working | Self::Stopping | Self::Done | Self::Stopped => theme::text_faint(),
+            Self::Queued | Self::Working | Self::Stopping | Self::Done | Self::Stopped => {
+                theme::text_faint()
+            }
         }
     }
 
@@ -125,6 +133,7 @@ impl<'a> SubAgents<'a> {
             Some(ProviderRequestKind::UserInput) => Phase::Waiting("Waiting for your answer"),
             Some(_) => Phase::Waiting("Waiting for your approval"),
             None if launch.status == TurnItemStatus::Failed => Phase::Failed,
+            None if launch.is_queued() => Phase::Queued,
             None if self.is_live(launch) => Phase::Working,
             None if launch.status == TurnItemStatus::Cancelled => Phase::Stopped,
             None => Phase::Done,

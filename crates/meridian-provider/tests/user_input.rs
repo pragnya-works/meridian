@@ -122,6 +122,7 @@ fn request(questions: Arc<Questions>, prompt: &str) -> ProviderTurnRequest {
         workspace_root: std::env::temp_dir().display().to_string(),
         permission_handler: questions,
         conversation: Default::default(),
+        tool_servers: Vec::new(),
     }
 }
 

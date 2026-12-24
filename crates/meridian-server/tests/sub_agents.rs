@@ -11,6 +11,8 @@ mod app;
 mod mock_server;
 #[path = "support/scripted.rs"]
 mod scripted;
+#[path = "support/single.rs"]
+mod single;
 
 use app::{App, item, launch};
 use scripted::{reply, run};
@@ -388,7 +390,7 @@ fn a_message_on_its_way_when_the_app_quits_is_not_sent_later() {
 
     run(async {
         let app = App {
-            runtime: launch(data.path(), codex()).await,
+            runtime: launch(data.path(), vec![codex()]).await,
             data,
             thread_id,
         };

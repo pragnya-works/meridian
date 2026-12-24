@@ -191,7 +191,9 @@ pub(super) fn message(
         return Err(CommandRejection::EmptyMessage);
     }
     let (launch, run_id) = target.launch()?;
-    if launch.status != TurnItemStatus::Streaming || launch.stop_requested() {
+    // One that has yet to start reads it along with its task.
+    let reads = launch.status == TurnItemStatus::Streaming || launch.is_queued();
+    if !reads || launch.stop_requested() {
         return Err(CommandRejection::SubAgentNotWorking);
     }
     Ok(CommandDecision {

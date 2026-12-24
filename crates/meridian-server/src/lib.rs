@@ -5,6 +5,7 @@ pub mod attachments;
 pub mod checkpoint;
 pub mod custom_models;
 mod database_lock;
+mod delegation;
 pub mod git;
 pub mod hosting;
 mod outbox;
@@ -23,11 +24,14 @@ mod turn_snapshots;
 pub mod workspace_files;
 pub mod worktree;
 
+pub use delegation::{ADDRESS_VAR, RelayCommand, SERVER_NAME, TOKEN_VAR, relay};
+
 use async_trait::async_trait;
 use attachments::{AttachmentCache, AttachmentUpload};
 use checkpoint::CheckpointStore;
 use chrono::{DateTime, Utc};
 use database_lock::DatabaseLock;
+use delegation::Delegation;
 use outbox::OutboxWorker;
 use retention::RetentionSweep;
 
@@ -47,7 +51,7 @@ pub use project_delete::DeletedProject;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use terminal::TerminalService;
 use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch};
 
@@ -530,6 +534,10 @@ pub struct Runtime {
     project_changes: watch::Sender<()>,
     permissions: PermissionBroker,
     providers: Arc<ProviderRegistry>,
+    /// Set once, by whoever can say how an agent reaches this process.
+    delegation: Arc<OnceLock<Delegation>>,
+    /// Closes when the runtime is gone.
+    shutdown: watch::Receiver<()>,
     custom_models: Option<Arc<custom_models::CustomModels>>,
     agents: Option<Arc<agents::Agents>>,
     attachment_slots: Arc<Semaphore>,
@@ -615,6 +623,7 @@ impl Runtime {
         let (tx, rx) = mpsc::channel(1024);
         let (notifications, _) = broadcast::channel(1024);
         let permissions = PermissionBroker::default();
+        let delegation = Arc::new(OnceLock::new());
         let outbox_ready = Arc::new(Notify::new());
         let actor = RuntimeActor {
             store: store.clone(),
@@ -642,9 +651,11 @@ impl Runtime {
             permissions: permissions.clone(),
             workspace_effects,
             attachment_cache,
+            delegation: delegation.clone(),
             ready: outbox_ready.clone(),
             _database_lock: database_lock,
         };
+        let shutdown_watch = shutdown.clone();
         tokio::spawn(worker.run(shutdown));
         outbox_ready.notify_one();
 
@@ -655,6 +666,8 @@ impl Runtime {
             project_changes: watch::channel(()).0,
             permissions,
             providers,
+            delegation,
+            shutdown: shutdown_watch,
             custom_models,
             agents,
             attachment_slots: Arc::new(Semaphore::new(2)),
@@ -663,6 +676,16 @@ impl Runtime {
             workspace_effects: effects,
             _lifetime: lifetime,
         })
+    }
+
+    /// Lets ACP agents run sub-agents through Meridian. `relay` is what they
+    /// start to reach it. Turns that are already running are left as they are.
+    pub async fn enable_delegation(&self, relay: RelayCommand) -> std::io::Result<()> {
+        let providers = self.providers.clone();
+        let delegation = Delegation::start(providers, relay, self.shutdown.clone()).await?;
+        // The first call decides; a second would orphan the running turns.
+        let _ = self.delegation.set(delegation);
+        Ok(())
     }
 
     pub async fn add_custom_model(

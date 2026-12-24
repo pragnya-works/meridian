@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod codex;
 mod continuity;
 mod inbox;
+mod slots;
 mod user_input;
 
 use async_trait::async_trait;
@@ -52,6 +53,10 @@ pub struct ProviderTurnRequest {
     /// What came before this turn. A driver whose session does not hold it
     /// must give it to the agent.
     pub conversation: Conversation,
+    /// MCP servers that the host offers this thread's agent, on top of those
+    /// the user configured, in ACP's form. A driver whose agent cannot take
+    /// them ignores them.
+    pub tool_servers: Vec<serde_json::Value>,
 }
 
 /// A one-shot prompt answered outside the thread's provider session: a

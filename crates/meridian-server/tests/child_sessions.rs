@@ -12,6 +12,8 @@ mod app;
 mod mock_agent;
 #[path = "support/scripted.rs"]
 mod scripted;
+#[path = "support/single.rs"]
+mod single;
 
 use app::{App, item};
 use meridian_core::domain::{RunStatus, TurnItemStatus};

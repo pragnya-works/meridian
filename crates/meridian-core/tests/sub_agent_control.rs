@@ -505,6 +505,45 @@ fn a_message_needs_text_and_a_sub_agent_that_works_on() {
 }
 
 #[test]
+fn a_sub_agent_that_waits_to_start_takes_a_message_if_it_says_so() {
+    let mut turn = Turn::new();
+    let waiting = TurnItemId::new();
+    let says = |turn: &mut Turn, messageable: bool| {
+        turn.decide(OrchestrationCommand::ProviderTurnItemUpdate {
+            command_id: CommandId::new(),
+            thread_id: turn.thread_id.clone(),
+            run_id: turn.run_id.clone(),
+            item_id: waiting.clone(),
+            parent_item_id: None,
+            kind: TurnItemKind::ToolCall,
+            status: TurnItemStatus::Pending,
+            title: Some("Explore".into()),
+            text: None,
+            payload: Some(json!({"launchesAgent": true, "messageable": messageable})),
+            append_text: false,
+        })
+        .unwrap();
+    };
+    says(&mut turn, false);
+    assert!(!turn.item(&waiting).is_queued());
+    assert_eq!(
+        turn.message(&waiting, &TurnItemId::new(), "hi"),
+        Err(CommandRejection::SubAgentNotWorking)
+    );
+    says(&mut turn, true);
+    assert!(turn.item(&waiting).is_queued());
+    let id = TurnItemId::new();
+    turn.message(&waiting, &id, "hi").unwrap();
+    assert_eq!(turn.item(&id).parent_item_id.as_ref(), Some(&waiting));
+    // One that is being stopped will never read it.
+    turn.stop(&waiting).unwrap();
+    assert_eq!(
+        turn.message(&waiting, &TurnItemId::new(), "hi"),
+        Err(CommandRejection::SubAgentNotWorking)
+    );
+}
+
+#[test]
 fn a_turn_that_ends_leaves_no_message_on_its_way() {
     for status in [
         TerminalRunStatus::Completed,

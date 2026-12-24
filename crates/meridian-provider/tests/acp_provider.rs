@@ -127,6 +127,7 @@ fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
         workspace_root: spec.workspace_root.clone(),
         permission_handler: Arc::new(FixedDecision(spec.decision.clone())),
         conversation: Default::default(),
+        tool_servers: Vec::new(),
     }
 }
 

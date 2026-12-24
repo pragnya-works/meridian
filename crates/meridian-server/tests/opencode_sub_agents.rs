@@ -13,6 +13,8 @@ mod app;
 mod model;
 #[path = "support/opencode.rs"]
 mod opencode;
+#[path = "support/single.rs"]
+mod single;
 
 use app::item;
 use model::WAKE;

@@ -51,6 +51,11 @@ name = "sub_agents"
 harness = false
 
 [[test]]
+name = "delegation"
+# The binary is also the agent it starts and that agent's tool server relay.
+harness = false
+
+[[test]]
 name = "child_sessions"
 # The binary is also the ACP agent it starts, so stdout must carry only JSON-RPC.
 harness = false

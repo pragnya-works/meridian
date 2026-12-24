@@ -399,6 +399,7 @@ fn smoke_request(prompt: &str) -> ProviderTurnRequest {
         workspace_root: workspace.display().to_string(),
         permission_handler: Arc::new(AutoPermissionHandler),
         conversation: Default::default(),
+        tool_servers: Vec::new(),
     }
 }
 

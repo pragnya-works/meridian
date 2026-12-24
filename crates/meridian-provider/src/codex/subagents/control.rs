@@ -160,7 +160,7 @@ impl CodexProvider {
         run_id: &RunId,
         pick: impl FnOnce(&mut Workers) -> Option<T>,
     ) -> Option<(Arc<CodexThread>, T)> {
-        let thread = self.threads.lock().await.get(thread_id).cloned()?;
+        let thread = self.threads.get(thread_id).await?;
         let picked = thread.pick(run_id, pick)?;
         Some((thread, picked))
     }

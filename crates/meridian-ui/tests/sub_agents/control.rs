@@ -394,6 +394,29 @@ fn a_sub_agent_that_takes_messages_is_offered_the_box_while_it_does() {
 }
 
 #[test]
+fn a_queued_sub_agent_says_so_and_takes_a_message_to_start_with() {
+    let (mut window, launch) = working(false, false);
+    let state = window.state_mut().model.thread.as_mut().unwrap();
+    let row = item(state, &launch);
+    row.status = TurnItemStatus::Pending;
+    row.payload = Some(json!({"kind": "other", "launchesAgent": true,
+                              "stoppable": true, "messageable": true}));
+    state
+        .turn_items
+        .retain(|item| item.parent_item_id.is_none());
+    window.run_steps(4);
+    assert!(shows(&window, "Queued"));
+    assert!(shows(&window, "It reads this when it starts"));
+    assert!(window.query_by_label("Stop this sub-agent").is_some());
+    write(&mut window, "Start with the tests");
+    window.key_press(egui::Key::Enter);
+    window.run_steps(4);
+    let commands = sent(&mut window);
+    let (to, _, text) = message(&commands[0]);
+    assert_eq!((to, text), (&launch, "Start with the tests"));
+}
+
+#[test]
 fn only_what_the_agent_can_do_is_offered() {
     let (window, _) = working(false, false);
     assert_eq!(fields(&window), 1);

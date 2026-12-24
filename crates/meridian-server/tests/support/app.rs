@@ -16,9 +16,11 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 const TOKEN: &str = "sub-agent-test-token";
 
-pub async fn launch(data: &Path, provider: Arc<dyn ProviderDriver>) -> Runtime {
+pub async fn launch(data: &Path, agents: Vec<Arc<dyn ProviderDriver>>) -> Runtime {
     let mut providers = ProviderRegistry::default();
-    providers.register(provider);
+    for agent in agents {
+        providers.register(agent);
+    }
     let store = Store::open(data.join("state.sqlite")).await.unwrap();
     Runtime::new(store, providers).await.unwrap()
 }
@@ -32,11 +34,14 @@ pub struct App {
 }
 
 impl App {
-    /// A thread of `provider` in a runtime with its database on disk.
-    pub async fn in_mode(provider: Arc<dyn ProviderDriver>, mode: RuntimeMode) -> Self {
-        let data = tempfile::tempdir().unwrap();
-        let instance = provider.instance_id().to_owned();
-        let runtime = launch(data.path(), provider).await;
+    /// A new project and thread of the agent named `instance` in `runtime`,
+    /// whose database is under `data`.
+    pub async fn open(
+        data: tempfile::TempDir,
+        runtime: Runtime,
+        instance: &str,
+        mode: RuntimeMode,
+    ) -> Self {
         let project_id = ProjectId::new();
         runtime
             .create_project(CreateProjectInput {
@@ -53,7 +58,7 @@ impl App {
                 project_id,
                 title: "Work".into(),
                 model_selection: ModelSelection {
-                    provider_instance_id: instance,
+                    provider_instance_id: instance.to_owned(),
                     model: None,
                     options: Default::default(),
                 },

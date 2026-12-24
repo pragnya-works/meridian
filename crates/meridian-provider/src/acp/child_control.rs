@@ -262,7 +262,7 @@ fn resume(parent: &AcpSession, session: &str) -> Value {
     json!({
         "sessionId": session,
         "cwd": parent.cwd,
-        "mcpServers": parent.profile.config.mcp_servers,
+        "mcpServers": parent.mcp_servers,
     })
 }
 
@@ -291,7 +291,7 @@ impl AcpProvider {
     where
         F: Future<Output = Result<ChildRequest, ProviderError>>,
     {
-        let Some(session) = self.sessions.lock().await.get(thread_id).cloned() else {
+        let Some(session) = self.sessions.get(thread_id).await else {
             return Ok(SteerDelivery::Unavailable);
         };
         let Some(requests) = session

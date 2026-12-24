@@ -50,6 +50,7 @@ use wire::{
 use crate::approvals::{Approval, Approvals};
 use crate::continuity::{Binding, Holds, SessionMemory, with_preamble};
 use crate::inbox::{Inbox, refuse};
+use crate::slots::Slots;
 use crate::user_input::{InputAdmission, InputRequests, Reply as InputReply, acp_form};
 use crate::{
     AssistantStream, IsolatedPrompt, ModelOption, ProviderAttachment, ProviderCapabilities,
@@ -76,7 +77,7 @@ pub struct AcpProviderConfig {
 pub struct AcpProvider {
     instance_id: String,
     profile: RwLock<Arc<LaunchProfile>>,
-    sessions: Mutex<HashMap<ThreadId, Arc<AcpSession>>>,
+    sessions: Slots<Arc<AcpSession>>,
 }
 
 struct LaunchProfile {
@@ -127,6 +128,8 @@ struct AcpSession {
     opencode: bool,
     images: bool,
     memory: SessionMemory,
+    /// The MCP servers this session is opened and reopened with.
+    mcp_servers: Value,
     /// The agent serves `_session/steering` for its running turn.
     native_steering: bool,
     turn_lock: Mutex<()>,
@@ -224,7 +227,7 @@ impl AcpProvider {
                 changes: Arc::default(),
                 fixed_model: None,
             })),
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Slots::default(),
         }
     }
 
@@ -281,14 +284,14 @@ impl AcpProvider {
     ) -> Result<Arc<AcpSession>, ProviderError> {
         let key = request.thread.id.clone();
         let cwd = turn_cwd(request);
-        let mut sessions = self.sessions.lock().await;
+        let mut current = self.sessions.open(&key).await;
         let profile = self.profile();
         let mut resume = request
             .conversation
             .session_id
             .clone()
             .map(|id| (id, Holds::Reopened));
-        if let Some(session) = sessions.get(&key) {
+        if let Some(session) = current.as_ref() {
             let same_profile = Arc::ptr_eq(&session.profile, &profile);
             let same_cwd = session.cwd == cwd;
             if same_profile && same_cwd && session.client.close_reason().is_none() {
@@ -302,8 +305,9 @@ impl AcpProvider {
                 resume = Some((session.session_id.clone(), session.memory.reopened()));
             }
         }
-        let session = Arc::new(profile.open_session(cwd, resume).await?);
-        sessions.insert(key, session.clone());
+        let servers = profile.mcp_servers(&request.tool_servers);
+        let session = Arc::new(profile.open_session(cwd, servers, resume).await?);
+        *current = Some(session.clone());
         Ok(session)
     }
 }
@@ -457,6 +461,14 @@ impl LaunchProfile {
         Ok(discovery)
     }
 
+    /// The servers the user configured, then those the host offers.
+    fn mcp_servers(&self, offered: &[Value]) -> Value {
+        let configured = self.config.mcp_servers.as_array().cloned();
+        let mut servers = configured.unwrap_or_default();
+        servers.extend_from_slice(offered);
+        Value::Array(servers)
+    }
+
     async fn spawn_error(&self, cwd: &str, error: std::io::Error) -> ProviderError {
         use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
 
@@ -492,9 +504,10 @@ impl LaunchProfile {
     async fn open_session(
         self: &Arc<Self>,
         cwd: String,
+        mcp_servers: Value,
         resume: Option<(String, Holds)>,
     ) -> Result<AcpSession, ProviderError> {
-        let mut session = self.launch(cwd.clone()).await?;
+        let mut session = self.launch(cwd.clone(), mcp_servers.clone()).await?;
         if let Some((id, holds)) = resume
             && session.loads_sessions
         {
@@ -505,7 +518,7 @@ impl LaunchProfile {
                 Err(error) => {
                     tracing::warn!(%error, "ACP session/load failed; starting a new session");
                     let _ = session.inner.child.lock().await.kill().await;
-                    session = self.launch(cwd).await?;
+                    session = self.launch(cwd, mcp_servers).await?;
                 }
             }
         }
@@ -530,7 +543,7 @@ impl LaunchProfile {
         let load = session.client.session_load(
             id,
             &session.cwd,
-            self.config.mcp_servers.clone(),
+            session.mcp_servers.clone(),
             session_meta(),
         );
         let loaded = tokio::time::timeout(LOAD_TIMEOUT, load)
@@ -555,11 +568,7 @@ impl LaunchProfile {
         } = launched;
         let created = session
             .client
-            .session_new(
-                &session.cwd,
-                self.config.mcp_servers.clone(),
-                session_meta(),
-            )
+            .session_new(&session.cwd, session.mcp_servers.clone(), session_meta())
             .await
             .map_err(|error| {
                 session.failure("session/new failed", format!("{error}{auth_hint}"))
@@ -574,7 +583,11 @@ impl LaunchProfile {
 
     /// Starts the agent and describes what it supports. The session itself
     /// does not exist yet.
-    async fn launch(self: &Arc<Self>, cwd: String) -> Result<Launched, ProviderError> {
+    async fn launch(
+        self: &Arc<Self>,
+        cwd: String,
+        mcp_servers: Value,
+    ) -> Result<Launched, ProviderError> {
         let connection = self.connect(&cwd).await?;
         let init = &connection.init;
         let loads_sessions =
@@ -594,6 +607,7 @@ impl LaunchProfile {
                 .and_then(Value::as_bool)
                 == Some(true),
             memory: SessionMemory::default(),
+            mcp_servers,
             native_steering: init.pointer("/_meta/steering/supported") == Some(&json!(true)),
             turn_lock: Mutex::new(()),
             sink: connection.sink,
@@ -1200,7 +1214,7 @@ impl ProviderDriver for AcpProvider {
         message: &Message,
         attachments: &[ProviderAttachment],
     ) -> Result<SteerDelivery, ProviderError> {
-        let Some(session) = self.sessions.lock().await.get(thread_id).cloned() else {
+        let Some(session) = self.sessions.get(thread_id).await else {
             return Ok(SteerDelivery::Unavailable);
         };
         let Some(steer) = session
@@ -1229,7 +1243,7 @@ impl ProviderDriver for AcpProvider {
         thread_id: ThreadId,
         run_id: RunId,
     ) -> Result<(), ProviderError> {
-        let Some(session) = self.sessions.lock().await.get(&thread_id).cloned() else {
+        let Some(session) = self.sessions.get(&thread_id).await else {
             return Ok(());
         };
         if let Some(active) = session
@@ -1284,7 +1298,7 @@ impl ProviderDriver for AcpProvider {
     }
 
     async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        if let Some(session) = self.sessions.lock().await.remove(&thread_id)
+        if let Some(session) = self.sessions.remove(&thread_id).await
             && let Err(error) = session.child.lock().await.kill().await
         {
             tracing::warn!(%error, "failed to kill ACP child process");
