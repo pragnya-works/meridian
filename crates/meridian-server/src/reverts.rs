@@ -202,12 +202,16 @@ async fn change_files(
         let recorded = effects.checkpoints.clone().ok_or_else(|| {
             RuntimeError::Revert("The snapshots of these turns are no longer there.".to_owned())
         })?;
+        let start = turns
+            .into_iter()
+            .next()
+            .ok_or(CommandRejection::CheckpointMissing)?;
         let files = Files::of(store, recorded, state.thread).await?;
         return files
             .run(move |store, workspace| match revert.status {
-                RevertStatus::Undoing => store.undo_revert(workspace, &revert.repositories),
+                RevertStatus::Undoing => store.undo_revert(workspace, &start, &revert.repositories),
                 _ => store
-                    .resume_revert(workspace, &revert.repositories)
+                    .resume_revert(workspace, &start, &revert.repositories)
                     .map_err(|error| {
                         format!("The revert was interrupted and could not go on. {error}")
                     }),

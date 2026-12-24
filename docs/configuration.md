@@ -80,7 +80,7 @@ Meridian records the files every turn changes, whichever tool the agent changed 
 - Only files the turns changed are touched, each going back to how the first of those turns found it. Commits, branches, the Git index and the conversation stay as they are. The agent is told with your next message.
 - Files recorded by size only, files that are ignored now, and files in a repository the turn itself created are left alone and listed.
 - If the files change between the review and the click, nothing is written and Meridian asks you to review again. A revert that is cut off by a restart is finished on the next launch.
-- **Undo** puts back what the revert replaced, except files that changed after it.
+- **Undo** puts back what the revert replaced, except files that changed after it. Once the thread has moved to a worktree, neither works for the turns before.
 - A revert waits its turn: it is refused while an agent works in the same folder, and messages sent meanwhile start when the files are back.
 
 Set `MERIDIAN_CHECKPOINTS=0` on the host to turn snapshots off. New reverts are then unavailable; undoing an earlier one still works.

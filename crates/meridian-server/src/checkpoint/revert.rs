@@ -128,23 +128,28 @@ impl CheckpointStore {
         self.swap(workspace, repositories)
     }
 
-    /// Goes on with a revert that was recorded and then cut off.
+    /// Goes on with a revert that began at `start`, was recorded and then cut
+    /// off.
     pub fn resume_revert(
         &self,
         workspace: Workspace<'_>,
+        start: &Checkpoint,
         repositories: &[RepositorySnapshot],
     ) -> Result<Applied, String> {
+        refuse_moved(workspace, [start])?;
         let lock = self.project_lock(workspace.project_id);
         let _guard = locked(&lock);
         self.swap(workspace, repositories.to_vec())
     }
 
-    /// Puts back what a revert replaced.
+    /// Puts back what a revert that began at `start` replaced.
     pub fn undo_revert(
         &self,
         workspace: Workspace<'_>,
+        start: &Checkpoint,
         repositories: &[RepositorySnapshot],
     ) -> Result<Applied, String> {
+        refuse_moved(workspace, [start])?;
         let lock = self.project_lock(workspace.project_id);
         let _guard = locked(&lock);
         self.refuse_busy(workspace, repositories.iter().map(|known| &known.path))?;
@@ -222,16 +227,7 @@ impl CheckpointStore {
     }
 
     fn plan(&self, workspace: Workspace<'_>, turns: &[Checkpoint]) -> Result<Plan, String> {
-        if turns
-            .iter()
-            .filter_map(|turn| turn.workspace.as_deref())
-            .any(|folder| folder != workspace.root)
-        {
-            return Err(
-                "This thread works in another folder now, so its earlier turns can’t be reverted."
-                    .to_owned(),
-            );
-        }
+        refuse_moved(workspace, turns)?;
         let mut plan = Plan {
             preview: RevertPreview {
                 plan: String::new(),
@@ -298,7 +294,9 @@ impl CheckpointStore {
             if let Some(revert) = &turn.revert
                 && revert.status == RevertStatus::Reverted
             {
-                steps.push((revert.updated_at, None, revert.repositories.clone()));
+                // Not when it last changed: an undo that failed since moved
+                // no file. No turn ran between the request and the files.
+                steps.push((revert.requested_at, None, revert.repositories.clone()));
             }
         }
         steps.sort_by_key(|(at, _, _)| *at);
@@ -505,6 +503,26 @@ impl CheckpointStore {
         }
         Ok(())
     }
+}
+
+/// A thread can move to a worktree of its own between turns. Its earlier turns
+/// changed the files it left behind, which are not its to write any more, and
+/// the same names in the worktree are other files.
+fn refuse_moved<'a>(
+    workspace: Workspace<'_>,
+    turns: impl IntoIterator<Item = &'a Checkpoint>,
+) -> Result<(), String> {
+    let mut folders = turns
+        .into_iter()
+        .filter_map(|turn| turn.workspace.as_deref());
+    if folders.any(|folder| folder != workspace.root) {
+        return Err(
+            "This thread works in another folder now, so files its earlier turns changed can’t \
+             be put back."
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 /// Commits both sides of a planned swap to the thread's snapshots.

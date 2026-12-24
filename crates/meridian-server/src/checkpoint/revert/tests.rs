@@ -198,7 +198,7 @@ impl Case {
         revert.status = RevertStatus::Undone;
         let repositories = revert.repositories.clone();
         self.store
-            .undo_revert(self.workspace(), &repositories)
+            .undo_revert(self.workspace(), &self.turns[from], &repositories)
             .unwrap()
     }
 }
@@ -325,6 +325,21 @@ fn what_the_user_changed_since_is_pointed_out_and_can_be_brought_back() {
 }
 
 #[test]
+fn an_undo_that_failed_does_not_make_later_turns_look_edited() {
+    let mut case = Case::new();
+    case.turn(|case| case.write("b.txt", "two\n"));
+    case.turn(|case| case.write("a.txt", "two\n"));
+    case.revert(1);
+    case.turn(|case| case.write("a.txt", "three\n"));
+    // The undo found nothing it could put back, and the revert holds.
+    case.turns[1].revert.as_mut().unwrap().updated_at = Utc::now();
+    assert_eq!(
+        files(&case.preview(0)),
+        [("a.txt", Restore, false), ("b.txt", Restore, false)]
+    );
+}
+
+#[test]
 fn an_edit_between_two_turns_is_pointed_out() {
     let mut case = Case::new();
     case.turn(|case| case.write("a.txt", "two\n"));
@@ -406,7 +421,7 @@ fn a_revert_cut_off_midway_goes_on_and_running_it_again_is_harmless() {
     for _ in 0..2 {
         let applied = case
             .store
-            .resume_revert(case.workspace(), &repositories)
+            .resume_revert(case.workspace(), &case.turns[0], &repositories)
             .unwrap();
         assert_eq!(applied.files, ["a.txt", "b.txt", "c.txt"]);
         assert_eq!(applied.kept, []);
@@ -758,13 +773,15 @@ fn another_threads_agent_in_the_same_files_holds_a_revert_off() {
             managed_worktrees: None,
         };
         case.store.capture_baseline(&turn);
-        let undo = case.store.undo_revert(case.workspace(), &repositories);
+        let undo = case
+            .store
+            .undo_revert(case.workspace(), &case.turns[0], &repositories);
         let preview = case.store.preview_revert(case.workspace(), &case.turns);
         assert_eq!(undo.is_err(), busy, "{folder:?}");
         assert_eq!(preview.is_err(), busy, "{folder:?}");
         case.store.capture(&turn);
         case.store
-            .resume_revert(case.workspace(), &repositories)
+            .resume_revert(case.workspace(), &case.turns[0], &repositories)
             .unwrap();
     }
 }

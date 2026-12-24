@@ -16,7 +16,9 @@ use meridian_provider::{
     ProviderRegistry, ProviderTurnRequest,
 };
 use meridian_server::transport::{ServerEnvelope, TransportConfig, serve};
-use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime};
+use meridian_server::{
+    CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, UpdateThreadInput,
+};
 use meridian_store::Store;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -424,6 +426,38 @@ async fn an_isolated_thread_is_reverted_in_its_worktree_alone() {
     app.revert(&thread, &turn).await;
     assert_eq!(read().await, "one\n");
     assert_eq!(app.read("a.txt").await, "mine\n");
+}
+
+#[tokio::test]
+async fn a_thread_that_moved_to_a_worktree_leaves_what_it_reverted_alone() {
+    let app = App::new().await;
+    let thread = app.thread(false).await;
+    let turn = app.turn(&thread, json!({"a.txt": "two\n"})).await;
+    app.revert(&thread, &turn).await;
+    app.runtime
+        .update_thread(UpdateThreadInput {
+            thread_id: thread.clone(),
+            title: None,
+            model_selection: None,
+            runtime_mode: None,
+            interaction_mode: None,
+            worktree_isolation: Some(true),
+        })
+        .await
+        .unwrap();
+    app.turn(&thread, json!({"b.txt": "two\n"})).await;
+    let state = app.runtime.load_thread(thread.clone()).await.unwrap();
+    let worktree = PathBuf::from(state.thread.unwrap().worktree_path.unwrap());
+    // The same name with the same text, and still another file.
+    let theirs = || async { fs::read_to_string(worktree.join("a.txt")).await.unwrap() };
+    assert_eq!(theirs().await, "one\n");
+
+    let undone = app.undo(&thread, &turn).await;
+    assert_eq!(status(&undone), RevertStatus::Reverted);
+    let error = undone.revert.unwrap().error.unwrap();
+    assert!(error.contains("works in another folder now"), "{error}");
+    assert_eq!(theirs().await, "one\n");
+    assert_eq!(app.read("a.txt").await, "one\n");
 }
 
 #[tokio::test]

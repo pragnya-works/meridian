@@ -85,7 +85,7 @@ fn a_link_swapped_in_midway_is_not_followed() {
     symlink(&outside, case.app.join("src")).unwrap();
     let applied = case
         .store
-        .resume_revert(case.workspace(), &repositories)
+        .resume_revert(case.workspace(), &case.turns[0], &repositories)
         .unwrap();
     assert_eq!(applied.files, [] as [&str; 0]);
     assert_eq!(applied.kept[0].reason, KeptReason::ChangedSince);
