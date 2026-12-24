@@ -1,9 +1,9 @@
+use super::content::AppScan;
 use super::view::{INSET, ROW};
-use super::{AppScan, Selected, launch, scan_apps, settle_open};
+use super::{Selected, launch, scan_apps, settle_open};
 use crate::local_open::{AppKind, LocalApp, LocalApps};
-use crate::pickers;
-use crate::theme;
 use crate::widgets::{self, Icon};
+use crate::{pickers, theme};
 use egui::{
     Align2, Color32, CornerRadius, Frame, Label, Margin, Rect, Response, RichText, Role,
     ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,

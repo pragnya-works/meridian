@@ -1,6 +1,5 @@
-use super::{
-    Host, PreviewJobs, Source, decode_image, icon_for, native_image, read_source, tile_detail,
-};
+use super::files::{icon_for, tile_detail};
+use super::jobs::{Host, PreviewJobs, Source, decode_image, native_image, read_source};
 use crate::attachments::SelectedAttachment;
 use crate::widgets::{self, Icon, TileArt};
 use egui::{ColorImage, Rect, Response, TextureHandle, TextureOptions, Ui, vec2};

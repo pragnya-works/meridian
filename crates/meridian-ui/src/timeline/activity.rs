@@ -1,5 +1,8 @@
+use super::messages::disclosure;
+use super::rail::{RAIL_GAP, connect, gap};
+use super::tool_call::tool_title;
 use super::tool_label::{Deed, deed};
-use super::{Entry, RAIL_GAP, SubAgents, TimelineContext, connect, disclosure, gap, tool_title};
+use super::{Entry, SubAgents, TimelineContext};
 use crate::theme;
 use crate::widgets::{self, Icon};
 use egui::{Rect, Ui};

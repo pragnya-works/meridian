@@ -1,4 +1,6 @@
-use super::{Entry, RAIL_TEXT, TimelineContext, rail_hover, rail_row, row_content, tool_title};
+use super::rail::{RAIL_TEXT, rail_hover, rail_row, row_content};
+use super::tool_call::tool_title;
+use super::{Entry, TimelineContext};
 use crate::theme;
 use crate::widgets::{self, Icon};
 use chrono::{DateTime, Utc};

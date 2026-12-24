@@ -1,11 +1,11 @@
-use super::{
-    MAX_DIFF_LINES, TimelineContext, caret, diff_frame, diff_lines, file_heading, parse_unified,
-};
+use super::TimelineContext;
+use super::diff_view::{MAX_DIFF_LINES, diff_frame, diff_lines, file_heading};
+use super::rail::caret;
 use crate::client::ClientCommand;
+use crate::diff::parse_unified;
 use crate::revert::{self, RevertDialog};
-use crate::selection;
-use crate::theme;
 use crate::widgets::{self, Icon};
+use crate::{selection, theme};
 use egui::{
     Align, Color32, CornerRadius, Frame, Id, Label, Layout, Margin, Response, RichText, Role,
     Sense, Stroke, Ui, UiBuilder, WidgetInfo, vec2,

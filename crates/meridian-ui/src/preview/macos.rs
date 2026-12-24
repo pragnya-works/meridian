@@ -14,7 +14,7 @@ use objc2_quick_look_thumbnailing::{
 use std::{path::Path, sync::Mutex, time::Duration};
 use tokio::sync::oneshot;
 
-use super::MAX_PREVIEW_SIDE;
+use super::jobs::MAX_PREVIEW_SIDE;
 
 pub(super) fn pdf(bytes: &[u8], index: usize) -> Result<(ColorImage, usize), &'static str> {
     const INVALID: &str = "This PDF is damaged or its page could not be rendered.";
@@ -63,7 +63,7 @@ pub(super) fn thumbnail(
     cancelled: &mut oneshot::Receiver<()>,
 ) -> Option<ColorImage> {
     let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    if !super::native_image(name)
+    if !super::jobs::native_image(name)
         && !matches!(
             ext.as_str(),
             "doc"

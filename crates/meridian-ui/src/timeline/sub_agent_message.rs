@@ -1,11 +1,10 @@
+use super::TimelineContext;
+use super::messages::{copy_message, reveal};
 use super::sub_agent_composer::{can_message, is_sending, send};
-use super::{TimelineContext, copy_message, reveal};
-use crate::selection;
-use crate::theme;
 use crate::widgets::{self, Icon};
-use egui::{
-    Align, CornerRadius, Frame, Id, Layout, Margin, RichText, TextFormat, Ui, text::LayoutJob, vec2,
-};
+use crate::{selection, theme};
+use egui::text::LayoutJob;
+use egui::{Align, CornerRadius, Frame, Id, Layout, Margin, RichText, TextFormat, Ui, vec2};
 use meridian_core::domain::{ThreadState, TurnItem, TurnItemStatus};
 
 pub(super) fn show(

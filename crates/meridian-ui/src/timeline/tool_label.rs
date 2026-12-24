@@ -1,4 +1,4 @@
-use super::first_baseline;
+use super::tool_call::first_baseline;
 use crate::{
     theme,
     widgets::{self, Icon},
@@ -182,7 +182,7 @@ pub(super) fn paint(
         TurnItemStatus::Failed => widgets::paint_icon(ui, node, icon, theme::danger()),
         _ => widgets::paint_icon(ui, node, icon, theme::text_faint()),
     }
-    let mut x = rect.left() + super::RAIL_TEXT;
+    let mut x = rect.left() + super::rail::RAIL_TEXT;
     let right = rect.right() - if open.is_some() { 20.0 } else { 0.0 };
     let painter = ui.painter().with_clip_rect(rect);
     let mut baseline = None;
@@ -223,7 +223,7 @@ pub(super) fn paint(
     });
     let elided = galley.elided || target != title;
     if let Some(open) = open {
-        super::rail_caret(ui, open, (x + galley.size().x).min(right), rect.center().y);
+        super::rail::rail_caret(ui, open, (x + galley.size().x).min(right), rect.center().y);
     }
     painter.galley(pos2(x, top), galley, theme::text_muted());
     elided

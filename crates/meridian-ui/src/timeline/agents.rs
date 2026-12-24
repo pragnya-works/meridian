@@ -1,9 +1,8 @@
-use super::sub_agent_composer;
+use super::messages::prose_styles;
 use super::subagent::{self, Phase, SubAgents, name};
-use super::{Entry, TimelineContext, entries, prose_styles, show_rows};
-use crate::selection;
-use crate::theme;
+use super::{Entry, TimelineContext, entries, show_rows, sub_agent_composer};
 use crate::widgets::{self, Icon};
+use crate::{selection, theme};
 use egui::{
     Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, Vec2, pos2, vec2,

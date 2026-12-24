@@ -1,9 +1,10 @@
-use super::{TimelineContext, diff_view, display_command, subagent};
+use super::diff_view::diff_view;
+use super::tool_call::display_command;
+use super::{TimelineContext, subagent};
 use crate::client::ClientCommand;
 use crate::diff::file_diffs;
-use crate::selection;
-use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
+use crate::{selection, theme};
 use egui::epaint::Shadow;
 use egui::{
     Align, Align2, CornerRadius, Frame, Id, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2, vec2,
