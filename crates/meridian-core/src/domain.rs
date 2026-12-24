@@ -321,6 +321,10 @@ pub struct TurnItem {
     pub thread_id: ThreadId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<RunId>,
+    /// The tool call that launched the sub-agent this item belongs to. Items
+    /// of the thread's own agent have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_item_id: Option<TurnItemId>,
     pub ordinal: u32,
     pub kind: TurnItemKind,
     pub status: TurnItemStatus,
@@ -478,6 +482,9 @@ pub struct RuntimeRequest {
     pub thread_id: ThreadId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<RunId>,
+    /// The tool call that launched the sub-agent asking, if one asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_item_id: Option<TurnItemId>,
     pub kind: ProviderRequestKind,
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -625,6 +632,7 @@ mod tests {
             id: TurnItemId::new(),
             thread_id: ThreadId::new(),
             run_id: None,
+            parent_item_id: None,
             ordinal: 1,
             kind: TurnItemKind::AssistantMessage,
             status: TurnItemStatus::Streaming,
@@ -663,6 +671,7 @@ mod tests {
             id: RuntimeRequestId::new(),
             thread_id: ThreadId::new(),
             run_id: None,
+            parent_item_id: None,
             kind: ProviderRequestKind::UserInput,
             prompt: "Choose".to_owned(),
             payload: Some(serde_json::to_value(&form).unwrap()),
@@ -735,6 +744,7 @@ mod tests {
                 id: TurnItemId::new(),
                 thread_id,
                 run_id: None,
+                parent_item_id: None,
                 ordinal: 9,
                 kind: TurnItemKind::AssistantMessage,
                 status: TurnItemStatus::Completed,

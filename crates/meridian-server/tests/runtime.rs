@@ -352,6 +352,7 @@ async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
             thread_id: thread_id.clone(),
             run_id: first.clone(),
             request_id: request_id.clone(),
+            parent_item_id: None,
             kind: meridian_core::domain::ProviderRequestKind::UserInput,
             prompt: "Agent needs your input".into(),
             payload: Some(serde_json::json!({"intro":null,"questions":[{
@@ -755,6 +756,7 @@ impl meridian_provider::ProviderDriver for PermissionProbeProvider {
                 thread_id: thread_id.clone(),
                 run_id: run_id.clone(),
                 request_id: request_id.clone(),
+                parent_item_id: None,
                 kind: meridian_core::domain::ProviderRequestKind::Permission,
                 prompt: "Run the test command?".to_owned(),
                 payload: None,

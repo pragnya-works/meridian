@@ -173,7 +173,13 @@ fn transcript(
         .collect();
     runs.sort_by_key(|run| run.ordinal);
 
-    let tool_count = state.turn_items.iter().filter(|item| is_tool(item)).count();
+    // A sub-agent's calls never use up what the agent's own calls may keep.
+    let own_tool = |item: &TurnItem| is_tool(item) && item.parent_item_id.is_none();
+    let tool_count = state
+        .turn_items
+        .iter()
+        .filter(|item| own_tool(item))
+        .count();
     let mut tool_index = 0;
     let older_tools = tool_count.saturating_sub(RECENT_TOOLS);
     let mut items: Vec<&TurnItem> = state.turn_items.iter().collect();
@@ -182,7 +188,7 @@ fn transcript(
     let mut entries = Vec::new();
     for item in &items {
         // Counted across the whole thread so "recent" means recent.
-        let output_cap = if is_tool(item) {
+        let output_cap = if own_tool(item) {
             tool_index += 1;
             if tool_index > older_tools {
                 RECENT_OUTPUT_CAP
@@ -190,7 +196,7 @@ fn transcript(
                 OLD_OUTPUT_CAP
             }
         } else {
-            0
+            OLD_OUTPUT_CAP
         };
         let Some(run) = runs
             .iter()
@@ -253,6 +259,12 @@ fn describe(
 ) -> Option<(String, Keep)> {
     let text = item.text.as_deref().unwrap_or_default();
     let title = item.title.as_deref().unwrap_or_default();
+    // The agent reading this record never said or did what its sub-agents did.
+    let (speaker, plan, actor) = if item.parent_item_id.is_some() {
+        ("Sub-agent", "Sub-agent's plan", "Sub-agent tool call")
+    } else {
+        ("You", "Your plan", "Tool call")
+    };
     match item.kind {
         TurnItemKind::UserMessage => {
             // A steering message the agent never took.
@@ -271,20 +283,20 @@ fn describe(
             }
             Some((entry, Keep::Request))
         }
-        TurnItemKind::AssistantMessage if !text.is_empty() => {
-            Some((format!("You: {}", excerpt(text, ASSISTANT_CAP)), Keep::Work))
-        }
-        TurnItemKind::Plan | TurnItemKind::ProposedPlan if !text.is_empty() => Some((
-            format!("Your plan:\n{}", excerpt(text, PLAN_CAP)),
+        TurnItemKind::AssistantMessage if !text.is_empty() => Some((
+            format!("{speaker}: {}", excerpt(text, ASSISTANT_CAP)),
             Keep::Work,
         )),
+        TurnItemKind::Plan | TurnItemKind::ProposedPlan if !text.is_empty() => {
+            Some((format!("{plan}:\n{}", excerpt(text, PLAN_CAP)), Keep::Work))
+        }
         TurnItemKind::ToolCall | TurnItemKind::CommandOutput => {
             let state = match item.status {
                 TurnItemStatus::Completed => "",
                 TurnItemStatus::Failed => " (failed)",
                 _ => " (did not finish)",
             };
-            let mut entry = format!("Tool call{state}: {}", excerpt(title, INPUT_CAP));
+            let mut entry = format!("{actor}{state}: {}", excerpt(title, INPUT_CAP));
             if let Some(input) = tool_input(item.payload.as_ref()) {
                 let _ = write!(entry, "\n  input: {}", excerpt(&input, INPUT_CAP));
             }

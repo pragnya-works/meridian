@@ -181,6 +181,7 @@ impl ProviderDriver for ShellAgent {
                     thread_id: request.thread.id.clone(),
                     run_id: request.run.id.clone(),
                     item_id: TurnItemId::new(),
+                    parent_item_id: None,
                     kind: TurnItemKind::ToolCall,
                     status,
                     title: Some("Tool".to_owned()),

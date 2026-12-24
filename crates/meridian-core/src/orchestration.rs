@@ -22,6 +22,7 @@ use serde_json::Value;
 mod agent;
 mod delete;
 mod git_operations;
+mod provider_items;
 
 use git_operations::{git_decision, git_operation, request_git_operation};
 
@@ -201,6 +202,9 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         run_id: RunId,
         request_id: RuntimeRequestId,
+        /// The tool call that launched the sub-agent asking, if one asks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_item_id: Option<TurnItemId>,
         kind: ProviderRequestKind,
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,6 +235,9 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         run_id: RunId,
         item_id: TurnItemId,
+        /// The tool call that launched the sub-agent this item belongs to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_item_id: Option<TurnItemId>,
         kind: TurnItemKind,
         status: TurnItemStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -606,6 +613,8 @@ pub enum CommandRejection {
     SteerInFlight,
     #[error("message text is empty")]
     EmptyMessage,
+    #[error("the tool call that launched this sub-agent is not part of the turn")]
+    ParentItemMissing,
     #[error("runtime request does not exist or is already resolved")]
     RuntimeRequestMissing,
     #[error("the answers do not match the questions")]
@@ -690,6 +699,12 @@ impl Orchestrator {
         command: &OrchestrationCommand,
         now: DateTime<Utc>,
     ) -> Result<CommandDecision, CommandRejection> {
+        let report = |thread_id, run_id| provider_items::Report {
+            state,
+            thread_id,
+            run_id,
+            now,
+        };
         match command {
             OrchestrationCommand::ThreadCreate {
                 thread_id,
@@ -1184,129 +1199,32 @@ impl Orchestrator {
                 delta,
                 stream_timing,
                 ..
-            } => {
-                if find_run(state, thread_id, run_id)?.status.is_terminal() {
-                    return Err(CommandRejection::RunAlreadyTerminal);
-                }
-                let existing = state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == *message_id);
-                let mut message = existing.cloned().unwrap_or_else(|| Message {
-                    id: message_id.clone(),
-                    thread_id: thread_id.clone(),
-                    run_id: Some(run_id.clone()),
-                    role: MessageRole::Assistant,
-                    text: String::new(),
-                    attachments: vec![],
-                    status: MessageStatus::Streaming,
-                    created_at: now,
-                    updated_at: now,
-                });
-                if *delta {
-                    message.text.push_str(text);
-                } else {
-                    message.text = text.clone();
-                }
-                message.updated_at = now;
-
-                // Each assistant message owns one timeline item so text that
-                // arrives between tool calls keeps its position in the turn.
-                let existing_item = state.turn_items.iter().find(|item| {
-                    item.kind == TurnItemKind::AssistantMessage
-                        && item
-                            .payload
-                            .as_ref()
-                            .and_then(|payload| payload.get("message_id"))
-                            .and_then(Value::as_str)
-                            == Some(message_id.as_str())
-                });
-                let mut payload = serde_json::json!({ "message_id": message_id });
-                let timing = (*stream_timing)
-                    .or_else(|| existing_item.filter(|_| *delta)?.assistant_stream_timing());
-                if let Some(timing) = timing {
-                    payload["stream_timing"] = serde_json::json!(timing);
-                }
-                let item = TurnItem {
-                    id: existing_item
-                        .map(|item| item.id.clone())
-                        .unwrap_or_else(TurnItemId::new),
-                    thread_id: thread_id.clone(),
-                    run_id: Some(run_id.clone()),
-                    ordinal: existing_item
-                        .map(|item| item.ordinal)
-                        .unwrap_or_else(|| state.next_item_ordinal()),
-                    kind: TurnItemKind::AssistantMessage,
-                    status: TurnItemStatus::Streaming,
-                    title: None,
-                    text: Some(message.text.clone()),
-                    payload: Some(payload),
-                    created_at: existing_item.map(|item| item.created_at).unwrap_or(now),
-                    updated_at: now,
-                };
-
-                Ok(CommandDecision {
-                    events: vec![
-                        DomainEvent::new(
-                            thread_id.clone(),
-                            Some(run_id.clone()),
-                            now,
-                            DomainEventKind::MessageUpdated { message },
-                        ),
-                        DomainEvent::new(
-                            thread_id.clone(),
-                            Some(run_id.clone()),
-                            now,
-                            DomainEventKind::TurnItemUpdated { item },
-                        ),
-                    ],
-                    effects: vec![],
-                })
-            }
+            } => provider_items::assistant_message(
+                report(thread_id, run_id),
+                message_id,
+                text,
+                *delta,
+                *stream_timing,
+            ),
             OrchestrationCommand::ProviderPermissionRequest {
                 thread_id,
                 run_id,
                 request_id,
+                parent_item_id,
                 kind,
                 prompt,
                 payload,
                 ..
-            } => {
-                let run = find_run(state, thread_id, run_id)?;
-                if state
-                    .runtime_requests
-                    .iter()
-                    .any(|request| request.id == *request_id)
-                {
-                    return Err(CommandRejection::RuntimeRequestMissing);
-                }
-                let cancelled = run.status.is_terminal() || run.status == RunStatus::Interrupting;
-                let is_question = *kind == ProviderRequestKind::UserInput;
-                let request = RuntimeRequest {
-                    id: request_id.clone(),
-                    thread_id: thread_id.clone(),
-                    run_id: Some(run_id.clone()),
-                    kind: kind.clone(),
-                    prompt: prompt.clone(),
-                    payload: payload.clone(),
-                    created_at: now,
-                    resolved_at: cancelled.then_some(now),
-                    decision: (cancelled && !is_question).then_some(PermissionDecision::Cancel),
-                    input_status: (cancelled && is_question).then_some(InputStatus::Closed),
-                };
-                if is_question && !request.question_form().is_some_and(|form| form.is_valid()) {
-                    return Err(CommandRejection::InvalidUserInput);
-                }
-                Ok(CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        Some(run_id.clone()),
-                        now,
-                        DomainEventKind::RuntimeRequestUpdated { request },
-                    )],
-                    effects: vec![],
-                })
-            }
+            } => provider_items::permission_request(
+                report(thread_id, run_id),
+                provider_items::Ask {
+                    request_id,
+                    parent_item_id: parent_item_id.as_ref(),
+                    kind,
+                    prompt,
+                    payload: payload.as_ref(),
+                },
+            ),
             OrchestrationCommand::PermissionResolve {
                 thread_id,
                 request_id,
@@ -1394,6 +1312,7 @@ impl Orchestrator {
                 thread_id,
                 run_id,
                 item_id,
+                parent_item_id,
                 kind,
                 status,
                 title,
@@ -1401,49 +1320,19 @@ impl Orchestrator {
                 payload,
                 append_text,
                 ..
-            } => {
-                if find_run(state, thread_id, run_id)?.status.is_terminal() {
-                    return Err(CommandRejection::RunAlreadyTerminal);
-                }
-                let existing = state
-                    .turn_items
-                    .iter()
-                    .find(|item| item.id == *item_id && item.run_id.as_ref() == Some(run_id));
-                let item = TurnItem {
-                    id: item_id.clone(),
-                    thread_id: thread_id.clone(),
-                    run_id: Some(run_id.clone()),
-                    ordinal: existing
-                        .map(|item| item.ordinal)
-                        .unwrap_or_else(|| state.next_item_ordinal()),
-                    kind: kind.clone(),
-                    status: status.clone(),
-                    title: title
-                        .clone()
-                        .or_else(|| existing.and_then(|item| item.title.clone())),
-                    text: match (text, existing.and_then(|item| item.text.as_ref())) {
-                        (Some(text), Some(previous)) if *append_text => {
-                            Some(format!("{previous}{text}"))
-                        }
-                        (Some(text), _) => Some(text.clone()),
-                        (None, previous) => previous.cloned(),
-                    },
-                    payload: payload
-                        .clone()
-                        .or_else(|| existing.and_then(|item| item.payload.clone())),
-                    created_at: existing.map(|item| item.created_at).unwrap_or(now),
-                    updated_at: now,
-                };
-                Ok(CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        Some(run_id.clone()),
-                        now,
-                        DomainEventKind::TurnItemUpdated { item },
-                    )],
-                    effects: vec![],
-                })
-            }
+            } => provider_items::turn_item(
+                report(thread_id, run_id),
+                provider_items::ItemUpdate {
+                    item_id,
+                    parent_item_id: parent_item_id.as_ref(),
+                    kind,
+                    status,
+                    title: title.as_ref(),
+                    text: text.as_ref(),
+                    payload: payload.as_ref(),
+                    append_text: *append_text,
+                },
+            ),
             OrchestrationCommand::ProviderTurnFinished {
                 thread_id,
                 run_id,
@@ -2018,6 +1907,7 @@ fn queued_user_turn(
         id: TurnItemId::new(),
         thread_id: thread_id.clone(),
         run_id: Some(run_id.clone()),
+        parent_item_id: None,
         ordinal: state.next_item_ordinal(),
         kind: TurnItemKind::UserMessage,
         status: TurnItemStatus::Completed,

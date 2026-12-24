@@ -4,12 +4,17 @@
 //! file-change approval, `wait` streams one delta and blocks until
 //! `turn/interrupt`, `fail` ends the turn with an error, `early` completes the
 //! turn before answering `turn/start`, `unknown` sends an unsupported request,
-//! and `crash` exits mid-turn. Replies echo the policy, model, and thread so
+//! `crash` exits mid-turn, and `script:` plays messages the test wrote (see
+//! `mock_script`), where `$ROOT` and `$TURN` name the thread and turn. Replies echo the policy, model, and thread so
 //! tests can see what the client sent.
 
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
+
+#[path = "mock_script/mod.rs"]
+mod mock_script;
+use mock_script::Script;
 
 fn write(value: Value) {
     let mut stdout = io::stdout().lock();
@@ -179,6 +184,7 @@ struct Server {
     ephemeral: HashSet<String>,
     pending: Option<Pending>,
     waiting: Option<Turn>,
+    script: Option<Script>,
 }
 
 fn assert_image_attachment(input: &Value) {
@@ -227,6 +233,13 @@ impl Server {
                 json!({ "id": id, "result": { "turn": { "id": turn.id, "status": "inProgress", "items": [] } } }),
             );
         };
+        let names = [("$ROOT", turn.thread.as_str()), ("$TURN", turn.id.as_str())];
+        if let Some(script) = Script::parse(&prompt, &names, self.script.take()) {
+            respond(&turn);
+            turn.started();
+            self.script.insert(script).play(write);
+            return;
+        }
         if prompt.contains("early") {
             turn.started();
             turn.message("msg-early", "early bird");
@@ -320,6 +333,11 @@ impl Server {
     }
 
     fn on_response(&mut self, value: &Value) {
+        if let Some(script) = &mut self.script {
+            script.receive(value.clone());
+            script.play(write);
+            return;
+        }
         match self.pending.take() {
             Some(Pending::Approval(turn, what)) => {
                 let decision = value["result"]["decision"]
@@ -447,6 +465,10 @@ impl Server {
             }
             "turn/interrupt" => {
                 write(json!({ "id": id, "result": {} }));
+                if let Some(script) = &mut self.script {
+                    script.receive(json!({ "interrupt": params["threadId"] }));
+                    script.play(write);
+                }
                 if let Some(turn) = self.waiting.take()
                     && params["turnId"].as_str() == Some(turn.id.as_str())
                 {

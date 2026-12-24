@@ -435,6 +435,7 @@ impl ProviderDriver for NavigationProvider {
                         thread_id: thread_id.clone(),
                         run_id: run_id.clone(),
                         item_id: meridian_core::ids::TurnItemId::new(),
+                        parent_item_id: None,
                         kind: TurnItemKind::ToolCall,
                         status: meridian_core::domain::TurnItemStatus::Completed,
                         title: Some(title.into()),
@@ -565,6 +566,16 @@ impl ProviderDriver for QuestionProvider {
         .await?;
         let request_id = RuntimeRequestId::new();
         let response = request.permission_handler.register_user_input(&request_id);
+        let open_question = |id: &str, prompt: &str, secret| Question {
+            id: id.into(),
+            header: None,
+            prompt: prompt.into(),
+            options: vec![],
+            multiple: false,
+            required: true,
+            secret,
+            text: TextAnswer::Instead,
+        };
         let form = QuestionForm {
             intro: None,
             questions: vec![
@@ -587,32 +598,15 @@ impl ProviderDriver for QuestionProvider {
                     secret: false,
                     text: TextAnswer::Alongside,
                 },
-                Question {
-                    id: "details".into(),
-                    header: None,
-                    prompt: "What constraints apply?".into(),
-                    options: vec![],
-                    multiple: false,
-                    required: true,
-                    secret: false,
-                    text: TextAnswer::Instead,
-                },
-                Question {
-                    id: "custom".into(),
-                    header: None,
-                    prompt: "How should we deploy?".into(),
-                    options: vec![],
-                    multiple: false,
-                    required: true,
-                    secret: true,
-                    text: TextAnswer::Instead,
-                },
+                open_question("details", "What constraints apply?", false),
+                open_question("custom", "How should we deploy?", true),
             ],
         };
         send(ProviderEvent::PermissionRequested {
             thread_id: thread_id.clone(),
             run_id: run_id.clone(),
             request_id: request_id.clone(),
+            parent_item_id: None,
             kind: meridian_core::domain::ProviderRequestKind::UserInput,
             prompt: "Agent needs your input".into(),
             payload: Some(serde_json::to_value(form).unwrap()),

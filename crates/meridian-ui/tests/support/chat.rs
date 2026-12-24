@@ -34,6 +34,7 @@ pub fn chat(status: RunStatus, rows: &[Row<'_>]) -> Harness<'static, Shell> {
             id: TurnItemId::new(),
             thread_id: thread.id.clone(),
             run_id: Some(run.clone()),
+            parent_item_id: None,
             ordinal: index as u32 + 1,
             kind: kind.clone(),
             status: TurnItemStatus::Completed,

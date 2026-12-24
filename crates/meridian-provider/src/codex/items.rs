@@ -108,13 +108,35 @@ impl ToolSummary {
                 "read",
             ),
             "collabAgentToolCall" => (
-                "Delegate to agent".to_owned(),
+                match str_field("tool") {
+                    "sendInput" => "Message agent",
+                    "resumeAgent" => "Resume agent",
+                    "wait" => "Wait for agents",
+                    "closeAgent" => "Close agent",
+                    _ => "Delegate to agent",
+                }
+                .to_owned(),
                 item.get("prompt")
                     .and_then(Value::as_str)
                     .map(|prompt| head(prompt, OUTPUT_TAIL_BYTES)),
                 pick(&["tool", "model", "receiverThreadIds"]),
                 "other",
             ),
+            "subAgentActivity" => {
+                // An agent path reads like "/root/reviewer".
+                let name = str_field("agentPath").rsplit('/').next();
+                let name = name.filter(|name| !name.is_empty()).unwrap_or("agent");
+                let verb = match str_field("kind") {
+                    "interacted" => "Message",
+                    _ => "Delegate to",
+                };
+                (
+                    format!("{verb} {name}"),
+                    None,
+                    pick(&["agentPath", "agentThreadId"]),
+                    "other",
+                )
+            }
             other => (title_case(other), None, Map::new(), "other"),
         };
         payload.insert("kind".to_owned(), json!(tool_kind));

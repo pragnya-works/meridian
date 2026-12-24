@@ -47,6 +47,7 @@ fn markdown_item(thread: &Thread, ordinal: u32, text: impl Into<String>) -> Turn
         id: TurnItemId::new(),
         thread_id: thread.id.clone(),
         run_id: None,
+        parent_item_id: None,
         ordinal,
         kind: TurnItemKind::AssistantMessage,
         status: TurnItemStatus::Completed,
@@ -620,6 +621,7 @@ fn clicking_allow_resolves_the_pending_approval() {
         id: request_id.clone(),
         thread_id: thread.id.clone(),
         run_id: Some(run_id),
+        parent_item_id: None,
         kind: ProviderRequestKind::Command,
         prompt: "cargo test".to_owned(),
         payload: None,
@@ -839,7 +841,6 @@ fn choosing_advertised_reasoning_applies_the_opaque_effort_id() {
 #[test]
 fn compact_thread_keeps_tool_details_and_composer_controls_inside_the_window() {
     use meridian_core::domain::{TurnItem, TurnItemKind, TurnItemStatus};
-    use meridian_core::ids::TurnItemId;
 
     let (mut shell, _, mut thread) = shell_with_thread("Narrow tool timeline");
     let provider = "Provider name ".repeat(10);
@@ -869,17 +870,11 @@ fn compact_thread_keeps_tool_details_and_composer_controls_inside_the_window() {
 
     let command = format!("cargo test -- {}", "long-argument-".repeat(30));
     let tool = TurnItem {
-        id: TurnItemId::new(),
-        thread_id: thread.id.clone(),
-        run_id: None,
-        ordinal: 1,
         kind: TurnItemKind::ToolCall,
         status: TurnItemStatus::Failed,
         title: Some(command.clone()),
-        text: Some("Test executable returned an error".to_owned()),
         payload: Some(serde_json::json!({"kind": "execute", "exitCode": 101, "durationMs": 1200})),
-        created_at: now(),
-        updated_at: now(),
+        ..markdown_item(&thread, 1, "Test executable returned an error")
     };
     shell.model.clear_thread_selection();
     shell.model.select_thread(thread.id.clone());

@@ -16,6 +16,8 @@ use meridian_acp::{
 };
 
 mod config;
+mod subagents;
+mod tool_calls;
 mod wire;
 use config::{Catalog, Discovery, LiveConfig, Setting};
 use meridian_core::domain::{
@@ -24,17 +26,19 @@ use meridian_core::domain::{
 };
 use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+use subagents::{Subagents, launch_tag};
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tool_calls::ToolCall;
 use wire::{
     auth_hint, content_text, invalid_params, io_error, last_lines, normalize, permission_response,
-    plan_text, stop_status, tool_status, tool_text,
+    plan_text, stop_status, tool_status,
 };
 
 use crate::continuity::{Binding, Holds, SessionMemory, with_preamble};
@@ -184,13 +188,17 @@ fn failure(
     ProviderError::Runtime(format!("{agent_name}: {context}: {error}{detail}"))
 }
 
-/// Clears the turn sink when a turn ends, including early returns.
-struct SinkGuard(TurnSink);
+/// Unregisters a turn when it ends, including early returns. A sub-agent can
+/// still wait for an approval then; losing the turn cancels it.
+struct TurnGuard(Arc<AcpSession>);
 
-impl Drop for SinkGuard {
+impl Drop for TurnGuard {
     fn drop(&mut self) {
-        if let Ok(mut sink) = self.0.lock() {
+        if let Ok(mut sink) = self.0.sink.lock() {
             *sink = None;
+        }
+        if let Ok(mut active) = self.0.active.lock() {
+            *active = None;
         }
     }
 }
@@ -958,11 +966,10 @@ impl ProviderDriver for AcpProvider {
         events: mpsc::Sender<ProviderEvent>,
     ) -> Result<(), ProviderError> {
         let session = self.session_for(&request).await?;
-        let _turn_guard = session.turn_lock.lock().await;
+        let _turn_lock = session.turn_lock.lock().await;
         session.profile.apply_settings(&session, &request).await?;
         let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
         *session.sink.lock().expect("ACP sink mutex poisoned") = Some(turn_tx);
-        let _sink_guard = SinkGuard(session.sink.clone());
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (steer_tx, mut steer_rx) = mpsc::unbounded_channel();
         *session.active.lock().expect("ACP turn mutex poisoned") = Some(ActiveTurn {
@@ -970,6 +977,7 @@ impl ProviderDriver for AcpProvider {
             cancel: cancel_tx,
             steer: steer_tx,
         });
+        let _guard = TurnGuard(session.clone());
 
         let preamble = session
             .memory
@@ -996,6 +1004,7 @@ impl ProviderDriver for AcpProvider {
             reasoning: None,
             plan: None,
             tools: HashMap::new(),
+            subagents: Subagents::default(),
             question_tools: Default::default(),
             open_permissions: Arc::default(),
             resend: None,
@@ -1396,11 +1405,6 @@ impl LaunchProfile {
     }
 }
 
-struct ToolCall {
-    item_id: TurnItemId,
-    payload: Map<String, Value>,
-}
-
 struct TurnState {
     binding: Binding,
     session: Arc<AcpSession>,
@@ -1419,6 +1423,7 @@ struct TurnState {
     reasoning: Option<TurnItemId>,
     plan: Option<TurnItemId>,
     tools: HashMap<String, ToolCall>,
+    subagents: Subagents,
     question_tools: std::collections::HashSet<String>,
     /// Permission requests still waiting for the user.
     open_permissions: Arc<AtomicUsize>,
@@ -1494,6 +1499,7 @@ impl TurnState {
         self.message = None;
         self.plan = None;
         self.question_tools.clear();
+        self.end_subagents().await?;
         for tool in std::mem::take(&mut self.tools).into_values() {
             let status = tool_status(tool.payload.get("status").and_then(Value::as_str));
             if matches!(status, TurnItemStatus::Pending | TurnItemStatus::Streaming) {
@@ -1535,7 +1541,7 @@ impl TurnState {
                             | "tool_call_update"
                             | "plan"
                     )
-                );
+                ) && launch_tag(&update).is_none();
                 self.binding
                     .report(
                         answered,
@@ -1547,10 +1553,11 @@ impl TurnState {
                 self.on_update(update, received_at).await
             }
             AcpClientEvent::Request { id, method, params } => {
-                // Asking the client for anything is an answer too.
+                // Asking the client for anything is an answer too, unless a
+                // sub-agent left over from an earlier turn asks.
                 self.binding
                     .report(
-                        true,
+                        launch_tag(&params["toolCall"]).is_none(),
                         &self.session.memory,
                         &self.session.session_id,
                         &self.events,
@@ -1577,6 +1584,9 @@ impl TurnState {
         update: Value,
         received_at: Instant,
     ) -> Result<(), ProviderError> {
+        if let Some(launch) = self.launch_of(&update) {
+            return self.on_subagent_update(&launch, &update).await;
+        }
         match update.get("sessionUpdate").and_then(Value::as_str) {
             // The pump applied them before passing the update on.
             Some("config_option_update" | "current_mode_update") => Ok(()),
@@ -1648,60 +1658,7 @@ impl TurnState {
             Some("tool_call") | Some("tool_call_update") => {
                 self.message = None;
                 self.settle_reasoning().await?;
-                let Some(external_id) = update.get("toolCallId").and_then(Value::as_str) else {
-                    return Ok(());
-                };
-                if update.get("name").and_then(Value::as_str) == Some("AskUserQuestion")
-                    || update
-                        .pointer("/_meta/claudeCode/toolName")
-                        .and_then(Value::as_str)
-                        == Some("AskUserQuestion")
-                {
-                    self.question_tools.insert(external_id.to_owned());
-                }
-                if self.question_tools.contains(external_id) {
-                    return Ok(());
-                }
-                let tool = self
-                    .tools
-                    .entry(external_id.to_owned())
-                    .or_insert_with(|| ToolCall {
-                        item_id: TurnItemId::new(),
-                        payload: Map::new(),
-                    });
-                if let Value::Object(fields) = &update {
-                    for (key, value) in fields {
-                        if key != "sessionUpdate" && !value.is_null() {
-                            tool.payload.insert(key.clone(), value.clone());
-                        }
-                    }
-                }
-                let payload = Value::Object(tool.payload.clone());
-                let item_id = tool.item_id.clone();
-                let status = tool_status(payload.get("status").and_then(Value::as_str));
-                if self.session.opencode
-                    && payload["name"] == "question"
-                    && matches!(status, TurnItemStatus::Pending | TurnItemStatus::Streaming)
-                {
-                    // OpenCode starts the tool before asking. Only show the tool
-                    // if it finishes without an elicitation to replace it.
-                    return Ok(());
-                }
-                let title = payload
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let text = tool_text(payload.get("content"));
-                self.emit(self.item(
-                    item_id,
-                    TurnItemKind::ToolCall,
-                    status,
-                    title,
-                    text,
-                    Some(payload),
-                    false,
-                ))
-                .await
+                self.on_tool_call(&update, None).await
             }
             _ => Ok(()),
         }
@@ -1722,6 +1679,7 @@ impl TurnState {
             thread_id: self.thread_id.clone(),
             run_id: self.run_id.clone(),
             item_id,
+            parent_item_id: None,
             kind,
             status,
             title,
@@ -1738,12 +1696,8 @@ impl TurnState {
         params: Value,
     ) -> Result<(), ProviderError> {
         let response = match method {
-            "session/request_permission" => {
-                self.settle_reasoning().await?;
-                return self.on_permission(id, params).await;
-            }
+            "session/request_permission" => return self.on_permission(id, params).await,
             "elicitation/create" | "session/create_elicitation" => {
-                self.settle_reasoning().await?;
                 return self.on_elicitation(id, params).await;
             }
             "fs/read_text_file" => self.read_text_file(&params).await,
@@ -1769,11 +1723,13 @@ impl TurnState {
         let form = matches_session
             .then(|| acp_form(&params, self.session.opencode))
             .flatten();
+        let parent_item_id = self.begin_request(&params).await?;
         let admission = self
             .input
             .open(
                 &self.session.client,
                 id,
+                parent_item_id,
                 form,
                 InputReply::Acp(Default::default()),
                 None,
@@ -1802,6 +1758,7 @@ impl TurnState {
     }
 
     async fn on_permission(&mut self, id: Value, params: Value) -> Result<(), ProviderError> {
+        let parent_item_id = self.begin_request(&params["toolCall"]).await?;
         let tool_kind = params
             .pointer("/toolCall/kind")
             .and_then(Value::as_str)
@@ -1833,6 +1790,7 @@ impl TurnState {
             thread_id: self.thread_id.clone(),
             run_id: self.run_id.clone(),
             request_id: request_id.clone(),
+            parent_item_id,
             kind: kind.clone(),
             prompt: prompt.clone(),
             payload: Some(params.clone()),

@@ -663,6 +663,7 @@ mod tests {
             id: TurnItemId::new(),
             thread_id: thread.clone(),
             run_id: Some(RunId::new()),
+            parent_item_id: None,
             ordinal: 1,
             kind: TurnItemKind::ToolCall,
             status: TurnItemStatus::Completed,

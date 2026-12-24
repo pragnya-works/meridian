@@ -17,9 +17,14 @@
 //! them all for a prompt ending in `recall`. A prompt ending in `reject` is
 //! refused before any output, and one ending in `exit now` kills the agent.
 //! `MOCK_LOAD_FAILS=1` makes `session/load` fail.
+//! The prompt `script:` plays messages the test wrote; see `mock_script`.
 
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
+
+#[path = "mock_script/mod.rs"]
+mod mock_script;
+use mock_script::Script;
 
 const SESSION: &str = "mock-session";
 
@@ -59,6 +64,9 @@ struct Agent {
     steering: bool,
     /// A `wait` prompt is running and can take a steer.
     waiting: bool,
+    /// Messages a `script:` prompt plays, where `$SESSION` names the session
+    /// and `$PROMPT` the request to answer.
+    script: Option<Script>,
     /// Models added by `add model`.
     added_models: Vec<String>,
 }
@@ -150,6 +158,11 @@ impl Agent {
     }
 
     fn on_response(&mut self, value: &Value) {
+        if let Some(script) = &mut self.script {
+            script.receive(value.clone());
+            script.play(write);
+            return;
+        }
         match value.get("id").and_then(Value::as_u64) {
             Some(900) => {
                 let outcome = &value["result"]["outcome"];
@@ -210,6 +223,14 @@ impl Agent {
             .unwrap_or("")
             .to_owned();
         let prompt = self.prompt.clone();
+        let names = [
+            ("$SESSION", SESSION),
+            ("\"$PROMPT\"", &self.prompt_id.to_string()),
+        ];
+        if let Some(script) = Script::parse(&prompt, &names, self.script.take()) {
+            self.script.insert(script).play(write);
+            return;
+        }
         if let Some(contents) = prompt.strip_prefix("write cwd fixture:") {
             assert_eq!(
                 std::fs::canonicalize(&self.cwd).unwrap(),
@@ -470,7 +491,12 @@ pub fn main() {
             }
             "session/cancel" => {
                 agent.waiting = false;
-                if !agent.prompt.contains("permission") && !agent.prompt.starts_with("question") {
+                if let Some(script) = &mut agent.script {
+                    script.receive(json!({"cancel": true}));
+                    script.play(write);
+                } else if !agent.prompt.contains("permission")
+                    && !agent.prompt.starts_with("question")
+                {
                     finish(&agent.prompt_id, "cancelled");
                 }
             }

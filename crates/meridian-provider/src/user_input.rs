@@ -1,7 +1,7 @@
 use crate::{PermissionHandler, ProviderError, ProviderEvent, ProviderTurnRequest};
 use meridian_acp::AcpClient;
 use meridian_core::domain::ProviderRequestKind;
-use meridian_core::ids::{RunId, RuntimeRequestId, ThreadId};
+use meridian_core::ids::{RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use meridian_core::user_input::{
     Answers, InputStatus, Question, QuestionForm, QuestionOption, TextAnswer,
 };
@@ -65,6 +65,7 @@ impl InputRequests {
         &mut self,
         client: &AcpClient,
         id: Value,
+        parent_item_id: Option<TurnItemId>,
         form: Option<(QuestionForm, Reply)>,
         fallback: Reply,
         timeout_ms: Option<u64>,
@@ -120,6 +121,7 @@ impl InputRequests {
             thread_id: self.thread_id.clone(),
             run_id: self.run_id.clone(),
             request_id,
+            parent_item_id,
             kind: ProviderRequestKind::UserInput,
             prompt: "Agent needs your input".into(),
             payload: Some(serde_json::to_value(form).expect("question form is serializable")),

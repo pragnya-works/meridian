@@ -203,6 +203,10 @@ pub enum ProviderEvent {
         thread_id: ThreadId,
         run_id: RunId,
         item_id: TurnItemId,
+        /// The tool call that launched the sub-agent this belongs to. The
+        /// provider reports that call first, in the same turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_item_id: Option<TurnItemId>,
         kind: TurnItemKind,
         status: TurnItemStatus,
         title: Option<String>,
@@ -216,6 +220,10 @@ pub enum ProviderEvent {
         thread_id: ThreadId,
         run_id: RunId,
         request_id: RuntimeRequestId,
+        /// The tool call that launched the sub-agent this belongs to. The
+        /// provider reports that call first, in the same turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_item_id: Option<TurnItemId>,
         kind: ProviderRequestKind,
         prompt: String,
         payload: Option<serde_json::Value>,
@@ -238,6 +246,16 @@ pub enum ProviderEvent {
         status: TerminalRunStatus,
         error: Option<String>,
     },
+}
+
+impl ProviderEvent {
+    /// Records an item under the tool call that launched its sub-agent.
+    fn launched_by(mut self, parent: Option<TurnItemId>) -> Self {
+        if let Self::TurnItemUpdate { parent_item_id, .. } = &mut self {
+            *parent_item_id = parent;
+        }
+        self
+    }
 }
 
 #[derive(Default)]

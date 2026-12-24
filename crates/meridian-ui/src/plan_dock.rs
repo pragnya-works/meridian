@@ -612,6 +612,7 @@ mod tests {
             id: TurnItemId::new(),
             thread_id: run.thread_id.clone(),
             run_id: Some(run.id.clone()),
+            parent_item_id: None,
             ordinal: 1,
             kind: TurnItemKind::Plan,
             status: TurnItemStatus::Streaming,

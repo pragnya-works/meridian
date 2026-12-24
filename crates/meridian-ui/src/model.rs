@@ -787,6 +787,7 @@ mod tests {
                 thread_id: tid.clone(),
                 run_id,
                 request_id: request_id.clone(),
+                parent_item_id: None,
                 kind: ProviderRequestKind::Command,
                 prompt: "run ls".to_owned(),
                 payload: None,
