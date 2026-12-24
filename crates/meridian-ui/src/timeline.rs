@@ -2,7 +2,10 @@
 //! run outcomes, ordered as they happened.
 
 mod activity;
+mod subagent;
 mod tool_label;
+
+pub(crate) use subagent::{asker, label as asker_label};
 
 use crate::client::ClientCommand;
 use crate::diff::{
@@ -27,6 +30,7 @@ use meridian_core::domain::{
 use meridian_core::user_input::InputStatus;
 use serde_json::Value;
 use std::collections::HashSet;
+use subagent::SubAgents;
 
 const MAX_DIFF_LINES: usize = 400;
 const APPROVAL_DIFF_LINES: usize = 40;
@@ -88,31 +92,38 @@ impl Entry<'_> {
 
 /// Orders items by ordinal, slots approvals in by time, and closes each run
 /// that ended badly with an outcome row. Only surface reviewable file changes
-/// or a capture failure, not empty snapshots.
-fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
+/// or a capture failure, not empty snapshots. What sub-agents did is apart,
+/// but a request that waits for the user always stays in view.
+fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
     let pending = state
         .runs
         .iter()
         .filter(|run| matches!(run.status, RunStatus::Queued | RunStatus::Steering))
         .map(|run| &run.id)
         .collect::<HashSet<_>>();
-    let mut entries = state
-        .turn_items
-        .iter()
-        .filter(|item| {
-            item.kind != TurnItemKind::UserMessage
-                || (item.status != TurnItemStatus::Cancelled
-                    && item
-                        .run_id
-                        .as_ref()
-                        .is_none_or(|run_id| !pending.contains(run_id)))
-        })
-        .map(Entry::Item)
-        .collect::<Vec<_>>();
+    let mut entries = Vec::new();
+    let mut agents = SubAgents::default();
+    for item in state.turn_items.iter().filter(|item| {
+        item.kind != TurnItemKind::UserMessage
+            || (item.status != TurnItemStatus::Cancelled
+                && item
+                    .run_id
+                    .as_ref()
+                    .is_none_or(|run_id| !pending.contains(run_id)))
+    }) {
+        match &item.parent_item_id {
+            Some(launch) => agents.below_mut(launch).push(Entry::Item(item)),
+            None => entries.push(Entry::Item(item)),
+        }
+    }
     for request in &state.runtime_requests {
         if request.kind == ProviderRequestKind::UserInput && request.resolved_at.is_none() {
             continue;
         }
+        let entries = match &request.parent_item_id {
+            Some(launch) if request.resolved_at.is_some() => agents.below_mut(launch),
+            _ => &mut entries,
+        };
         let index = entries
             .iter()
             .position(
@@ -149,7 +160,7 @@ fn entries(state: &ThreadState) -> Vec<Entry<'_>> {
             .map_or(entries.len(), |index| index + 1);
         entries.insert(index, Entry::Checkpoint(checkpoint));
     }
-    entries
+    (entries, agents)
 }
 
 /// Tool calls, reasoning and live status share one vertical rail: their
@@ -200,49 +211,12 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
 
 fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
     let pinned = plan_dock::visible_plan_id(state, cx.now);
-    let entries = entries(state)
+    let (entries, agents) = entries(state);
+    let entries = entries
         .into_iter()
         .filter(|entry| !matches!(entry, Entry::Item(item) if pinned.as_ref() == Some(&item.id)))
         .collect::<Vec<_>>();
-    let mut rail = None;
-    let mut index = 0;
-    while let Some(entry) = entries.get(index) {
-        if index > 0 {
-            gap(
-                ui,
-                entry_gap(&entries[index - 1], entry.on_rail(), entry.is_reply()),
-            );
-        }
-        if rail.is_none() && entry.on_rail() {
-            let count = entries[index..]
-                .iter()
-                .take_while(|row| row.on_rail())
-                .count();
-            let (group, rest) = entries[index..].split_at(count);
-            if let Some(node) = activity::show(ui, group, rest.first(), state, cx) {
-                rail = Some(node);
-                index += count;
-                continue;
-            }
-        }
-        index += 1;
-        let node = match entry {
-            Entry::Item(item) => show_item(ui, item, entries.get(index), state, cx),
-            Entry::Request(request) => {
-                show_request(ui, request, cx);
-                None
-            }
-            Entry::Outcome(run) => {
-                show_outcome(ui, run);
-                None
-            }
-            Entry::Checkpoint(checkpoint) => {
-                show_checkpoint(ui, checkpoint, cx);
-                None
-            }
-        };
-        rail = connect(ui, rail, node);
-    }
+    let rail = show_rows(ui, &entries, state, &agents, cx);
     if let Some(run) = state.active_run().filter(|run| {
         run.status != RunStatus::Queued
             || !state
@@ -267,6 +241,57 @@ fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) 
         let node = show_working(ui, run, waiting, has_activity, cx.now, cx.motion);
         connect(ui, rail, Some(node));
     }
+}
+
+/// Draws the rows of an agent or a sub-agent. Returns the icon slot that the
+/// rail goes on from, if they end on it.
+fn show_rows(
+    ui: &mut Ui,
+    entries: &[Entry<'_>],
+    state: &ThreadState,
+    agents: &SubAgents<'_>,
+    cx: &mut TimelineContext<'_>,
+) -> Option<Rect> {
+    let mut rail = None;
+    let mut index = 0;
+    while let Some(entry) = entries.get(index) {
+        if index > 0 {
+            gap(
+                ui,
+                entry_gap(&entries[index - 1], entry.on_rail(), entry.is_reply()),
+            );
+        }
+        if rail.is_none() && entry.on_rail() {
+            let count = entries[index..]
+                .iter()
+                .take_while(|row| row.on_rail())
+                .count();
+            let (group, rest) = entries[index..].split_at(count);
+            if let Some(node) = activity::show(ui, group, rest.first(), state, agents, cx) {
+                rail = Some(node);
+                index += count;
+                continue;
+            }
+        }
+        index += 1;
+        let node = match entry {
+            Entry::Item(item) => show_item(ui, item, entries.get(index), state, agents, cx),
+            Entry::Request(request) => {
+                show_request(ui, request, subagent::asker(state, request), cx);
+                None
+            }
+            Entry::Outcome(run) => {
+                show_outcome(ui, run);
+                None
+            }
+            Entry::Checkpoint(checkpoint) => {
+                show_checkpoint(ui, checkpoint, cx);
+                None
+            }
+        };
+        rail = connect(ui, rail, node);
+    }
+    rail
 }
 
 /// Carries the rail past an expanded row's details to the next row. Icons of
@@ -437,6 +462,43 @@ fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect
     node
 }
 
+/// A rail row that shows or hides what is below it. `name` is what screen
+/// readers call it, `mark` paints its icon, and `meta` fills its far end.
+fn disclosure(
+    ui: &mut Ui,
+    open: &mut bool,
+    label: &str,
+    name: &str,
+    mark: impl FnOnce(&Ui, Rect),
+    meta: impl FnOnce(&mut Ui),
+) -> Rect {
+    let (rect, node, response) = rail_row(ui, Sense::click());
+    if response.clicked() {
+        *open = !*open;
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_expanded(*open));
+    rail_hover(ui, rect, &response, true);
+    mark(ui, node);
+    let meta = row_content(ui, rect, Layout::right_to_left(Align::Center), meta);
+    let left = rect.left() + RAIL_TEXT;
+    let galley = widgets::single_line(
+        ui,
+        label,
+        theme::medium(13.0),
+        theme::text_muted(),
+        meta.left().min(rect.right()) - left - 24.0,
+    );
+    let text = pos2(left, rect.center().y - galley.size().y / 2.0);
+    rail_caret(ui, *open, text.x + galley.size().x, rect.center().y);
+    if galley.elided {
+        response.on_hover_text(label);
+    }
+    ui.painter().galley(text, galley, theme::text_muted());
+    node
+}
+
 fn rail_caret(ui: &Ui, open: bool, text_right: f32, center_y: f32) {
     let rect = Rect::from_center_size(
         pos2(text_right + 12.0, center_y),
@@ -597,13 +659,17 @@ fn show_item(
     item: &TurnItem,
     next: Option<&Entry<'_>>,
     state: &ThreadState,
+    agents: &SubAgents<'_>,
     cx: &mut TimelineContext<'_>,
 ) -> Option<Rect> {
     let text = item.text.as_deref().unwrap_or("");
     match item.kind {
         TurnItemKind::Reasoning => return Some(reasoning(ui, item, cx)),
         TurnItemKind::ToolCall | TurnItemKind::CommandOutput => {
-            return Some(tool_call(ui, item, cx));
+            return Some(match agents.below(&item.id) {
+                Some(below) => subagent::show(ui, item, below, state, agents, cx),
+                None => tool_call(ui, item, cx),
+            });
         }
         TurnItemKind::UserMessage => {
             let message = item
@@ -634,7 +700,8 @@ fn show_item(
                 next.is_some_and(|row| row.on_rail() && row.run_id() == item.run_id.as_ref());
             // The newest reply keeps its copy button in view; older ones
             // show theirs on hover.
-            let newest = next.is_none_or(|entry| matches!(entry, Entry::Checkpoint(_)));
+            let newest = item.parent_item_id.is_none()
+                && next.is_none_or(|entry| matches!(entry, Entry::Checkpoint(_)));
             let place = if narrates {
                 ReplyPlace::Narration
             } else if newest {
@@ -721,9 +788,15 @@ fn assistant_message(
             ui.set_max_width((rect.width() - 32.0).max(0.0));
         }
         let styles = &mut ui.style_mut().text_styles;
-        styles.insert(egui::TextStyle::Body, theme::body(15.0));
-        styles.insert(egui::TextStyle::Heading, theme::semibold(20.0));
-        styles.insert(egui::TextStyle::Monospace, theme::mono(13.0));
+        // A sub-agent reports to the agent; the reply to the user leads.
+        let (body, heading, code) = if item.parent_item_id.is_some() {
+            (13.0, 15.0, 12.0)
+        } else {
+            (15.0, 20.0, 13.0)
+        };
+        styles.insert(egui::TextStyle::Body, theme::body(body));
+        styles.insert(egui::TextStyle::Heading, theme::semibold(heading));
+        styles.insert(egui::TextStyle::Monospace, theme::mono(code));
         crate::markdown::show(ui, cx.markdown, &item.id, text);
     });
     if item.status == TurnItemStatus::Streaming
@@ -1397,7 +1470,12 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
     });
 }
 
-fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<'_>) {
+fn show_request(
+    ui: &mut Ui,
+    request: &RuntimeRequest,
+    asker: Option<&str>,
+    cx: &mut TimelineContext<'_>,
+) {
     if request.kind == ProviderRequestKind::UserInput {
         let (label, color, icon) = match request.input_status {
             None => ("Question closed", theme::text_muted(), Icon::Question),
@@ -1445,6 +1523,9 @@ fn show_request(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<
                     .font(theme::body(12.5))
                     .color(theme::text_faint()),
             );
+            if let Some(asker) = asker {
+                subagent::label(ui, asker);
+            }
         });
         ui.add_space(10.0);
         if request.kind == ProviderRequestKind::Command {

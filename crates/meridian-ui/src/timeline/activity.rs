@@ -1,19 +1,22 @@
 //! A disclosure for a continuous stretch of successful work before a reply.
 
 use super::tool_label::{Deed, deed};
-use super::{
-    Entry, RAIL_GAP, RAIL_TEXT, TimelineContext, connect, gap, rail_caret, rail_hover, rail_row,
-    tool_title,
-};
+use super::{Entry, RAIL_GAP, SubAgents, TimelineContext, connect, disclosure, gap, tool_title};
 use crate::theme;
 use crate::widgets::{self, Icon};
-use egui::{Rect, Sense, Ui, pos2};
+use egui::{Rect, Ui};
 use meridian_core::domain::{RunStatus, ThreadState, TurnItem, TurnItemKind, TurnItemStatus};
 
 const MIN_ROWS: usize = 4;
 
-fn routine(item: &TurnItem) -> bool {
+/// A sub-agent is routine when everything it did is.
+fn routine(item: &TurnItem, agents: &SubAgents<'_>) -> bool {
     item.status == TurnItemStatus::Completed
+        && agents
+            .below(&item.id)
+            .into_iter()
+            .flatten()
+            .all(|entry| matches!(entry, Entry::Item(item) if routine(item, agents)))
         && item.kind != TurnItemKind::CommandOutput
         && item.payload.as_ref().is_none_or(|payload| {
             payload
@@ -28,7 +31,12 @@ fn routine(item: &TurnItem) -> bool {
         })
 }
 
-fn summary(group: &[Entry<'_>], next: Option<&Entry<'_>>, state: &ThreadState) -> Option<String> {
+fn summary(
+    group: &[Entry<'_>],
+    next: Option<&Entry<'_>>,
+    state: &ThreadState,
+    agents: &SubAgents<'_>,
+) -> Option<String> {
     if group.len() < MIN_ROWS {
         return None;
     }
@@ -50,7 +58,7 @@ fn summary(group: &[Entry<'_>], next: Option<&Entry<'_>>, state: &ThreadState) -
         let Entry::Item(item) = entry else {
             return None;
         };
-        if item.run_id.as_ref() != Some(run_id) || !routine(item) {
+        if item.run_id.as_ref() != Some(run_id) || !routine(item, agents) {
             return None;
         }
         if item.kind != TurnItemKind::Reasoning {
@@ -60,7 +68,11 @@ fn summary(group: &[Entry<'_>], next: Option<&Entry<'_>>, state: &ThreadState) -
                 .and_then(|payload| payload["kind"].as_str())
                 .unwrap_or("other");
             let title = tool_title(item, kind);
-            let (deed, target) = deed(kind, &title);
+            let (deed, target) = if agents.below(&item.id).is_some() {
+                (Deed::Delegate, title.as_str())
+            } else {
+                deed(kind, &title)
+            };
             let target = target.to_owned();
             // Reading one file in parts is one file read; a command that
             // ran twice did run twice.
@@ -83,6 +95,7 @@ fn phrase(calls: &[(Deed, String)]) -> String {
         (Deed::Search, "ran", "search"),
         (Deed::Run, "ran", "command"),
         (Deed::Fetch, "fetched", "page"),
+        (Deed::Delegate, "ran", "sub-agent"),
         (Deed::Other, "used", "tool"),
     ];
     let mut label = deeds
@@ -111,9 +124,10 @@ pub(super) fn show(
     group: &[Entry<'_>],
     next: Option<&Entry<'_>>,
     state: &ThreadState,
+    agents: &SubAgents<'_>,
     cx: &mut TimelineContext<'_>,
 ) -> Option<Rect> {
-    let label = summary(group, next, state)?;
+    let label = summary(group, next, state, agents)?;
     let Entry::Item(first) = group.first()? else {
         return None;
     };
@@ -124,34 +138,20 @@ pub(super) fn show(
             .any(|entry| matches!(entry, Entry::Item(item) if cx.is_open(item.id.as_str(), false)))
     };
     let mut open = cx.is_open(&id, detail_open(cx));
-    let (rect, node, response) = rail_row(ui, Sense::click());
-    if response.clicked() {
-        open = !open;
-    }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
-    ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_expanded(open));
-    rail_hover(ui, rect, &response, true);
-    widgets::paint_icon(ui, node, Icon::List, theme::text_faint());
-    let galley = widgets::single_line(
+    let node = disclosure(
         ui,
+        &mut open,
         &label,
-        theme::medium(13.0),
-        theme::text_muted(),
-        rect.width() - RAIL_TEXT - 24.0,
+        &label,
+        |ui, node| widgets::paint_icon(ui, node, Icon::List, theme::text_faint()),
+        |_| {},
     );
-    let text = pos2(
-        rect.left() + RAIL_TEXT,
-        rect.center().y - galley.size().y / 2.0,
-    );
-    rail_caret(ui, open, text.x + galley.size().x, rect.center().y);
-    ui.painter().galley(text, galley, theme::text_muted());
     let mut rail = Some(node);
     if open {
         for entry in group {
             if let Entry::Item(item) = entry {
                 gap(ui, RAIL_GAP);
-                let next = super::show_item(ui, item, None, state, cx);
+                let next = super::show_item(ui, item, None, state, agents, cx);
                 rail = connect(ui, rail, next);
             }
         }

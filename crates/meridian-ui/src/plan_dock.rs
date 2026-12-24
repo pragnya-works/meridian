@@ -81,19 +81,13 @@ fn entries(item: &TurnItem) -> Vec<PlanEntry> {
 
 fn progress(state: &ThreadState, now: DateTime<Utc>) -> Option<PlanProgress> {
     let active_run = state.active_run().map(|run| &run.id);
-    let item = if let Some(run_id) = active_run {
-        state
-            .turn_items
-            .iter()
-            .filter(|item| item.kind == TurnItemKind::Plan && item.run_id.as_ref() == Some(run_id))
-            .max_by_key(|item| item.ordinal)
-    } else {
-        state
-            .turn_items
-            .iter()
-            .filter(|item| item.kind == TurnItemKind::Plan)
-            .max_by_key(|item| item.ordinal)
-    }?;
+    // A sub-agent's plan covers its own task, not the thread's.
+    let item = state
+        .turn_items
+        .iter()
+        .filter(|item| item.kind == TurnItemKind::Plan && item.parent_item_id.is_none())
+        .filter(|item| active_run.is_none_or(|run_id| item.run_id.as_ref() == Some(run_id)))
+        .max_by_key(|item| item.ordinal)?;
     let entries = entries(item);
     if entries.is_empty() {
         return None;

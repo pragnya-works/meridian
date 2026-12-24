@@ -91,6 +91,7 @@ impl Drafts {
             .filter(|request| is_pending(request));
         let request = pending.next()?;
         let queued = pending.count();
+        let asker = crate::timeline::asker(state, request);
         let form = request.question_form().filter(|form| form.is_valid())?;
         let draft = self.0.entry(request.id.clone()).or_insert_with(|| Draft {
             thread_id: request.thread_id.clone(),
@@ -126,7 +127,7 @@ impl Drafts {
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    card_header(ui, page, page_count, queued);
+                    card_header(ui, page, page_count, queued, asker);
                     rule(ui);
                     Frame::new()
                         .inner_margin(Margin {
@@ -284,7 +285,7 @@ impl Drafts {
     }
 }
 
-fn card_header(ui: &mut Ui, page: usize, total: usize, queued: usize) {
+fn card_header(ui: &mut Ui, page: usize, total: usize, queued: usize, asker: Option<&str>) {
     Frame::new()
         .inner_margin(Margin::symmetric(16, 10))
         .show(ui, |ui| {
@@ -324,6 +325,11 @@ fn card_header(ui: &mut Ui, page: usize, total: usize, queued: usize) {
                                 .font(theme::body(11.5))
                                 .color(theme::text_muted()),
                         );
+                    }
+                    if let Some(asker) = asker {
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            crate::timeline::asker_label(ui, asker);
+                        });
                     }
                 });
             });

@@ -6,8 +6,6 @@ Compared with [T3 Code](https://github.com/pingdotgg/t3code) at `8c08da1f`, 24 D
 
 | Gap | Impact |
 |---|---|
-| Claude Code sub-agents are not separated | Their tool calls and text look like the main agent's |
-| Codex sub-agents are not handled | Their output is dropped and their approval requests are refused without asking you |
 | `meridian mcp` threads always get Full access | A restricted agent given these tools could start an unrestricted one |
 | `meridian mcp` cannot share the app's database | It will not start while the app is open |
 

@@ -52,6 +52,8 @@ pub(super) enum Deed {
     Search,
     Run,
     Fetch,
+    /// Ran a sub-agent.
+    Delegate,
     Other,
 }
 
