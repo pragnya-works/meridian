@@ -21,6 +21,7 @@ use crate::preview::{Preview, PreviewJobs};
 use crate::revert::RevertDialog;
 use crate::selection;
 use crate::theme;
+use crate::tokenizer;
 use crate::widgets::{self, Icon, PixelLoader};
 use chrono::{DateTime, Utc};
 use egui::{
@@ -919,10 +920,7 @@ fn streamed_rate(item: &TurnItem, text: &str) -> Option<f64> {
     // Tokenize the whole prefix so merges across chunk boundaries count once.
     let prefix = text.get(..timing.streamed_bytes)?;
     let first = prefix.get(..timing.first_chunk_bytes)?;
-    let tokenizer = tiktoken_rs::o200k_base_singleton();
-    let tokens = tokenizer
-        .count_ordinary(prefix)
-        .checked_sub(tokenizer.count_ordinary(first))?;
+    let tokens = tokenizer::count(prefix).checked_sub(tokenizer::count(first))?;
     (tokens > 0).then(|| tokens as f64 * 1_000.0 / timing.elapsed_ms as f64)
 }
 
@@ -933,8 +931,7 @@ fn turn_average(state: &ThreadState, item: &TurnItem, text: &str) -> Option<f64>
         .to_std()
         .ok()?
         .as_secs_f64();
-    (seconds > 0.0)
-        .then(|| tiktoken_rs::o200k_base_singleton().count_ordinary(text) as f64 / seconds)
+    (seconds > 0.0).then(|| tokenizer::count(text) as f64 / seconds)
 }
 
 fn user_message(

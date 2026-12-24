@@ -30,6 +30,7 @@ pub mod sidebar;
 mod terminal;
 pub mod theme;
 pub mod timeline;
+mod tokenizer;
 mod update;
 mod user_input;
 pub mod widgets;
@@ -84,7 +85,7 @@ pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result
         }
     };
     // Load the reference vocabulary while the window starts.
-    std::thread::spawn(tiktoken_rs::o200k_base_singleton);
+    std::thread::spawn(tokenizer::load);
     eframe::run_native(
         "Meridian",
         native_options(),

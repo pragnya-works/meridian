@@ -17,6 +17,7 @@ eframe.workspace = true
 egui.workspace = true
 egui_extras = { version = "0.37", features = ["svg"] }
 egui_commonmark.workspace = true
+flate2.workspace = true
 fontique = { version = "0.11", default-features = false, features = ["system", "fontconfig-dlopen"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
