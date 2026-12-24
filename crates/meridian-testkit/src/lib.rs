@@ -1,6 +1,3 @@
-//! Meridian workspace crate.
-
-/// A portrait PDF with a red mark on page one and a rotated page two with a blue mark.
 pub fn two_page_pdf() -> Vec<u8> {
     use std::io::Write;
     let first = "1 0 0 rg 20 130 100 50 re f\n";
@@ -38,15 +35,10 @@ pub fn two_page_pdf() -> Vec<u8> {
     out
 }
 
-/// The `main` of a `harness = false` test binary that is also the agent its
-/// one test starts: with `agent_variable` set it runs `agent`, whose stdout
-/// must carry nothing else, and otherwise `test`.
 pub fn agent_or_test(name: &str, agent_variable: &str, agent: fn(), test: fn()) {
     use std::io::Write;
-    // Answers nextest's libtest-compatible list call without running anything.
     if std::env::args().any(|arg| arg == "--list") {
         if !std::env::args().any(|arg| arg == "--ignored") {
-            // A closed pipe only loses the listing, which the runner reports.
             writeln!(std::io::stdout(), "{name}: test").ok();
         }
         return;
