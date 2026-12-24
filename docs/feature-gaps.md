@@ -38,4 +38,4 @@ Compared with [T3 Code](https://github.com/pingdotgg/t3code) at `8c08da1f`, 24 D
 
 ## How this was checked
 
-Gaps come from reading Meridian's source and T3 Code's docs and source. The P0 items were reproduced or confirmed with stand-in agents, not with real Claude Code or Codex sessions.
+Gaps come from reading Meridian's source and T3 Code's docs and source. An earlier version listed four P0 gaps: sub-agents of Claude Code and Codex, and the access and database sharing of `meridian mcp`. They are closed. The Codex fixes were checked with real Codex 0.178 sessions. The Claude Code one was only checked with a stand-in agent and the source of its ACP adapter.
