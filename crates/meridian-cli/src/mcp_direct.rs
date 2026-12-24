@@ -1,6 +1,3 @@
-//! `meridian mcp` for a database that processes cannot share. The command owns
-//! it, so it runs only while nothing else uses the data directory.
-
 use crate::{CliResult, build_runtime};
 use meridian_core::domain::RuntimeMode;
 use meridian_mcp::McpServer;

@@ -1,8 +1,3 @@
-//! `meridian mcp`, and how it shares a database with the desktop.
-//!
-//! The command itself never owns the database. It passes messages on to the
-//! owner, and starts a host in the background when there is none.
-
 use crate::{CliResult, Desktop, build_runtime, default_data_dir, mcp_direct};
 use meridian_core::domain::RuntimeMode;
 use meridian_mcp::sharing::{self, Attachment, Host, Link, Tenure};
@@ -15,22 +10,18 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
-/// How long to wait for an owner that is starting or quitting.
 const HANDOVER: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_millis(50);
 const UNSHARED: &str = "another Meridian uses this data directory and does not accept MCP clients. Quit it, update Meridian, and try again";
 
-/// What a host says on its standard output once it knows.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum HostState {
     Ready,
-    /// Another process owns the database.
     Taken,
     Failed(String),
 }
 
-/// Serves MCP over standard input and output.
 pub async fn run(
     data_dir: Option<PathBuf>,
     acp_providers: Vec<String>,
@@ -46,7 +37,6 @@ pub async fn run(
     Ok(())
 }
 
-/// Connects to the owner of the database, after starting one if need be.
 async fn open(
     data_dir: &Path,
     acp_providers: &[String],
@@ -64,13 +54,11 @@ async fn open(
             HostState::Ready => {}
             HostState::Failed(error) => return Err(error),
             HostState::Taken if Instant::now() >= deadline => return Err(UNSHARED.to_owned()),
-            // The owner has yet to listen, or is about to quit.
             HostState::Taken => sleep(RETRY).await,
         }
     }
 }
 
-/// Starts a host that outlives this process if others use it too.
 async fn start_host(data_dir: &Path, acp_providers: &[String]) -> HostState {
     let start = async {
         let mut command = tokio::process::Command::new(std::env::current_exe()?);
@@ -82,7 +70,6 @@ async fn start_host(data_dir: &Path, acp_providers: &[String]) -> HostState {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            // A Ctrl-C meant for this process is not meant for the host.
             .process_group(0)
             .spawn()?;
         let mut state = String::new();
@@ -98,7 +85,6 @@ async fn start_host(data_dir: &Path, acp_providers: &[String]) -> HostState {
     }
 }
 
-/// Owns the database for `meridian mcp` clients until they are gone.
 pub async fn host(data_dir: Option<PathBuf>, acp_providers: Vec<String>) -> CliResult {
     let data_dir = data_dir.unwrap_or_else(default_data_dir);
     let start = async {
@@ -123,8 +109,6 @@ fn is_taken(error: &(dyn std::error::Error + 'static)) -> bool {
         .is_some_and(RuntimeError::is_already_running)
 }
 
-/// Builds the runtime of a process that lasts until the user quits it. An MCP
-/// host in its way quits first, unless an agent is at work there.
 pub async fn claim_runtime(
     data_dir: &Path,
     acp_providers: Vec<String>,
@@ -141,8 +125,6 @@ pub async fn claim_runtime(
     }
 }
 
-/// Finds the desktop a runtime. That of an MCP host whose agents are at work
-/// stays there, or opening the desktop would stop the agent that waits for it.
 pub async fn claim_desktop(
     data_dir: &Path,
     acp_providers: Vec<String>,
@@ -159,8 +141,6 @@ pub async fn claim_desktop(
     Ok(Desktop::Owned(Box::new(runtime), database))
 }
 
-/// Lets `meridian mcp` use this process's runtime. Meridian works without it,
-/// so a failure is only logged.
 pub async fn share(data_dir: &Path, runtime: Runtime) -> Option<JoinHandle<()>> {
     let host = match Host::bind(data_dir, runtime, Tenure::Permanent).await {
         Ok(host) => host,
@@ -176,7 +156,6 @@ pub async fn share(data_dir: &Path, runtime: Runtime) -> Option<JoinHandle<()>> 
     }))
 }
 
-/// Stops sharing, so the runtime can end.
 pub async fn unshare(sharing: Option<JoinHandle<()>>) {
     if let Some(sharing) = sharing {
         sharing.abort();

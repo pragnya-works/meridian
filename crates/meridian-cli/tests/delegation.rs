@@ -1,9 +1,3 @@
-//! The sub-agent relay as agents run it, and real agents delegating through it.
-//!
-//! The tests with real agents are ignored by default: they need `codex`,
-//! `opencode`, or `claude` with `claude-agent-acp`, on `PATH`. No account or
-//! network is used; a scripted model stands in for theirs.
-
 #![cfg(unix)]
 
 #[path = "support/model.rs"]
@@ -34,7 +28,6 @@ use tokio::time::{Duration, timeout};
 
 const DEADLINE: Duration = Duration::from_secs(60);
 
-/// The relay, started as an agent starts it.
 fn relay(home: &Path) -> Command {
     let mut relay = Command::new(env!("CARGO_BIN_EXE_meridian"));
     relay
@@ -248,8 +241,6 @@ impl Stage {
             .unwrap();
     }
 
-    /// Waits for the committed state to satisfy `done`, accepting whatever the
-    /// agent asks to be allowed on the way.
     async fn wait(&self, done: impl Fn(&ThreadState) -> bool) -> ThreadState {
         let mut events = self.runtime.subscribe_events();
         let load = || self.runtime.load_thread(self.thread_id.clone());
@@ -261,7 +252,6 @@ impl Stage {
                 }
                 for request in &state.runtime_requests {
                     if request.resolved_at.is_none() && request.decision.is_none() {
-                        // Already answered when another event shows it again.
                         let _ = self
                             .runtime
                             .resolve_permission(
@@ -286,8 +276,6 @@ fn ended(state: &ThreadState) -> bool {
     !state.runs.is_empty() && state.runs.iter().all(|run| run.status.is_terminal())
 }
 
-/// The agent starts a sub-agent through the tool, hears its answer, and the
-/// timeline shows both.
 async fn delegates(agent: Agent, mode: RuntimeMode) {
     let stage = Stage::new(agent, mode).await;
     stage.say("DELEGATE Scout answer").await;
@@ -317,7 +305,6 @@ async fn delegates(agent: Agent, mode: RuntimeMode) {
     assert!(state.turn_items.iter().all(|item| !item.status.is_open()));
 }
 
-/// The sub-agent's model never answers, and stopping it ends it and the turn.
 async fn stops(agent: Agent) {
     let stage = Stage::new(agent, RuntimeMode::FullAccess).await;
     stage.say("DELEGATE Scout hold").await;

@@ -1,9 +1,3 @@
-//! A scripted model for real agents, speaking the OpenAI Responses API that
-//! Codex uses, the chat completions that OpenCode uses and the Messages API
-//! that Claude Code uses. The thread's
-//! agent delegates when told `DELEGATE <title> <mode>`, and the sub-agent it
-//! starts answers, or with the mode `hold` never does.
-
 use axum::extract::State;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
@@ -14,10 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::watch;
 use tokio::time::{Duration, timeout};
 
-/// What a sub-agent answers.
 pub const ANSWER: &str = "the scout found it";
 
-/// One call of the model: the text of its user messages.
 #[derive(Clone, Debug)]
 pub struct Ask {
     pub users: String,
@@ -36,7 +28,6 @@ pub struct Model {
 
 enum Reply {
     Say(String),
-    /// A call of the tool named, in the namespace if it has one.
     Call {
         name: String,
         namespace: Option<String>,
@@ -63,7 +54,6 @@ impl Model {
         Self { script, address }
     }
 
-    /// Waits for a call that satisfies `wanted`.
     pub async fn asked(&self, wanted: impl Fn(&Ask) -> bool) -> Ask {
         let mut asks = self.script.asks.subscribe();
         let found = asks.wait_for(|asks| asks.iter().any(&wanted));
@@ -87,7 +77,6 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-/// The tool whose name ends the path to `wanted`, however the agent nests it.
 fn find(tools: &Value, wanted: &str, namespace: Option<&str>) -> Option<(String, Option<String>)> {
     for tool in tools.as_array().into_iter().flatten() {
         let tool = tool.get("function").unwrap_or(tool);
@@ -106,7 +95,6 @@ fn calls_delegate(call: &str) -> bool {
     call.contains("delegate_task")
 }
 
-/// `delegated` is whether the history already holds a call of the tool.
 fn decide(script: &Script, users: String, tools: &Value, delegated: bool) -> Reply {
     script.asks.send_modify(|asks| {
         asks.push(Ask {
@@ -138,7 +126,6 @@ fn decide(script: &Script, users: String, tools: &Value, delegated: bool) -> Rep
         return Reply::Say("Started.".to_owned());
     }
     let arguments = json!({"title": title, "task": format!("CHILD {mode}")});
-    // OpenCode reaches the tools of MCP servers from code it runs.
     if let Some((name, namespace)) = delegate {
         Reply::Call {
             name,
@@ -153,7 +140,6 @@ fn decide(script: &Script, users: String, tools: &Value, delegated: bool) -> Rep
             arguments: json!({ "code": code }),
         }
     } else if let Some((name, namespace)) = find(tools, "ToolSearch", None) {
-        // Claude Code loads the tools of MCP servers when they are asked for.
         Reply::Call {
             name,
             namespace,
@@ -224,7 +210,6 @@ async fn completions(State(script): State<Arc<Script>>, Json(body): Json<Value>)
         .map(|message| text_of(&message["content"]))
         .collect::<Vec<_>>()
         .join("\n");
-    // The tool is named in the code that calls it.
     let delegated = messages.iter().any(|message| {
         let mut calls = message["tool_calls"].as_array().into_iter().flatten();
         calls.any(|call| calls_delegate(&call["function"].to_string()))

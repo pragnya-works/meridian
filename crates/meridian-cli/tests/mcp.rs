@@ -1,6 +1,3 @@
-//! `meridian mcp` as separate processes that share one data directory with
-//! each other and with a running Meridian.
-
 #![cfg(unix)]
 
 use serde_json::{Value, json};
@@ -27,7 +24,6 @@ fn meridian(data_dir: &Path, command: &str) -> Command {
     meridian
 }
 
-/// Starts `meridian serve`, which owns the database just as the desktop does.
 async fn serve(data_dir: &Path) -> Child {
     let mut server = meridian(data_dir, "serve")
         .args(["--bind", "127.0.0.1:0"])
@@ -37,7 +33,6 @@ async fn serve(data_dir: &Path) -> Child {
     let line = timeout(DEADLINE, lines.next_line()).await.unwrap().unwrap();
     if let Some(line) = line {
         assert!(line.contains("listening"), "{line}");
-        // Keep reading, so later output does not fail.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     }
     server
@@ -147,7 +142,6 @@ async fn clients_work_while_meridian_is_open() {
     one.leave().await;
     assert_eq!(two.titles().await, ["Shared"]);
 
-    // The client goes on by itself when Meridian quits.
     quit(server).await;
     two.new_thread("Alone").await;
     assert_eq!(two.titles().await, ["Alone", "Shared"]);
@@ -164,7 +158,6 @@ async fn meridian_opens_while_a_client_is_connected() {
     client.new_thread("After").await;
     assert_eq!(client.titles().await, ["After", "Before"]);
 
-    // A second Meridian is still refused, and says why.
     let mut second = meridian(data.path(), "serve").spawn().unwrap();
     let mut error = String::new();
     let mut stderr = second.stderr.take().unwrap();
@@ -175,7 +168,6 @@ async fn meridian_opens_while_a_client_is_connected() {
     assert!(!second.wait().await.unwrap().success());
     assert!(error.contains("already open"), "{error}");
 
-    // A crash leaves the socket behind; the next owner replaces it.
     server.kill().await.unwrap();
     assert!(data.path().join("mcp.sock").exists());
     assert_eq!(client.titles().await, ["After", "Before"]);
@@ -185,7 +177,6 @@ async fn meridian_opens_while_a_client_is_connected() {
 #[tokio::test]
 async fn clients_share_a_host_that_outlives_the_one_that_started_it() {
     let data = tempfile::tempdir().unwrap();
-    // Started at once, so that they race to become the owner.
     let (mut one, mut two) = tokio::join!(
         Client::start(data.path(), &[]),
         Client::start(data.path(), &[])
@@ -206,7 +197,6 @@ async fn a_client_owns_a_database_whose_path_no_socket_fits() {
     client.new_thread("Deep").await;
     client.leave().await;
 
-    // Meridian opens there too, only without MCP clients beside it.
     let server = serve(&deep).await;
     let refused = timeout(DEADLINE, meridian(&deep, "mcp").output()).await;
     assert!(!refused.unwrap().unwrap().status.success());
@@ -263,7 +253,6 @@ async fn a_client_cannot_exceed_the_access_it_was_given() {
         .unwrap();
     assert_eq!(free["runtimeMode"], "full-access");
 
-    // Nor can it put a freer thread to work. It may read and stop one.
     let id = &free["threadId"];
     let run = json!("run_00000000000000000000000000000000");
     for (tool, arguments) in [
@@ -309,7 +298,6 @@ async fn bad_input_and_a_bad_setup_are_reported() {
     let mut client = Client::start(data.path(), &[]).await;
     client.write("not json\n\n").await;
     assert_eq!(client.read().await["error"]["code"], -32700);
-    // A notification gets no answer, so the next answer is for the ping.
     client
         .write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
         .await;

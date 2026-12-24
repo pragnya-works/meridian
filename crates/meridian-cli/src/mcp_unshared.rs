@@ -1,5 +1,3 @@
-//! `meridian mcp` on systems where processes cannot share a runtime yet.
-
 use crate::{CliResult, Desktop, build_runtime, default_data_dir, mcp_direct};
 use meridian_core::domain::RuntimeMode;
 use meridian_server::Runtime;
