@@ -311,5 +311,6 @@ async fn enabling_a_missing_agent_does_not_write_the_file() {
     let error = agents.set_enabled("claude", true).await.unwrap_err();
     assert!(error.contains("not installed"));
     assert!(!error.contains("claude-agent-acp"));
+    assert!(!error.contains("npx"));
     assert!(!dir.path().join("providers.json").exists());
 }

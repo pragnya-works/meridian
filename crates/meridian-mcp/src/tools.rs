@@ -2,8 +2,10 @@ use super::{McpServer, optional_string, required_string, success};
 use meridian_core::domain::{InteractionMode, ModelSelection};
 use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
-use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput};
+use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, StoredEvent};
 use serde_json::{Value, json};
+use tokio::sync::broadcast::Receiver;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Duration, timeout};
 
 impl McpServer {
@@ -141,7 +143,7 @@ impl McpServer {
             .min(45_000);
         self.check_thread(&thread_id).await?;
         let message_id = MessageId::new();
-        let mut events = self.runtime.subscribe_events();
+        let events = self.runtime.subscribe_events();
         self.runtime
             .dispatch_message(DispatchMessageInput {
                 thread_id: thread_id.clone(),
@@ -165,31 +167,10 @@ impl McpServer {
             .map(|run| run.id.clone())
             .ok_or_else(|| "dispatched run missing from projection".to_owned())?;
 
-        let finished = timeout(Duration::from_millis(timeout_ms), async {
-            loop {
-                match events.recv().await {
-                    Ok(batch) => {
-                        let completed = batch.iter().any(|stored| match &stored.event.kind {
-                            DomainEventKind::RunUpdated { run } => {
-                                run.id == run_id && run.status.is_terminal()
-                            }
-                            _ => false,
-                        });
-                        if completed {
-                            return Ok::<(), String>(());
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        if self.run_state(&thread_id, &run_id).await?.0 {
-                            return Ok(());
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        return Err("event stream closed".to_owned());
-                    }
-                }
-            }
-        })
+        let finished = timeout(
+            Duration::from_millis(timeout_ms),
+            self.until_ended(events, &thread_id, &run_id),
+        )
         .await;
         let Ok(finished) = finished else {
             return Err(if self.run_state(&thread_id, &run_id).await?.1 {
@@ -211,6 +192,33 @@ impl McpServer {
             "completed": true,
             "thread": state,
         }))
+    }
+
+    async fn until_ended(
+        &self,
+        mut events: Receiver<Vec<StoredEvent>>,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+    ) -> Result<(), String> {
+        loop {
+            match events.recv().await {
+                Ok(batch) => {
+                    let ended = batch.iter().any(|stored| {
+                        matches!(&stored.event.kind, DomainEventKind::RunUpdated { run }
+                            if run.id == *run_id && run.status.is_terminal())
+                    });
+                    if ended {
+                        return Ok(());
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    if self.run_state(thread_id, run_id).await?.0 {
+                        return Ok(());
+                    }
+                }
+                Err(RecvError::Closed) => return Err("event stream closed".to_owned()),
+            }
+        }
     }
 
     async fn message_steer(&self, arguments: Value) -> Result<Value, String> {

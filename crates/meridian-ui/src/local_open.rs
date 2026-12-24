@@ -299,7 +299,7 @@ fn clean_name(name: &str) -> String {
         .to_owned()
 }
 
-fn file_manager_name() -> &'static str {
+pub(crate) fn file_manager_name() -> &'static str {
     if cfg!(target_os = "macos") {
         "Finder"
     } else {

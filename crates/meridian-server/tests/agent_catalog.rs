@@ -59,19 +59,6 @@ async fn websocket_agent_catalog_hides_secrets_and_only_enables_what_is_installe
     assert!(!missing.message.contains('/'));
     assert!(!data.path().join("providers.json").exists());
 
-    let claude = call_result(
-        &mut socket,
-        &mut backlog,
-        "claude",
-        "provider.setAgentEnabled",
-        json!({"id": "claude", "enabled": true}),
-    )
-    .await
-    .expect_err("claude is not installed here");
-    assert!(claude.message.contains("not installed"));
-    assert!(!claude.message.contains("claude-agent-acp"));
-    assert!(!claude.message.contains("npx"));
-
     let pinned = call_result(
         &mut socket,
         &mut backlog,

@@ -123,7 +123,7 @@ mod tests {
         if font.fonts().is_none() {
             return;
         }
-        for cluster in ["😀", "👨‍👩‍👧", "👍🏽", "🇮🇳", "1️⃣"] {
+        for cluster in ["😀", "👩‍🚀", "👍🏽", "🇮🇳", "1️⃣"] {
             let glyph = rasterize(&font, cluster, 32.0).expect(cluster);
             assert!(glyph.bitmap.is_color);
             let [width, height] = glyph.bitmap.image.size;

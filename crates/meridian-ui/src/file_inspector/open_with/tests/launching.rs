@@ -1,5 +1,6 @@
 use super::{app, finder, harness_at, menu_row_rect, selected};
 use crate::file_inspector::open_with::*;
+use crate::local_open::file_manager_name;
 use egui_kittest::kittest::Queryable;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -181,7 +182,13 @@ fn a_file_manager_launch_failure_is_reported() {
         .click();
     harness.step();
     let error = finish_launch(&mut harness).unwrap_err();
-    assert_eq!(error, "Meridian couldn't show the file in Finder.");
+    assert_eq!(
+        error,
+        format!(
+            "Meridian couldn't show the file in {}.",
+            file_manager_name()
+        )
+    );
     let recorded = std::fs::read_to_string(&log).unwrap();
     #[cfg(target_os = "macos")]
     let expected = format!("-R\n{}", file.display());
