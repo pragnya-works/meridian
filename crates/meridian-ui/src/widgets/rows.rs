@@ -55,14 +55,16 @@ pub fn row<R>(
             StrokeKind::Inside,
         );
     }
-    let inner = ui.scope_builder(
+    // A child that takes no space of its own: the row is already allocated,
+    // whatever its content fills of it.
+    let mut content = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink2(vec2(ROW_INSET, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| add_contents(ui, hovered),
     );
+    let inner = add_contents(&mut content, hovered);
     hand_on_hover(ui, &response);
-    (response, inner.inner)
+    (response, inner)
 }
 
 /// Horizontal padding inside a [`row`], shared by its leading glyph and its
@@ -81,4 +83,28 @@ pub(crate) fn single_line(
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     ui.painter().layout_job(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_stack_at_their_own_height_whatever_their_content_fills() {
+        let ctx = egui::Context::default();
+        let mut tops = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for _ in 0..3 {
+                // Content that only paints takes no height in a layout.
+                let (response, ()) = row(ui, false, 32.0, "Row", |ui, _| {
+                    let rect = egui::Rect::from_min_size(ui.cursor().min, vec2(8.0, 8.0));
+                    ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
+                });
+                tops.push(response.rect.top());
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(tops, [tops[0], tops[0] + 32.0, tops[0] + 64.0]);
+    }
 }
