@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 
 mod draft_heading;
 mod side_panel;
+use side_panel::AgentsPanel;
 
 const HEADER_HEIGHT: f32 = 52.0;
 const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -95,6 +96,7 @@ pub struct ViewState {
     pub(crate) show_archived: bool,
     pub(crate) collapsed_projects: HashSet<ProjectId>,
     pub(crate) inspector: Inspector,
+    agents: AgentsPanel,
     terminals: HashMap<ThreadId, Terminal>,
 }
 
@@ -647,6 +649,9 @@ impl Shell {
         self.view
             .inspector
             .follow_thread(self.model.selected_thread.as_ref());
+        self.view
+            .agents
+            .follow_thread(self.model.selected_thread.as_ref());
 
         let animating = self.model.thread.as_ref().is_some_and(|state| {
             state.active_run().is_some_and(|run| {
@@ -898,6 +903,7 @@ impl Shell {
             .terminals
             .insert(thread_id.clone(), Terminal::new());
         self.view.inspector.close();
+        self.view.agents.close();
         self.outbox
             .push(ClientCommand::OpenTerminal(TerminalOpenInput {
                 thread_id: thread_id.clone(),
@@ -915,10 +921,12 @@ impl Shell {
         }
     }
 
-    /// Whether the thread's terminal is the panel on screen. Changed files
-    /// share the right sidebar and cover a terminal without ending it.
+    /// Whether the thread's terminal is the panel on screen. Changed files and
+    /// sub-agents share the right sidebar and cover a terminal without ending it.
     fn terminal_visible(&self, thread_id: &ThreadId) -> bool {
-        self.view.terminals.contains_key(thread_id) && !self.view.inspector.is_open(thread_id)
+        self.view.terminals.contains_key(thread_id)
+            && !self.view.inspector.is_open(thread_id)
+            && !self.view.agents.is_open(thread_id)
     }
 
     fn toggle_terminal(&mut self, thread_id: &ThreadId) {
@@ -926,6 +934,7 @@ impl Shell {
             self.close_terminal(thread_id);
         } else if self.view.terminals.contains_key(thread_id) {
             self.view.inspector.close();
+            self.view.agents.close();
         } else {
             self.open_terminal(thread_id);
         }
@@ -993,7 +1002,7 @@ impl Shell {
         // for that, the composer keeps the full width below both.
         let beside = self.composer_fits_beside_side_panel(ui);
         if beside {
-            self.side_panel(ui, thread_id, summary);
+            self.side_panel(ui, thread_id, summary, now);
         }
         let dock =
             self.model.thread.as_ref().and_then(|state| {
@@ -1192,7 +1201,7 @@ impl Shell {
         });
 
         if !beside {
-            self.side_panel(ui, thread_id, summary);
+            self.side_panel(ui, thread_id, summary, now);
         }
 
         let root = self.thread_root(summary);
@@ -1215,6 +1224,12 @@ impl Shell {
             }
             let transcript_padding = if compact_composer { 10.0 } else { 24.0 };
             let mut file_selection = None;
+            let shown_agent = self
+                .view
+                .agents
+                .shown(thread_id)
+                .filter(|_| !self.view.inspector.is_open(thread_id));
+            let mut agent = shown_agent.clone();
             // egui keeps a scroll area on its end only after it has drawn at
             // the old offset, so the composer growing or shrinking would show
             // the transcript cut off or floating for a frame. Pinning it from
@@ -1253,6 +1268,7 @@ impl Shell {
                                 preview: &mut self.view.preview,
                                 preview_jobs: &self.preview_jobs,
                                 file_selection: &mut file_selection,
+                                agent: &mut agent,
                                 now,
                                 motion: self.motion,
                             };
@@ -1272,6 +1288,13 @@ impl Shell {
             let viewport = ui.max_rect();
             fade(ui, viewport.with_max_y(viewport.top() + 16.0), true);
             fade(ui, viewport.with_min_y(viewport.bottom() - 24.0), false);
+            if agent != shown_agent {
+                match agent {
+                    Some(agent) => self.show_agents(thread_id, Some(agent)),
+                    None => self.view.agents.close(),
+                }
+                ui.ctx().request_repaint();
+            }
             if let Some(selection) = file_selection {
                 self.view.inspector.open(
                     thread_id,
@@ -1332,6 +1355,7 @@ impl Shell {
                         }
                         ui.ctx().request_repaint();
                     }
+                    self.agents_button(ui, &thread.id);
                     pickers::popover(&menu)
                         .width(200.0)
                         .align(egui::RectAlign::BOTTOM_END)
@@ -1697,7 +1721,7 @@ impl Shell {
             // Settings always contains Agents; here the link only earns its
             // place when nothing is turned on and the user must go there first.
             if agents.is_empty() {
-                if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Robot), "Manage agents")
+                if widgets::button(ui, ButtonKind::Ghost, Some(Icon::Bot), "Manage agents")
                     .clicked()
                 {
                     self.open_agent_settings();

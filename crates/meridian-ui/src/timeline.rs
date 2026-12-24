@@ -2,9 +2,12 @@
 //! run outcomes, ordered as they happened.
 
 mod activity;
+mod agents;
+mod request;
 mod subagent;
 mod tool_label;
 
+pub(crate) use agents::{at_work as agents_at_work, show as show_agents};
 pub(crate) use subagent::{asker, label as asker_label};
 
 use crate::client::ClientCommand;
@@ -16,7 +19,7 @@ use crate::plan_dock;
 use crate::preview::{Preview, PreviewJobs};
 use crate::selection;
 use crate::theme;
-use crate::widgets::{self, ButtonKind, Icon, PixelLoader};
+use crate::widgets::{self, Icon, PixelLoader};
 use chrono::{DateTime, Utc};
 use egui::{
     Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2,
@@ -24,16 +27,15 @@ use egui::{
 };
 use egui_commonmark::CommonMarkCache;
 use meridian_core::domain::{
-    Checkpoint, CheckpointStatus, Message, PermissionDecision, ProviderRequestKind, Run, RunStatus,
-    RuntimeRequest, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
+    Checkpoint, CheckpointStatus, Message, ProviderRequestKind, Run, RunStatus, RuntimeRequest,
+    ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
-use meridian_core::user_input::InputStatus;
+use meridian_core::ids::TurnItemId;
 use serde_json::Value;
 use std::collections::HashSet;
 use subagent::SubAgents;
 
 const MAX_DIFF_LINES: usize = 400;
-const APPROVAL_DIFF_LINES: usize = 40;
 
 /// Mutable view state the timeline needs while drawing.
 pub struct TimelineContext<'a> {
@@ -45,6 +47,8 @@ pub struct TimelineContext<'a> {
     pub preview_jobs: &'a PreviewJobs,
     /// Set when a row or link asks the file inspector to open a file.
     pub file_selection: &'a mut Option<FileSelection>,
+    /// The sub-agent shown beside the chat. A row that opens one sets it.
+    pub agent: &'a mut Option<TurnItemId>,
     pub now: DateTime<Utc>,
     pub motion: theme::Motion,
 }
@@ -82,6 +86,11 @@ impl Entry<'_> {
         matches!(self, Self::Item(item) if item.kind == TurnItemKind::AssistantMessage)
     }
 
+    fn is_step_request(&self) -> bool {
+        matches!(self, Self::Request(request)
+            if request.parent_item_id.is_some() && request.resolved_at.is_some())
+    }
+
     fn on_rail(&self) -> bool {
         matches!(self, Self::Item(item) if matches!(
             item.kind,
@@ -111,12 +120,20 @@ fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
                     .as_ref()
                     .is_none_or(|run_id| !pending.contains(run_id)))
     }) {
+        if subagent::is_launch(item) {
+            agents.below_mut(&item.id);
+        }
         match &item.parent_item_id {
             Some(launch) => agents.below_mut(launch).push(Entry::Item(item)),
             None => entries.push(Entry::Item(item)),
         }
     }
     for request in &state.runtime_requests {
+        if let Some(launch) = &request.parent_item_id
+            && request.resolved_at.is_none()
+        {
+            agents.wait(launch, &request.kind);
+        }
         if request.kind == ProviderRequestKind::UserInput && request.resolved_at.is_none() {
             continue;
         }
@@ -256,10 +273,14 @@ fn show_rows(
     let mut index = 0;
     while let Some(entry) = entries.get(index) {
         if index > 0 {
-            gap(
-                ui,
-                entry_gap(&entries[index - 1], entry.on_rail(), entry.is_reply()),
-            );
+            let previous = &entries[index - 1];
+            // What a sub-agent was allowed is a step like the ones around it.
+            let apart = if previous.is_step_request() || entry.is_step_request() {
+                CONTINUATION_GAP
+            } else {
+                entry_gap(previous, entry.on_rail(), entry.is_reply())
+            };
+            gap(ui, apart);
         }
         if rail.is_none() && entry.on_rail() {
             let count = entries[index..]
@@ -277,7 +298,7 @@ fn show_rows(
         let node = match entry {
             Entry::Item(item) => show_item(ui, item, entries.get(index), state, agents, cx),
             Entry::Request(request) => {
-                show_request(ui, request, subagent::asker(state, request), cx);
+                request::show(ui, request, subagent::asker(state, request), cx);
                 None
             }
             Entry::Outcome(run) => {
@@ -667,7 +688,7 @@ fn show_item(
         TurnItemKind::Reasoning => return Some(reasoning(ui, item, cx)),
         TurnItemKind::ToolCall | TurnItemKind::CommandOutput => {
             return Some(match agents.below(&item.id) {
-                Some(below) => subagent::show(ui, item, below, state, agents, cx),
+                Some(_) => subagent::show(ui, item, agents, cx),
                 None => tool_call(ui, item, cx),
             });
         }
@@ -764,6 +785,19 @@ fn reveal(ui: &mut Ui, area: Rect, item: &TurnItem, always: bool) {
     }
 }
 
+/// A sub-agent reports to the agent; the reply to the user leads.
+fn prose_styles(ui: &mut Ui, report: bool) {
+    let (body, heading, code) = if report {
+        (13.0, 15.0, 12.0)
+    } else {
+        (15.0, 20.0, 13.0)
+    };
+    let styles = &mut ui.style_mut().text_styles;
+    styles.insert(egui::TextStyle::Body, theme::body(body));
+    styles.insert(egui::TextStyle::Heading, theme::semibold(heading));
+    styles.insert(egui::TextStyle::Monospace, theme::mono(code));
+}
+
 fn assistant_message(
     ui: &mut Ui,
     item: &TurnItem,
@@ -787,16 +821,7 @@ fn assistant_message(
         if narrates {
             ui.set_max_width((rect.width() - 32.0).max(0.0));
         }
-        let styles = &mut ui.style_mut().text_styles;
-        // A sub-agent reports to the agent; the reply to the user leads.
-        let (body, heading, code) = if item.parent_item_id.is_some() {
-            (13.0, 15.0, 12.0)
-        } else {
-            (15.0, 20.0, 13.0)
-        };
-        styles.insert(egui::TextStyle::Body, theme::body(body));
-        styles.insert(egui::TextStyle::Heading, theme::semibold(heading));
-        styles.insert(egui::TextStyle::Monospace, theme::mono(code));
+        prose_styles(ui, item.parent_item_id.is_some());
         crate::markdown::show(ui, cx.markdown, &item.id, text);
     });
     if item.status == TurnItemStatus::Streaming
@@ -1468,163 +1493,6 @@ fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContex
             diff_lines(ui, key, &parse_unified(diff), MAX_DIFF_LINES, None);
         }
     });
-}
-
-fn show_request(
-    ui: &mut Ui,
-    request: &RuntimeRequest,
-    asker: Option<&str>,
-    cx: &mut TimelineContext<'_>,
-) {
-    if request.kind == ProviderRequestKind::UserInput {
-        let (label, color, icon) = match request.input_status {
-            None => ("Question closed", theme::text_muted(), Icon::Question),
-            Some(InputStatus::Sending) => {
-                ("Sending response…", theme::text_muted(), Icon::Question)
-            }
-            Some(InputStatus::Sent) => ("Answers sent", theme::text_muted(), Icon::Check),
-            Some(InputStatus::Skipped) => ("Question skipped", theme::text_muted(), Icon::Cross),
-            Some(InputStatus::Closed) => ("Question closed", theme::text_muted(), Icon::Cross),
-            Some(InputStatus::Unconfirmed) => {
-                ("Answer delivery unconfirmed", theme::warning(), Icon::Alert)
-            }
-        };
-        let summary = request
-            .payload
-            .as_ref()
-            .and_then(|payload| payload.pointer("/questions/0/prompt"))
-            .and_then(Value::as_str);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            widgets::icon(ui, icon, widgets::ICON_INLINE, color);
-            ui.label(RichText::new(label).font(theme::medium(13.0)).color(color));
-            if let Some(prompt) = summary {
-                widgets::truncated(
-                    ui,
-                    RichText::new(prompt)
-                        .font(theme::body(13.0))
-                        .color(theme::text_faint()),
-                )
-                .on_hover_text(prompt);
-            }
-        });
-        return;
-    }
-    if request.resolved_at.is_some() {
-        resolved_request(ui, request);
-        return;
-    }
-    let payload = request.payload.as_ref().unwrap_or(&Value::Null);
-    card(ui, theme::warning().gamma_multiply(0.38), |ui| {
-        ui.horizontal(|ui| {
-            header(ui, Icon::Hand, theme::warning(), "Approval needed");
-            ui.label(
-                RichText::new(request_kind_label(&request.kind))
-                    .font(theme::body(12.5))
-                    .color(theme::text_faint()),
-            );
-            if let Some(asker) = asker {
-                subagent::label(ui, asker);
-            }
-        });
-        ui.add_space(10.0);
-        if request.kind == ProviderRequestKind::Command {
-            code_block(
-                ui,
-                &request.id.to_string(),
-                None,
-                &display_command(&request.prompt),
-                160.0,
-                false,
-            );
-        } else {
-            selection::text(
-                ui,
-                Id::unique((&request.id, "prompt")),
-                RichText::new(&request.prompt)
-                    .font(theme::body(14.0))
-                    .color(theme::text_strong()),
-            );
-        }
-        let diffs = file_diffs(payload);
-        for (index, diff) in diffs.iter().enumerate() {
-            ui.add_space(8.0);
-            let key = Id::unique((&request.id, "diff", index));
-            diff_view(ui, key, diff, APPROVAL_DIFF_LINES, None, cx.file_selection);
-        }
-        ui.add_space(14.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            let mut decide = |decision| {
-                cx.commands.push(ClientCommand::ResolvePermission {
-                    thread_id: request.thread_id.clone(),
-                    request_id: request.id.clone(),
-                    decision,
-                });
-            };
-            if widgets::button(ui, ButtonKind::Primary, Some(Icon::Check), "Allow").clicked() {
-                decide(PermissionDecision::Accept);
-            }
-            if widgets::button(ui, ButtonKind::Secondary, None, "Allow for session").clicked() {
-                decide(PermissionDecision::AcceptForSession);
-            }
-            if offers_always(payload)
-                && widgets::button(ui, ButtonKind::Ghost, None, "Always allow").clicked()
-            {
-                decide(PermissionDecision::AcceptAlways);
-            }
-            if widgets::button(ui, ButtonKind::Danger, None, "Decline").clicked() {
-                decide(PermissionDecision::Decline);
-            }
-        });
-    });
-}
-
-fn offers_always(payload: &Value) -> bool {
-    payload
-        .get("options")
-        .and_then(Value::as_array)
-        .is_some_and(|options| {
-            options
-                .iter()
-                .any(|option| option.get("kind").and_then(Value::as_str) == Some("allow_always"))
-        })
-}
-
-fn resolved_request(ui: &mut Ui, request: &RuntimeRequest) {
-    let (icon, color, label) = match request.decision {
-        Some(PermissionDecision::Accept) => (Icon::Check, theme::text_muted(), "Allowed"),
-        Some(PermissionDecision::AcceptForSession) => {
-            (Icon::Check, theme::text_muted(), "Allowed for session")
-        }
-        Some(PermissionDecision::AcceptAlways) => {
-            (Icon::Check, theme::text_muted(), "Always allowed")
-        }
-        Some(PermissionDecision::Decline) => (Icon::Cross, theme::danger(), "Declined"),
-        Some(PermissionDecision::Cancel) | None => (Icon::Cross, theme::text_faint(), "Cancelled"),
-    };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        widgets::icon(ui, icon, widgets::ICON_INLINE, color);
-        ui.label(RichText::new(label).font(theme::medium(13.0)).color(color));
-        widgets::truncated(
-            ui,
-            RichText::new(display_command(&request.prompt))
-                .font(theme::mono(12.0))
-                .color(theme::text_faint()),
-        );
-    });
-}
-
-fn request_kind_label(kind: &ProviderRequestKind) -> &'static str {
-    match kind {
-        ProviderRequestKind::Command => "Command",
-        ProviderRequestKind::FileRead => "Read",
-        ProviderRequestKind::FileChange => "Edit",
-        ProviderRequestKind::McpElicitation => "Tool input",
-        ProviderRequestKind::Permission => "Permission",
-        ProviderRequestKind::UserInput => "Input",
-    }
 }
 
 fn show_outcome(ui: &mut Ui, run: &Run) {

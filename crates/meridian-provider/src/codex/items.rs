@@ -107,21 +107,28 @@ impl ToolSummary {
                 pick(&["path"]),
                 "read",
             ),
-            "collabAgentToolCall" => (
-                match str_field("tool") {
+            "collabAgentToolCall" => {
+                let prompt = item
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(|prompt| head(prompt, OUTPUT_TAIL_BYTES));
+                let mut details = pick(&["tool", "model", "receiverThreadIds"]);
+                let title = match str_field("tool") {
                     "sendInput" => "Message agent",
                     "resumeAgent" => "Resume agent",
                     "wait" => "Wait for agents",
                     "closeAgent" => "Close agent",
                     _ => "Delegate to agent",
+                };
+                if prompt.is_some() {
+                    // What the agent is asked to do, not what the call gave.
+                    details.insert("textIsBrief".to_owned(), json!(true));
                 }
-                .to_owned(),
-                item.get("prompt")
-                    .and_then(Value::as_str)
-                    .map(|prompt| head(prompt, OUTPUT_TAIL_BYTES)),
-                pick(&["tool", "model", "receiverThreadIds"]),
-                "other",
-            ),
+                if str_field("tool") == "spawnAgent" {
+                    details.insert("launchesAgent".to_owned(), json!(true));
+                }
+                (title.to_owned(), prompt, details, "other")
+            }
             "subAgentActivity" => {
                 // An agent path reads like "/root/reviewer".
                 let name = str_field("agentPath").rsplit('/').next();
@@ -215,6 +222,28 @@ mod tests {
         assert!(tail(&text, 5).ends_with("éé"));
         assert!(head(&text, 5).starts_with("éé"));
         assert_eq!(title_case("imageGeneration"), "Image generation");
+    }
+
+    #[test]
+    fn calls_to_agents_tell_a_brief_from_a_result() {
+        let call = |tool: &str, prompt: Value| {
+            let item = json!({"type": "collabAgentToolCall", "tool": tool, "prompt": prompt});
+            let call = ToolSummary::from_item("collabAgentToolCall", &item, true);
+            let flag = |name: &str| call.payload[name] == true;
+            (
+                call.text.clone(),
+                flag("textIsBrief"),
+                flag("launchesAgent"),
+            )
+        };
+        let brief = Some("Read it".to_owned());
+        assert_eq!(
+            call("spawnAgent", json!("Read it")),
+            (brief.clone(), true, true)
+        );
+        assert_eq!(call("sendInput", json!("Read it")), (brief, true, false));
+        assert_eq!(call("spawnAgent", Value::Null), (None, false, true));
+        assert_eq!(call("wait", Value::Null), (None, false, false));
     }
 
     #[test]

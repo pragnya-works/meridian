@@ -311,7 +311,7 @@ fn empty_state(ui: &mut Ui) {
             widgets::paint_icon(
                 ui,
                 Rect::from_center_size(tile.center(), egui::Vec2::splat(widgets::ICON_TOOLBAR)),
-                Icon::Robot,
+                Icon::Bot,
                 theme::text_muted(),
             );
             ui.add_space(14.0);

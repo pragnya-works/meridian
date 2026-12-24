@@ -8,6 +8,7 @@ background_svg=scripts/macos-dmg/background.svg
 licenses=(
     LICENSE:LICENSE
     "$assets/phosphor/LICENSE:Phosphor-LICENSE.txt"
+    "$assets/lucide/LICENSE:Lucide-LICENSE.txt"
     "$assets/fonts/OFL.txt:Geist-OFL.txt"
     "$assets/fonts/NotoSansBengali-OFL.txt:NotoSansBengali-OFL.txt"
 )

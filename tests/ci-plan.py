@@ -35,7 +35,7 @@ class Routing(unittest.TestCase):
                 self.assertEqual({key for key, enabled in result.items() if enabled}, expected)
 
     def test_bundled_inputs_require_pr_packaging(self):
-        for asset in ["app-icon.png", "phosphor/LICENSE", "fonts/OFL.txt", "fonts/NotoSansBengali-OFL.txt"]:
+        for asset in ["app-icon.png", "phosphor/LICENSE", "lucide/LICENSE", "fonts/OFL.txt", "fonts/NotoSansBengali-OFL.txt"]:
             with self.subTest(asset=asset):
                 path = f"crates/meridian-ui/assets/{asset}"
                 self.assertTrue(plan({path}, "pull_request", PR)["package"])

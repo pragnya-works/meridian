@@ -103,6 +103,7 @@ assets="$root/crates/meridian-ui/assets"
 [[ -s "$resources/$(plutil -extract CFBundleIconFile raw "$plist")" ]]
 cmp "$root/LICENSE" "$resources/LICENSE"
 cmp "$assets/phosphor/LICENSE" "$resources/Phosphor-LICENSE.txt"
+cmp "$assets/lucide/LICENSE" "$resources/Lucide-LICENSE.txt"
 cmp "$assets/fonts/OFL.txt" "$resources/Geist-OFL.txt"
 cmp "$assets/fonts/NotoSansBengali-OFL.txt" "$resources/NotoSansBengali-OFL.txt"
 echo "Installed app contains the project, icon, and font licenses."

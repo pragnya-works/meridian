@@ -385,7 +385,7 @@ impl Settings {
         rail.spacing_mut().item_spacing = Vec2::ZERO;
         for (icon, label, section) in [
             (Icon::Palette, "Theme", Page::Theme),
-            (Icon::Robot, "Agents", Page::Agents),
+            (Icon::Bot, "Agents", Page::Agents),
             (Icon::Download, "Updates", Page::Updates),
         ] {
             if section != Page::Theme {
