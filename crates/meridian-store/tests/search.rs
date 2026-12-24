@@ -1,5 +1,3 @@
-//! Searching message text in a database on disk and in memory.
-
 use meridian_core::domain::{InteractionMode, MessageRole, ModelSelection, RuntimeMode};
 use meridian_core::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
@@ -8,7 +6,6 @@ use meridian_core::orchestration::{
 use meridian_core::search::SearchQuery;
 use meridian_store::{MessageMatches, Store};
 
-/// Writes the thread a command creates or changes, as the runtime does.
 async fn run(store: &Store, thread: &ThreadId, command: OrchestrationCommand) {
     let state = store.load_thread(thread.clone()).await.unwrap_or_default();
     let decision = Orchestrator::decide(&state, &command, chrono::Utc::now()).unwrap();
@@ -40,7 +37,6 @@ async fn thread_with(store: &Store, text: &str) -> ThreadId {
         }),
     };
     run(store, &thread_id, command).await;
-    // Its turn ends, so that the thread may be archived and deleted.
     let state = store.load_thread(thread_id.clone()).await.unwrap();
     let finished = OrchestrationCommand::ProviderTurnFinished {
         command_id: CommandId::new(),
@@ -91,7 +87,6 @@ async fn the_newest_matching_threads_are_found_one_match_each() {
         let first = search(&store, "needle", 1).await;
         assert_eq!(threads(&first), std::slice::from_ref(&new));
         assert!(first.more);
-        // Exactly as many as asked for are not "more".
         assert!(!search(&store, "needle", 2).await.more);
         assert_eq!(threads(&search(&store, "hay", 10).await), [other]);
 
@@ -101,7 +96,6 @@ async fn the_newest_matching_threads_are_found_one_match_each() {
             archived: true,
         };
         run(&store, &new, archive).await;
-        // An archived thread is still found, and a deleted one no more.
         assert_eq!(search(&store, "needle", 10).await.matches.len(), 2);
         let delete = OrchestrationCommand::ThreadDelete {
             command_id: CommandId::new(),

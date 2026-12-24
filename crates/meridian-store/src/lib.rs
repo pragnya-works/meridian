@@ -1,5 +1,3 @@
-//! SQLite-backed durable event store, projections, receipts, and outbox intents.
-
 mod search;
 
 pub use search::{MessageMatch, MessageMatches};
@@ -162,7 +160,6 @@ enum StoreRequest {
 pub struct Store {
     tx: mpsc::Sender<StoreRequest>,
     path: Option<PathBuf>,
-    /// Lets one search at a time read the database.
     searches: Arc<Semaphore>,
 }
 
@@ -191,8 +188,6 @@ impl Store {
         Ok(store)
     }
 
-    /// SQLite calls block, so the connection lives on its own OS thread and
-    /// async callers never stall a runtime worker on disk I/O or fsync.
     async fn spawn(
         open: impl FnOnce() -> StoreResult<Connection> + Send + 'static,
     ) -> StoreResult<Self> {
@@ -377,8 +372,6 @@ impl Store {
             .await
     }
 
-    /// The file whose lock marks this database as owned by one running
-    /// runtime. `None` for databases that live only in memory.
     pub fn runtime_lock_path(&self) -> Option<PathBuf> {
         let mut name = self.path.as_ref()?.as_os_str().to_owned();
         name.push(".runtime-lock");
@@ -454,9 +447,6 @@ impl Store {
         self.send(|reply| StoreRequest::ListThreads { reply }).await
     }
 
-    /// One page of threads archived at or before `cutoff`, ordered by archive
-    /// time then ID. Pass the last thread's `(archived_at, id)` as `after` to
-    /// read the next page; threads removed between pages never shift it.
     pub async fn archived_before(
         &self,
         cutoff: DateTime<Utc>,
@@ -491,7 +481,6 @@ impl Store {
             .await
     }
 
-    /// Whether any effect, such as an agent's turn, is under way.
     pub async fn has_running_effects(&self) -> StoreResult<bool> {
         self.send(|reply| StoreRequest::HasRunningEffects { reply })
             .await
@@ -515,8 +504,6 @@ impl Store {
         .await
     }
 
-    /// Returns a claimed effect to the queue unrun, for the claim rules to
-    /// hold until whatever it waits on is done.
     pub async fn release_effect(&self, effect_id: impl Into<String>) -> StoreResult<()> {
         self.send(|reply| StoreRequest::ReleaseEffect {
             effect_id: effect_id.into(),
@@ -525,7 +512,6 @@ impl Store {
         .await
     }
 
-    /// Drops the outbox history of a deleted thread once its last effect ran.
     pub async fn forget_finished_effects(&self, thread_id: ThreadId) -> StoreResult<()> {
         self.send(|reply| StoreRequest::ForgetFinishedEffects { thread_id, reply })
             .await
@@ -541,11 +527,6 @@ impl Store {
             .await
     }
 
-    /// Commits every thread deletion and removes the project in one
-    /// transaction, so a failure or crash keeps the whole project. Fails with
-    /// [`StoreError::ProjectNotEmpty`] unless `deletions` remove every thread
-    /// of the project. Returns `None` when the project does not exist; the
-    /// outcome spans the sequences of the committed events.
     pub async fn delete_project(
         &self,
         project_id: ProjectId,
@@ -560,9 +541,6 @@ impl Store {
     }
 }
 
-/// Lets one opener of `database` at a time set it up, until the file is
-/// dropped. SQLite does not wait for another connection that is switching a new
-/// database to WAL; it fails the statement as locked.
 fn lock_setup(database: &Path) -> std::io::Result<File> {
     let mut name = database.as_os_str().to_owned();
     name.push(".setup-lock");
@@ -799,8 +777,6 @@ fn submitted_message(
     text: &str,
     attachments: &[Attachment],
 ) -> StoreResult<Option<AppendOutcome>> {
-    // Compare against the message as first submitted: a queued follow-up may
-    // have been edited since, and a retried send must still be a duplicate.
     let previous = connection
         .query_row(
             "SELECT message.thread_id,message.role,receipt.first_sequence,receipt.last_sequence,
@@ -857,8 +833,6 @@ fn append_command(
     decision: &CommandDecision,
     files: &[Vec<u8>],
 ) -> StoreResult<AppendOutcome> {
-    // Take the write lock before reading. A transaction that starts by reading
-    // fails at once, without waiting, if another connection writes first.
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let outcome = append_command_tx(&tx, command, decision, files)?;
     tx.commit()?;
@@ -1101,10 +1075,6 @@ fn apply_projection(tx: &rusqlite::Transaction<'_>, event: &DomainEvent) -> Stor
     Ok(())
 }
 
-/// Removes everything recorded for a thread except the deletion event itself,
-/// which tells clients that replay the log to drop the thread. Attachment
-/// bytes go with their messages. Unfinished effects stay so the outbox can
-/// finish them and run file cleanup after them.
 fn delete_thread_tx(tx: &rusqlite::Transaction<'_>, event: &DomainEvent) -> StoreResult<()> {
     let thread_id = event.thread_id.as_str();
     for table in [
@@ -1400,7 +1370,6 @@ fn archived_before(
     after: Option<(DateTime<Utc>, ThreadId)>,
     limit: usize,
 ) -> StoreResult<Vec<Thread>> {
-    // Timestamps share one fixed-width UTC format, so text order is time order.
     let mut statement = connection.prepare(
         "SELECT payload_json FROM projection_threads
           WHERE archived_at IS NOT NULL AND archived_at<=?1 AND (archived_at,thread_id)>(?2,?3)
@@ -1458,8 +1427,6 @@ fn claim_effects(connection: &mut Connection, limit: usize) -> StoreResult<Vec<O
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let rows = {
         let mut statement = tx.prepare(
-            // A turn owns the thread through provider cleanup and checkpoint capture.
-            // Interrupts are eligible alongside the turn they are stopping.
             "SELECT job.effect_id,job.thread_id,job.run_id,job.input_json
                FROM outbox_effects job LEFT JOIN projection_runs run ON run.run_id=job.run_id
                LEFT JOIN projection_threads thread ON thread.thread_id=job.thread_id

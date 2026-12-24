@@ -198,7 +198,6 @@ async fn a_pending_commit_holds_the_next_turn_and_its_record_survives_reload() {
         let decision = Orchestrator::decide(&state, &command, now()).unwrap();
         store.append_command(command, decision).await.unwrap();
     };
-    // The thread's first turn is queued; the user commits before it starts.
     append(create_command(thread_id.clone())).await;
     let operation_id = GitOperationId::new();
     append(OrchestrationCommand::GitOperationRequest {
@@ -331,8 +330,6 @@ async fn a_revert_waits_for_the_last_snapshot_and_holds_the_next_turn() {
     append(captured(first)).await;
     done(capture).await;
 
-    // The second turn is over, its snapshot is not taken yet, and a third
-    // is waiting.
     append(send()).await;
     let turn = claim().await.unwrap();
     let second = turn.run_id.clone().unwrap();
@@ -454,7 +451,6 @@ async fn deleting_a_thread_purges_its_rows_and_cleans_files_after_earlier_effect
     assert_eq!(attachment_rows(&database), 1);
     let kept_before = rows_for_thread(&database, &kept);
 
-    // Finish the turn, leaving its checkpoint capture running.
     let claimed = store.claim_effects(10).await.unwrap();
     let turn = claimed
         .iter()
@@ -537,7 +533,6 @@ async fn deleting_a_thread_purges_its_rows_and_cleans_files_after_earlier_effect
             .duplicate
     );
 
-    // The running capture and the pending session close finish before cleanup.
     let claimed = store.claim_effects(10).await.unwrap();
     let [close] = claimed.as_slice() else {
         panic!("expected only the session close, got {claimed:?}")
@@ -780,9 +775,6 @@ async fn retried_sends_stay_duplicates_after_a_queued_edit() {
     ));
 }
 
-/// A second connection writes while a command commits: another app instance
-/// migrating the database before it is refused, or a backup tool. The command
-/// has to wait its turn. Giving up loses it, and with it the run it settles.
 #[tokio::test]
 async fn a_command_waits_for_another_writer_instead_of_failing() {
     let directory = tempfile::tempdir().unwrap();
@@ -813,7 +805,6 @@ async fn a_command_waits_for_another_writer_instead_of_failing() {
     append.await.unwrap();
 }
 
-/// MCP hosts, the desktop and `meridian serve` can start at the same moment.
 #[tokio::test]
 async fn a_new_database_opened_by_several_at_once_opens_for_all() {
     for _ in 0..50 {

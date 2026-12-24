@@ -24,8 +24,6 @@ fn project(id: &ProjectId) -> Project {
     }
 }
 
-/// Creates a thread whose first message has an attachment, then cancels its
-/// queued turn so the thread is idle.
 async fn idle_thread(store: &Store, project_id: &ProjectId) -> ThreadId {
     let thread_id = ThreadId::new();
     let create = OrchestrationCommand::ThreadCreate {
