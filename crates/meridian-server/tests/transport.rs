@@ -783,6 +783,67 @@ async fn websocket_clients_hear_when_a_provider_catalog_changes() {
 }
 
 #[tokio::test]
+async fn every_client_hears_of_projects_that_another_one_changes() {
+    let store = Store::open_in_memory().await.unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(Arc::new(ReplayProvider::default()));
+    let runtime = Runtime::new(store, providers).await.unwrap();
+    let token = "project-change-token";
+    let server = serve(
+        runtime.clone(),
+        TransportConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            auth_token: Some(token.to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    let address = server.local_addr();
+    let ticket = reqwest::Client::new()
+        .post(format!("http://{address}/auth/tickets"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let ticket = ticket["ticket"].as_str().unwrap();
+    let (mut socket, _) = connect_async(format!("ws://{address}/ws?ticket={ticket}"))
+        .await
+        .unwrap();
+    // A reply means the connection is listening for changes.
+    let list = async |socket: &mut TestSocket, id: &str| {
+        call(socket, &mut Vec::new(), id, "project.list", json!({})).await
+    };
+    assert_eq!(list(&mut socket, "before").await, json!([]));
+
+    let hear = async |socket: &mut TestSocket| {
+        timeout(Duration::from_secs(5), async {
+            while read_envelope(socket).await != ServerEnvelope::ResyncRequired {}
+        })
+        .await
+        .expect("the change was not announced");
+    };
+    let project_id = runtime
+        .create_project(CreateProjectInput {
+            project_id: ProjectId::new(),
+            title: "Elsewhere".into(),
+            workspace_root: "/tmp/elsewhere".into(),
+        })
+        .await
+        .unwrap();
+    hear(&mut socket).await;
+    let listed = list(&mut socket, "created").await;
+    assert_eq!(listed[0]["title"], "Elsewhere");
+
+    runtime.delete_project(project_id).await.unwrap();
+    hear(&mut socket).await;
+    assert_eq!(list(&mut socket, "deleted").await, json!([]));
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn authenticated_websocket_drives_a_terminal_end_to_end() {
     timeout(Duration::from_secs(8), async {
         let store = Store::open_in_memory().await.unwrap();

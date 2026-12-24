@@ -8,6 +8,7 @@ mod database_lock;
 pub mod git;
 pub mod hosting;
 mod project_delete;
+mod projects;
 mod retention;
 mod source_control;
 pub mod terminal;
@@ -530,6 +531,7 @@ pub struct Runtime {
     tx: mpsc::Sender<RuntimeRequest>,
     store: Store,
     notifications: broadcast::Sender<Vec<StoredEvent>>,
+    project_changes: watch::Sender<()>,
     permissions: PermissionBroker,
     providers: Arc<ProviderRegistry>,
     custom_models: Option<Arc<custom_models::CustomModels>>,
@@ -654,6 +656,7 @@ impl Runtime {
             tx,
             store,
             notifications,
+            project_changes: watch::channel(()).0,
             permissions,
             providers,
             custom_models,
@@ -881,47 +884,6 @@ impl Runtime {
             RuntimeError::Attachment("The host is busy processing attachments. Try again.".into())
         })?;
         Ok(self.store.find_attachment_bytes(message_id, index).await?)
-    }
-
-    pub async fn create_project(&self, input: CreateProjectInput) -> RuntimeResult<ProjectId> {
-        let now = Utc::now();
-        let project_id = input.project_id.clone();
-        let project = Project {
-            id: input.project_id,
-            title: input.title,
-            workspace_root: input.workspace_root,
-            created_at: now,
-            updated_at: now,
-            archived_at: None,
-        };
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(RuntimeRequest::UpsertProject {
-                project: Box::new(project),
-                reply,
-            })
-            .await
-            .map_err(|_| RuntimeError::WorkerStopped)?;
-        rx.await.map_err(|_| RuntimeError::WorkerStopped)??;
-        Ok(project_id)
-    }
-
-    pub async fn get_project(&self, project_id: ProjectId) -> RuntimeResult<Option<Project>> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(RuntimeRequest::GetProject { project_id, reply })
-            .await
-            .map_err(|_| RuntimeError::WorkerStopped)?;
-        rx.await.map_err(|_| RuntimeError::WorkerStopped)?
-    }
-
-    pub async fn list_projects(&self) -> RuntimeResult<Vec<Project>> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(RuntimeRequest::ListProjects { reply })
-            .await
-            .map_err(|_| RuntimeError::WorkerStopped)?;
-        rx.await.map_err(|_| RuntimeError::WorkerStopped)?
     }
 
     pub(crate) async fn workspace_branch(

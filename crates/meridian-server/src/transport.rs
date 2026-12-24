@@ -90,6 +90,7 @@ pub enum ServerEnvelope {
     Events {
         events: Vec<StoredEvent>,
     },
+    /// Something changed that no event told of; read everything again.
     ResyncRequired,
     /// The provider's descriptor or model catalog changed; read them again.
     ProviderChanged {
@@ -450,30 +451,26 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
     });
 
     let event_outbound = outbound.clone();
-    let event_runtime = runtime.clone();
+    let mut events = runtime.subscribe_events();
+    let mut project_changes = runtime.subscribe_project_changes();
     let event_forwarder = tokio::spawn(async move {
-        let mut events = event_runtime.subscribe_events();
         loop {
-            match events.recv().await {
-                Ok(batch) => {
-                    if event_outbound
-                        .send(ServerEnvelope::Events { events: batch })
-                        .await
-                        .is_err()
-                    {
-                        break;
+            let envelope = tokio::select! {
+                batch = events.recv() => match batch {
+                    Ok(events) => ServerEnvelope::Events { events },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        ServerEnvelope::ResyncRequired
                     }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    if event_outbound
-                        .send(ServerEnvelope::ResyncRequired)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                // No event tells of a project, so what the client has is stale.
+                changed = project_changes.changed() => match changed {
+                    Ok(()) => ServerEnvelope::ResyncRequired,
+                    Err(_) => break,
+                },
+            };
+            if event_outbound.send(envelope).await.is_err() {
+                break;
             }
         }
     });

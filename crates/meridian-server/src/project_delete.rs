@@ -30,6 +30,7 @@ impl Runtime {
         for thread_id in &deleted.thread_ids {
             self.terminal.close(thread_id);
         }
+        self.announce_projects();
         Ok(deleted)
     }
 }
