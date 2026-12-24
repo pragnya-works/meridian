@@ -1,12 +1,3 @@
-//! The macOS install mechanics: extracting a verified DMG, staging the new
-//! bundle next to the installed one, and swapping them atomically in place.
-//!
-//! The swap uses `renamex_np(RENAME_SWAP)`, which exchanges the two paths in
-//! one atomic filesystem operation: at no instant is the application missing
-//! or half-copied. After the swap the staging path holds the old bundle, so
-//! it doubles as the backup until cleanup. Filesystems without swap support
-//! fall back to a rename pair with rollback.
-
 use crate::identity;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,8 +22,6 @@ pub enum InstallError {
     Helper(String),
 }
 
-/// The hidden sibling path a bundle is staged at, next to the install so
-/// the final swap is always on one volume.
 pub fn staged_path(install_parent: &Path, nonce: &str) -> PathBuf {
     install_parent.join(format!(".meridian-staged-{nonce}"))
 }
@@ -41,9 +30,6 @@ pub fn backup_path(install_parent: &Path, nonce: &str) -> PathBuf {
     install_parent.join(format!(".meridian-backup-{nonce}"))
 }
 
-/// Creates and deletes a probe file in the install's parent directory.
-/// This is the real question — rename rights come from the directory, not
-/// the bundle — and it answers translocated and read-only homes too.
 pub fn install_location_writable(bundle: &Path) -> bool {
     let Some(parent) = bundle.parent() else {
         return false;
@@ -77,8 +63,6 @@ struct Mount {
 }
 
 impl Mount {
-    /// Attaches the image read-only at a private mount point. The bytes are
-    /// already authenticated, so the image's own checksum pass is skipped.
     fn attach(dmg: &Path, point: &Path) -> Result<Mount, InstallError> {
         std::fs::create_dir_all(point).map_err(|error| InstallError::Attach(error.to_string()))?;
         let output = run(Command::new("hdiutil")
@@ -120,9 +104,6 @@ impl Mount {
     }
 }
 
-/// Copies `Meridian.app` out of a verified disk image into `destination`,
-/// which must not exist yet. `ditto` preserves the bundle exactly, the way
-/// the Finder and the DMG smoke test do.
 pub fn extract_app(dmg: &Path, scratch: &Path, destination: &Path) -> Result<(), InstallError> {
     let mount = Mount::attach(dmg, &scratch.join("volume"))?;
     let source = mount.point.join("Meridian.app");
@@ -143,9 +124,6 @@ pub fn extract_app(dmg: &Path, scratch: &Path, destination: &Path) -> Result<(),
     copied
 }
 
-/// The staged copy must be the release it claims to be: a Meridian bundle
-/// whose own build number matches the manifest, with a code signature that
-/// still verifies after the copy. Anything less is never swapped in.
 pub fn validate_staged(staged: &Path, expected_build: u64) -> Result<(), InstallError> {
     let reject = |reason: &str| InstallError::InvalidStaged(expected_build, reason.to_owned());
     let identity =
@@ -194,17 +172,12 @@ fn rename_swap(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Exchanges the live bundle and the staged one. Returns the path the old
-/// bundle now occupies — the backup — for the caller to clean up.
 pub fn swap_in_place(target: &Path, staged: &Path, backup: &Path) -> Result<(), InstallError> {
     #[cfg(target_os = "macos")]
     {
         match rename_swap(staged, target) {
             Ok(()) => {
-                // The staged path now holds the previous bundle. Move it aside
-                // so callers have one conventional backup path to remove.
                 if std::fs::rename(staged, backup).is_err() {
-                    // Removal in place is just as good; the backup is only cleanup.
                     let _ = std::fs::remove_dir_all(staged);
                 }
                 return Ok(());
@@ -220,9 +193,6 @@ pub fn swap_in_place(target: &Path, staged: &Path, backup: &Path) -> Result<(), 
             }
         }
     }
-    // Fallback: rename pair with rollback. The vulnerable window is two
-    // adjacent syscalls; the atomic path above covers APFS, which is to say
-    // practically every install.
     if let Err(error) = std::fs::rename(target, backup) {
         return Err(InstallError::Swap(format!(
             "the installed app could not be moved aside: {error}"
@@ -243,9 +213,6 @@ pub fn swap_in_place(target: &Path, staged: &Path, backup: &Path) -> Result<(), 
     Ok(())
 }
 
-/// Best-effort removal of the quarantine attribute. Nothing copied by the
-/// updater carries it, but stripping whatever a future pipeline adds keeps
-/// the relaunched app out of Gatekeeper's first-run path entirely.
 pub fn strip_quarantine(path: &Path) {
     let _ = run(Command::new("xattr")
         .arg("-rd")
@@ -253,10 +220,6 @@ pub fn strip_quarantine(path: &Path) {
         .arg(path));
 }
 
-/// Starts the detached relaunch helper: a tiny shell loop that waits for
-/// this process to exit — bounded, so a failed quit never leaves it
-/// lurking — and then opens the updated app. Everything risky already
-/// happened in Rust; the helper cannot break the install, only relaunch it.
 pub fn spawn_relaunch_helper(pid: u32, app: &Path) -> Result<(), InstallError> {
     let script = format!(
         "elapsed=0; while kill -0 {pid} 2>/dev/null; do elapsed=$((elapsed + 1)); \
@@ -265,22 +228,16 @@ pub fn spawn_relaunch_helper(pid: u32, app: &Path) -> Result<(), InstallError> {
     );
     let child = Command::new("/bin/sh")
         .arg("-c")
-        // rust-doctor: allow(rust_doctor::source::dynamic_shell_command) -- pid is an inert u32 and the path is POSIX shell-escaped; shell_escaping_survives_hostile_paths tests the boundary.
         .arg(script)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|error| InstallError::Helper(error.to_string()))?;
-    // Never waited on: it outlives this process by design and launchd reaps it.
     drop(child);
     Ok(())
 }
 
-/// Removes update leftovers older than an hour: abandoned staging and
-/// backup directories beside the install, and expired download scratch in
-/// the cache. The age floor keeps a concurrent second instance's in-flight
-/// work out of the sweep.
 pub fn clean_stale(cache_root: &Path, install_parent: &Path) {
     let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
     let aged_out = |entry: &std::fs::DirEntry| {

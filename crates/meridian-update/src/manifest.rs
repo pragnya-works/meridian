@@ -1,20 +1,13 @@
-//! The update manifest served at the feed URL, and the validation that
-//! decides whether it describes a real release. Everything here is pure:
-//! the same rules guard the publisher, the worker relay, and every client.
-
 use crate::sign::{PublicKey, Signature};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
 
-/// The most a manifest may ever weigh. It is a handful of small fields, so
-/// a response past this cap is not a manifest.
 pub const MANIFEST_LIMIT: usize = 16 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub tag: String,
     pub build: u64,
-    /// The semantic version inside the tag, without the `v` prefix.
     pub version: String,
     pub sha256: [u8; 32],
     pub bytes: u64,
@@ -24,9 +17,6 @@ pub struct Release {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ManifestRejection {
     Malformed(String),
-    /// The manifest parses but carries no signature. Pre-key publishes are
-    /// never actionable: a missing signature is not an error, it is just
-    /// nothing to update to.
     Unsigned,
 }
 
@@ -39,8 +29,6 @@ struct RawManifest {
     signature: Option<String>,
 }
 
-/// Parses and validates `v<major>.<minor>.<patch>-preview.<build>`.
-/// Returns the semantic version and the build inside the tag.
 pub fn parse_tag(tag: &str) -> Option<(&str, u64)> {
     let semver = tag.strip_prefix('v')?;
     let (semver, preview) = semver.split_once("-preview.")?;
@@ -62,7 +50,6 @@ pub fn parse_tag(tag: &str) -> Option<(&str, u64)> {
     (build >= 1).then_some((semver, build))
 }
 
-/// Folds a raw manifest into a release, or explains why it cannot be one.
 pub fn validate(json: &[u8]) -> Result<Release, ManifestRejection> {
     if json.len() > MANIFEST_LIMIT {
         return Err(ManifestRejection::Malformed(

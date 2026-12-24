@@ -1,9 +1,3 @@
-//! Generates a Meridian update signing keypair.
-//!
-//! The secret key is written to a file with owner-only permissions — never
-//! to stdout, so it cannot end up in a terminal scrollback or a CI log by
-//! accident. The public key is printed for embedding in the app.
-
 use meridian_update::manifest;
 use meridian_update::sign;
 

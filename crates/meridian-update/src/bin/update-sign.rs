@@ -1,10 +1,3 @@
-//! Signs a release artifact with the Meridian update key and prints the
-//! base64 Ed25519 signature on stdout — the only line, so pipelines can
-//! capture it directly.
-//!
-//! The key comes from `MERIDIAN_UPDATE_SIGNING_KEY` (base64, the CI secret)
-//! or from a key file passed as the second argument.
-
 use meridian_update::manifest;
 use meridian_update::sign;
 

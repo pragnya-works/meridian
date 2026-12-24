@@ -1,26 +1,15 @@
-//! The running app's update identity: which build it is and where it is
-//! installed. Both come from the bundle's `Info.plist`; the binary itself
-//! stays identical across builds so CI can cache it, and only packaging
-//! stamps the build number. A binary outside an `.app` bundle — a cargo
-//! build, a CLI install — has no identity and never updates.
-
 use std::path::{Path, PathBuf};
 
 pub const BUNDLE_ID: &str = "io.github.shubho0908.meridian";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
-    /// The `.app` bundle directory, e.g. `/Applications/Meridian.app`.
     pub bundle: PathBuf,
     pub bundle_id: String,
-    /// The monotonic build number packaging stamped, zero for a local build.
     pub build: u64,
     pub version: String,
 }
 
-/// Reads the identity of the bundle at `bundle`, or `None` when it is not
-/// a Meridian bundle. Exported for tests; production resolution starts
-/// from the running executable instead.
 pub fn read_bundle(bundle: &Path) -> Option<Identity> {
     let plist = bundle.join("Contents/Info.plist");
     let value = plist::Value::from_file(&plist).ok()?;
@@ -43,9 +32,6 @@ pub fn read_bundle(bundle: &Path) -> Option<Identity> {
     })
 }
 
-/// Resolves the identity of the running app by walking from the executable
-/// at `<bundle>.app/Contents/MacOS/meridian` up to its bundle. Returns
-/// `None` when the process does not run from a Meridian bundle.
 pub fn current() -> Option<Identity> {
     resolve_from_exe(&std::env::current_exe().ok()?)
 }

@@ -1,13 +1,3 @@
-//! The updater service: one background thread running a small sequential
-//! state machine. Checks happen on a timer and on demand; a discovered
-//! release is downloaded, verified, extracted and staged without further
-//! user involvement, so the only decision left is when to restart.
-//!
-//! Every artifact byte is authenticated before use: the download must match
-//! the manifest's exact length and SHA-256, then the whole image must carry
-//! a valid Ed25519 signature from the release key compiled into the app.
-//! Nothing the download server alone can produce passes that gate.
-
 use crate::identity::Identity;
 use crate::install;
 use crate::manifest::{self, Release};
@@ -28,16 +18,10 @@ const PROGRESS_STEP: u64 = 1024 * 1024;
 
 #[derive(Clone)]
 pub struct UpdateConfig {
-    /// The downloads root, e.g. `https://getmeridian-app.com/download/macos`.
-    /// The manifest lives at `<root>/latest.json` and releases at
-    /// `<root>/<tag>/<dmg>`.
     pub download_base: String,
-    /// The Ed25519 key every release signature is verified against.
     pub public_key: sign::PublicKey,
-    /// Periodic cadence; the first check runs `initial_delay` after spawn.
     pub check_interval: Duration,
     pub initial_delay: Duration,
-    /// Scratch space for downloads, e.g. `~/Library/Caches/<bundle-id>`.
     pub cache_root: PathBuf,
 }
 
@@ -61,9 +45,6 @@ impl Updater {
         let _ = self.commands.send(command);
     }
 
-    /// Starts the worker thread. `None` when the app has no update identity:
-    /// a development build, or a binary outside an app bundle. Also `None`
-    /// when the thread cannot start: the app runs without updating itself.
     pub fn spawn(identity: &Identity, config: UpdateConfig, waker: Waker) -> Option<Self> {
         if identity.build == 0 {
             return None;
@@ -115,8 +96,6 @@ impl Notifier {
     }
 }
 
-/// What the worker has prepared for one particular release, so repeat
-/// checks neither restart finished work nor strand superseded builds.
 struct Active {
     release: Release,
 }
@@ -160,14 +139,11 @@ async fn worker(
             command = commands.recv() => match command {
                 Some(UpdaterCommand::CheckNow) => Work::CheckNow,
                 Some(UpdaterCommand::Install) => Work::Install,
-                // Every sender is gone: the host is shutting down.
                 None => break,
             },
         };
         match work {
             Work::Install => install_ready(&identity, &config, &notifier, &mut active),
-            // A periodic failure is unremarkable and retried silently; a
-            // manual one answers the user's direct question, so it may surface.
             Work::Tick => {
                 check_once(&identity, &config, &client, &notifier, &mut active, true).await
             }
@@ -263,8 +239,6 @@ async fn fetch_release(
     }
 }
 
-/// Downloads the release image while hashing it, then authenticates it
-/// end-to-end before anything is mounted or copied.
 async fn download_verify_stage(
     config: &UpdateConfig,
     client: &reqwest::Client,
@@ -283,7 +257,6 @@ async fn download_verify_stage(
 
     let outcome = match download(config, client, release, &scratch, notifier).await {
         Ok(dmg) => {
-            // Hashes, mounts and copies the whole image, which takes seconds.
             let (key, identity, release) = (config.public_key, identity.clone(), release.clone());
             let scratch = scratch.clone();
             tokio::task::spawn_blocking(move || {
@@ -453,11 +426,6 @@ fn verify_and_stage(
     Ok(())
 }
 
-/// The install step: validate the staged copy once more, exchange it with
-/// the live app atomically, strip any quarantine inheritance, and arm the
-/// relaunch helper before reporting `Restarting` — the state that makes the
-/// host quit the process. Everything here is synchronous filesystem work of
-/// a few milliseconds, so it runs straight on the worker.
 fn install_ready(
     identity: &Identity,
     config: &UpdateConfig,
@@ -488,9 +456,6 @@ fn install_ready(
     let staged = match find_staged(&parent, active_release.build) {
         Some(staged) => staged,
         None => {
-            // Whatever was staged is gone, so the only way forward is a
-            // fresh download: forget the release and let the next check
-            // start over instead of failing the same way forever.
             *active = None;
             failure(
                 "the prepared update is missing; it downloads again on the next check".to_owned(),
@@ -510,8 +475,6 @@ fn install_ready(
         return;
     }
     install::strip_quarantine(&identity.bundle);
-    // The backup doubled as the rollback until the swap succeeded, so it is
-    // pure litter now. Whatever removal misses, the next launch's sweep collects.
     let _ = std::fs::remove_dir_all(&backup);
     let _ = std::fs::remove_dir_all(
         config
@@ -528,9 +491,6 @@ fn install_ready(
     notifier.send(UpdateState::Restarting);
 }
 
-/// The staged copy for a release, beside the install. Only exact,
-/// verifiable candidates count — a directory with the right name and the
-/// wrong build is litter, not an update.
 fn find_staged(parent: &Path, build: u64) -> Option<PathBuf> {
     let entries = std::fs::read_dir(parent).ok()?;
     for entry in entries.flatten() {

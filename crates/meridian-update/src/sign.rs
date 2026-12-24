@@ -1,8 +1,3 @@
-//! Ed25519 signing primitives. The release pipeline signs the exact DMG
-//! bytes; installed apps verify those bytes against a public key compiled
-//! into the binary. Whoever lacks the private key cannot ship an update,
-//! even if they control the download server.
-
 use ed25519_dalek::{Signer, Verifier};
 
 pub type SecretKey = [u8; 32];

@@ -1,28 +1,22 @@
-//! The updater's state as the UI renders it. The worker owns every
-//! transition and publishes full snapshots, so the interface never folds
-//! events or worries about ordering: whatever arrived last is the truth.
-
 use crate::manifest::Release;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateState {
-    /// No bundle identity, a development build, or updates turned off.
-    /// Nothing is checked and nothing is shown.
     Disabled,
-    /// A check completed and the running build is the newest.
-    Current { build: u64 },
-    /// A newer, verified release is downloading.
-    Downloading { release: Release, received: u64 },
-    /// The release is downloaded, signature-verified, extracted and staged
-    /// next to the installed app. One restart installs it.
-    Ready { release: Release },
-    /// A newer release exists but the install location is not writable, so
-    /// updating takes a manual download.
-    Manual { release: Release },
-    /// The swap is done and the app is about to quit for relaunch.
+    Current {
+        build: u64,
+    },
+    Downloading {
+        release: Release,
+        received: u64,
+    },
+    Ready {
+        release: Release,
+    },
+    Manual {
+        release: Release,
+    },
     Restarting,
-    /// Something failed. Check failures only surface for manual checks;
-    /// periodic failures are logged and leave the previous state alone.
     Failed {
         stage: Stage,
         release: Option<Release>,
@@ -65,9 +59,6 @@ impl Stage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdaterCommand {
-    /// Check now instead of waiting for the timer.
     CheckNow,
-    /// Swap the staged release into place and restart. Ignored unless the
-    /// state is `Ready`.
     Install,
 }

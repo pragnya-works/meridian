@@ -1,8 +1,3 @@
-//! End-to-end update tests against the real boundaries: a live HTTP server
-//! feeding a real signed disk image into a real staged install and swap.
-//! Waits are event-driven on the state channel with a bounded deadline —
-//! never sleeps.
-
 #![cfg(target_os = "macos")]
 
 use axum::Router;
@@ -29,8 +24,6 @@ struct Fixture {
     public: sign::PublicKey,
 }
 
-/// Builds a fake install: `<root>/Applications/Meridian.app` stamped with
-/// `build`, plus the keypair updates are signed with.
 fn fixture(build: u64) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let install_parent = root.path().join("Applications");
@@ -72,9 +65,6 @@ fn write_app(bundle: &Path, build: u64, executable: &[u8]) {
         ),
     )
     .unwrap();
-    // A real Mach-O so the ad-hoc signature verifies exactly like the
-    // shipping binary's. The marker doubles as the version fingerprint; it
-    // lives in Resources because loose files elsewhere break bundle sealing.
     std::fs::copy("/bin/echo", macos.join("meridian")).unwrap();
     let resources = bundle.join("Contents/Resources");
     std::fs::create_dir_all(&resources).unwrap();
@@ -97,7 +87,6 @@ fn marker(bundle: &Path) -> Vec<u8> {
     std::fs::read(bundle.join("Contents/Resources/release-marker")).unwrap_or_default()
 }
 
-/// A signed DMG of a release fixture, exactly what CI publishes.
 fn signed_release(secret: &sign::SecretKey, build: u64) -> (Vec<u8>, String) {
     let scratch = tempfile::tempdir().unwrap();
     let contents = scratch.path().join("contents");
@@ -214,8 +203,6 @@ fn spawn_updater(fixture: &Fixture, base: &str) -> Updater {
     Updater::spawn(&fixture.identity, config, Arc::new(|| {})).expect("the fixture has an identity")
 }
 
-/// The next state matching `wanted` within the deadline, skipping anything
-/// else the worker legitimately emits first.
 fn wait_for(updater: &Updater, wanted: &str) -> UpdateState {
     let deadline = std::time::Instant::now() + TIMEOUT;
     loop {
@@ -262,7 +249,6 @@ fn a_signed_release_downloads_stages_and_swaps_in_on_install() {
         panic!("expected ready, got {ready:?}");
     };
     assert_eq!(release.build, 101);
-    // Nothing may change in the install before the user commits to it.
     assert_eq!(
         meridian_update::identity::read_bundle(&fixture.identity.bundle)
             .unwrap()
@@ -285,8 +271,6 @@ fn a_signed_release_downloads_stages_and_swaps_in_on_install() {
         entries.iter().all(|name| !name.starts_with(".meridian-")),
         "no staging or backup litter survives: {entries:?}"
     );
-    // The swapped-in bundle still passes the signature check the gatekeeper
-    // of last resort applies.
     let output = Command::new("codesign")
         .arg("--verify")
         .arg("--strict")
@@ -323,8 +307,6 @@ fn unsigned_manifests_are_not_actionable() {
     let (bytes, _) = signed_release(&fixture.secret, 101);
     use sha2::Digest;
     let sha256 = hex::encode(sha2::Sha256::digest(&bytes));
-    // Exactly what a server would produce before the signing step runs:
-    // a manifest with no signature field at all.
     *server.manifest.lock().unwrap() = Some(format!(
         r#"{{"tag": "v0.1.0-preview.101", "build": 101, "sha256": "{sha256}", "bytes": {}}}"#,
         bytes.len()
@@ -339,7 +321,6 @@ fn corrupted_downloads_fail_at_verify_and_never_stage() {
     let fixture = fixture(100);
     let (server, base) = serve();
     let (mut bytes, signature) = signed_release(&fixture.secret, 101);
-    // Flip a byte mid-image: the checksum no longer matches the manifest.
     let middle = bytes.len() / 2;
     bytes[middle] ^= 0xff;
     publish(&server, 101, &bytes, &signature);
@@ -386,7 +367,6 @@ fn truncated_downloads_fail_before_verify() {
     let fixture = fixture(100);
     let (server, base) = serve();
     let (bytes, signature) = signed_release(&fixture.secret, 101);
-    // The manifest describes the full image but the server hands back less.
     publish(&server, 101, &bytes, &signature);
     *server.artifact.lock().unwrap() = bytes[..bytes.len() - 128].to_vec();
 
@@ -401,8 +381,6 @@ fn read_only_install_locations_get_the_manual_path() {
     let (bytes, signature) = signed_release(&fixture.secret, 101);
     publish(&server, 101, &bytes, &signature);
 
-    // Read-only parents answer the probe the way a translocated or
-    // administrator-owned install does.
     let mut permissions = std::fs::metadata(&fixture.install_parent)
         .unwrap()
         .permissions();
@@ -438,8 +416,6 @@ fn a_second_check_does_not_redownload_a_ready_release() {
     let updater = spawn_updater(&fixture, &base);
     wait_for(&updater, "ready");
     updater.send(UpdaterCommand::CheckNow);
-    // The repeat check has nothing to say: no state at all may arrive. The
-    // channel staying quiet for a bounded moment is the assertion.
     assert!(
         updater
             .states
@@ -449,12 +425,6 @@ fn a_second_check_does_not_redownload_a_ready_release() {
     );
 }
 
-/// Cryptographic proof that a secret key (passed via the environment, never
-/// committed) belongs to the release public key compiled into the app. Run
-/// locally with the real key once before it goes into the CI secret store:
-///
-///   MERIDIAN_UPDATE_SIGNING_KEY=$(cat ~/.meridian-update-signing-key) \
-///       cargo test -p meridian-update --test update release_keypair
 #[test]
 fn release_keypair_signs_for_the_embedded_public_key() {
     let Ok(encoded) = std::env::var("MERIDIAN_UPDATE_SIGNING_KEY") else {
