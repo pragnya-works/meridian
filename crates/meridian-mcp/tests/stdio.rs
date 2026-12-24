@@ -178,8 +178,6 @@ async fn stdio_mcp_server_reports_tool_errors_without_crashing() {
     );
 }
 
-/// Keeps each turn open until it has been steered twice, then replies with
-/// every steer it received.
 #[derive(Default)]
 struct SteerableProvider {
     active: tokio::sync::Mutex<Option<(RunId, mpsc::UnboundedSender<String>)>>,

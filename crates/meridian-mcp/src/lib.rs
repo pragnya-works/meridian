@@ -1,5 +1,3 @@
-//! Model Context Protocol server for orchestrating Meridian threads.
-
 mod lines;
 #[cfg(unix)]
 pub mod sharing;
@@ -30,9 +28,6 @@ pub struct McpServer {
 }
 
 impl McpServer {
-    /// Serves tools that work with threads up to `max_access`. The client is
-    /// usually an agent, which could otherwise get around its own limits by
-    /// having a freer thread do the work.
     pub fn new(runtime: Runtime, max_access: RuntimeMode) -> Self {
         Self {
             runtime,
@@ -40,7 +35,6 @@ impl McpServer {
         }
     }
 
-    /// Refuses access above what this client was given.
     fn check_access(&self, mode: &RuntimeMode) -> Result<(), String> {
         if mode.exceeds(Some(&self.max_access)) {
             return Err(format!(
@@ -52,20 +46,17 @@ impl McpServer {
         Ok(())
     }
 
-    /// Refuses to put a thread to work that has more access than this client.
     async fn check_thread(&self, thread_id: &ThreadId) -> Result<(), String> {
         let state = self
             .runtime
             .load_thread(thread_id.clone())
             .await
             .map_err(|error| error.to_string())?;
-        // The command itself reports a thread that does not exist.
         state
             .thread
             .map_or(Ok(()), |thread| self.check_access(&thread.runtime_mode))
     }
 
-    /// Whether a run has ended, and whether it waits for the user.
     async fn run_state(
         &self,
         thread_id: &ThreadId,
@@ -86,7 +77,6 @@ impl McpServer {
         Ok((ended, asks))
     }
 
-    /// Answers requests from `reader` until it ends.
     pub async fn serve<R, W>(&self, reader: R, mut writer: W) -> Result<(), McpError>
     where
         R: AsyncRead + Send + Unpin,
@@ -301,7 +291,6 @@ impl McpServer {
                             return Ok::<(), String>(());
                         }
                     }
-                    // The run may have ended among the events that were missed.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         if self.run_state(&thread_id, &run_id).await?.0 {
                             return Ok(());
@@ -443,7 +432,6 @@ const ACCESS: [RuntimeMode; 4] = [
     RuntimeMode::FullAccess,
 ];
 
-/// How a mode is written in tool arguments and on the command line.
 pub fn access_name(mode: &RuntimeMode) -> String {
     let name = serde_json::to_value(mode).unwrap_or_default();
     name.as_str().unwrap_or_default().to_owned()

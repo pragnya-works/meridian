@@ -1,4 +1,3 @@
-//! One runtime, shared over the socket in the data directory.
 #![cfg(unix)]
 
 use meridian_core::domain::RuntimeMode;
@@ -23,7 +22,6 @@ use tokio::time::timeout;
 const ACCESS: RuntimeMode = RuntimeMode::ApprovalRequired;
 const DEADLINE: Duration = Duration::from_secs(20);
 
-/// Works for as long as the test lets it.
 #[derive(Default)]
 struct HeldProvider {
     started: Notify,
@@ -66,7 +64,6 @@ async fn host(data_dir: &Path, provider: Arc<HeldProvider>) -> (Runtime, JoinHan
     (runtime, running)
 }
 
-/// An MCP client whose messages are passed on to the owner of `data_dir`.
 struct Client {
     writer: DuplexStream,
     lines: Lines<BufReader<DuplexStream>>,
@@ -103,7 +100,6 @@ impl Client {
         result["structuredContent"].clone()
     }
 
-    /// Puts the held agent to work, and returns its thread.
     async fn start_work(&mut self, provider: &HeldProvider) -> Value {
         let project = json!({"title": "Held", "workspaceRoot": "/tmp/meridian-held"});
         let project = self.tool("meridian_project_create", project).await;
@@ -118,8 +114,6 @@ impl Client {
     }
 }
 
-/// The status a runtime's server answers a request for a ticket with, or
-/// `None` if nothing listens there any more.
 async fn ticket_status(server: &Server, auth_token: &str) -> Option<u16> {
     let address = server.url.strip_prefix("http://").unwrap();
     let mut stream = TcpStream::connect(address).await.ok()?;
@@ -153,7 +147,6 @@ async fn a_host_keeps_the_database_while_an_agent_works() {
             assert!(
                 matches!(&refused, Err(SharingError::Refused(why)) if why.contains("still working"))
             );
-            // Nothing changed for the client that uses it.
             client
                 .tool(
                     "meridian_thread_read",
@@ -176,7 +169,6 @@ async fn a_host_lends_its_runtime_to_the_desktop_while_an_agent_works() {
             let mut client = Client::connect(dir.path()).await;
             let thread = client.start_work(&provider).await;
 
-            // The desktop's own code would hide when the host hangs up.
             let desktop = UnixStream::connect(dir.path().join("mcp.sock")).await;
             let mut desktop = BufReader::new(desktop.unwrap());
             let hello = b"{\"want\":\"database\",\"attach\":true}\n";
@@ -189,11 +181,9 @@ async fn a_host_lends_its_runtime_to_the_desktop_while_an_agent_works() {
             let token = &server.auth_token;
             assert_eq!(ticket_status(&server, token).await, Some(200));
             assert_eq!(ticket_status(&server, "guess").await, Some(401));
-            // Both use the same runtime.
             let read = json!({"threadId": thread["threadId"]});
             client.tool("meridian_thread_read", read).await;
 
-            // There is one desktop at a time.
             for second in [
                 sharing::take_over(dir.path()).await,
                 sharing::take_over_or_attach(dir.path()).await.map(|_| ()),
@@ -203,7 +193,6 @@ async fn a_host_lends_its_runtime_to_the_desktop_while_an_agent_works() {
                 );
             }
 
-            // Its server ends with it, and the agent goes on.
             desktop.shutdown().await.unwrap();
             let hung_up = timeout(DEADLINE, desktop.read_line(&mut String::new())).await;
             assert_eq!(hung_up.unwrap().unwrap(), 0);
@@ -257,7 +246,6 @@ async fn a_host_that_nobody_uses_quits() {
         sharing::connect(dir.path(), ACCESS).await,
         Ok(None)
     ));
-    // With nobody there, the database is free to take.
     sharing::take_over(dir.path()).await.unwrap();
 }
 
@@ -283,7 +271,6 @@ async fn clients_that_want_something_else_are_turned_away() {
         let reply = timeout(DEADLINE, lines.next_line()).await.unwrap();
         let reply: Value = serde_json::from_str(&reply.unwrap().unwrap()).unwrap();
         assert!(reply["error"].is_string(), "{hello} got {reply}");
-        // It is turned away before it can use a tool.
         let more = timeout(DEADLINE, lines.next_line()).await.unwrap();
         assert!(!matches!(more, Ok(Some(_))), "{hello} was let in");
     }
@@ -319,7 +306,6 @@ async fn a_request_that_the_owner_took_with_it_is_not_repeated() {
             let lost = client.ask("first", json!({})).await;
             let why = lost["error"]["message"].as_str().unwrap();
             assert!(why.contains("may have taken effect"), "{why}");
-            // The next one goes to the owner that came after.
             assert_eq!(client.ask("second", json!({})).await["result"], "here");
             assert_eq!(owner.await.unwrap(), ["first", "second"]);
         })

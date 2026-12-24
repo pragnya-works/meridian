@@ -1,12 +1,9 @@
-//! Newline-delimited JSON-RPC, as MCP sends it over stdio.
-
 use crate::McpError;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 const MAX_MESSAGE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Reads messages, one a line. Blank lines are skipped.
 pub(crate) struct Lines<R>(BufReader<R>);
 
 impl<R: AsyncRead + Unpin> Lines<R> {
@@ -14,15 +11,11 @@ impl<R: AsyncRead + Unpin> Lines<R> {
         Self(BufReader::new(reader))
     }
 
-    /// The reader, with what it read ahead.
     #[cfg(unix)]
     pub(crate) fn into_inner(self) -> BufReader<R> {
         self.0
     }
 
-    /// The next message, or `None` when there are no more. A message over the
-    /// limit ends the input, because nothing after it can be trusted to start
-    /// at a boundary.
     pub(crate) async fn next(&mut self) -> std::io::Result<Option<Vec<u8>>> {
         loop {
             let mut line = Vec::new();
@@ -51,7 +44,6 @@ where
     Ok(())
 }
 
-/// The id to answer `message` with. Notifications and replies have none.
 pub(crate) fn request_id(message: &Value) -> Option<Value> {
     message.get("method")?;
     message.get("id").cloned()
