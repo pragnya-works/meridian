@@ -22,6 +22,8 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
+#[path = "subagents/children.rs"]
+mod children;
 #[path = "subagents/control.rs"]
 mod control;
 

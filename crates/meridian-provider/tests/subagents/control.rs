@@ -8,22 +8,22 @@ use tokio::sync::oneshot;
 type Delivered = Result<SteerDelivery, ProviderError>;
 
 /// Who a request is about.
-struct Aim {
-    provider: Arc<dyn ProviderDriver>,
-    thread_id: ThreadId,
-    run_id: RunId,
+pub(super) struct Aim {
+    pub(super) provider: Arc<dyn ProviderDriver>,
+    pub(super) thread_id: ThreadId,
+    pub(super) run_id: RunId,
     /// The launches the turn has shown so far, by title.
-    launches: HashMap<String, TurnItemId>,
+    pub(super) launches: HashMap<String, TurnItemId>,
 }
 
 impl Aim {
-    async fn stop(&self, title: &str) -> Delivered {
+    pub(super) async fn stop(&self, title: &str) -> Delivered {
         self.provider
             .stop_sub_agent(&self.thread_id, &self.run_id, &self.launches[title])
             .await
     }
 
-    async fn tell(&self, title: &str, text: &str) -> Delivered {
+    pub(super) async fn tell(&self, title: &str, text: &str) -> Delivered {
         let id = TurnItemId::new();
         let message = SubAgentMessage { id: &id, text };
         self.provider
@@ -39,7 +39,7 @@ impl Aim {
 
 /// Plays `script`, runs `act` once the call `cue` shows, and returns what the
 /// turn reported and what `act` found.
-async fn during<T, F>(
+pub(super) async fn during<T, F>(
     session: &Session,
     script: Value,
     cue: &str,
@@ -156,7 +156,7 @@ async fn stopping_a_sub_agent_stops_those_below_it_and_no_other() {
         cx::spawned("$ROOT", "$TURN", "other", "other"),
         cx::started("other", "x"),
         cx::command("deep", "d", "make", "inProgress"),
-        {"await": 4},
+        {"await": 5},
         received(),
         cx::ended("outer", "o", "interrupted"),
         cx::ended("inner", "i", "interrupted"),
@@ -168,7 +168,12 @@ async fn stopping_a_sub_agent_stops_those_below_it_and_no_other() {
         &Session::new(codex()),
         script,
         "run make",
-        |aim| async move { aim.stop("Delegate to outer").await.unwrap() },
+        |aim| async move {
+            let stopped = aim.stop("Delegate to outer").await.unwrap();
+            // Any further word of the stop would come ahead of this.
+            aim.tell("Delegate to other", "go on").await.unwrap();
+            stopped
+        },
     )
     .await;
     assert_eq!(stopped, SteerDelivery::Accepted);
@@ -181,7 +186,7 @@ async fn stopping_a_sub_agent_stops_those_below_it_and_no_other() {
             "{said}"
         );
     }
-    assert!(!said.contains("other"), "{said}");
+    assert!(!said.contains(r#"{"interrupt":"other"}"#), "{said}");
     // Those below went with it, which nobody needs to be told.
     assert_eq!(said.matches("The user stopped").count(), 1, "{said}");
     assert_eq!(
@@ -730,6 +735,7 @@ async fn a_turn_being_stopped_takes_no_more_requests() {
 
 #[tokio::test]
 async fn an_agent_that_cannot_do_it_says_so_up_front() {
+    // An ACP agent decides for each sub-agent, not for all of them.
     let can = claude().descriptor().capabilities;
     assert!(!can.stop_sub_agents && !can.message_sub_agents);
     let can = codex().descriptor().capabilities;

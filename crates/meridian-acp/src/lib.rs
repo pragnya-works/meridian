@@ -84,7 +84,14 @@ pub struct ClientCapabilities {
     pub terminal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elicitation: Option<ElicitationCapabilities>,
+    /// The client follows sub-agents in sessions of their own, which ACP has
+    /// in draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<SubagentCapabilities>,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentCapabilities {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ElicitationCapabilities {
@@ -440,18 +447,18 @@ impl AcpClient {
             .await
     }
 
+    /// `meta` is what an agent takes beyond the protocol, or null.
     pub async fn session_new(
         &self,
         cwd: impl Into<String>,
         mcp_servers: Value,
+        meta: Value,
     ) -> AcpResult<NewSession> {
+        let params = serde_json::json!({ "cwd": cwd.into(), "mcpServers": mcp_servers });
         let Sequenced {
             value: result, seq, ..
         } = self
-            .sequenced_request(
-                "session/new",
-                serde_json::json!({ "cwd": cwd.into(), "mcpServers": mcp_servers }),
-            )
+            .sequenced_request("session/new", with_meta(params, meta))
             .await?;
         let session_id = result
             .get("sessionId")
@@ -475,19 +482,17 @@ impl AcpClient {
         session_id: &str,
         cwd: impl Into<String>,
         mcp_servers: Value,
+        meta: Value,
     ) -> AcpResult<Sequenced> {
-        self.enqueue_request(
-            "session/load".into(),
-            serde_json::json!({
-                "sessionId": session_id,
-                "cwd": cwd.into(),
-                "mcpServers": mcp_servers
-            }),
-            true,
-        )
-        .await?
-        .sequenced_response()
-        .await
+        let params = serde_json::json!({
+            "sessionId": session_id,
+            "cwd": cwd.into(),
+            "mcpServers": mcp_servers
+        });
+        self.enqueue_request("session/load".into(), with_meta(params, meta), true)
+            .await?
+            .sequenced_response()
+            .await
     }
 
     /// Sends a prompt and resolves with the turn result (`stopReason`) once
@@ -851,4 +856,11 @@ pub fn spawn_process(
         events,
         stderr,
     })
+}
+/// `params` with `meta` as its `_meta`, if there is any.
+fn with_meta(mut params: Value, meta: Value) -> Value {
+    if !meta.is_null() {
+        params["_meta"] = meta;
+    }
+    params
 }

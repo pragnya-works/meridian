@@ -1224,3 +1224,35 @@ async fn a_refused_mode_switch_does_not_stop_a_turn_that_asks_for_nothing() {
     let events = run_turn(&AcpProvider::new(config), spec).await;
     assert_eq!(assistant_text(&events), "acp mock: hi");
 }
+
+#[tokio::test]
+async fn opencode_holds_back_only_the_tool_that_is_about_to_ask() {
+    let tool = |call: &str, name: &str| {
+        serde_json::json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "$SESSION",
+            "update": {"sessionUpdate": "tool_call", "toolCallId": call, "name": name,
+                       "title": call, "status": "pending"}}})
+    };
+    let answered = serde_json::json!(
+        {"jsonrpc": "2.0", "id": "$PROMPT", "result": {"stopReason": "end_turn"}});
+    let script = serde_json::json!([tool("make", "bash"), tool("ask", "question"), answered]);
+    for (opencode, shown) in [(true, vec!["make"]), (false, vec!["make", "ask"])] {
+        let mut config = provider_config();
+        if opencode {
+            config.env = vec![("MOCK_OPENCODE_QUESTIONS".to_owned(), "1".to_owned())];
+        }
+        let prompt = format!("script:{script}");
+        let events = run_turn(&AcpProvider::new(config), TurnSpec::new(&prompt)).await;
+        let mut titles: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::TurnItemUpdate {
+                    title: Some(title), ..
+                } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        titles.dedup();
+        assert_eq!(titles, shown, "OpenCode: {opencode}");
+    }
+}

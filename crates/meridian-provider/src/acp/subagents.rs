@@ -11,7 +11,7 @@ use crate::ProviderError;
 use meridian_core::domain::{TurnItemKind, TurnItemStatus};
 use meridian_core::ids::TurnItemId;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The tool call that launched the sub-agent `value` came from.
 pub(super) fn launch_tag(value: &Value) -> Option<&str> {
@@ -176,24 +176,42 @@ impl TurnState {
         Ok(())
     }
 
-    /// Forgets the sub-agents of a prompt that ended for a follow-up.
-    pub(super) async fn end_subagents(&mut self) -> Result<(), ProviderError> {
-        let launches: Vec<String> = self.subagents.lanes.keys().cloned().collect();
-        for launch in launches {
+    /// Forgets the sub-agents of a prompt that ended for a follow-up, all but
+    /// those whose launch is among the calls still `working`.
+    pub(super) async fn end_subagents(
+        &mut self,
+        working: &HashSet<String>,
+    ) -> Result<(), ProviderError> {
+        let launches = self.subagents.lanes.keys();
+        let over: Vec<String> = launches
+            .filter(|launch| !working.contains(*launch))
+            .cloned()
+            .collect();
+        for launch in over {
             self.settle_subagent(&launch, None).await?;
+            self.subagents.lanes.remove(&launch);
         }
-        self.subagents = Subagents::default();
+        self.subagents
+            .calls
+            .retain(|_, launch| working.contains(launch));
         Ok(())
     }
 
-    /// Prepares the timeline for a request about `call` and returns the item
-    /// to show it under when a sub-agent asks. Only the asker was cut off, so
-    /// only its open thought ends.
+    /// Prepares the timeline for the request `call`, whose tool call and
+    /// session say who asks, and returns the item to show it under when a
+    /// sub-agent does. Only the asker was cut off, so only its open thought
+    /// ends.
     pub(super) async fn begin_request(
         &mut self,
         call: &Value,
     ) -> Result<Option<TurnItemId>, ProviderError> {
-        let Some(launch) = self.launch_of(call) else {
+        let session = call["sessionId"].as_str().unwrap_or_default();
+        let launch = if self.children.knows(session) {
+            Some(self.child_launch(session).await?)
+        } else {
+            self.launch_of(&call["toolCall"])
+        };
+        let Some(launch) = launch else {
             self.settle_reasoning().await?;
             return Ok(None);
         };

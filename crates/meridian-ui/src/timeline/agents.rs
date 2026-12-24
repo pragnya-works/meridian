@@ -311,7 +311,11 @@ fn stop_button(
     hovered: bool,
     cx: &mut TimelineContext<'_>,
 ) -> bool {
-    if !cx.control.stop || !cx.control.connected || !phase.is_live() || phase == Phase::Stopping {
+    if !cx.control.can_stop(launch)
+        || !cx.control.connected
+        || !phase.is_live()
+        || phase == Phase::Stopping
+    {
         return false;
     }
     let focus = Id::unique((&launch.id, "stop-focus"));

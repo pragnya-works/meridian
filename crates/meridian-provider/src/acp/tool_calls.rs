@@ -50,12 +50,10 @@ impl TurnState {
                 }
             }
         }
-        let payload = Value::Object(tool.payload.clone());
-        let item_id = tool.item_id.clone();
-        let parent = tool.parent.clone();
-        let status = tool_status(payload.get("status").and_then(Value::as_str));
-        let open = matches!(status, TurnItemStatus::Pending | TurnItemStatus::Streaming);
-        if self.session.opencode && payload["name"] == "question" && open {
+        let status = self.tool_status(external_id);
+        let open = status.is_open();
+        let asks = |tool: &ToolCall| tool.payload.get("name") == Some(&Value::from("question"));
+        if self.session.opencode && open && self.tools.get(external_id).is_some_and(asks) {
             // OpenCode starts the tool before asking. Only show the tool
             // if it finishes without an elicitation to replace it.
             return Ok(());
@@ -64,20 +62,40 @@ impl TurnState {
             // A launch that returned has the last word of its sub-agent.
             self.settle_subagent(external_id, None).await?;
         }
+        self.emit_tool(external_id).await
+    }
+
+    /// A launch whose sub-agent has a session of its own lasts as long as that
+    /// does, whatever the call says.
+    pub(super) fn tool_status(&self, call: &str) -> TurnItemStatus {
+        self.children.status_of(call).unwrap_or_else(|| {
+            let tool = self.tools.get(call);
+            let status = tool.and_then(|tool| tool.payload.get("status"));
+            tool_status(status.and_then(Value::as_str))
+        })
+    }
+
+    /// Records the tool call `call` as it now stands.
+    pub(super) async fn emit_tool(&mut self, call: &str) -> Result<(), ProviderError> {
+        let Some(tool) = self.tools.get(call) else {
+            return Ok(());
+        };
+        let mut payload = tool.payload.clone();
+        self.children.describe(call, &mut payload);
         let title = payload
             .get("title")
             .and_then(Value::as_str)
             .map(str::to_owned);
         let text = tool_text(payload.get("content"));
         let event = self.item(
-            item_id,
+            tool.item_id.clone(),
             TurnItemKind::ToolCall,
-            status,
+            self.tool_status(call),
             title,
             text,
-            Some(payload),
+            Some(Value::Object(payload)),
             false,
         );
-        self.emit(event.launched_by(parent)).await
+        self.emit(event.launched_by(tool.parent.clone())).await
     }
 }

@@ -1085,7 +1085,7 @@ impl Orchestrator {
                             TurnItemStatus::Cancelled
                         }
                     };
-                    item.set_stop_requested(false);
+                    item.release_sub_agent();
                     item.updated_at = now;
                     decision.events.push(DomainEvent::new(
                         thread_id.clone(),

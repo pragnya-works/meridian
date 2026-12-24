@@ -15,12 +15,14 @@ use meridian_acp::{
     JsonRpcError, StderrTail, spawn_process,
 };
 
+mod children;
 mod config;
 mod files;
 mod settings;
 mod subagents;
 mod tool_calls;
 mod wire;
+use children::{Announced, Children, STATE_METHOD, session_meta};
 use config::{Catalog, Discovery, LiveConfig, Setting};
 use meridian_core::domain::{
     ContextUsage, Message, PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind,
@@ -131,6 +133,8 @@ struct AcpSession {
     stderr: StderrTail,
     live: Arc<LiveConfig>,
     settings: Mutex<SessionSettings>,
+    /// The sub-agent sessions announced so far, by session id.
+    children: std::sync::Mutex<HashMap<String, Announced>>,
 }
 
 /// An initialized agent process that has no session yet.
@@ -145,6 +149,13 @@ struct ActiveTurn {
     run_id: RunId,
     cancel: watch::Sender<bool>,
     steer: mpsc::UnboundedSender<Steer>,
+    stop: mpsc::UnboundedSender<Stop>,
+}
+
+/// The user stops the sub-agent that the item `launch` shows.
+struct Stop {
+    launch: TurnItemId,
+    reply: oneshot::Sender<Result<SteerDelivery, ProviderError>>,
 }
 
 struct Steer {
@@ -393,7 +404,7 @@ impl LaunchProfile {
         let result = async {
             let created = connection
                 .client
-                .session_new(cwd, self.config.mcp_servers.clone())
+                .session_new(cwd, self.config.mcp_servers.clone(), Value::Null)
                 .await
                 .map_err(|error| {
                     let hint = auth_hint(&connection.init);
@@ -519,9 +530,12 @@ impl LaunchProfile {
         });
         // No turn is running, so the replayed history is dropped: Meridian
         // already has it. The reply waits until the pump has taken it.
-        let load = session
-            .client
-            .session_load(id, &session.cwd, self.config.mcp_servers.clone());
+        let load = session.client.session_load(
+            id,
+            &session.cwd,
+            self.config.mcp_servers.clone(),
+            session_meta(),
+        );
         let loaded = tokio::time::timeout(LOAD_TIMEOUT, load)
             .await
             .map_err(|_| session.failure("session/load failed", "timed out"))?
@@ -544,7 +558,11 @@ impl LaunchProfile {
         } = launched;
         let created = session
             .client
-            .session_new(&session.cwd, self.config.mcp_servers.clone())
+            .session_new(
+                &session.cwd,
+                self.config.mcp_servers.clone(),
+                session_meta(),
+            )
             .await
             .map_err(|error| {
                 session.failure("session/new failed", format!("{error}{auth_hint}"))
@@ -587,6 +605,7 @@ impl LaunchProfile {
             stderr: connection.stderr,
             live: connection.live,
             settings: Mutex::default(),
+            children: Default::default(),
         };
         if let Some(name) = init
             .pointer("/agentInfo/title")
@@ -611,6 +630,7 @@ fn client_capabilities() -> ClientCapabilities {
         },
         terminal: false,
         elicitation: Some(Default::default()),
+        subagents: Some(Default::default()),
     }
 }
 
@@ -642,6 +662,11 @@ async fn prompt_blocks(
         }
     }
     Ok((Value::Array(prompt), native_image_bytes))
+}
+
+/// Waits until the user stops the turn.
+async fn stopped(cancel: &mut watch::Receiver<bool>) {
+    let _ = cancel.wait_for(|stopped| *stopped).await;
 }
 
 /// Delivers a steer through the agent's `_session/steering` extension. The
@@ -783,10 +808,12 @@ impl ProviderDriver for AcpProvider {
         *session.sink.lock().expect("ACP sink mutex poisoned") = Some(turn_tx);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (steer_tx, mut steer_rx) = mpsc::unbounded_channel();
+        let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<Stop>();
         *session.active.lock().expect("ACP turn mutex poisoned") = Some(ActiveTurn {
             run_id: request.run.id.clone(),
             cancel: cancel_tx,
             steer: steer_tx,
+            stop: stop_tx,
         });
         let _guard = TurnGuard(session.clone());
 
@@ -816,6 +843,12 @@ impl ProviderDriver for AcpProvider {
             plan: None,
             tools: HashMap::new(),
             subagents: Subagents::default(),
+            children: Children::of(
+                &session
+                    .children
+                    .lock()
+                    .expect("ACP children mutex poisoned"),
+            ),
             question_tools: Default::default(),
             resend: None,
             cancelled_for_steer: false,
@@ -843,8 +876,23 @@ impl ProviderDriver for AcpProvider {
         .await?;
 
         let mut prompt_future = Box::pin(prompt.response());
+        // How the last prompt ended, once it has. Sub-agents can outlast it.
+        let mut outcome = None;
+        let mut cancelled = turn.cancel.clone();
+        let mut children_cancelled = false;
         let mut steered = false;
         let result = loop {
+            if let Some(result) = outcome.take() {
+                let done: &Result<Value, AcpError> = &result;
+                if done.is_err() || children_cancelled || !turn.children.busy() {
+                    // What has already arrived still belongs to the turn.
+                    while let Some(event) = inbox.try_recv() {
+                        turn.handle(event).await?;
+                    }
+                    break result;
+                }
+                outcome = Some(result);
+            }
             let deadline = turn
                 .resend
                 .as_ref()
@@ -855,9 +903,32 @@ impl ProviderDriver for AcpProvider {
                     turn.handle(event).await?;
                     continue;
                 }
-                result = &mut prompt_future => result,
+                result = &mut prompt_future, if outcome.is_none() => result,
                 Some(steer) = steer_rx.recv() => {
-                    turn.steer(steer).await?;
+                    if outcome.is_none() {
+                        turn.steer(steer).await?;
+                    } else {
+                        // The agent only waits, so this is its next prompt.
+                        let next = session
+                            .client
+                            .start_ordered_prompt(&session.session_id, steer.prompt)
+                            .await
+                            .map_err(|error| session.failure("session/prompt failed", error))?;
+                        let _ = steer.reply.send(Ok(SteerDelivery::Accepted));
+                        prompt_future = Box::pin(next.response());
+                        outcome = None;
+                        turn.message = None;
+                    }
+                    continue;
+                }
+                Some(stop) = stop_rx.recv() => {
+                    let stopped = turn.stop_child(&stop.launch).await;
+                    let _ = stop.reply.send(stopped);
+                    continue;
+                }
+                () = stopped(&mut cancelled), if !children_cancelled => {
+                    children_cancelled = true;
+                    turn.cancel_children().await?;
                     continue;
                 }
                 answer = turn.input.next() => {
@@ -878,7 +949,8 @@ impl ProviderDriver for AcpProvider {
                 turn.handle(event).await?;
             }
             let Some((steer, _)) = turn.resend.take() else {
-                break result;
+                outcome = Some(result);
+                continue;
             };
             if *turn.cancel.borrow() || session.client.close_reason().is_some() {
                 let _ = steer.reply.send(Ok(SteerDelivery::Unavailable));
@@ -915,6 +987,8 @@ impl ProviderDriver for AcpProvider {
             .await?;
         let interrupted = *turn.cancel.borrow();
         let (status, error) = match result {
+            // Stopped while the agent only waited for its sub-agents.
+            Ok(_) if interrupted && turn.children.busy() => (TerminalRunStatus::Interrupted, None),
             // Only a steer that gave up cancelled this prompt; the run is done.
             Ok(result)
                 if turn.cancelled_for_steer
@@ -984,7 +1058,7 @@ impl ProviderDriver for AcpProvider {
         };
         let result = async {
             let created = client
-                .session_new(&cwd, json!([]))
+                .session_new(&cwd, json!([]), Value::Null)
                 .await
                 .map_err(|error| failure("isolated prompt session/new failed", &error))?;
             let session_id = created.session_id;
@@ -1168,6 +1242,34 @@ impl ProviderDriver for AcpProvider {
             .map_err(|error| session.failure("session/cancel failed", error))
     }
 
+    async fn stop_sub_agent(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        launch: &TurnItemId,
+    ) -> Result<SteerDelivery, ProviderError> {
+        let Some(session) = self.sessions.lock().await.get(thread_id).cloned() else {
+            return Ok(SteerDelivery::Unavailable);
+        };
+        let Some(stops) = session
+            .active
+            .lock()
+            .expect("ACP turn mutex poisoned")
+            .as_ref()
+            .filter(|active| active.run_id == *run_id && !*active.cancel.borrow())
+            .map(|active| active.stop.clone())
+        else {
+            return Ok(SteerDelivery::Unavailable);
+        };
+        let (reply, stopped) = oneshot::channel();
+        let launch = launch.clone();
+        if stops.send(Stop { launch, reply }).is_err() {
+            return Ok(SteerDelivery::Unavailable);
+        }
+        // A turn that ends first drops it unanswered.
+        stopped.await.unwrap_or(Ok(SteerDelivery::Unavailable))
+    }
+
     async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
         if let Some(session) = self.sessions.lock().await.remove(&thread_id)
             && let Err(error) = session.child.lock().await.kill().await
@@ -1233,6 +1335,7 @@ struct TurnState {
     plan: Option<TurnItemId>,
     tools: HashMap<String, ToolCall>,
     subagents: Subagents,
+    children: Children,
     question_tools: std::collections::HashSet<String>,
     approvals: Approvals,
     /// A steer waiting for the cancelled prompt to end, and its deadline.
@@ -1301,16 +1404,22 @@ impl TurnState {
 
     /// Starts tracking a follow-up prompt in the same run. Tool calls the
     /// cancelled prompt left open are closed, and tool ids may be reused.
+    /// Sub-agents with a session of their own work on through it.
     async fn begin_prompt(&mut self) -> Result<(), ProviderError> {
         self.cancelled_for_steer = false;
         self.settle_reasoning().await?;
         self.message = None;
         self.plan = None;
         self.question_tools.clear();
-        self.end_subagents().await?;
-        for tool in std::mem::take(&mut self.tools).into_values() {
+        let working = self.calls_at_work();
+        self.end_subagents(&working).await?;
+        let (kept, over): (HashMap<_, _>, HashMap<_, _>) = std::mem::take(&mut self.tools)
+            .into_iter()
+            .partition(|(call, _)| working.contains(call));
+        self.tools = kept;
+        for tool in over.into_values() {
             let status = tool_status(tool.payload.get("status").and_then(Value::as_str));
-            if matches!(status, TurnItemStatus::Pending | TurnItemStatus::Streaming) {
+            if status.is_open() {
                 self.emit(self.item(
                     tool.item_id,
                     TurnItemKind::ToolCall,
@@ -1334,12 +1443,20 @@ impl TurnState {
                 received_at,
                 ..
             } if method == "session/update" => {
-                if params.get("sessionId").and_then(Value::as_str)
-                    != Some(self.session.session_id.as_str())
-                {
+                let session = params["sessionId"].as_str().unwrap_or_default();
+                let own = session == self.session.session_id;
+                if !own && !self.children.knows(session) {
                     return Ok(());
                 }
                 let update = params.get("update").cloned().unwrap_or(Value::Null);
+                match update["sessionUpdate"].as_str() {
+                    Some("subagent_update") => {
+                        return self.on_child_report(session, &update).await;
+                    }
+                    Some("session_message") => return self.on_session_message(&update).await,
+                    _ if !own => return self.on_child_update(session, &update).await,
+                    _ => {}
+                }
                 let answered = matches!(
                     update.get("sessionUpdate").and_then(Value::as_str),
                     Some(
@@ -1372,6 +1489,12 @@ impl TurnState {
                     )
                     .await?;
                 self.on_request(id, &method, params).await
+            }
+            AcpClientEvent::Notification { method, params, .. } if method == STATE_METHOD => {
+                if params["sessionId"].as_str() == Some(&self.session.session_id) {
+                    self.children.report_state(&params);
+                }
+                Ok(())
             }
             AcpClientEvent::Notification { method, params, .. } if method == "$/cancel_request" => {
                 self.approvals.withdraw(&params["requestId"]).await?;
@@ -1528,7 +1651,8 @@ impl TurnState {
     }
 
     async fn on_elicitation(&mut self, id: Value, params: Value) -> Result<(), ProviderError> {
-        let matches_session = params["sessionId"].as_str() == Some(&self.session.session_id);
+        let session = params["sessionId"].as_str().unwrap_or_default();
+        let matches_session = session == self.session.session_id || self.children.knows(session);
         let form = matches_session
             .then(|| acp_form(&params, self.session.opencode))
             .flatten();
@@ -1567,7 +1691,7 @@ impl TurnState {
     }
 
     async fn on_permission(&mut self, id: Value, params: Value) -> Result<(), ProviderError> {
-        let parent_item_id = self.begin_request(&params["toolCall"]).await?;
+        let parent_item_id = self.begin_request(&params).await?;
         let tool_kind = params
             .pointer("/toolCall/kind")
             .and_then(Value::as_str)

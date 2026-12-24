@@ -348,10 +348,18 @@ pub struct TurnItem {
 }
 
 const STOP_REQUESTED: &str = "stopRequested";
+const STOPPABLE: &str = "stoppable";
 
 impl TurnItem {
     pub fn assistant_stream_timing(&self) -> Option<AssistantStreamTiming> {
         AssistantStreamTiming::deserialize(self.payload.as_ref()?.get("stream_timing")?).ok()
+    }
+
+    /// Whether the sub-agent that this call launched can be stopped. An agent
+    /// that stops any of its sub-agents says so as a whole instead.
+    pub fn stoppable(&self) -> bool {
+        let payload = self.payload.as_ref();
+        payload.is_some_and(|payload| payload[STOPPABLE] == true)
     }
 
     /// Whether the user asked for the sub-agent that this call launched to
@@ -359,6 +367,14 @@ impl TurnItem {
     pub fn stop_requested(&self) -> bool {
         let payload = self.payload.as_ref();
         payload.is_some_and(|payload| payload[STOP_REQUESTED] == true)
+    }
+
+    /// Ends what the user could ask of a sub-agent whose turn is over.
+    pub(crate) fn release_sub_agent(&mut self) {
+        if let Some(Value::Object(fields)) = &mut self.payload {
+            fields.remove(STOP_REQUESTED);
+            fields.remove(STOPPABLE);
+        }
     }
 
     pub(crate) fn set_stop_requested(&mut self, requested: bool) {

@@ -5,31 +5,24 @@
 //! speaks its protocol. This binary is also that process when started with
 //! `MERIDIAN_CODEX_MOCK_SERVER`, which is why it has no test harness.
 
+#[path = "support/app.rs"]
+mod app;
 #[path = "../../meridian-provider/src/bin/codex_mock_server.rs"]
 mod mock_server;
 
+use app::{App, item, launch, reply, run};
+
 use chrono::Utc;
-use futures_util::{SinkExt, StreamExt};
-use meridian_core::domain::{
-    InteractionMode, ModelSelection, RunStatus, RuntimeMode, ThreadState, TurnItem, TurnItemKind,
-    TurnItemStatus,
-};
-use meridian_core::ids::{CommandId, MessageId, ProjectId, ThreadId, TurnItemId};
+use meridian_core::domain::{RunStatus, ThreadState, TurnItemKind, TurnItemStatus};
+use meridian_core::ids::{CommandId, ThreadId, TurnItemId};
 use meridian_core::orchestration::{OrchestrationCommand, Orchestrator};
-use meridian_provider::ProviderRegistry;
+use meridian_provider::ProviderDriver;
 use meridian_provider::codex::{CodexConfig, CodexProvider};
-use meridian_server::transport::{ServerEnvelope, TransportConfig, serve};
-use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime};
 use meridian_store::Store;
 use serde_json::{Value, json};
-use std::future::Future;
-use std::path::Path;
 use std::sync::Arc;
-use tokio::time::{Duration, timeout};
-use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 const AS_AGENT: &str = "MERIDIAN_CODEX_MOCK_SERVER";
-const TOKEN: &str = "sub-agent-test-token";
 
 fn main() {
     meridian_testkit::agent_or_test(
@@ -51,188 +44,15 @@ fn main() {
     );
 }
 
-/// Runs `work` as one run of the app, then quits it: every task is dropped and
-/// the agent killed.
-fn run<T>(work: impl Future<Output = T>) -> T {
-    let tokio = tokio::runtime::Runtime::new().unwrap();
-    let result = tokio.block_on(work);
-    tokio.shutdown_timeout(Duration::from_secs(5));
-    result
-}
-
-async fn launch(data: &Path) -> Runtime {
-    let mut providers = ProviderRegistry::default();
-    providers.register(Arc::new(CodexProvider::new(CodexConfig {
+/// The Codex provider, with this binary as its app-server.
+fn codex() -> Arc<dyn ProviderDriver> {
+    Arc::new(CodexProvider::new(CodexConfig {
         instance_id: "codex".into(),
         display_name: "Codex".into(),
         program: std::env::current_exe().unwrap().display().to_string(),
         args: vec![],
         env: vec![(AS_AGENT.into(), "1".into())],
-    })));
-    let store = Store::open(data.join("state.sqlite")).await.unwrap();
-    Runtime::new(store, providers).await.unwrap()
-}
-
-struct App {
-    data: tempfile::TempDir,
-    runtime: Runtime,
-    thread_id: ThreadId,
-}
-
-impl App {
-    async fn new() -> Self {
-        let data = tempfile::tempdir().unwrap();
-        let runtime = launch(data.path()).await;
-        let project_id = ProjectId::new();
-        runtime
-            .create_project(CreateProjectInput {
-                project_id: project_id.clone(),
-                title: "Project".into(),
-                workspace_root: data.path().display().to_string(),
-            })
-            .await
-            .unwrap();
-        let thread_id = ThreadId::new();
-        runtime
-            .create_thread(CreateThreadInput {
-                thread_id: thread_id.clone(),
-                project_id,
-                title: "Work".into(),
-                model_selection: ModelSelection {
-                    provider_instance_id: "codex".into(),
-                    model: None,
-                    options: Default::default(),
-                },
-                runtime_mode: RuntimeMode::FullAccess,
-                interaction_mode: InteractionMode::Default,
-                branch: None,
-                worktree_path: None,
-                worktree_isolation: false,
-                initial_message: None,
-            })
-            .await
-            .unwrap();
-        Self {
-            data,
-            runtime,
-            thread_id,
-        }
-    }
-
-    async fn play(&self, script: Value) {
-        self.runtime
-            .dispatch_message(DispatchMessageInput {
-                thread_id: self.thread_id.clone(),
-                message_id: MessageId::new(),
-                text: format!("script:{script}"),
-            })
-            .await
-            .unwrap();
-    }
-
-    async fn load(&self) -> ThreadState {
-        self.runtime
-            .load_thread(self.thread_id.clone())
-            .await
-            .unwrap()
-    }
-
-    /// Waits for the committed state to satisfy `done`.
-    async fn wait(&self, done: impl Fn(&ThreadState) -> bool) -> ThreadState {
-        let mut events = self.runtime.subscribe_events();
-        let settled = timeout(Duration::from_secs(30), async {
-            loop {
-                let state = self.load().await;
-                if done(&state) {
-                    return state;
-                }
-                events.recv().await.unwrap();
-            }
-        });
-        match settled.await {
-            Ok(state) => state,
-            Err(_) => panic!("timed out with {:#?}", self.load().await),
-        }
-    }
-
-    /// Waits for the call titled `title` and returns its id.
-    async fn call_shown(&self, title: &str) -> TurnItemId {
-        let state = self.wait(|state| find(state, title).is_some()).await;
-        find(&state, title).unwrap().id.clone()
-    }
-
-    async fn finished(&self) -> ThreadState {
-        let done = |state: &ThreadState| state.runs.iter().all(|run| run.status.is_terminal());
-        self.wait(done).await
-    }
-
-    /// Calls the API over its WebSocket.
-    async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        let config = TransportConfig {
-            bind_addr: "127.0.0.1:0".parse().unwrap(),
-            auth_token: Some(TOKEN.into()),
-        };
-        let server = serve(self.runtime.clone(), config).await.unwrap();
-        let mut request = format!("ws://{}/ws", server.local_addr())
-            .into_client_request()
-            .unwrap();
-        let bearer = format!("Bearer {TOKEN}").parse().unwrap();
-        request.headers_mut().insert("authorization", bearer);
-        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-        let request = json!({"id": method, "method": method, "params": params});
-        let request = Message::Text(request.to_string().into());
-        socket.send(request).await.unwrap();
-        timeout(Duration::from_secs(20), async {
-            loop {
-                let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
-                    continue;
-                };
-                if let ServerEnvelope::Response { id, result, error } =
-                    serde_json::from_str(&text).unwrap()
-                    && id == method
-                {
-                    return match error {
-                        Some(error) => Err(error.message),
-                        None => Ok(result.unwrap_or_default()),
-                    };
-                }
-            }
-        })
-        .await
-        .unwrap()
-    }
-
-    async fn stop(&self, launch: &TurnItemId) -> Result<Value, String> {
-        let params = json!({"thread_id": self.thread_id, "item_id": launch});
-        self.call("sub-agent.stop", params).await
-    }
-
-    async fn tell(
-        &self,
-        launch: &TurnItemId,
-        id: &TurnItemId,
-        text: &str,
-    ) -> Result<Value, String> {
-        let params = json!({"thread_id": self.thread_id, "item_id": launch,
-                            "message_id": id, "text": text});
-        self.call("sub-agent.message", params).await
-    }
-}
-
-fn find<'a>(state: &'a ThreadState, title: &str) -> Option<&'a TurnItem> {
-    let mut items = state.turn_items.iter();
-    items.find(|item| item.title.as_deref() == Some(title))
-}
-
-fn item<'a>(state: &'a ThreadState, id: &TurnItemId) -> &'a TurnItem {
-    let mut items = state.turn_items.iter();
-    items.find(|item| item.id == *id).unwrap()
-}
-
-/// What the agent said it received from the client.
-fn reply(state: &ThreadState) -> Vec<Value> {
-    let text = &state.messages.last().unwrap().text;
-    serde_json::from_str(text).unwrap_or_else(|_| panic!("not a list: {text}"))
+    }))
 }
 
 fn spawned(child: &str) -> [Value; 2] {
@@ -270,7 +90,7 @@ fn script(parts: impl IntoIterator<Item = Vec<Value>>) -> Value {
 }
 
 async fn one_is_stopped_and_the_turn_goes_on() {
-    let app = App::new().await;
+    let app = App::new(codex()).await;
     app.play(script([
         spawned("one").into(),
         spawned("two").into(),
@@ -326,7 +146,7 @@ async fn one_is_stopped_and_the_turn_goes_on() {
 }
 
 async fn messages_arrive_in_order_and_once() {
-    let app = App::new().await;
+    let app = App::new(codex()).await;
     app.play(script([
         spawned("one").into(),
         spawned("two").into(),
@@ -385,7 +205,7 @@ async fn messages_arrive_in_order_and_once() {
 /// Codex lets only the agent write to some sub-agents.
 async fn a_message_the_agent_passes_on_is_delivered_once_it_did() {
     for passed_on in [true, false] {
-        let app = App::new().await;
+        let app = App::new(codex()).await;
         let interacted = json!({"method": "item/completed", "params": {
             "threadId": "$ROOT", "turnId": "$TURN", "item": {
                 "type": "subAgentActivity", "id": "pass", "kind": "interacted",
@@ -433,7 +253,7 @@ async fn a_message_the_agent_passes_on_is_delivered_once_it_did() {
 }
 
 async fn what_does_not_arrive_says_why() {
-    let app = App::new().await;
+    let app = App::new(codex()).await;
     app.play(script([
         spawned("stuck").into(),
         vec![runs("stuck", "stuck-turn", "make"), json!({"await": 3})],
@@ -481,7 +301,7 @@ async fn what_does_not_arrive_says_why() {
 }
 
 async fn requests_that_make_no_sense_change_nothing() {
-    let app = App::new().await;
+    let app = App::new(codex()).await;
     app.play(script([
         spawned("one").into(),
         vec![runs("one", "one-turn", "make"), json!({"await": 1})],
@@ -528,7 +348,7 @@ async fn requests_that_make_no_sense_change_nothing() {
 
 fn a_message_on_its_way_when_the_app_quits_is_not_sent_later() {
     let (data, thread_id, one) = run(async {
-        let app = App::new().await;
+        let app = App::new(codex()).await;
         app.play(script([
             spawned("one").into(),
             vec![runs("one", "one-turn", "make")],
@@ -565,7 +385,7 @@ fn a_message_on_its_way_when_the_app_quits_is_not_sent_later() {
 
     run(async {
         let app = App {
-            runtime: launch(data.path()).await,
+            runtime: launch(data.path(), codex()).await,
             data,
             thread_id,
         };

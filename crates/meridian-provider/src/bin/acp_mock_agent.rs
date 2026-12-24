@@ -20,7 +20,9 @@
 //! With `MOCK_AUTO_MODE=1` a session starts in a mode of its own choosing, as
 //! Claude Code's does, and offers `default` to ask in; `MOCK_SET_MODE_FAILS=1`
 //! refuses the switch.
-//! The prompt `script:` plays messages the test wrote; see `mock_script`.
+//! The prompt `script:` plays messages the test wrote; see `mock_script`. In
+//! one, `$CLIENT` tells whether the client follows sub-agent sessions and asked
+//! to be told the agent's state.
 
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -61,6 +63,8 @@ struct Agent {
     mode: String,
     effort: Option<String>,
     forms: bool,
+    follows_sub_agents: bool,
+    asked_for_state: bool,
     opencode: bool,
     cwd: String,
     cwd_fixture_writes: usize,
@@ -226,7 +230,12 @@ impl Agent {
             .unwrap_or("")
             .to_owned();
         let prompt = self.prompt.clone();
+        let client = format!(
+            "follows: {}, state: {}",
+            self.follows_sub_agents, self.asked_for_state
+        );
         let names = [
+            ("$CLIENT", client.as_str()),
             ("$SESSION", SESSION),
             ("\"$PROMPT\"", &self.prompt_id.to_string()),
         ];
@@ -421,6 +430,8 @@ pub fn main() {
         let params = value.get("params").cloned().unwrap_or(Value::Null);
         if method == "session/new" || method == "session/load" {
             agent.cwd = params["cwd"].as_str().unwrap().to_owned();
+            let asked = &params["_meta"]["claudeCode"]["emitRawSDKMessages"];
+            agent.asked_for_state = asked[0]["subtype"] == "session_state_changed";
         }
         if method == "session/new"
             && let Some(store) = session_store()
@@ -431,6 +442,7 @@ pub fn main() {
             "session/load" => load_session(id.unwrap_or(Value::Null)),
             "initialize" => {
                 agent.forms = params["clientCapabilities"]["elicitation"]["form"].is_object();
+                agent.follows_sub_agents = params["clientCapabilities"]["subagents"].is_object();
                 let name = if agent.opencode {
                     "OpenCode"
                 } else {
@@ -500,6 +512,14 @@ pub fn main() {
                 let id = id.unwrap_or(Value::Null);
                 if !remember(&id, &params) {
                     agent.on_prompt(id, &params);
+                }
+            }
+            // A sub-agent is cancelled by its own session, and the agent's
+            // turn goes on. The script is told which.
+            "session/cancel" if params["sessionId"] != SESSION => {
+                if let Some(script) = &mut agent.script {
+                    script.receive(json!({"cancel": params["sessionId"]}));
+                    script.play(write);
                 }
             }
             "session/cancel" => {

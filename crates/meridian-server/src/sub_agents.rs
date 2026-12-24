@@ -4,7 +4,7 @@
 use crate::{
     AcceptedCommand, Runtime, RuntimeError, RuntimeRequest, RuntimeResult, submit_command,
 };
-use meridian_core::domain::TurnItemStatus;
+use meridian_core::domain::{TurnItem, TurnItemStatus};
 use meridian_core::ids::{CommandId, RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::{
     CommandRejection, OrchestrationCommand, SubAgentMessageOutcome,
@@ -23,8 +23,8 @@ impl Runtime {
         thread_id: ThreadId,
         item_id: TurnItemId,
     ) -> RuntimeResult<AcceptedCommand> {
-        let can = self.sub_agent_capabilities(&thread_id, &item_id).await?;
-        if !can.stop_sub_agents {
+        let (can, launch) = self.sub_agent(&thread_id, &item_id).await?;
+        if !can.stop_sub_agents && !launch.stoppable() {
             return Err(RuntimeError::Agent(
                 "This agent cannot stop one of its sub-agents. Stop the turn instead.".into(),
             ));
@@ -46,7 +46,7 @@ impl Runtime {
         message_id: TurnItemId,
         text: String,
     ) -> RuntimeResult<AcceptedCommand> {
-        let can = self.sub_agent_capabilities(&thread_id, &item_id).await?;
+        let (can, _) = self.sub_agent(&thread_id, &item_id).await?;
         if !can.message_sub_agents {
             return Err(RuntimeError::Agent(
                 "This agent does not take messages for its sub-agents.".into(),
@@ -62,22 +62,23 @@ impl Runtime {
         .await
     }
 
-    /// What the agent behind a sub-agent lets the user do with it.
-    async fn sub_agent_capabilities(
+    /// The call that launched a sub-agent, and what the agent behind it lets
+    /// the user do.
+    async fn sub_agent(
         &self,
         thread_id: &ThreadId,
         item_id: &TurnItemId,
-    ) -> RuntimeResult<ProviderCapabilities> {
+    ) -> RuntimeResult<(ProviderCapabilities, TurnItem)> {
         let state = self.store.load_thread(thread_id.clone()).await?;
-        let run_id = state
-            .turn_items
-            .iter()
+        let mut items = state.turn_items.into_iter();
+        let launch = items
             .find(|item| item.id == *item_id)
-            .and_then(|item| item.run_id.clone())
             .ok_or(CommandRejection::SubAgentMissing)?;
-        let driver = self.providers.driver_running(&run_id);
+        let run_id = launch.run_id.as_ref();
+        let run_id = run_id.ok_or(CommandRejection::SubAgentMissing)?;
+        let driver = self.providers.driver_running(run_id);
         let driver = driver.ok_or(CommandRejection::SubAgentNotWorking)?;
-        Ok(driver.descriptor().capabilities)
+        Ok((driver.descriptor().capabilities, launch))
     }
 }
 

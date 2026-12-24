@@ -25,7 +25,10 @@ const BETWEEN: &str = "\n\n";
 pub struct Control<'a> {
     pub(crate) drafts: &'a mut Drafts,
     pub(crate) connected: bool,
-    pub(crate) stop: bool,
+    /// A turn runs that can take requests.
+    pub(crate) working: bool,
+    /// Its agent can stop any sub-agent.
+    pub(crate) stops_any: bool,
     pub(crate) message: bool,
 }
 
@@ -35,9 +38,15 @@ impl<'a> Control<'a> {
         Self {
             drafts,
             connected: false,
-            stop: false,
+            working: false,
+            stops_any: false,
             message: false,
         }
+    }
+
+    /// Whether the agent can stop the sub-agent that `launch` started.
+    pub(super) fn can_stop(&self, launch: &TurnItem) -> bool {
+        self.working && (self.stops_any || launch.stoppable())
     }
 }
 
@@ -226,7 +235,7 @@ pub(super) fn show(ui: &mut Ui, launch: &TurnItem, phase: Phase, cx: &mut Timeli
     let draft = cx.control.drafts.0.get(&launch.id);
     let open = draft.is_some_and(Draft::is_open);
     let works = phase.is_live() && phase != Phase::Stopping;
-    let offered = works && (cx.control.stop || cx.control.message);
+    let offered = works && (cx.control.can_stop(launch) || cx.control.message);
     if !offered && !open {
         return;
     }
@@ -246,6 +255,7 @@ fn composer(ui: &mut Ui, launch: &TurnItem, phase: Phase, cx: &mut TimelineConte
     let id = Id::unique(("agent-message", launch.id.as_str()));
     let focused = ui.memory(|memory| memory.has_focus(id));
     let reachable = can_message(launch, &cx.control);
+    let can_stop = cx.control.can_stop(launch);
     let draft = cx.control.drafts.of(launch);
     let ready = reachable && draft.sending.is_none() && !draft.text.trim().is_empty();
     let mut submit = focused && ui.input_mut(widgets::consume_plain_enter) && ready;
@@ -287,7 +297,7 @@ fn composer(ui: &mut Ui, launch: &TurnItem, phase: Phase, cx: &mut TimelineConte
                     })
                     .clicked();
             }
-            if cx.control.stop && phase.is_live() && phase != Phase::Stopping {
+            if can_stop && phase.is_live() && phase != Phase::Stopping {
                 let label = "Stop this sub-agent";
                 stop_clicked =
                     round_button(ui, RoundGlyph::Stop, false, cx.control.connected, label)

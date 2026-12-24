@@ -68,16 +68,16 @@ Meridian stores custom model settings in `custom-models.json`. Saved keys are no
 
 ## Sub-agents
 
-**Agents** beside the chat lists every sub-agent of the thread and shows what each one does. With Codex you can also step in while one works:
+**Agents** beside the chat lists every sub-agent of the thread and shows what each one does. You can also step in while one works, as far as its agent allows:
 
-- **Stop** ends one sub-agent and those it launched. The others and the turn go on, and the agent that launched it is told, so that it does not wait. One that has not begun yet is stopped as soon as it does.
-- Write to a sub-agent in the box below its steps. Return sends and Shift Return adds a line.
+- **Stop** ends one sub-agent and those it launched. The others and the turn go on, and the agent that launched it is told, so that it does not wait. Codex stops any of its sub-agents, one that has not begun yet as soon as it does. Claude Code, and other ACP agents that run sub-agents in sessions of their own, say which ones can be stopped.
+- With Codex, write to a sub-agent in the box below its steps. Return sends and Shift Return adds a line.
 
 Current Codex models take messages for a sub-agent only from their own agent. Meridian then asks that agent to pass yours on word for word. That costs it a step, and Meridian cannot check that it repeated the message exactly.
 
 A message shows **Not delivered** when the sub-agent did not get it, and **Not confirmed** when nobody can tell. Sent again, one that was not confirmed may arrive twice. A message still on its way when Meridian quits is not sent later.
 
-Other agents show their sub-agents without these controls.
+Other agents show their sub-agents without these controls. A turn lasts until its sub-agents are done, also once the agent has replied.
 
 ## Git
 

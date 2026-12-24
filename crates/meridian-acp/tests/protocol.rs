@@ -29,6 +29,7 @@ fn capabilities() -> ClientCapabilities {
             write_text_file: true,
         },
         terminal: false,
+        subagents: None,
         elicitation: None,
     }
 }
@@ -111,7 +112,10 @@ async fn v1_prompt_streams_updates_and_permission_while_prompt_is_pending() {
         .await
         .unwrap();
     assert_eq!(init["agentCapabilities"]["loadSession"], true);
-    let session = client.session_new("/tmp", json!([])).await.unwrap();
+    let session = client
+        .session_new("/tmp", json!([]), Value::Null)
+        .await
+        .unwrap();
     assert_eq!(session.session_id, "session-1");
     assert_eq!(session.result["models"]["currentModelId"], "fast");
 
@@ -357,7 +361,11 @@ async fn session_load_replies_after_the_replayed_history_is_taken() {
 
     let load = tokio::spawn({
         let client = client.clone();
-        async move { client.session_load("session-1", "/tmp", json!([])).await }
+        async move {
+            client
+                .session_load("session-1", "/tmp", json!([]), Value::Null)
+                .await
+        }
     });
     // The reply waits behind the replayed update until it is consumed.
     let replayed = timeout(Duration::from_secs(5), events.recv())

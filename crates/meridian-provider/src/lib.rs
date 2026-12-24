@@ -293,7 +293,9 @@ pub struct ProviderCapabilities {
     pub interrupt: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steer: bool,
-    /// One sub-agent can be stopped while the turn goes on.
+    /// Any sub-agent can be stopped while the turn goes on. An agent that can
+    /// stop only some marks their launches, see
+    /// [`meridian_core::domain::TurnItem::stoppable`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_sub_agents: bool,
     /// The user can write to one sub-agent while it works.

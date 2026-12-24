@@ -355,6 +355,23 @@ fn a_sub_agent_is_stopped_from_its_view_and_from_the_list() {
 }
 
 #[test]
+fn a_sub_agent_its_agent_can_stop_is_offered_a_stop_of_its_own() {
+    // As with an agent that decides for each sub-agent.
+    let (mut window, launch) = working(false, false);
+    assert!(window.query_by_label("Stop this sub-agent").is_none());
+    edit(&mut window, |state| {
+        item(state, &launch).payload = Some(json!({"kind": "other", "stoppable": true}));
+    });
+    click(&mut window, "Stop this sub-agent");
+    let commands = sent(&mut window);
+    assert!(
+        matches!(&commands[..], [ClientCommand::StopSubAgent { item_id, .. }] if *item_id == launch),
+        "{commands:?}"
+    );
+    assert_eq!(fields(&window), 1, "it takes no messages");
+}
+
+#[test]
 fn only_what_the_agent_can_do_is_offered() {
     let (window, _) = working(false, false);
     assert_eq!(fields(&window), 1);

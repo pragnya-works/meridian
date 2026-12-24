@@ -3,8 +3,9 @@
 //! MERIDIAN_ACP_SMOKE="opencode acp" cargo test -p meridian-provider --test real_agent -- --ignored --nocapture
 //! cargo test -p meridian-provider --test real_agent real_codex -- --ignored --nocapture
 //!
-//! Set MERIDIAN_ACP_SMOKE_MODEL to exercise the agent's model switch, and
-//! MERIDIAN_CODEX_SMOKE to point at a specific `codex` binary.
+//! Set MERIDIAN_ACP_SMOKE_MODEL to exercise the agent's model switch,
+//! MERIDIAN_CODEX_SMOKE to point at a specific `codex` binary, and
+//! MERIDIAN_CLAUDE_SMOKE at the Claude adapter's command.
 
 use chrono::Utc;
 use meridian_core::domain::PermissionDecision;
@@ -251,6 +252,80 @@ async fn real_codex_sub_agents_take_messages_and_stop() {
     assert_eq!(statuses[stopped], TurnItemStatus::Cancelled);
     assert_eq!(statuses[told], TurnItemStatus::Completed);
     assert!(said[told].contains("MARIGOLD"));
+}
+
+#[tokio::test]
+#[ignore = "requires an installed, signed-in claude-agent-acp"]
+async fn real_claude_sub_agent_is_stopped() {
+    let provider = Arc::new(claude_provider());
+    let mut request = smoke_request(
+        "Use your Agent tool to start two sub-agents at once, and do no work yourself. The task \
+         of the first: \"Run the shell command `sleep 25`, then reply DONE.\" The task of the \
+         second: \"Run the shell command `sleep 170`, then reply LATE.\" Wait for both to end, \
+         however they end, never start them again, then reply with only: done",
+    );
+    request.thread.runtime_mode = RuntimeMode::FullAccess;
+    let (thread_id, run_id) = (request.thread.id.clone(), request.run.id.clone());
+    let (events, mut rx) = mpsc::channel(4096);
+    let turn = {
+        let provider = provider.clone();
+        tokio::spawn(async move { provider.start_turn(request, events).await })
+    };
+    let mut statuses = HashMap::new();
+    let mut sleeping = HashMap::<&str, TurnItemId>::new();
+    let mut outcome = None;
+    timeout(Duration::from_secs(160), async {
+        while let Some(event) = rx.recv().await {
+            match event {
+                ProviderEvent::TurnItemUpdate {
+                    item_id,
+                    parent_item_id,
+                    status,
+                    title,
+                    ..
+                } => {
+                    statuses.insert(item_id, status);
+                    let (Some(launch), Some(title)) = (parent_item_id, title) else {
+                        continue;
+                    };
+                    for command in ["sleep 25", "sleep 170"] {
+                        if !title.contains(command) || sleeping.contains_key(command) {
+                            continue;
+                        }
+                        eprintln!("at work: {title}");
+                        sleeping.insert(command, launch.clone());
+                        if command == "sleep 170" {
+                            let stopped = provider.stop_sub_agent(&thread_id, &run_id, &launch);
+                            assert_eq!(stopped.await.unwrap(), SteerDelivery::Accepted);
+                        }
+                    }
+                }
+                ProviderEvent::TurnFinished { status, .. } => outcome = Some(status),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the turn timed out, so the stop did not take");
+    turn.await.unwrap().unwrap();
+    provider.close_thread(thread_id).await.unwrap();
+    assert_eq!(outcome, Some(TerminalRunStatus::Completed));
+    assert_eq!(statuses[&sleeping["sleep 170"]], TurnItemStatus::Cancelled);
+    assert_eq!(statuses[&sleeping["sleep 25"]], TurnItemStatus::Completed);
+}
+
+fn claude_provider() -> AcpProvider {
+    let command = std::env::var("MERIDIAN_CLAUDE_SMOKE");
+    let command = command.unwrap_or_else(|_| "claude-agent-acp".to_owned());
+    let mut words = command.split_whitespace().map(str::to_owned);
+    AcpProvider::new(AcpProviderConfig {
+        instance_id: "claude".to_owned(),
+        display_name: "Claude Code".to_owned(),
+        program: words.next().expect("MERIDIAN_CLAUDE_SMOKE is empty"),
+        args: words.collect(),
+        env: vec![],
+        mcp_servers: serde_json::json!([]),
+    })
 }
 
 fn codex_provider() -> CodexProvider {

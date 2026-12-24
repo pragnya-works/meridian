@@ -346,7 +346,8 @@ impl AppModel {
         AgentControl {
             drafts,
             connected: self.connection == ConnectionState::Connected,
-            stop: can.is_some_and(|can| can.stop_sub_agents),
+            working: agent.is_some(),
+            stops_any: can.is_some_and(|can| can.stop_sub_agents),
             message: can.is_some_and(|can| can.message_sub_agents),
         }
     }

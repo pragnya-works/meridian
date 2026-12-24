@@ -445,9 +445,30 @@ fn a_turn_that_ends_leaves_nothing_of_it_open() {
         TerminalRunStatus::Interrupted,
     ] {
         let mut turn = Turn::new();
-        let command = turn.call(None, TurnItemStatus::Pending);
+        let launch = TurnItemId::new();
+        turn.decide(OrchestrationCommand::ProviderTurnItemUpdate {
+            command_id: CommandId::new(),
+            thread_id: turn.thread_id.clone(),
+            run_id: turn.run_id.clone(),
+            item_id: launch.clone(),
+            parent_item_id: None,
+            kind: TurnItemKind::ToolCall,
+            status: LIVE,
+            title: None,
+            text: None,
+            payload: Some(json!({ "stoppable": true, "agent": "explorer" })),
+            append_text: false,
+        })
+        .unwrap();
+        let waiting = turn.call(Some(&launch), TurnItemStatus::Pending);
+        assert!(turn.item(&launch).stoppable());
+        turn.stop(&launch).unwrap();
         turn.finish(status);
-        assert!(!turn.item(&command).status.is_open());
+        assert!(!turn.item(&waiting).status.is_open());
+        let launch = turn.item(&launch);
+        assert!(!launch.status.is_open());
+        assert!(!launch.stoppable() && !launch.stop_requested());
+        assert_eq!(launch.payload.as_ref().unwrap()["agent"], "explorer");
     }
 }
 
