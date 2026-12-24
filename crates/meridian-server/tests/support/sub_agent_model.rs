@@ -74,13 +74,6 @@ impl Model {
         });
     }
 
-    /// Holds the calls of `who` again.
-    pub fn hold(&self, who: &str) {
-        self.script.released.send_modify(|released| {
-            released.remove(who);
-        });
-    }
-
     /// Waits for a call by `who` that satisfies `wanted`.
     pub async fn asked(&self, who: &str, wanted: impl Fn(&Ask) -> bool) -> Ask {
         let mut asks = self.script.asks.subscribe();

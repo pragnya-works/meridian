@@ -10,11 +10,14 @@
 mod app;
 #[path = "../../meridian-provider/src/bin/acp_mock_agent.rs"]
 mod mock_agent;
+#[path = "support/scripted.rs"]
+mod scripted;
 
-use app::{App, item, reply, run};
+use app::{App, item};
 use meridian_core::domain::{RunStatus, TurnItemStatus};
 use meridian_provider::ProviderDriver;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
+use scripted::{reply, run};
 use serde_json::{Value, json};
 use std::sync::Arc;
 

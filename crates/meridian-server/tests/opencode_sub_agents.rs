@@ -318,7 +318,6 @@ async fn a_sub_agent_continued_in_a_later_turn_can_be_stopped_again() {
             .unwrap()
             .to_owned();
 
-    stage.model.hold("p2");
     stage.say(&format!("CONTINUE {session} p2")).await;
     let again = stage
         .app

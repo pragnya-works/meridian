@@ -9,8 +9,11 @@
 mod app;
 #[path = "../../meridian-provider/src/bin/codex_mock_server.rs"]
 mod mock_server;
+#[path = "support/scripted.rs"]
+mod scripted;
 
-use app::{App, item, launch, reply, run};
+use app::{App, item, launch};
+use scripted::{reply, run};
 
 use chrono::Utc;
 use meridian_core::domain::{RunStatus, ThreadState, TurnItemKind, TurnItemStatus};

@@ -3,10 +3,10 @@
 
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode, ThreadState, TurnItem};
-use meridian_core::ids::{MessageId, ProjectId, ThreadId, TurnItemId};
+use meridian_core::ids::{ProjectId, ThreadId, TurnItemId};
 use meridian_provider::{ProviderDriver, ProviderRegistry};
 use meridian_server::transport::{ServerEnvelope, TransportConfig, serve};
-use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime};
+use meridian_server::{CreateProjectInput, CreateThreadInput, Runtime};
 use meridian_store::Store;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -15,15 +15,6 @@ use tokio::time::{Duration, timeout};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 const TOKEN: &str = "sub-agent-test-token";
-
-/// Runs `work` as one run of the app, then quits it: every task is dropped and
-/// the agent killed.
-pub fn run<T>(work: impl std::future::Future<Output = T>) -> T {
-    let tokio = tokio::runtime::Runtime::new().unwrap();
-    let result = tokio.block_on(work);
-    tokio.shutdown_timeout(Duration::from_secs(5));
-    result
-}
 
 pub async fn launch(data: &Path, provider: Arc<dyn ProviderDriver>) -> Runtime {
     let mut providers = ProviderRegistry::default();
@@ -42,10 +33,6 @@ pub struct App {
 
 impl App {
     /// A thread of `provider` in a runtime with its database on disk.
-    pub async fn new(provider: Arc<dyn ProviderDriver>) -> Self {
-        Self::in_mode(provider, RuntimeMode::FullAccess).await
-    }
-
     pub async fn in_mode(provider: Arc<dyn ProviderDriver>, mode: RuntimeMode) -> Self {
         let data = tempfile::tempdir().unwrap();
         let instance = provider.instance_id().to_owned();
@@ -86,17 +73,6 @@ impl App {
         }
     }
 
-    pub async fn play(&self, script: Value) {
-        self.runtime
-            .dispatch_message(DispatchMessageInput {
-                thread_id: self.thread_id.clone(),
-                message_id: MessageId::new(),
-                text: format!("script:{script}"),
-            })
-            .await
-            .unwrap();
-    }
-
     pub async fn load(&self) -> ThreadState {
         self.runtime
             .load_thread(self.thread_id.clone())
@@ -120,12 +96,6 @@ impl App {
             Ok(state) => state,
             Err(_) => panic!("timed out with {:#?}", self.load().await),
         }
-    }
-
-    /// Waits for the call titled `title` and returns its id.
-    pub async fn call_shown(&self, title: &str) -> TurnItemId {
-        let state = self.wait(|state| find(state, title).is_some()).await;
-        find(&state, title).unwrap().id.clone()
     }
 
     pub async fn finished(&self) -> ThreadState {
@@ -186,18 +156,7 @@ impl App {
     }
 }
 
-pub fn find<'a>(state: &'a ThreadState, title: &str) -> Option<&'a TurnItem> {
-    let mut items = state.turn_items.iter();
-    items.find(|item| item.title.as_deref() == Some(title))
-}
-
 pub fn item<'a>(state: &'a ThreadState, id: &TurnItemId) -> &'a TurnItem {
     let mut items = state.turn_items.iter();
     items.find(|item| item.id == *id).unwrap()
-}
-
-/// What the agent said it received from the client.
-pub fn reply(state: &ThreadState) -> Vec<Value> {
-    let text = &state.messages.last().unwrap().text;
-    serde_json::from_str(text).unwrap_or_else(|_| panic!("not a list: {text}"))
 }
