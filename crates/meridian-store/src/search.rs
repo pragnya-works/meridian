@@ -1,4 +1,5 @@
-use super::{Store, StoreError, StoreRequest, StoreResult};
+use super::Store;
+use super::protocol::{StoreError, StoreRequest, StoreResult};
 use meridian_core::domain::{MessageRole, MessageStatus};
 use meridian_core::ids::{MessageId, ThreadId};
 use meridian_core::search::{SearchQuery, excerpt};
