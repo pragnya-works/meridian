@@ -387,9 +387,10 @@ async fn ask(
     connect: &mut impl AsyncFnMut() -> Result<Link, String>,
 ) -> Result<Value, String> {
     if let Some(open) = link
-        && write_line(&mut open.writer, message).await.is_ok() {
-            return answer(open).await;
-        }
+        && write_line(&mut open.writer, message).await.is_ok()
+    {
+        return answer(open).await;
+    }
     let open = link.insert(connect().await?);
     write_line(&mut open.writer, message)
         .await
