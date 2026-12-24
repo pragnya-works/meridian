@@ -35,8 +35,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Transitions adapted from https://transitions.dev under its commercial-use terms.
-Individual transition credits are in the source.
+Transitions adapted from https://transitions.dev under its commercial-use terms:
+checkbox check, text states swap, shimmer text, thinking states, success check,
+toggle, toast, modal open and close, accordion, and menu dropdown.
 
 Geist and Geist Mono: https://github.com/vercel/geist-font
 

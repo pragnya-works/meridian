@@ -48,6 +48,7 @@ Do not game metrics. Do not move code to hide it from a checker, delete assertio
 - Raw command output streams through a bounded live channel, not the event log.
 - Keep I/O at the edges. Do not leak provider names, transport details, storage details, or UI concerns across architectural boundaries.
 - Do not add to a file that is already too large. The architecture guard forbids growth in files over 2,000 lines. Split the file first.
+- Write no comments, doc comments included. Names, types and structure carry the meaning. Only what tooling needs stays: shebangs, lint directives, and the `// SAFETY:` notes that Clippy requires.
 - Do not create god objects, grab-bag modules, or copy-pasted near-duplicates. Reuse an existing service or abstraction when one exists, but do not invent an abstraction for one caller.
 - Put invariants at the seam that owns them. Search real callers before preserving compatibility. Delete dead compatibility paths instead of maintaining parallel meanings.
 

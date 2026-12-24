@@ -75,6 +75,7 @@ cargo run -p meridian-cli -- doctor
 
 - The [command palette](docs/configuration.md#search-and-the-command-palette) follows the one in [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools (MIT).
 - [Sub-agents that Meridian runs](docs/configuration.md#sub-agents-that-meridian-runs) follow T3 Code's way of offering delegation to any agent: an MCP server handed to each one, with tools to start, check and stop tasks.
+- The desktop's pixel-grid loaders and shimmering status text are adapted from [Beautiful UI](https://beautifului.dev)'s Loading State (MIT, Copyright (c) Shane Levine).
 
 ## License
 

@@ -41,12 +41,26 @@ CI runs the full set, including coverage and binary-size checks.
 
 The committed baselines (`rustdoctor-baseline.json`, `coverage-baseline.json`, `binary-size-baseline.json`, `dependency-duplicates-baseline.json`), `scripts/check-architecture.py`, `deny.toml` and `clippy.toml` are hard floors. Do not lower a baseline, suppress a lint, weaken a test or add a retry to get a pull request green. If a gate fails, fix the cause. If you believe a gate itself is wrong, open an issue and explain why.
 
+### Reviewed exceptions
+
+Each exception is narrow, dated and reviewed. `deny.toml` records its own reasons; the other policy files have no field for one, so they are listed here.
+
+| Exception | Where | Reason |
+|---|---|---|
+| `RUSTSEC-2026-0543` (chrono) | `.cargo/audit.toml`, `deny.toml` | Recorded 2026-12-09. Unmaintained, no known vulnerability in the API Meridian uses, and no fixed release. Moving to `jiff` is a deliberate future project. Review by 2027-03-09. |
+| `RUSTSEC-2026-0370`, `-0371`, `-0372` (zvariant, zbus_names) | `.cargo/audit.toml` | Recorded 2026-12-09. They enter only through the Linux clipboard portal used by `arboard` and `rfd`, are not in the macOS release, and have no fixed release. Review by 2027-03-09. |
+| Sort mutations in `ThreadState::apply` | `.cargo/mutants.toml` | Turn items are already sorted by ordinal, so the mutations only add a redundant sort. |
+| `+ 1` to `* 1` in `derive_title` | `.cargo/mutants.toml` | The result is identical. |
+
+`cargo-machete` stays on 0.9.1 because 0.10 needs unstable standard library APIs on Rust 1.95.
+
 ## Architecture rules
 
 - `meridian-core` stays pure: command decisions do no I/O. Side effects go through outbox intents and workers.
 - Provider-specific behavior belongs behind adapters. Orchestration reads capabilities, not provider names.
 - Transport handlers decode input, call one service and map errors. They contain no domain logic.
 - Do not add to a file over 2,000 lines. Split it first.
+- Write no comments. Names, types and structure carry the meaning; only shebangs, lint directives and `// SAFETY:` notes stay.
 - Tests that cross a process, network, persistence or UI boundary should drive the real boundary. Do not use sleeps or polling loops in tests.
 
 [`AGENTS.md`](AGENTS.md) is the full version of these rules, including the validation matrix for other kinds of change.
