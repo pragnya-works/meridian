@@ -1,5 +1,3 @@
-//! Managed Git worktrees for isolated agent threads.
-
 use meridian_core::ids::ThreadId;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,9 +35,6 @@ pub(crate) async fn current_branch(cwd: &str) -> Option<String> {
     .flatten()
 }
 
-/// Creates or reuses the deterministic worktree belonging to one Meridian
-/// thread. The worktree is kept inside Meridian's data directory and uses a
-/// thread-specific branch rooted at the project's current HEAD.
 pub fn prepare(
     workspace_root: &str,
     thread_id: &ThreadId,
@@ -95,14 +90,10 @@ pub fn prepare(
     Ok(PreparedWorktree { branch, path })
 }
 
-/// Where Meridian keeps a thread's worktree. Only this path is ever removed;
-/// a worktree the client named is the user's checkout and stays.
 pub(crate) fn managed_path(worktree_root: &Path, thread_id: &ThreadId) -> PathBuf {
     worktree_root.join(thread_id.as_str())
 }
 
-/// Whether removing the worktree would lose work: uncommitted or untracked
-/// files, or a checkout Git cannot read. A missing worktree has nothing to lose.
 pub(crate) fn has_unsaved_work(path: &Path) -> bool {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
@@ -114,8 +105,6 @@ pub(crate) fn has_unsaved_work(path: &Path) -> bool {
     }
 }
 
-/// Removes a managed worktree and its Git registration. The thread's branch
-/// stays in the repository, so committed work is never lost.
 pub(crate) fn remove(path: &Path) -> Result<(), String> {
     let info = match std::fs::symlink_metadata(path) {
         Ok(info) => info,
@@ -141,8 +130,6 @@ pub(crate) fn remove(path: &Path) -> Result<(), String> {
     {
         return Ok(());
     }
-    // The repository moved or the registration is broken: delete the files
-    // and let Git drop the stale registration.
     std::fs::remove_dir_all(path)
         .map_err(|error| format!("failed to remove {}: {error}", path.display()))?;
     if let Some(common_dir) = &common_dir {
@@ -264,7 +251,6 @@ mod tests {
         assert!(!clean.path.exists());
         assert!(git_ok(&repo, &["branch", "--list", &clean.branch]).contains(&clean.branch));
 
-        // A repository moved away leaves a checkout Git cannot resolve.
         let stranded = prepare(repo.to_str().unwrap(), &ThreadId::new(), &roots).unwrap();
         std::fs::rename(&repo, temp.path().join("moved")).unwrap();
         assert!(

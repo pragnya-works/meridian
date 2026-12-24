@@ -1,13 +1,8 @@
-//! Where a thread's agent worked, read from what its tool calls were asked to
-//! do. Output is never read: `git worktree list` names every worktree without
-//! anyone having worked there.
-
 use meridian_core::domain::{TurnItem, TurnItemStatus};
 use meridian_core::ids::RunId;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
-/// The folders an agent worked in and the commands it ran.
 #[derive(Clone, Debug, Default)]
 pub struct Evidence {
     folders: Vec<PathBuf>,
@@ -15,14 +10,10 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    /// Everything the thread's agent has done so far.
     pub fn of_thread(items: &[TurnItem], root: &Path) -> Self {
         Self::collect(items.iter(), root)
     }
 
-    /// What the agent did in one turn. An agent whose shell keeps its folder
-    /// between commands may not say where it is, so a turn with such a
-    /// command also counts where the thread worked before.
     pub fn of_turn(items: &[TurnItem], run: &RunId, root: &Path) -> Self {
         let turn = || {
             items
@@ -43,7 +34,6 @@ impl Evidence {
     fn collect<'a>(items: impl Iterator<Item = &'a TurnItem>, root: &Path) -> Self {
         let mut evidence = Self::default();
         for item in items {
-            // A declined call never ran. A failed one may have done part.
             if item.status == TurnItemStatus::Cancelled {
                 continue;
             }
@@ -75,8 +65,6 @@ impl Evidence {
             .any(|folder| same_spelling(folder).starts_with(same_spelling(repository)))
     }
 
-    /// Whether a command names `repository`, as `git worktree add ../fix` or
-    /// `sed -i … /tmp/fix/a.rs` do without working in it.
     pub(super) fn names(&self, repository: &Path, root: &Path) -> bool {
         let repository = same_spelling(repository);
         let mut spellings = vec![repository.to_string_lossy().into_owned()];
@@ -99,8 +87,6 @@ impl Evidence {
     }
 }
 
-/// macOS reaches `/tmp`, `/var` and `/etc` under `/private` as well, and
-/// agents and Git disagree on which to print.
 pub fn same_spelling(path: &Path) -> &Path {
     if cfg!(target_os = "macos")
         && ["/private/tmp", "/private/var", "/private/etc"]
@@ -113,8 +99,6 @@ pub fn same_spelling(path: &Path) -> &Path {
     path
 }
 
-/// The folders a command ran in: the one its agent stated, under whichever
-/// name it uses, and those the command changed to.
 pub fn command_folders(payload: &Value, root: &Path) -> Vec<PathBuf> {
     if !is_command(payload) {
         return Vec::new();
@@ -145,7 +129,6 @@ fn is_command(payload: &Value) -> bool {
     payload["kind"] == "execute"
 }
 
-/// Codex states the folder on the call; ACP agents in the raw input.
 fn stated_folder(payload: &Value) -> Option<&str> {
     let input = &payload["rawInput"];
     [
@@ -177,7 +160,6 @@ fn command_text(payload: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The folders an edit tool changed files in.
 fn edited_folders(payload: &Value, root: &Path) -> Vec<PathBuf> {
     let entries = |value: &'_ Value| value.as_array().cloned().unwrap_or_default();
     let mut paths = Vec::new();
@@ -202,8 +184,6 @@ fn edited_folders(payload: &Value, root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The targets of `cd` and `git -C` in a command, in order, and whether later
-/// commands stay there. Targets only a shell could work out are left out.
 fn changed_folders(command: &str) -> Vec<(&str, bool)> {
     let mut found = Vec::new();
     for (marker, stays) in [("cd ", true), ("pushd ", true), ("git -C ", false)] {
@@ -246,7 +226,6 @@ fn changed_folders(command: &str) -> Vec<(&str, bool)> {
         .collect()
 }
 
-/// `path` from `folder`, without `.` and `..`. None when it needs a shell.
 fn resolve(folder: &Path, path: &str) -> Option<PathBuf> {
     let home = |rest: &str| std::env::home_dir().map(|home| home.join(rest));
     let path = if path == "~" || path == "$HOME" {
@@ -277,7 +256,6 @@ fn resolve(folder: &Path, path: &str) -> Option<PathBuf> {
     Some(resolved)
 }
 
-/// Whether `text` holds `path` as a whole: `/tmp/fix` is not in `/tmp/fixes`.
 fn contains_path(text: &str, path: &str) -> bool {
     text.match_indices(path).any(|(at, _)| {
         text[at + path.len()..]
@@ -344,7 +322,6 @@ mod tests {
             run("cd src && cd ../docs"),
             ["/work/app/src", "/work/app/docs"]
         );
-        // `git -C` is for one command only.
         assert_eq!(run("git -C /a status; cd b"), ["/a", "/work/app/b"]);
         assert!(run("cd \"$DIR\" && cd - && abcd /x && echo .cd /y").is_empty());
         assert!(folders(&json!({"kind": "read", "cwd": "/elsewhere"})).is_empty());

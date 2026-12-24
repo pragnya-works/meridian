@@ -1,5 +1,3 @@
-//! Starting sub-agents and getting their results back.
-
 use crate::delegating::{
     Setup, Stage, delegate, delegate_slow, replies, row, rows_in, said, script,
 };
@@ -150,7 +148,6 @@ async fn other() {
     }
 }
 
-/// One agent name starts both, so the second cannot wait for the first.
 async fn slow_start() {
     let stage = Stage::new(Setup::default()).await;
     stage
@@ -229,7 +226,6 @@ async fn read_early() {
 
 async fn long_result() {
     let stage = Stage::new(Setup::default()).await;
-    // Three bytes each, so the cut falls inside one unless it minds them.
     let long = "€".repeat(9000);
     stage
         .turn(json!([delegate("Wordy", json!([{"say": long}]))]))

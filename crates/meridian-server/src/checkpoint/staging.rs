@@ -1,25 +1,12 @@
-//! Staging a workspace into a snapshot's index: the Git plumbing one shadow
-//! repository and one workspace share, and the rules for what a snapshot
-//! takes in.
-
 use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// How much one snapshot takes in.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Limits {
-    /// Larger files are recorded by size and modification time instead of
-    /// content, so one rendered video cannot grow the snapshot store by its
-    /// size every turn. Matches the inspector's image preview limit.
     pub file_bytes: u64,
-    /// A folder with more new or changed files than this is refused instead
-    /// of hashed: it is almost certainly not a project, such as a home
-    /// folder.
     pub changes: usize,
-    /// The part of a turn's patch kept in the event log. Every file and its
-    /// line counts are kept regardless; past this, files show without lines.
     pub diff_bytes: usize,
 }
 
@@ -28,9 +15,6 @@ pub(super) const LIMITS: Limits = Limits {
     changes: 250_000,
     diff_bytes: 256 * 1024,
 };
-/// Dependency and build folders left out of a folder that is not itself a
-/// Git repository, since no `.gitignore` there says so. Nested repositories
-/// are not searched for inside them either.
 pub(super) const UNTRACKED_FOLDERS: [&str; 7] = [
     "target",
     "node_modules",
@@ -41,17 +25,12 @@ pub(super) const UNTRACKED_FOLDERS: [&str; 7] = [
     ".venv",
 ];
 
-/// The most patch text read for one snapshot.
 const MAX_PATCH_READ: u64 = 64 * 1024 * 1024;
 
-/// Fits a patch into a byte budget file by file. Each file that fits is kept
-/// whole, so one huge file cannot take the lines of those after it; the first
-/// that does not fit gets the room left over, cut on a line.
 struct Patch {
     limit: usize,
     kept: Vec<u8>,
     file: Vec<u8>,
-    /// The current file already outgrew the budget.
     over: bool,
     spare: Vec<u8>,
 }
@@ -67,8 +46,6 @@ impl Patch {
         }
     }
 
-    /// Returns how many bytes were read. A line longer than the budget is
-    /// passed over without being held.
     fn read(&mut self, mut source: impl BufRead) -> std::io::Result<u64> {
         let longest = self.limit as u64 + 1;
         let mut line = Vec::new();
@@ -118,7 +95,6 @@ impl Patch {
     }
 }
 
-/// [`Patch`] for patches already in memory, such as several joined.
 pub(super) fn fit_patch(patch: &str, limit: usize) -> String {
     let mut fitted = Patch::new(limit);
     for line in patch.split_inclusive('\n') {
@@ -127,15 +103,10 @@ pub(super) fn fit_patch(patch: &str, limit: usize) -> String {
     fitted.finish()
 }
 
-/// Keeps snapshots byte for byte what is on disk. Line-ending conversion and
-/// filters such as Git LFS would otherwise rewrite files, run programs the
-/// desktop app may not find, and fail the snapshot when they do.
 const ATTRIBUTES: &str = "* -text -ident -filter !working-tree-encoding\n";
 
-/// Why a workspace was not staged.
 #[derive(Debug)]
 pub(super) enum Unstaged {
-    /// The workspace is over a limit; trying again changes nothing.
     Refused(String),
     Git(String),
 }
@@ -154,8 +125,6 @@ impl From<Unstaged> for String {
     }
 }
 
-/// What a snapshot holds in place of a file's content. A file rebuilt from a
-/// commit has no time.
 pub(super) fn stand_in_text(reason: &str, size: u64, modified: Option<u128>) -> String {
     let mut text =
         format!("{reason}: recorded by size and time, not content.\nSize: {size} bytes\n");
@@ -165,9 +134,7 @@ pub(super) fn stand_in_text(reason: &str, size: u64, modified: Option<u128>) -> 
     text
 }
 
-/// Whether a snapshot's content is a [`stand_in_text`].
 pub(super) fn is_stand_in(content: &[u8]) -> bool {
-    /// Longer than any of them.
     const LONGEST: usize = 256;
     let Some(text) = (content.len() <= LONGEST)
         .then(|| std::str::from_utf8(content).ok())
@@ -188,7 +155,6 @@ pub(super) fn is_stand_in(content: &[u8]) -> bool {
         && lines.next().is_none()
 }
 
-/// A file recorded by size and time: over the limit, or unreadable.
 struct StandIn {
     path: Vec<u8>,
     metadata: std::fs::Metadata,
@@ -198,15 +164,11 @@ struct StandIn {
 pub(super) struct Base {
     pub repo: PathBuf,
     pub workspace: PathBuf,
-    /// The staging index for this workspace. It persists between captures,
-    /// so Git rehashes only files whose size or time changed.
     pub index: PathBuf,
-    /// Another object store to read from, such as the user's repository.
     pub objects: Option<PathBuf>,
 }
 
 impl Base {
-    /// For work on a shadow repository alone.
     pub(super) fn bare(repo: &Path) -> Self {
         Self {
             workspace: repo.to_owned(),
@@ -216,8 +178,6 @@ impl Base {
         }
     }
 
-    /// Sets the shadow repository up for this workspace: content is stored as
-    /// it is, and what the workspace's own repository ignores stays out.
     pub(super) fn isolate(&self) -> Result<(), String> {
         let info = self.repo.join("info");
         std::fs::create_dir_all(&info)
@@ -226,10 +186,6 @@ impl Base {
             .map_err(|e| format!("cannot prepare the snapshot repository: {e}"))
     }
 
-    /// Exclude patterns for what the repository around this workspace
-    /// ignores. The shadow repository reads only the `.gitignore` files
-    /// inside the workspace; `.git/info/exclude`, and the `.gitignore` files
-    /// above a workspace that is a subfolder, are known to the owner alone.
     fn ignored_by_owner(&self) -> Vec<u8> {
         let mut command = Command::new("git");
         command
@@ -239,13 +195,10 @@ impl Base {
         for key in crate::git::SCRUBBED_ENV {
             command.env_remove(key);
         }
-        // Outside a repository Git fails, and there is nothing to add.
         let Some(output) = command.output().ok().filter(|o| o.status.success()) else {
             return Vec::new();
         };
         let paths = records(&output.stdout).collect::<Vec<_>>();
-        // The whole workspace is ignored, as by a repository of dotfiles in
-        // the home folder: its rules are not about this project.
         if paths.contains(&b"./".as_slice()) {
             return Vec::new();
         }
@@ -253,7 +206,6 @@ impl Base {
         for path in paths {
             patterns.push(b'/');
             for byte in path {
-                // A pattern is one line: `?` stands for a line break.
                 if matches!(byte, b'\n' | b'\r') {
                     patterns.push(b'?');
                     continue;
@@ -268,8 +220,6 @@ impl Base {
         patterns
     }
 
-    /// Removes the staging index, and the lock of a Git that never finished.
-    /// The caller holds the project's lock, so no other capture uses them.
     pub(super) fn discard_index(&self) {
         let _ = std::fs::remove_file(&self.index);
         let mut lock = self.index.clone().into_os_string();
@@ -277,10 +227,6 @@ impl Base {
         let _ = std::fs::remove_file(lock);
     }
 
-    /// Stages the workspace: every file Git would track, without nested
-    /// repositories (each has its own snapshot) and with large files as a
-    /// stand-in. `untracked_folders` leaves dependency and build folders out
-    /// of a workspace that is not a repository.
     pub(super) fn stage(
         &self,
         nested: &[PathBuf],
@@ -290,7 +236,6 @@ impl Base {
         self.forget(nested)?;
         self.forget_ignored(untracked_folders)?;
         let (changed, stand_ins) = self.changes(untracked_folders, limits)?;
-        // Nothing new, changed or deleted: the index already is the tree.
         if changed == 0 && nested.is_empty() {
             return Ok(());
         }
@@ -306,8 +251,6 @@ impl Base {
         Ok(())
     }
 
-    /// Drops the index entries of folders that became repositories: they
-    /// leave this snapshot for their own.
     fn forget(&self, nested: &[PathBuf]) -> Result<(), String> {
         if nested.is_empty() {
             return Ok(());
@@ -324,9 +267,6 @@ impl Base {
         )
     }
 
-    /// Drops the entries the current ignore rules leave out. Git keeps
-    /// following a file it already tracks, so a kept index would go on
-    /// recording, say, a `.env` after it was added to `.gitignore`.
     fn forget_ignored(&self, untracked_folders: bool) -> Result<(), String> {
         let listed = self.list(&["--cached", "--ignored"], untracked_folders)?;
         if listed.is_empty() {
@@ -335,7 +275,6 @@ impl Base {
         self.remove_entries(&listed)
     }
 
-    /// `paths`: NUL-separated and relative to the workspace.
     pub(super) fn remove_entries(&self, paths: &[u8]) -> Result<(), String> {
         self.git_bytes(
             &["update-index", "--force-remove", "-z", "--stdin"],
@@ -345,17 +284,12 @@ impl Base {
         .map(drop)
     }
 
-    /// What to compare `tree` with: `commit` without the files that are
-    /// ignored now and still on disk: they left the snapshot, the turn did not delete them. Judged
-    /// from the tree itself, since every thread in a folder shares the index
-    /// and another may have dropped them already.
     pub(super) fn tree_without_ignored(
         &self,
         commit: &str,
         tree: &str,
         untracked_folders: bool,
     ) -> Result<String, String> {
-        // Nothing left the tree, so there is nothing to tell apart.
         let gone = [
             "diff-tree",
             "-r",
@@ -404,8 +338,6 @@ impl Base {
         self.git_bytes(&args, None, true)
     }
 
-    /// How many files are new, changed or deleted since the last snapshot,
-    /// and which of them are recorded by size and time.
     fn changes(
         &self,
         untracked_folders: bool,
@@ -414,11 +346,9 @@ impl Base {
         let listed = self.list(&["--others", "--modified"], untracked_folders)?;
         let mut changed = 0;
         let mut stand_ins = Vec::new();
-        // Nested repositories are listed as folders: `path/`.
         for path in records(&listed).filter(|path| !path.ends_with(b"/")) {
             changed += 1;
             if changed > limits.changes {
-                // Refused anyway; only the count still matters.
                 continue;
             }
             let file = self.workspace.join(path_from_bytes(path));
@@ -433,7 +363,6 @@ impl Base {
             } else if std::fs::File::open(&file)
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
             {
-                // One file Git cannot open would fail the whole snapshot.
                 "Not readable".to_owned()
             } else {
                 continue;
@@ -447,15 +376,12 @@ impl Base {
         Ok((changed, stand_ins))
     }
 
-    /// `git add -A` of everything but nested repositories, stand-ins and,
-    /// outside a repository, dependency and build folders.
     fn add_all(
         &self,
         nested: &[PathBuf],
         stand_ins: &[StandIn],
         untracked_folders: bool,
     ) -> Result<(), String> {
-        // Git refuses to exclude what `.gitignore` already leaves out.
         let ignored = self.ignored(nested)?;
         let mut pathspecs = b".\0".to_vec();
         let mut exclude = |kind: &str, path: &[u8]| {
@@ -477,7 +403,6 @@ impl Base {
         self.git_with_pathspecs(&["add", "-A"], &pathspecs)
     }
 
-    /// Stages what stands in for a file's content: its size and time.
     fn add_stand_ins(&self, files: &[StandIn]) -> Result<(), String> {
         if files.is_empty() {
             return Ok(());
@@ -506,7 +431,6 @@ impl Base {
             entries.extend_from_slice(&file.path);
             entries.push(0);
         }
-        // Replaces the entries of a folder the file took the place of.
         self.git_bytes(
             &["update-index", "-z", "--index-info"],
             Some(&entries),
@@ -515,8 +439,6 @@ impl Base {
         .map(drop)
     }
 
-    /// The nested repositories this workspace's ignore rules leave out:
-    /// `check-ignore` exits 0 for an ignored path and 1 for any other.
     fn ignored<'a>(&self, nested: &'a [PathBuf]) -> Result<Vec<&'a PathBuf>, String> {
         let mut ignored = Vec::new();
         for path in nested {
@@ -543,21 +465,15 @@ impl Base {
     pub(super) fn command(&self, args: &[&str], with_index: bool) -> Command {
         let mut command = Command::new("git");
         command
-            // Pathspecs read from a file resolve against the working directory.
             .current_dir(&self.workspace)
             .arg("--git-dir")
             .arg(&self.repo)
             .arg("--work-tree")
             .arg(&self.workspace)
-            // Unusual file names stay readable in patches.
             .args(["-c", "core.quotePath=false"])
-            // Nothing from the user's setup runs on a snapshot.
             .args(["-c", "core.fsmonitor=false"])
             .args(["-c", "core.hooksPath=/dev/null"])
             .args(args)
-            // Variables inherited from the host shell would break the
-            // exclude rules or redirect the repository. The GIT_INDEX_FILE
-            // for the staging pass is set afterwards and still wins.
             .env("GIT_AUTHOR_NAME", "Meridian")
             .env("GIT_AUTHOR_EMAIL", "meridian@localhost")
             .env("GIT_COMMITTER_NAME", "Meridian")
@@ -578,13 +494,11 @@ impl Base {
         self.git_bytes(args, None, with_index).map(drop)
     }
 
-    /// Textual output, such as an object id. File names need [`Self::git_bytes`].
     pub(super) fn git_stdout(&self, args: &[&str], with_index: bool) -> Result<String, String> {
         let output = self.git_bytes(args, None, with_index)?;
         Ok(String::from_utf8_lossy(&output).trim().to_owned())
     }
 
-    /// Exact output: names may start with spaces or hold any byte but NUL.
     pub(super) fn git_bytes(
         &self,
         args: &[&str],
@@ -603,7 +517,6 @@ impl Base {
             .spawn()
             .map_err(|e| format!("failed to run git: {e}"))?;
         if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-            // A Git that stops early explains itself on stderr below.
             let _ = stdin.write_all(input);
         }
         let output = child
@@ -620,8 +533,6 @@ impl Base {
         }
     }
 
-    /// A patch fitted into `limit` bytes as Git writes it, so a huge one is
-    /// never held in memory. See [`Patch`].
     pub(super) fn git_patch(&self, args: &[&str], limit: usize) -> Result<String, String> {
         let mut child = self
             .command(args, false)
@@ -635,7 +546,6 @@ impl Base {
             Some(stdout) => patch.read(BufReader::new(stdout.take(MAX_PATCH_READ))),
             None => Ok(0),
         };
-        // Past the read limit Git is stopped; what was read still counts.
         let stopped = read.as_ref().is_ok_and(|total| *total >= MAX_PATCH_READ);
         if stopped || read.is_err() {
             let _ = child.kill();
@@ -648,8 +558,6 @@ impl Base {
         Ok(patch.finish())
     }
 
-    /// Runs on NUL-separated pathspecs, from a file: the list has no length
-    /// limit there, unlike arguments.
     fn git_with_pathspecs(&self, args: &[&str], pathspecs: &[u8]) -> Result<(), String> {
         let scratch = self.index.with_extension("pathspecs");
         std::fs::write(&scratch, pathspecs).map_err(|e| e.to_string())?;
@@ -680,7 +588,6 @@ impl Base {
     }
 }
 
-/// Whether a file is still at `path`; a folder in its place is not it.
 pub(super) fn is_file_at(workspace: &Path, path: &[u8]) -> bool {
     match std::fs::symlink_metadata(workspace.join(path_from_bytes(path))) {
         Ok(metadata) => !metadata.is_dir(),
@@ -694,7 +601,6 @@ pub(super) fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|record| !record.is_empty())
 }
 
-/// Git's spelling of a relative path, byte for byte.
 #[cfg(unix)]
 fn path_bytes(path: &Path) -> Cow<'_, [u8]> {
     use std::os::unix::ffi::OsStrExt;

@@ -1,6 +1,3 @@
-//! Writing to sub-agents and to the agent that waits for them, and what
-//! sub-agents ask of the user.
-
 use crate::app::item;
 use crate::delegating::{Setup, Stage, delegate, replies, row, rows_in, said};
 use crate::{Test, scenario};
@@ -45,7 +42,6 @@ pub const TESTS: &[Test] = &[
     }),
 ];
 
-/// Waits for the message `id` below a sub-agent to be delivered.
 async fn delivered(stage: &Stage, id: &TurnItemId) -> ThreadState {
     let id = id.clone();
     stage
@@ -79,7 +75,6 @@ async fn working(steers: bool) {
     if steers {
         stage.gates.open("busy").await;
     } else {
-        // Its prompt is cancelled, and the message is its next.
         stage.gates.abandoned("busy").await;
     }
     delivered(&stage, &id).await;
@@ -256,7 +251,6 @@ async fn stopped_while_asking() {
 }
 
 async fn access() {
-    // Each level of access, and whether a command is run unasked at it.
     for (mode, unasked) in [
         (RuntimeMode::FullAccess, true),
         (RuntimeMode::AutoAcceptEdits, false),

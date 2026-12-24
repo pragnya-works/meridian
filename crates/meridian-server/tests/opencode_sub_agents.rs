@@ -1,10 +1,3 @@
-//! End to end against the real OpenCode: its sub-agents are shown, written to
-//! and stopped through the WebSocket API, with the database on disk. Only the
-//! model is scripted.
-//!
-//! These need `opencode` 2.2.7 or newer on `PATH`:
-//! `cargo test -p meridian-server --test opencode_sub_agents -- --ignored`
-
 #![cfg(unix)]
 
 #[path = "support/app.rs"]
@@ -78,7 +71,6 @@ async fn ten_sub_agents_are_shown_messaged_and_stopped() {
     for name in names.iter().filter(|name| **name != "part2") {
         stage.model.release(name);
     }
-    // The message reaches the sub-agent's model, and its reply its own row.
     let heard = |ask: &model::Ask| ask.users.iter().any(|text| text.contains("STEER use blue"));
     stage.model.asked("part1", heard).await;
     for (row, name) in rows
@@ -100,7 +92,6 @@ async fn ten_sub_agents_are_shown_messaged_and_stopped() {
         );
     }
 
-    // The parent hears of them after its prompt returned, and the turn waits.
     stage.model.asked(WAKE, |_| true).await;
     assert_eq!(last_run(&stage.app.load().await), RunStatus::Running);
     stage.model.release(WAKE);
@@ -142,8 +133,6 @@ async fn stopping_the_turn_stops_every_sub_agent_and_wakes_no_one() {
         .interrupt_run(stage.app.thread_id.clone(), run)
         .await
         .unwrap();
-    // The model holds any report the parent is woken with, so the turn ends
-    // only if the parent is interrupted too.
     let state = stage.app.finished().await;
     assert_eq!(
         last_run(&state),
@@ -220,7 +209,6 @@ async fn approvals_show_under_their_sub_agent_and_leave_with_it() {
     stage.model.release(WAKE);
     stage.say("LAUNCH s:shell t:shell").await;
     let rows = stage.working(&["s", "t"]).await;
-    // OpenCode asks one at a time: the other request waits for the first.
     let state = stage.asks(1).await;
     let first = state.runtime_requests[0].clone();
     let (asking, waiting) = match first.parent_item_id.as_ref() == Some(&rows[0]) {
@@ -233,7 +221,6 @@ async fn approvals_show_under_their_sub_agent_and_leave_with_it() {
     stage
         .ends_as(&rows[asking], TurnItemStatus::Cancelled)
         .await;
-    // The first leaves with its sub-agent, and the queue moves on.
     let state = stage
         .app
         .wait(|state| {

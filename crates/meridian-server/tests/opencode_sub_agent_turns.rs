@@ -1,9 +1,3 @@
-//! End to end against the real OpenCode: what happens to the turn around its
-//! sub-agents, when the user writes, stops or deletes while they work.
-//!
-//! These need `opencode` 2.2.7 or newer on `PATH`:
-//! `cargo test -p meridian-server --test opencode_sub_agent_turns -- --ignored`
-
 #![cfg(unix)]
 
 #[path = "support/app.rs"]
@@ -23,7 +17,6 @@ use meridian_core::domain::{RunStatus, RuntimeMode, TurnItemStatus};
 use meridian_core::ids::TurnItemId;
 use serde_json::json;
 
-/// Writes in the chat while the turn runs, and hands the message to it.
 async fn steer(stage: &Stage, text: &str) {
     let running = stage.app.load().await.runs[0].id.clone();
     stage.say(text).await;
@@ -110,7 +103,6 @@ async fn the_turn_is_stopped_while_the_parent_reads_a_report() {
     stage.say("LAUNCH a:hold b:hold").await;
     let rows = stage.working(&["a", "b"]).await;
     stage.model.release("a");
-    // The report is held, so the parent is mid-reply when the user stops.
     stage.model.asked(WAKE, |_| true).await;
 
     let run = stage.app.load().await.runs[0].id.clone();

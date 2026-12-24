@@ -1,8 +1,3 @@
-//! A scripted model for OpenCode, as an OpenAI-compatible endpoint. The parent
-//! launches sub-agents when a message says `LAUNCH name:mode …`, and a
-//! sub-agent answers only once the test releases it, so every step of a test
-//! waits on something that happened.
-
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -14,11 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::watch;
 use tokio::time::{Duration, timeout};
 
-/// The parent's reply to a sub-agent's report.
 pub const WAKE: &str = "wake";
 
-/// One call of the model: by the parent (`parent`), by the parent about a
-/// report ([`WAKE`]), or by the sub-agent of that name.
 #[derive(Clone)]
 pub struct Ask {
     pub who: String,
@@ -67,14 +59,12 @@ impl Model {
         }
     }
 
-    /// Lets the calls of `who`, those waiting and those to come, be answered.
     pub fn release(&self, who: &str) {
         self.script.released.send_modify(|released| {
             released.insert(who.to_owned());
         });
     }
 
-    /// Waits for a call by `who` that satisfies `wanted`.
     pub async fn asked(&self, who: &str, wanted: impl Fn(&Ask) -> bool) -> Ask {
         let mut asks = self.script.asks.subscribe();
         let found = |asks: &Vec<Ask>| asks.iter().any(|ask| ask.who == who && wanted(ask));
@@ -112,7 +102,6 @@ async fn answer(State(script): State<Arc<Script>>, Json(body): Json<Value>) -> R
     let ran_a_tool = messages.iter().any(|message| message["role"] == "tool");
     let last = messages.last().cloned().unwrap_or(Value::Null);
     let everything = users.join("\n");
-    // The last task given: a sub-agent that is continued is given another.
     let task = everything.rsplit_once("TASK ").map(|(_, task)| {
         let mut words = task.split_whitespace();
         (
@@ -200,7 +189,6 @@ fn record(script: &Script, who: &str, users: Vec<String>) {
 
 async fn released(script: &Script, who: &str) {
     let mut released = script.released.subscribe();
-    // The test ends before the script does.
     let _ = released.wait_for(|released| released.contains(who)).await;
 }
 

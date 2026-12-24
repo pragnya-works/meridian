@@ -1,6 +1,3 @@
-//! Meridian's end of the tool server: a port on this machine that the relays
-//! connect to, speaking MCP once they have said who they are.
-
 use super::{Delegation, SERVER_NAME, Shared, calls};
 use meridian_core::ids::ThreadId;
 use serde_json::{Value, json};
@@ -12,10 +9,8 @@ use tokio::sync::watch;
 use tokio::time::{Duration, timeout};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
-/// A call carries at most one task, so nothing longer is one.
 const REQUEST_BYTES: usize = 256 * 1024;
 const TOKEN_BYTES: usize = 256;
-/// A relay says who it is as soon as it connects.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) async fn accept(
@@ -34,14 +29,11 @@ pub(super) async fn accept(
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             },
-            // The sender only goes, it never sends.
             _ = shutdown.changed() => return,
         }
     }
 }
 
-/// The next line of at most `limit` bytes, or `None` once there is no more
-/// of the conversation to trust.
 async fn line(reader: &mut BufReader<OwnedReadHalf>, limit: usize) -> Option<Vec<u8>> {
     let mut line = Vec::new();
     let mut bounded = reader.take(limit as u64 + 1);
@@ -84,7 +76,6 @@ async fn serve(stream: TcpStream, shared: Weak<Shared>) {
     }
 }
 
-/// The response to one message, or `None` for a notification.
 async fn answer(delegation: &Delegation, thread_id: &ThreadId, request: &[u8]) -> Option<Value> {
     let Ok(request) = serde_json::from_slice::<Value>(request) else {
         return Some(error(Value::Null, -32700, "Parse error"));

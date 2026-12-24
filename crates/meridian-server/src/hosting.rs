@@ -1,10 +1,3 @@
-//! Pull requests through the service that hosts a repository's remote.
-//!
-//! Each host is an adapter that says which remotes it serves and what it can
-//! do. Callers read those capabilities; nothing outside this module branches
-//! on a host's name. Meridian never stores host credentials: the GitHub
-//! adapter uses the signed-in GitHub CLI.
-
 use async_trait::async_trait;
 use meridian_core::git::{GitFailure, GitFailureKind, PullRequestRef};
 use serde::{Deserialize, Serialize};
@@ -17,11 +10,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
 const HOST_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-/// How long a branch's open pull request is trusted before the host is
-/// asked again. The panel rereads status every few seconds; the host only
-/// needs asking when it could have changed somewhere Meridian can't see.
 const PULL_REQUEST_FRESH: Duration = Duration::from_secs(30);
-/// A status read waits this long for the host, then reports it unknown.
 const PULL_REQUEST_LOOKUP: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,13 +20,10 @@ pub struct HostCapabilities {
     pub draft_pull_requests: bool,
 }
 
-/// What clients may show about the remote's host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostingInfo {
-    /// The host's name for display, such as `GitHub`.
     pub name: String,
     pub capabilities: HostCapabilities,
-    /// Why the host can't be used yet and how to fix it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_hint: Option<String>,
 }
@@ -54,10 +40,8 @@ pub struct PullRequestRequest<'a> {
 pub trait HostAdapter: Send + Sync {
     fn info(&self) -> HostingInfo;
 
-    /// Whether this adapter serves the remote at `url`.
     fn serves(&self, url: &str) -> bool;
 
-    /// The open pull request whose head is `head`, if there is one.
     async fn find_pull_request(
         &self,
         cwd: &Path,
@@ -73,11 +57,8 @@ pub trait HostAdapter: Send + Sync {
     ) -> Result<PullRequestRef, GitFailure>;
 }
 
-/// A branch at one commit on one remote.
 type BranchKey = (String, String, String);
 
-/// What the host said about a branch, and when: `None` when it couldn't be
-/// asked.
 type Lookup = (Instant, Option<Option<PullRequestRef>>);
 
 #[derive(Clone)]
@@ -94,9 +75,6 @@ impl Hosting {
         }
     }
 
-    /// The pull request open on the host for `branch` at `head`, or `None`
-    /// when the host couldn't be asked. Answers are reused for a short while
-    /// and for as long as the branch stays at the same commit.
     pub async fn open_pull_request(
         &self,
         cwd: &Path,
@@ -125,7 +103,6 @@ impl Hosting {
         known
     }
 
-    /// Records a pull request Meridian just found or opened for `branch`.
     pub fn remember_pull_request(
         &self,
         remote_url: &str,
@@ -140,9 +117,6 @@ impl Hosting {
         );
     }
 
-    /// Keeps what the host said as of `asked`, unless something newer
-    /// arrived meanwhile: a lookup that started before Meridian opened a
-    /// pull request must not overwrite it with "none".
     fn store(&self, key: BranchKey, asked: Instant, known: Option<Option<PullRequestRef>>) {
         let now = Instant::now();
         let mut lookups = self.lookups();
@@ -159,7 +133,6 @@ impl Hosting {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The adapters this machine can use: GitHub through `gh`.
     pub fn detect() -> Self {
         Self::new(vec![Arc::new(GitHubCli::detect())])
     }
@@ -175,7 +148,6 @@ impl Default for Hosting {
     }
 }
 
-/// GitHub through the GitHub CLI and the account it is signed in to.
 pub struct GitHubCli {
     program: Option<PathBuf>,
     search_path: OsString,
@@ -302,8 +274,6 @@ impl HostAdapter for GitHubCli {
                     "open",
                     "--json",
                     "number,url,isCrossRepository",
-                    // `--head` matches the branch name in every fork, so
-                    // ask for enough to find the one from this repository.
                     "--limit",
                     "100",
                 ],
@@ -323,8 +293,6 @@ impl HostAdapter for GitHubCli {
                 format!("gh returned an unexpected pull request list: {error}"),
             )
         })?;
-        // Meridian pushes the branch to this repository, so a pull request
-        // from a fork with the same branch name is someone else's.
         Ok(listed
             .into_iter()
             .find(|pr| !pr.is_cross_repository)
@@ -381,7 +349,6 @@ fn repository(remote_url: &str) -> Result<String, GitFailure> {
     })
 }
 
-/// `owner/name` for a github.com remote in any of Git's URL forms.
 fn github_repository(url: &str) -> Option<String> {
     let url = url.trim();
     let path = if let Some(rest) = url.strip_prefix("git@github.com:") {
@@ -611,19 +578,16 @@ mod tests {
         assert_eq!(ask("a").await, Some(Some(open.clone())));
         assert_eq!(lookups(), 1, "status polling reuses the answer");
 
-        // A failed lookup is unknown, not "no pull request", and is reused too.
         *host.answer.lock().unwrap() = Err(GitFailure::new(GitFailureKind::Network, "offline"));
         assert_eq!(ask("b").await, None);
         assert_eq!(ask("b").await, None);
         assert_eq!(lookups(), 2, "a new commit asks again");
 
-        // One Meridian opened is known without asking.
         hosting.remember_pull_request("origin", "feature", "c", open.clone());
         assert_eq!(ask("c").await, Some(Some(open)));
         assert_eq!(lookups(), 2);
     }
 
-    /// A host whose lookup waits until the test releases it with an answer.
     struct GatedHost {
         started: tokio::sync::Notify,
         answer: Mutex<Option<tokio::sync::oneshot::Receiver<Option<PullRequestRef>>>>,
@@ -656,7 +620,6 @@ mod tests {
             self.started.notify_one();
             match answer {
                 Some(answer) => Ok(answer.await.unwrap_or(None)),
-                // Never answers.
                 None => std::future::pending().await,
             }
         }
@@ -693,7 +656,6 @@ mod tests {
             url: "https://github.com/o/r/pull/5".to_owned(),
         };
         hosting.remember_pull_request("origin", "feature", "a", opened.clone());
-        // The host answers the older question: nothing was open then.
         release.send(None).unwrap();
         assert_eq!(status.await.unwrap(), Some(None));
         assert_eq!(

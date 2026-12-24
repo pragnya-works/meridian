@@ -1,8 +1,3 @@
-//! End-to-end coverage for turns that outlive a change to the agent that runs
-//! them.
-//!
-//! These tests drive the runtime worker, not the registry helpers on their own.
-
 use async_trait::async_trait;
 use meridian_core::domain::{
     InteractionMode, Message, MessageStatus, ModelSelection, RunStatus, RuntimeMode,
@@ -118,9 +113,6 @@ impl Drop for Exit {
     }
 }
 
-/// A driver that stays inside `start_turn` until the test lets it finish.
-/// Disable removes it from the registry; the counts show which Arc stop,
-/// steer, and close actually reached.
 struct Held {
     id: String,
     display_name: String,
@@ -134,7 +126,6 @@ struct Held {
     progress: Arc<Notify>,
     exits: Arc<AtomicUsize>,
     start_gate: watch::Sender<bool>,
-    // Keeps `send` from dropping the value when the turn has not subscribed yet.
     _start_keepalive: watch::Receiver<bool>,
 }
 

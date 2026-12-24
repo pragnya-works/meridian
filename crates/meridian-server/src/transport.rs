@@ -1,5 +1,3 @@
-//! Authenticated HTTP and WebSocket transport for runtime clients.
-
 use crate::attachments::AttachmentUpload;
 use crate::git::DiffScope;
 use crate::workspace_files::WorkspaceFileInput;
@@ -33,7 +31,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 const TICKET_TTL: Duration = Duration::from_secs(30);
-// A 20 MiB upload fits with base64 overhead and room for message text.
 const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -94,16 +91,13 @@ pub enum ServerEnvelope {
     Events {
         events: Vec<StoredEvent>,
     },
-    /// Something changed that no event told of; read everything again.
     ResyncRequired,
-    /// The provider's descriptor or model catalog changed; read them again.
     ProviderChanged {
         provider_instance_id: String,
     },
     Terminal {
         event: crate::terminal::TerminalEvent,
     },
-    /// Terminal output was dropped for this connection; open the terminal again.
     TerminalSyncRequired,
 }
 
@@ -148,9 +142,7 @@ pub struct ThreadGetInput {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageSearchInput {
-    /// Words that a message must all contain.
     pub query: String,
-    /// The most threads to name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
 }
@@ -175,7 +167,6 @@ pub struct GitDiffInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitDraftCommitInput {
     pub thread_id: ThreadId,
-    /// The files the commit will include; empty means every change.
     #[serde(default)]
     pub paths: Vec<String>,
 }
@@ -220,11 +211,9 @@ pub struct CheckpointInput {
 pub struct RevertInput {
     pub thread_id: ThreadId,
     pub checkpoint_id: CheckpointId,
-    /// From the preview the user confirmed.
     pub plan: String,
 }
 
-/// Names a sub-agent by the tool call that launched it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubAgentInput {
     pub thread_id: ThreadId,
@@ -235,7 +224,6 @@ pub struct SubAgentInput {
 pub struct SubAgentMessageInput {
     pub thread_id: ThreadId,
     pub item_id: TurnItemId,
-    /// Chosen by the client, so sending a request again is safe.
     pub message_id: TurnItemId,
     pub text: String,
 }
@@ -506,7 +494,6 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 },
-                // No event tells of a project, so what the client has is stale.
                 changed = project_changes.changed() => match changed {
                     Ok(()) => ServerEnvelope::ResyncRequired,
                     Err(_) => break,
@@ -520,13 +507,11 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
 
     let change_outbound = outbound.clone();
     let change_runtime = runtime.clone();
-    // Subscribe before reading requests, so no change after the first reply is missed.
     let mut changes = change_runtime.subscribe_provider_changes();
     let change_forwarder = tokio::spawn(async move {
         loop {
             let changed = match changes.recv().await {
                 Ok(id) => vec![id],
-                // Some were dropped, so any provider may have changed.
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => change_runtime
                     .providers()
                     .into_iter()
@@ -563,9 +548,6 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    // The client reopens from a fresh snapshot, so the rest of
-                    // the backlog is stale. Skipping it sends one notice per
-                    // overflow instead of one per lap of the ring buffer.
                     terminal_events = terminal_events.resubscribe();
                     if terminal_outbound
                         .send(ServerEnvelope::TerminalSyncRequired)
@@ -605,7 +587,6 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
                         | "message.search"
                 ) =>
             {
-                // Let Send and Stop pass slow lookups.
                 if background_requests.len() >= 4 {
                     ServerEnvelope::Response {
                         id: request.id,
@@ -649,7 +630,6 @@ async fn handle_socket(socket: WebSocket, runtime: Runtime) {
 fn decode_submission<T: serde::de::DeserializeOwned>(
     params: Value,
 ) -> Result<WithAttachments<T>, WireError> {
-    // Deserialization errors can include the original data-bearing string.
     serde_json::from_value(params).map_err(|_| WireError {
         code: -32602,
         message: "Invalid message or attachment parameters.".into(),
@@ -1189,8 +1169,6 @@ async fn dispatch_request(
     }
 }
 
-/// Decodes custom-model settings without echoing them, since they can
-/// carry an API key.
 fn custom_model_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, WireError> {
     serde_json::from_value(params).map_err(|_| WireError {
         code: -32602,

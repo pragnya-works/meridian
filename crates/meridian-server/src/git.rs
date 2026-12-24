@@ -1,10 +1,3 @@
-//! Source control on a thread's checkout through the system `git`: status,
-//! diffs against HEAD and the base branch, commit and push.
-//!
-//! Reads never touch the repository's index: uncommitted changes are staged
-//! into a scratch copy of it. Writes only run on the user's request, only on
-//! the checkout's current branch, and never force anything.
-
 use meridian_core::git::{GitFailure, GitFailureKind, GitOutcome};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -14,79 +7,53 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Commit hooks can run a project's checks.
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// Push talks to the network and can run pre-push hooks.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// A patch larger than this is cut at a file boundary. The file list stays
-/// complete so the reviewer still sees every changed path.
 pub const MAX_PATCH_BYTES: usize = 2 * 1024 * 1024;
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-/// What an operation records as its starting HEAD on a branch with no
-/// commits yet. It is the empty tree's hash, so it can never be a commit
-/// at HEAD; it is only ever compared, never given to Git as a revision.
 pub const UNBORN_HEAD: &str = EMPTY_TREE;
 
-/// Where an operation runs, and the branch it must stay on.
 #[derive(Clone, Copy, Debug)]
 pub struct Checkout<'a> {
     pub cwd: &'a Path,
-    /// The branch the thread owns. A thread working in the project's own
-    /// checkout has none and uses whatever branch is checked out.
     pub branch: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitStatus {
-    /// The checked-out branch; None when HEAD is detached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
-    /// The remote branch this one tracks, such as `origin/feature`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
-    /// Commits not yet on the upstream, and upstream commits not yet here.
     pub ahead: u32,
     pub behind: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<BaseBranch>,
-    /// Whether the checked-out branch is the repository's default branch.
     pub on_default_branch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<GitRemote>,
-    /// Files with uncommitted changes, untracked files included.
     pub changed_files: u32,
     pub conflicted_files: u32,
-    /// A merge, rebase or similar operation Git is in the middle of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_progress: Option<String>,
-    /// What the remote's host lets Meridian do, when an adapter knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosting: Option<crate::hosting::HostingInfo>,
-    /// What the host says about this branch's pull request. `None` when it
-    /// wasn't asked or couldn't answer, so a client falls back to the pull
-    /// requests it recorded itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_branch: Option<HostBranch>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostBranch {
-    /// The pull request open for the branch, opened in Meridian or anywhere
-    /// else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_pull_request: Option<meridian_core::git::PullRequestRef>,
 }
 
-/// The branch a pull request would merge into.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaseBranch {
-    /// The branch name, such as `main`.
     pub name: String,
-    /// What the comparison uses, such as `origin/main`.
     pub reference: String,
-    /// Commits on this branch that the base does not have, and the reverse.
     pub ahead: u32,
     pub behind: u32,
 }
@@ -94,17 +61,13 @@ pub struct BaseBranch {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitRemote {
     pub name: String,
-    /// The fetch URL with any embedded credentials removed.
     pub url: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DiffScope {
-    /// Everything not committed yet, untracked files included.
     Uncommitted,
-    /// The commits on this branch since it left the base branch: what a
-    /// pull request reviewer sees.
     Branch,
 }
 
@@ -134,23 +97,16 @@ pub struct DiffFile {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitDiff {
     pub scope: DiffScope,
-    /// What the diff compares against: `HEAD` or the base branch reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub against: Option<String>,
     pub files: Vec<DiffFile>,
     pub patch: String,
-    /// The patch was cut at [`MAX_PATCH_BYTES`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
-    /// For a branch diff, the commits it spans, counted with the diff so
-    /// the two always describe the same moment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commits: Option<u32>,
 }
 
-/// The checkout's state. File counts cover only `cwd` and below: a project
-/// rooted in a folder of a larger repository sees its own files, the same
-/// set its diffs list and its commits take.
 pub async fn status(cwd: &Path) -> Result<GitStatus, GitFailure> {
     let output = git(
         cwd,
@@ -262,8 +218,6 @@ pub async fn diff(cwd: &Path, scope: DiffScope) -> Result<GitDiff, GitFailure> {
     }
 }
 
-/// Subjects of the newest commits in `range`, newest first, such as `HEAD`
-/// for the repository's style or `origin/main..HEAD` for a branch's commits.
 pub async fn subjects(cwd: &Path, range: &str, count: usize) -> Vec<String> {
     read(cwd, &["log", &format!("-{count}"), "--format=%s", range])
         .await
@@ -275,9 +229,6 @@ pub async fn head(cwd: &Path) -> Option<String> {
     rev(cwd, "HEAD").await
 }
 
-/// HEAD before a write, for [`commit`] to recognize its own earlier
-/// attempt: the commit, or [`UNBORN_HEAD`] when the branch has none yet.
-/// None only when HEAD can't be read at all.
 pub async fn head_before_write(cwd: &Path) -> Option<String> {
     if let Some(head) = head(cwd).await {
         return Some(head);
@@ -287,12 +238,6 @@ pub async fn head_before_write(cwd: &Path) -> Option<String> {
         .map(|_| UNBORN_HEAD.to_owned())
 }
 
-/// Stages and commits. An empty `paths` list commits every change.
-/// `head_before` is HEAD when this operation first started, from
-/// [`head_before_write`]: if HEAD has moved since and carries this message,
-/// an earlier attempt already committed and that commit is the result. A
-/// commit-msg hook that rewrites the message defeats the match, and the
-/// repeat then finds nothing left to commit.
 pub async fn commit(
     checkout: Checkout<'_>,
     message: &str,
@@ -317,11 +262,6 @@ pub async fn commit(
     }
 
     let literal = [("GIT_LITERAL_PATHSPECS", OsStr::new("1"))];
-    // Stage the worktree state of the chosen paths. A path matching neither
-    // the index nor the worktree — the source of a rename that is already
-    // staged — has nothing to stage, and `git add` would refuse the whole
-    // list for it. `git commit --only` still takes it below, where the
-    // staged deletion completes the rename.
     let mut list = vec!["ls-files", "-z", "--"];
     list.extend(paths.iter().map(String::as_str));
     let indexed: std::collections::HashSet<String> = if paths.is_empty() {
@@ -358,9 +298,6 @@ pub async fn commit(
             .map_err(|failure| GitFailure::new(GitFailureKind::Other, failure.message))?;
     }
 
-    // Paths are relative to `cwd`, and committing everything means
-    // everything in `cwd`'s folder: what the uncommitted diff lists.
-    // Changes staged outside a project's folder stay staged.
     let scope: Vec<&str> = if paths.is_empty() {
         vec!["."]
     } else {
@@ -380,8 +317,6 @@ pub async fn commit(
     }
 
     let mut args = vec!["commit", "--file=-"];
-    // At the repository's top the whole index is in scope, and a plain
-    // commit can still conclude a merge, which a partial one cannot.
     let at_top = paths.is_empty()
         && read(cwd, &["rev-parse", "--show-prefix"])
             .await
@@ -410,8 +345,6 @@ pub async fn commit(
     })
 }
 
-/// Pushes the checkout's branch to its remote branch of the same name and
-/// records it as the upstream. Pushing an up-to-date branch succeeds.
 pub async fn push(
     checkout: Checkout<'_>,
     allow_default_branch: bool,
@@ -458,8 +391,6 @@ pub async fn push(
     })
 }
 
-/// The branch a write may use: the thread's own branch, never a detached
-/// HEAD, and the default branch only with the user's confirmation.
 pub async fn writable_branch(
     checkout: Checkout<'_>,
     allow_default_branch: bool,
@@ -502,9 +433,6 @@ pub async fn writable_branch(
     Ok(current)
 }
 
-/// The remote a branch pushes to: its configured push remote, the
-/// repository's push default, the remote it tracks, `origin`, or the only
-/// remote there is.
 pub async fn push_remote(cwd: &Path, branch: &str) -> Option<String> {
     for key in [
         format!("branch.{branch}.pushRemote"),
@@ -532,8 +460,6 @@ async fn single_remote(cwd: &Path) -> Option<String> {
     }
 }
 
-/// The repository's default branch and the reference to compare against:
-/// the remote's HEAD, else a conventional name that exists.
 async fn default_branch(cwd: &Path, remote: Option<&str>) -> Option<(String, String)> {
     if let Some(remote) = remote
         && let Some(target) = read(
@@ -588,8 +514,6 @@ async fn in_progress(cwd: &Path) -> Option<String> {
     None
 }
 
-/// Makes ssh fail instead of waiting for a passphrase nobody can type,
-/// unless the user configured their own ssh command.
 async fn batch_ssh(cwd: &Path) -> Option<String> {
     if std::env::var_os("GIT_SSH_COMMAND").is_some()
         || std::env::var_os("GIT_SSH").is_some()
@@ -602,8 +526,6 @@ async fn batch_ssh(cwd: &Path) -> Option<String> {
     Some("ssh -o BatchMode=yes".to_owned())
 }
 
-/// A copy of the repository's index that `git add -A` can fill without
-/// changing what the user staged.
 struct ScratchIndex {
     file: tempfile::TempPath,
 }
@@ -628,7 +550,6 @@ impl ScratchIndex {
             .into_temp_path();
         match tokio::fs::copy(&index, &file).await {
             Ok(_) => {}
-            // A repository without commits or staged files has no index yet.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let _ = tokio::fs::remove_file(&file).await;
             }
@@ -647,16 +568,12 @@ impl ScratchIndex {
     }
 }
 
-/// The files, the patch and whether the patch was cut, for `git diff <args>`.
 async fn collect_diff(
     cwd: &Path,
     args: &[&str],
     env: &[(&str, &OsStr)],
 ) -> Result<(Vec<DiffFile>, String, bool), GitFailure> {
     let run = |extra: &[&str]| {
-        // `--relative` keeps a project rooted below the repository's top to
-        // its own folder and names files from there, the way every other
-        // path Meridian exchanges is named. At the top it changes nothing.
         let mut full = vec!["diff", "--no-color", "--no-ext-diff", "-M", "--relative"];
         full.extend_from_slice(extra);
         full.extend_from_slice(args);
@@ -684,7 +601,6 @@ fn refs(args: &[String]) -> Vec<&str> {
     args.iter().map(String::as_str).collect()
 }
 
-/// Cuts a patch to at most `limit` bytes, between files where it can.
 pub(crate) fn clip_patch(patch: String, limit: usize) -> (String, bool) {
     if patch.len() <= limit {
         return (patch, false);
@@ -692,7 +608,6 @@ pub(crate) fn clip_patch(patch: String, limit: usize) -> (String, bool) {
     let cut = patch.floor_char_boundary(limit);
     let end = patch[..cut]
         .rfind("\ndiff --git ")
-        // One file alone is over the limit: end on a whole line of it.
         .or_else(|| patch[..cut].rfind('\n'))
         .map_or(cut, |end| end + 1);
     (patch[..end].to_owned(), true)
@@ -725,8 +640,6 @@ fn parse_diff_files(names: &str, numstat: &str) -> Vec<DiffFile> {
             binary: false,
         });
     }
-    // Numstat records: "added\tremoved\tpath" or, for a rename,
-    // "added\tremoved\t" followed by the old and new path records.
     let mut records = numstat.split('\0');
     while let Some(record) = records.next() {
         let mut parts = record.splitn(3, '\t');
@@ -790,7 +703,6 @@ fn parse_status(output: &str) -> GitStatus {
             Some(b'1' | b'?') => status.changed_files += 1,
             Some(b'2') => {
                 status.changed_files += 1;
-                // A rename record is followed by the original path.
                 records.next();
             }
             Some(b'u') => {
@@ -820,8 +732,6 @@ fn same_message(committed: &str, message: &str) -> bool {
     normalize(committed) == normalize(message)
 }
 
-/// Removes `user:password@` from an HTTP remote so tokens never reach a
-/// client or an event.
 fn strip_credentials(url: &str) -> String {
     let url = url.trim();
     if let Some((scheme, rest)) = url.split_once("://")
@@ -904,7 +814,6 @@ fn classify_push_failure(detail: &str) -> GitFailure {
     GitFailure::new(kind, message)
 }
 
-/// Git's own explanation, without its `hint:` lines and capped in length.
 fn failure_text(detail: &str, fallback: &str) -> String {
     let text = detail
         .lines()
@@ -932,14 +841,12 @@ async fn rev(cwd: &Path, reference: &str) -> Option<String> {
     .await
 }
 
-/// Trimmed stdout of a successful command, or None.
 async fn read(cwd: &Path, args: &[&str]) -> Option<String> {
     let output = git(cwd, args).await.ok()?;
     (output.status == Some(0)).then(|| output.stdout.trim().to_owned())
 }
 
 struct Output {
-    /// None when the process was killed by a signal.
     status: Option<i32>,
     stdout: String,
     stderr: String,
@@ -957,8 +864,6 @@ impl Output {
         }
     }
 
-    /// Everything Git said: push reports rejections on stdout with
-    /// `--porcelain`, and commit prints "nothing to commit" there.
     fn detail(&self) -> String {
         [self.stderr.trim(), self.stdout.trim()]
             .into_iter()
@@ -993,9 +898,6 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<Output, GitFailure> {
     git_with(cwd, args, Options::read()).await
 }
 
-// Inherited variables that would redirect or corrupt an operation when the
-// server's own environment carries them, like a shell that exported GIT_DIR.
-// Identity, ssh and credential variables stay: they are user configuration.
 pub(crate) const SCRUBBED_ENV: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -1022,9 +924,7 @@ async fn git_with(cwd: &Path, args: &[&str], options: Options<'_>) -> Result<Out
         .args(["--no-optional-locks", "-c", "core.quotePath=false"])
         .args(args)
         .current_dir(cwd)
-        // Nothing can answer a prompt: fail instead of waiting for one.
         .env("GIT_TERMINAL_PROMPT", "0")
-        // Stable English messages, so failures can be classified.
         .env_remove("LC_ALL")
         .env("LC_MESSAGES", "C")
         .stdin(if options.stdin.is_some() {
@@ -1036,7 +936,6 @@ async fn git_with(cwd: &Path, args: &[&str], options: Options<'_>) -> Result<Out
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     for key in SCRUBBED_ENV {
-        // An operation's own env is applied below and still wins.
         command.env_remove(key);
     }
     for (key, value) in options.env {

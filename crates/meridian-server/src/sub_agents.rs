@@ -1,6 +1,3 @@
-//! Stopping and messaging one sub-agent of a running turn: the runtime's
-//! requests, and the outbox worker that hands them to the provider.
-
 use crate::{
     AcceptedCommand, Runtime, RuntimeError, RuntimeRequest, RuntimeResult, submit_command,
 };
@@ -16,8 +13,6 @@ use meridian_store::Store;
 use tokio::sync::mpsc;
 
 impl Runtime {
-    /// Stops the sub-agent that the tool call `item_id` launched, and those
-    /// below it. The turn goes on.
     pub async fn stop_sub_agent(
         &self,
         thread_id: ThreadId,
@@ -37,8 +32,6 @@ impl Runtime {
         .await
     }
 
-    /// Writes to a sub-agent while it works. `message_id` names the message,
-    /// so a request that is sent again is not a second message.
     pub async fn message_sub_agent(
         &self,
         thread_id: ThreadId,
@@ -62,8 +55,6 @@ impl Runtime {
         .await
     }
 
-    /// The call that launched a sub-agent, and what the agent behind it lets
-    /// the user do.
     async fn sub_agent(
         &self,
         thread_id: &ThreadId,
@@ -82,14 +73,10 @@ impl Runtime {
     }
 }
 
-/// Whether `launch` started a sub-agent that is over. One that is offers
-/// nothing, whatever its agent can do, so the command is left to say that it
-/// is no longer working.
 fn ended(launch: &TurnItem) -> bool {
     launch.launches_agent() && !launch.status.is_open()
 }
 
-/// The sub-agent an effect is about.
 pub(crate) struct Target {
     pub thread_id: ThreadId,
     pub run_id: RunId,
@@ -107,7 +94,6 @@ pub(crate) async fn stop(
     if !items.any(|item| item.id == target.launch && item.stop_requested()) {
         return Ok(());
     }
-    // Once nothing runs the turn, its end settles the request.
     let Some(driver) = providers.driver_running(&target.run_id) else {
         return Ok(());
     };
@@ -115,7 +101,6 @@ pub(crate) async fn stop(
         .stop_sub_agent(&target.thread_id, &target.run_id, &target.launch)
         .await;
     let error = match stopped {
-        // The provider reports the end of the sub-agent like any other.
         Ok(SteerDelivery::Accepted) => return Ok(()),
         Ok(SteerDelivery::Unavailable) => "Couldn’t stop this sub-agent.".to_owned(),
         Err(error) => format!("Couldn’t stop this sub-agent. {error}"),
@@ -127,7 +112,6 @@ pub(crate) async fn stop(
         error,
     };
     match submit_command(tx, failed).await {
-        // The turn ended meanwhile, and its sub-agents with it.
         Err(RuntimeError::CommandRejected(CommandRejection::SubAgentNotWorking)) => Ok(()),
         result => result,
     }
@@ -142,13 +126,11 @@ pub(crate) async fn message(
 ) -> RuntimeResult<()> {
     let state = store.load_thread(target.thread_id.clone()).await?;
     let mut items = state.turn_items.iter();
-    // One that is settled was sent before a restart, or its turn is over.
     let Some(item) =
         items.find(|item| item.id == message_id && item.status == TurnItemStatus::Streaming)
     else {
         return Ok(());
     };
-    // Once nothing runs the turn, its end settles the message.
     let Some(driver) = providers.driver_running(&target.run_id) else {
         return Ok(());
     };

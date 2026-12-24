@@ -94,7 +94,6 @@ async fn a_terminal_resizes_and_reports_bad_input_without_killing_the_session() 
         Err(TerminalError::InvalidInputEncoding)
     ));
     service.close(&thread_id);
-    // Closing again is not an error: the terminal is already in that state.
     service.close(&thread_id);
     assert!(matches!(
         service.input(&input(&thread_id, "echo nope\n")),
@@ -137,13 +136,11 @@ async fn exited_shells_free_their_slots_and_each_shell_has_its_own_session() {
         assert_eq!(exit_of(&mut events, &thread).await, snapshot.session);
         assert!(sessions.insert(snapshot.session));
     }
-    // Sixteen shells have exited, so none of them holds a slot.
     let thread = ThreadId::new();
     let first = service
         .open(thread.clone(), 24, 80, cwd)
         .expect("a slot after sixteen exits");
 
-    // A reopened thread gets a new session, and the old shell's exit says so.
     service.close(&thread);
     let second = service.open(thread.clone(), 24, 80, cwd).unwrap();
     assert_ne!(first.session, second.session);

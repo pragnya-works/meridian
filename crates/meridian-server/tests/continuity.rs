@@ -1,13 +1,3 @@
-//! End to end: the conversation survives Meridian quitting, crashing mid-turn
-//! and switching agents.
-//!
-//! Everything is real except the agent's script: the runtime, the database on
-//! disk, the ACP provider and a child agent process. Each "launch" is its own
-//! Tokio runtime that is shut down like the app's, which drops every task and
-//! kills the agent. This binary is also the agent when started with
-//! `MERIDIAN_ACP_MOCK_AGENT`, which is why it has no test harness: stdout
-//! must carry only JSON-RPC.
-
 #[path = "../../meridian-provider/src/bin/acp_mock_agent.rs"]
 mod mock_agent;
 
@@ -42,7 +32,6 @@ fn main() {
     );
 }
 
-/// An agent that keeps its session on disk when `sessions` is given.
 fn agent(id: &str, sessions: Option<&Path>) -> Arc<AcpProvider> {
     let mut env = vec![("MERIDIAN_ACP_MOCK_AGENT".to_owned(), "1".to_owned())];
     if let Some(dir) = sessions {
@@ -58,7 +47,6 @@ fn agent(id: &str, sessions: Option<&Path>) -> Arc<AcpProvider> {
     }))
 }
 
-/// Runs `work` against the database as one run of the app, then quits it.
 fn launch<T, F: Future<Output = T>>(
     data: &Path,
     agents: Vec<Arc<AcpProvider>>,
@@ -80,7 +68,6 @@ fn launch<T, F: Future<Output = T>>(
     result
 }
 
-/// Waits for the committed state to satisfy `done`.
 async fn wait_for(
     runtime: &Runtime,
     thread_id: &ThreadId,
@@ -96,14 +83,11 @@ async fn wait_for(
     }
 }
 
-/// Sends `text` and returns the agent's reply once the turn completes.
 async fn say(runtime: &Runtime, thread_id: &ThreadId, text: &str) -> String {
     send(runtime, thread_id, text, RunStatus::Completed).await
 }
 
-/// Sends `text`, waits for its turn to end as `status`, and returns the reply.
 async fn send(runtime: &Runtime, thread_id: &ThreadId, text: &str, status: RunStatus) -> String {
-    // A turn that failed leaves later messages queued until resumed.
     runtime.resume_queue(thread_id.clone()).await.unwrap();
     let message_id = MessageId::new();
     runtime
@@ -206,14 +190,12 @@ fn a_session_is_reloaded_after_quitting_and_after_a_crash() {
         thread_id
     });
 
-    // Quit and reopen, then quit again while a turn is running.
     let interrupted = thread_id.clone();
     launch(data.path(), agents(), async |runtime| {
         let reply = say(&runtime, &interrupted, "recall").await;
         assert!(reply.contains("the colour is teal"), "{reply}");
         assert!(!reply.contains("<meridian-history>"), "{reply}");
 
-        // Archiving closes the agent; unarchiving reloads the same session.
         for archived in [true, false] {
             runtime
                 .set_thread_archived(interrupted.clone(), archived)
@@ -224,7 +206,6 @@ fn a_session_is_reloaded_after_quitting_and_after_a_crash() {
         assert!(reply.contains("the colour is teal"), "{reply}");
         assert!(!reply.contains("<meridian-history>"), "{reply}");
 
-        // A request the running agent never accepts still reaches it next turn.
         send(
             &runtime,
             &interrupted,
@@ -245,7 +226,6 @@ fn a_session_is_reloaded_after_quitting_and_after_a_crash() {
             .await
             .unwrap();
         let mut events = runtime.subscribe_events();
-        // The agent has started answering and will not finish by itself.
         while !runtime
             .load_thread(interrupted.clone())
             .await
@@ -272,7 +252,6 @@ fn a_session_is_reloaded_after_quitting_and_after_a_crash() {
 
         let reply = say(&runtime, &thread_id, "recall").await;
         assert!(reply.contains("the colour is teal"), "{reply}");
-        // The reloaded session is also told how the cut-off turn ended.
         assert!(reply.contains("may be missing the end"), "{reply}");
         assert!(reply.contains("User: run the tool and wait"), "{reply}");
         assert!(
@@ -293,13 +272,11 @@ fn an_agent_without_session_loading_gets_the_record_back() {
         thread_id
     });
     launch(data.path(), agents(), async |runtime| {
-        // This agent repeats the prompt it received.
         let reply = say(&runtime, &thread_id, "Continue.").await;
         assert!(reply.contains("User: the colour is teal"), "{reply}");
         assert!(reply.contains("Tool call: Run shell command"), "{reply}");
         assert!(reply.contains("Continue."), "{reply}");
 
-        // Its new session has the record now, so it is not sent twice.
         let reply = say(&runtime, &thread_id, "and again").await;
         assert!(!reply.contains("<meridian-history>"), "{reply}");
     });
@@ -367,7 +344,6 @@ fn an_earlier_attachment_can_be_read_by_a_new_session() {
             .unwrap_or_else(|| panic!("no path for the file: {reply}"));
         let path = named.trim_matches('"');
         assert_eq!(std::fs::read_to_string(path).unwrap(), "the colour is teal");
-        // The agent reads it through Meridian, outside its workspace.
         let reply = say(&runtime, &thread_id, &format!("read:{path}")).await;
         assert!(reply.contains("read: the colour is teal"), "{reply}");
     });

@@ -322,7 +322,6 @@ async fn workspace_file_reads_text_inside_the_workspace_and_rejects_escapes() {
                 "data": base64::engine::general_purpose::STANDARD.encode(png)})
             )
         );
-        // The thread never used this file, so its absolute path is refused.
         let (_, error) = read(&mut socket, "/etc/passwd").await;
         assert!(error.unwrap().message.contains("this thread used"));
         for path in ["../escape.txt", "missing.rs"] {
@@ -696,7 +695,6 @@ async fn provider_list_and_models_describe_registered_providers() {
     server.shutdown().await.unwrap();
 }
 
-/// A provider whose catalog changes when the test says so.
 #[derive(Default)]
 struct ChangingProvider {
     changes: std::sync::Mutex<Option<meridian_provider::ProviderChanges>>,
@@ -755,7 +753,6 @@ async fn websocket_clients_hear_when_a_provider_catalog_changes() {
     ))
     .await
     .unwrap();
-    // A reply means the connection is listening for changes.
     call(
         &mut socket,
         &mut Vec::new(),
@@ -812,7 +809,6 @@ async fn every_client_hears_of_projects_that_another_one_changes() {
     let (mut socket, _) = connect_async(format!("ws://{address}/ws?ticket={ticket}"))
         .await
         .unwrap();
-    // A reply means the connection is listening for changes.
     let list = async |socket: &mut TestSocket, id: &str| {
         call(socket, &mut Vec::new(), id, "project.list", json!({})).await
     };

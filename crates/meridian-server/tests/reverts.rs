@@ -1,6 +1,3 @@
-//! Taking a turn's file changes back, end to end: the runtime, its database
-//! on disk, its snapshots, a real Git repository and the WebSocket API.
-
 use async_trait::async_trait;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
@@ -28,11 +25,8 @@ use tokio::sync::Notify;
 use tokio::time::{Duration, timeout};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-/// Does what its prompt says: a JSON object of paths and their new text, or
-/// null to delete. With `"wait"` it stays at work until released.
 #[derive(Default)]
 struct ScriptedAgent {
-    /// What each turn was told besides its prompt.
     told: Mutex<Vec<Option<String>>>,
     working: Notify,
     release: Notify,
@@ -156,7 +150,6 @@ impl App {
         }
     }
 
-    /// Quits, runs `offline` against the closed database, and starts again.
     async fn restart(self, snapshots: bool, offline: impl AsyncFnOnce(&Store)) -> Self {
         let Self {
             temp,
@@ -214,7 +207,6 @@ impl App {
             .unwrap();
     }
 
-    /// Waits for the committed state to satisfy `done`.
     async fn wait(&self, thread_id: &ThreadId, done: impl Fn(&ThreadState) -> bool) -> ThreadState {
         let mut events = self.runtime.subscribe_events();
         timeout(Duration::from_secs(30), async {
@@ -230,7 +222,6 @@ impl App {
         .expect("timed out waiting for the thread")
     }
 
-    /// A finished turn and its snapshot.
     async fn turn(&self, thread_id: &ThreadId, work: Value) -> Checkpoint {
         self.send(thread_id, work).await;
         let state = self.wait(thread_id, settled).await;
@@ -263,7 +254,6 @@ impl App {
         self.reverted(thread_id, &turn.id).await
     }
 
-    /// The checkpoint once no revert is running.
     async fn reverted(&self, thread_id: &ThreadId, id: &CheckpointId) -> Checkpoint {
         let state = self.wait(thread_id, |state| !state.is_reverting()).await;
         let mut turns = state.checkpoints.into_iter();
@@ -284,7 +274,6 @@ fn status(turn: &Checkpoint) -> RevertStatus {
     turn.revert.as_ref().unwrap().status
 }
 
-/// Decides and stores one command the way the runtime does.
 async fn append(store: &Store, command: OrchestrationCommand) {
     let state = store
         .load_thread(command.thread_id().clone())
@@ -337,7 +326,6 @@ async fn turns_are_taken_back_put_back_and_the_agent_is_told() {
     let told = app.agent.told.lock().unwrap().last().cloned().unwrap();
     let told = told.unwrap();
     assert!(told.contains("took back your changes"), "{told}");
-    // What the revert did is not blamed on the turn that follows it.
     let changed = after.files.iter().map(|file| file.path.as_str());
     assert_eq!(changed.collect::<Vec<_>>(), ["d.txt"]);
 }
@@ -352,7 +340,6 @@ async fn a_follow_up_waits_until_the_files_are_back() {
         .revert_files(thread.clone(), turn.id.clone(), plan)
         .await
         .unwrap();
-    // Sent while the revert may still be running.
     app.send(&thread, json!({"b.txt": "two\n"})).await;
     let state = app
         .wait(&thread, |state| settled(state) && !state.is_reverting())
@@ -377,7 +364,6 @@ async fn an_agent_at_work_in_the_folder_holds_reverts_off() {
             .unwrap_err()
             .to_string()
     };
-    // Its own agent.
     app.send(&thread, json!({"wait": true})).await;
     app.agent.working.notified().await;
     let error = refused(&thread).await;
@@ -385,7 +371,6 @@ async fn an_agent_at_work_in_the_folder_holds_reverts_off() {
     app.agent.release.notify_one();
     app.wait(&thread, settled).await;
 
-    // Another thread's agent, in the same folder.
     let plan = app.preview(&thread, &turn).await.plan;
     let other = app.thread(false).await;
     app.send(&other, json!({"wait": true})).await;
@@ -402,7 +387,6 @@ async fn an_agent_at_work_in_the_folder_holds_reverts_off() {
     app.agent.release.notify_one();
     app.wait(&other, settled).await;
 
-    // And one in its own worktree is in nobody's way.
     let isolated = app.thread(true).await;
     app.send(&isolated, json!({"wait": true})).await;
     app.agent.working.notified().await;
@@ -448,7 +432,6 @@ async fn a_thread_that_moved_to_a_worktree_leaves_what_it_reverted_alone() {
     app.turn(&thread, json!({"b.txt": "two\n"})).await;
     let state = app.runtime.load_thread(thread.clone()).await.unwrap();
     let worktree = PathBuf::from(state.thread.unwrap().worktree_path.unwrap());
-    // The same name with the same text, and still another file.
     let theirs = || async { fs::read_to_string(worktree.join("a.txt")).await.unwrap() };
     assert_eq!(theirs().await, "one\n");
 
@@ -478,7 +461,6 @@ async fn files_changed_after_the_preview_are_not_overwritten() {
     let error = failed.revert.unwrap().error.unwrap();
     assert!(error.contains("Review it again"), "{error}");
     assert_eq!(app.read("a.txt").await, "typed just now\n");
-    // The thread is not stuck: it can be reviewed again, or go on.
     let preview = app.preview(&thread, &turn).await;
     assert!(preview.files[0].edited);
     assert_eq!(
@@ -520,7 +502,6 @@ async fn a_revert_cut_off_halfway_is_finished_and_can_still_be_undone() {
     let turn = app
         .turn(&thread, json!({"a.txt": "two\n", "b.txt": "two\n"}))
         .await;
-    // A complete revert tells what the worker records before writing.
     let revert = app.revert(&thread, &turn).await.revert.unwrap();
     app.undo(&thread, &turn).await;
     fs::write(app.repo.join("a.txt"), "one\n").await.unwrap();
@@ -539,8 +520,6 @@ async fn a_revert_cut_off_halfway_is_finished_and_can_still_be_undone() {
             kept: vec![],
         },
     };
-    // Killed with one of two files written, and started again with
-    // snapshots turned off.
     let app = app
         .restart(false, async |store| {
             append(store, command("request")).await;
@@ -558,7 +537,6 @@ async fn a_revert_cut_off_halfway_is_finished_and_can_still_be_undone() {
     let undone = app.undo(&thread, &turn).await;
     assert_eq!(status(&undone), RevertStatus::Undone);
     assert_eq!(app.read("a.txt").await, "two\n");
-    // A new revert has nowhere to record what it would replace.
     let error = app
         .runtime
         .preview_revert(thread, turn.id)
@@ -653,7 +631,6 @@ async fn clients_preview_revert_and_undo_over_the_websocket() {
     assert_eq!(status(&reverted), RevertStatus::Reverted);
     assert_eq!(app.read("a.txt").await, "one\n");
 
-    // One file moves on; the undo says which it left.
     fs::write(app.repo.join("a.txt"), "newer\n").await.unwrap();
     call("checkpoint.undo-revert", turn_params).await.unwrap();
     let undone = app.reverted(&thread, &turn.id).await.revert.unwrap();

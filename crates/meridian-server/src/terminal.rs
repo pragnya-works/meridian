@@ -1,9 +1,3 @@
-//! Interactive pseudo-terminal sessions.
-//!
-//! Terminal output is ephemeral and potentially large, so it is broadcast on a
-//! bounded live channel. Only a bounded trailing replay is retained for clients
-//! attaching to an existing session; nothing enters the durable event log.
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use meridian_core::ids::ThreadId;
@@ -36,7 +30,6 @@ pub struct TerminalOpenInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalInput {
     pub thread_id: ThreadId,
-    /// Base64-encoded bytes so the websocket stays valid UTF-8 JSON.
     pub data: String,
 }
 
@@ -55,17 +48,11 @@ pub struct TerminalCloseInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSnapshot {
     pub thread_id: ThreadId,
-    /// Identifies this shell. A thread's terminal can be closed and reopened,
-    /// and the old shell's last output and exit can still be in flight.
     pub session: u64,
     pub rows: u16,
     pub cols: u16,
     pub running: bool,
-    /// A bounded trailing byte stream for attaching clients. It can be empty
-    /// for a newly spawned shell or after output overflowed earlier history.
     pub replay: String,
-    /// Output sequence at the end of replay, counted within `session`.
-    /// Clients ignore live chunks at or below it.
     pub sequence: u64,
 }
 
@@ -75,9 +62,7 @@ pub enum TerminalEvent {
     Output {
         thread_id: ThreadId,
         session: u64,
-        /// Monotonic chunk sequence within `session`.
         sequence: u64,
-        /// Base64-encoded PTY bytes.
         data: String,
     },
     Exit {
@@ -126,8 +111,6 @@ fn checked_size(rows: u16, cols: u16) -> Result<PtySize, TerminalError> {
 struct SessionState {
     rows: u16,
     cols: u16,
-    /// A ring, so trimming the oldest bytes costs what was added, not the
-    /// whole buffer, on every read.
     replay: VecDeque<u8>,
     sequence: u64,
     running: bool,
@@ -215,7 +198,6 @@ impl TerminalSession {
                                 state.sequence
                             };
                             let data = BASE64.encode(chunk);
-                            // There can legitimately be no attached clients.
                             let _ = events.send(TerminalEvent::Output {
                                 thread_id: thread_id.clone(),
                                 session: id,
@@ -311,9 +293,6 @@ impl Drop for TerminalSession {
     }
 }
 
-/// Host-side terminal sessions keyed by their Meridian thread. The service is
-/// intentionally small: transport validates workspace ownership, while this
-/// type owns process lifetime, bounded replay, resize, and input ordering.
 #[derive(Clone)]
 pub struct TerminalService {
     sessions: Arc<Mutex<HashMap<ThreadId, Arc<TerminalSession>>>>,
@@ -351,7 +330,6 @@ impl TerminalService {
             existing.resize(rows, cols)?;
             return Ok(existing.snapshot(thread_id));
         }
-        // A shell that exited on its own holds no slot.
         sessions.retain(|_, session| session.running());
         if sessions.len() >= MAX_SESSIONS {
             return Err(TerminalError::TooManySessions);
@@ -397,8 +375,6 @@ impl TerminalService {
         session.resize(input.rows, input.cols)
     }
 
-    /// Ends the thread's shell. Closing a terminal that already exited, or
-    /// was never opened, leaves the same state, so it is not an error.
     pub fn close(&self, thread_id: &ThreadId) {
         let session = self
             .sessions

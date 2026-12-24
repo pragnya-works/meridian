@@ -1,5 +1,3 @@
-//! Orchestration runtime and client-facing server services.
-
 pub mod agents;
 pub mod attachments;
 pub mod checkpoint;
@@ -58,8 +56,6 @@ use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch};
 #[derive(Debug)]
 enum PermissionSlot {
     Waiting(oneshot::Sender<PermissionDecision>),
-    /// The user answered before the provider started waiting. Providers
-    /// publish a request before awaiting it, so this ordering is possible.
     Resolved(PermissionDecision),
 }
 
@@ -150,8 +146,6 @@ impl PermissionBroker {
     }
 }
 
-/// Drops the broker slot when a provider stops waiting, for example after
-/// the turn was cancelled.
 struct WaiterGuard<'a> {
     broker: &'a PermissionBroker,
     key: String,
@@ -228,7 +222,6 @@ pub enum RuntimeError {
     WorkspaceFile(String),
     #[error("{}", .0.message)]
     Git(meridian_core::git::GitFailure),
-    /// Files could not be reverted.
     #[error("{0}")]
     Revert(String),
     #[error("{0}")]
@@ -265,7 +258,6 @@ pub struct CreateThreadInput {
     pub initial_message: Option<MessageInput>,
 }
 
-/// Thread settings to change; absent fields keep their current value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpdateThreadInput {
     pub thread_id: ThreadId,
@@ -333,8 +325,6 @@ enum RuntimeRequest {
 #[derive(Clone, Default)]
 struct WorkspaceEffects {
     worktrees: Option<PathBuf>,
-    /// Present whenever there is a data directory, so a deleted thread's
-    /// checkpoints are removed even after capture was turned off.
     checkpoints: Option<CheckpointStore>,
     capture_checkpoints: bool,
     hosting: hosting::Hosting,
@@ -347,7 +337,6 @@ impl WorkspaceEffects {
             .filter(|_| self.capture_checkpoints)
     }
 
-    /// The thread's worktree when Meridian created it and may remove it.
     fn managed_worktree(&self, thread_id: &ThreadId, path: Option<&str>) -> Option<PathBuf> {
         let managed = worktree::managed_path(self.worktrees.as_deref()?, thread_id);
         (path? == managed.to_string_lossy()).then_some(managed)
@@ -437,8 +426,6 @@ impl RuntimeActor {
                 last_sequence: receipt.last_sequence,
             });
         }
-        // Commands are serialized here, so a project deleted before this
-        // command cannot gain a thread after it.
         if let OrchestrationCommand::ThreadCreate { project_id, .. } = &command
             && self.store.get_project(project_id.clone()).await?.is_none()
         {
@@ -523,9 +510,6 @@ impl RuntimeActor {
     }
 }
 
-/// Serialized orchestration runtime. Commands are decided and committed one at
-/// a time; side effects run outside the commit path and report back as new
-/// commands.
 #[derive(Clone)]
 pub struct Runtime {
     tx: mpsc::Sender<RuntimeRequest>,
@@ -534,9 +518,7 @@ pub struct Runtime {
     project_changes: watch::Sender<()>,
     permissions: PermissionBroker,
     providers: Arc<ProviderRegistry>,
-    /// Set once, by whoever can say how an agent reaches this process.
     delegation: Arc<OnceLock<Delegation>>,
-    /// Closes when the runtime is gone.
     shutdown: watch::Receiver<()>,
     custom_models: Option<Arc<custom_models::CustomModels>>,
     agents: Option<Arc<agents::Agents>>,
@@ -553,8 +535,6 @@ impl Runtime {
             .await
     }
 
-    /// Managed worktrees and file-change checkpoints are independent. A normal
-    /// turn can start without running any project filesystem or Git work.
     pub async fn with_workspace(
         store: Store,
         providers: ProviderRegistry,
@@ -571,8 +551,6 @@ impl Runtime {
         .await
     }
 
-    /// Like [`Runtime::with_workspace`], with the adapters that open pull
-    /// requests on the repositories' hosts.
     pub async fn with_workspace_and_hosting(
         store: Store,
         providers: ProviderRegistry,
@@ -678,12 +656,9 @@ impl Runtime {
         })
     }
 
-    /// Lets ACP agents run sub-agents through Meridian. `relay` is what they
-    /// start to reach it. Turns that are already running are left as they are.
     pub async fn enable_delegation(&self, relay: RelayCommand) -> std::io::Result<()> {
         let providers = self.providers.clone();
         let delegation = Delegation::start(providers, relay, self.shutdown.clone()).await?;
-        // The first call decides; a second would orphan the running turns.
         let _ = self.delegation.set(delegation);
         Ok(())
     }
@@ -803,7 +778,6 @@ impl Runtime {
         })
     }
 
-    /// Instance ids of providers whose descriptor or model catalog changed.
     pub fn subscribe_provider_changes(&self) -> broadcast::Receiver<String> {
         self.providers.subscribe_changes()
     }
@@ -878,7 +852,6 @@ impl Runtime {
             .await
     }
 
-    /// Hands `request` to the runtime actor and waits for its `answer`.
     async fn ask<T>(
         &self,
         request: RuntimeRequest,
@@ -1022,8 +995,6 @@ impl Runtime {
         .await
     }
 
-    /// Permanently deletes an archived thread. Its managed worktree is removed
-    /// with any uncommitted changes; the thread's branch stays.
     pub async fn delete_thread(&self, thread_id: ThreadId) -> RuntimeResult<AcceptedCommand> {
         let accepted = self
             .submit(OrchestrationCommand::ThreadDelete {
@@ -1036,8 +1007,6 @@ impl Runtime {
         Ok(accepted)
     }
 
-    /// Deletes threads archived longer than [`meridian_core::domain::Thread::ARCHIVE_RETENTION`] before
-    /// `now` and returns how many were deleted. The host runs this hourly.
     pub async fn delete_expired_archives(&self, now: DateTime<Utc>) -> RuntimeResult<usize> {
         self.retention.sweep(now).await
     }
@@ -1167,7 +1136,6 @@ impl Runtime {
         .await
     }
 
-    /// Replaces the text of a follow-up that is still waiting in the queue.
     pub async fn edit_queued_run(
         &self,
         thread_id: ThreadId,

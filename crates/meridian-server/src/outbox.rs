@@ -1,7 +1,3 @@
-//! Runs what decisions asked for: provider turns, snapshots, Git operations and
-//! cleanup. Each effect is durable, so one that a stopped host left running is
-//! claimed again when it starts.
-
 use crate::attachments::AttachmentCache;
 use crate::database_lock::DatabaseLock;
 use crate::delegation::Delegation;
@@ -27,8 +23,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 
-/// Title generation starts coding agents outside their normal turn path.
-/// Keep the host-wide concurrency tiny; the jobs are rare and asynchronous.
 static TITLE_GENERATION_SLOTS: Semaphore = Semaphore::const_new(2);
 const TITLE_PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -81,10 +75,6 @@ impl OutboxWorker {
             _ => None,
         };
         let result = execute_effect(effect.intent, self.clone()).await;
-        // A commit or a revert was accepted after this turn was claimed but
-        // before it left the queue. The turn goes back unrun, and the claim
-        // rules hold it until that settles; that effect's completion wakes
-        // the worker again.
         if failed_turn.is_some()
             && matches!(
                 result,
@@ -127,8 +117,6 @@ impl OutboxWorker {
         if let Err(store_error) = self.store.complete_effect(effect.effect_id, error).await {
             tracing::warn!(%store_error, "failed to complete outbox effect");
         }
-        // File cleanup is the deleted thread's last effect and is not retried,
-        // so the outbox keeps nothing for the thread once it ran.
         if let Some(thread_id) = deleted_thread
             && let Err(store_error) = self.store.forget_finished_effects(thread_id).await
         {
@@ -138,8 +126,6 @@ impl OutboxWorker {
     }
 }
 
-/// Removes what a deleted thread left on the host. Every step runs even when
-/// an earlier one fails; the errors are reported together.
 fn delete_thread_files(
     workspace_effects: &WorkspaceEffects,
     attachment_cache: &AttachmentCache,
@@ -224,7 +210,6 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
             if permissions.deliver_input(&request_id) {
                 return Ok(());
             }
-            // A restarted host has the intent and status, but not the private answer.
             submit_command(
                 tx,
                 OrchestrationCommand::ProviderUserInputClosed {
@@ -238,7 +223,6 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
         }
         EffectIntent::CaptureCheckpoint { thread_id, run_id } => {
             let state = store.load_thread(thread_id).await?;
-            // A thread deleted since the turn ended has nothing to record.
             let Some(thread) = state.thread else {
                 return Ok(());
             };
@@ -263,10 +247,6 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
             thread_id,
             provider_instance_id,
         } => {
-            // The registered driver is the one a new turn would use. A turn
-            // that already started keeps its own driver through the turn
-            // lease, including after that driver was removed or replaced.
-            // Closing only the registered one would leave the old child up.
             let mut drivers = match providers.get(&provider_instance_id) {
                 Ok(provider) => vec![provider],
                 Err(meridian_provider::ProviderError::NotRegistered(_)) => Vec::new(),
@@ -356,9 +336,6 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
                 .driver_for_turn(&run_id, &thread.model_selection.provider_instance_id)
             {
                 Ok(provider) => provider,
-                // Nothing has this turn. A start that has not bound a driver
-                // yet observes Interrupting and finishes the run itself.
-                // Failing the effect here would leave it failed forever.
                 Err(meridian_provider::ProviderError::NotRegistered(_)) => return Ok(()),
                 Err(error) => return Err(error.into()),
             };
@@ -416,9 +393,7 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
                 if !provider.descriptor().capabilities.steer {
                     return Ok(());
                 }
-                // Edits change text only, so the attachments read here stay valid.
                 let attachments = attachment_cache.materialize(&store, message).await;
-                // If nothing could be sent, let the regular queue retry preparation.
                 let Ok(attachments) = attachments else {
                     return Ok(());
                 };
@@ -438,8 +413,6 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
                     )) => return Ok(()),
                     result => result?,
                 }
-                // The run left the queue when steering started; any edit
-                // committed before that point is the text the agent gets.
                 let message = store
                     .load_thread(thread_id.clone())
                     .await?
@@ -483,8 +456,6 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
             if run.status.is_terminal() {
                 return Ok(());
             }
-            // A reclaimed job may have already sent the prompt before the process
-            // stopped. Resume the queue without replaying that provider operation.
             if run.status != RunStatus::Queued {
                 return submit_command(
                     tx,
@@ -512,8 +483,6 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
                 result => result?,
             }
             run.status = RunStatus::Preparing;
-            // Queued prompts stay editable until the run leaves the queue, so
-            // read their final text and current thread settings after claiming the turn.
             let state = store.load_thread(thread_id.clone()).await?;
             let mut thread = state.thread.clone().ok_or(RuntimeError::ProjectMissing)?;
             let prompt = state
@@ -584,16 +553,10 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
             }
             let provider_instance_id = thread.model_selection.provider_instance_id.clone();
             let provider = providers.get(&provider_instance_id)?;
-            // What runs this turn: the provider, with Meridian's sub-agents
-            // on top when the app offers them.
             let driver = match delegation.get() {
                 Some(delegation) => delegation.wrap(Arc::clone(&provider)),
                 None => Arc::clone(&provider),
             };
-            // Bound before the next await. A disable that lands while
-            // attachments are prepared, or while the turn is running, removes
-            // the driver from the registry. Interrupt and steer still find
-            // this Arc. A new turn calls `get` and cannot start on it.
             let lease = providers.bind_turn(run_id.clone(), Arc::clone(&driver));
             let turn_provider = driver;
             let turn_instance_id = provider_instance_id.clone();
@@ -705,10 +668,6 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
                 Ok(())
             }
             .await;
-            // The turn kept the driver it started with. If that driver is no
-            // longer the registered one, its session is not the next turn's
-            // session, so close it before the lease drops the last Arc.
-            // Acp and Codex drivers do not kill the child on drop.
             if !providers.is_current(&provider_instance_id, &provider) {
                 let closed = provider.close_thread(thread_to_close).await;
                 if turn_result.is_ok() {
@@ -745,8 +704,6 @@ async fn execute_title_generation(
         return Ok(());
     }
 
-    // The slot can be held for tens of seconds. Re-read after acquiring it so
-    // a manual rename, archive/delete, or newer title committed meanwhile wins.
     let _slot = TITLE_GENERATION_SLOTS
         .acquire()
         .await
@@ -770,9 +727,6 @@ async fn execute_title_generation(
         prompt: title_prompt(&context),
         limit: OutputLimit::Line,
     };
-    // Provider startup and agent handshakes are the common transient failures.
-    // Retry those once inside the durable job. Timeouts are not retried: the
-    // first model call may already have spent tokens, and a title is optional.
     let mut attempt = 0;
     let generated = loop {
         attempt += 1;
@@ -866,7 +820,6 @@ mod tests {
             effects.worktrees.as_deref().unwrap(),
         )
         .unwrap();
-        // Committed work survives on the branch; the uncommitted file goes.
         std::fs::write(prepared.path.join("agent.txt"), "committed").unwrap();
         git(&prepared.path, &["add", "agent.txt"]);
         git(&prepared.path, &["commit", "-qm", "agent work"]);
@@ -935,7 +888,6 @@ mod tests {
         assert!(cached(&other).exists());
         assert!(user_checkout.exists());
 
-        // The last thread of a project takes its shadow repository with it.
         delete_thread_files(&effects, &cache, &kept, &project, None, &[]).unwrap();
         assert!(
             !temp
@@ -944,7 +896,6 @@ mod tests {
                 .join(project.as_str())
                 .exists()
         );
-        // Running again finds nothing left to do.
         delete_thread_files(
             &effects,
             &cache,
@@ -956,7 +907,6 @@ mod tests {
         .unwrap();
     }
 
-    /// Records that its turn started and finishes it at once.
     struct StartRecorder(Arc<std::sync::atomic::AtomicBool>);
 
     #[async_trait]
@@ -1015,8 +965,6 @@ mod tests {
         let mut providers = ProviderRegistry::default();
         providers.register(Arc::new(StartRecorder(started.clone())));
         let (_shutdown, owner) = watch::channel(());
-        // No `run` loop: the test claims effects itself, in the order
-        // that opens the window.
         let worker = OutboxWorker {
             store: store.clone(),
             providers: Arc::new(providers),
@@ -1081,8 +1029,6 @@ mod tests {
         let run_status =
             || async { store.load_thread(thread_id.clone()).await.unwrap().runs[0].status };
 
-        // The worker claims the turn, then the commit is accepted while
-        // the run is still queued.
         let mut claimed = store.claim_effects(10).await.unwrap();
         assert!(claimed.len() == 1 && is_turn(&claimed[0]), "{claimed:?}");
         let operation_id = GitOperationId::new();
@@ -1108,7 +1054,6 @@ mod tests {
         );
         assert_eq!(run_status().await, RunStatus::Queued);
 
-        // Back in the queue unrun, and held there until the commit settles.
         let claimable = store.claim_effects(10).await.unwrap();
         assert!(
             claimable.len() == 1

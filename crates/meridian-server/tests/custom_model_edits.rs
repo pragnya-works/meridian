@@ -1,6 +1,3 @@
-//! Testing and saving custom models. Needs no coding agent: an edit is saved
-//! whether or not the model has a running driver.
-
 #![cfg(unix)]
 
 use axum::extract::{OriginalUri, State};
@@ -47,10 +44,6 @@ async fn open(data: &tempfile::TempDir) -> Runtime {
     .unwrap()
 }
 
-// ---- Connection tests over the websocket ----
-
-/// Answers like an OpenAI or Anthropic endpoint that knows one model, failing
-/// the way each model name asks for.
 async fn strict_endpoint(
     State(key): State<String>,
     OriginalUri(uri): OriginalUri,
@@ -96,7 +89,6 @@ async fn strict_endpoint(
     .into_response()
 }
 
-/// Sends one request and returns its result, or the error message.
 async fn request(socket: &mut Socket, method: &str, params: Value) -> Result<Value, String> {
     let request = json!({"id": "request", "method": method, "params": params});
     socket
@@ -162,7 +154,6 @@ async fn probe_each_api(socket: &mut Socket, endpoint: &str, key: &str) {
     }
 }
 
-/// Edits name a saved model, and malformed settings are not echoed.
 async fn refuse_edits(socket: &mut Socket, endpoint: &str, key: &str) {
     let unsaved = CustomModelEdit {
         id: "missing-model".into(),
@@ -242,9 +233,6 @@ async fn custom_model_probe_validates_both_apis_without_saving() {
     .expect("connection probe did not settle");
 }
 
-// ---- Editing a saved model ----
-
-/// What the endpoint saw for one connection test.
 #[derive(Debug, PartialEq)]
 struct Probe {
     path: String,
@@ -270,7 +258,6 @@ async fn recording_endpoint(
     Json(json!({"choices": [{"message": {"role": "assistant", "content": "OK"}}]}))
 }
 
-/// One model saved with a key, and the endpoint it points at.
 struct Saved {
     data: tempfile::TempDir,
     settings_path: PathBuf,
@@ -346,7 +333,6 @@ impl Saved {
         }
     }
 
-    /// The settings the edit saves.
     fn edited(&self) -> CustomModelSettings {
         CustomModelSettings {
             endpoint: format!("http://{}/new/v1/", self.address),
@@ -362,7 +348,6 @@ impl Saved {
         serde_json::from_slice(&self.bytes().await).unwrap()
     }
 
-    /// Tests the edit and checks what reached the endpoint.
     async fn assert_probe(&self, runtime: &Runtime, api_key: ApiKey, sent: Option<&str>) {
         runtime.test_custom_model(self.edit(api_key)).await.unwrap();
         assert_eq!(
@@ -376,8 +361,6 @@ impl Saved {
     }
 }
 
-/// Testing an edit sends the chosen key to the new endpoint and model, and
-/// saves nothing.
 async fn test_without_saving(saved: &Saved, runtime: &Runtime) {
     let listed = runtime.list_custom_models().await.unwrap();
     assert_eq!(listed, std::slice::from_ref(&saved.original));
@@ -400,8 +383,6 @@ async fn test_without_saving(saved: &Saved, runtime: &Runtime) {
     );
 }
 
-/// A draft for a model that is not saved has no saved key to test with, and
-/// cannot be edited, with or without a key.
 async fn refuse_unsaved_model(saved: &Saved, runtime: &Runtime) {
     let mut unsaved = saved.edit(ApiKey::Saved);
     unsaved.id = "other-coder".into();
@@ -420,7 +401,6 @@ async fn refuse_unsaved_model(saved: &Saved, runtime: &Runtime) {
     }
 }
 
-/// Rejected edits leave the saved file alone.
 async fn refuse_invalid_edits(saved: &Saved, runtime: &Runtime) {
     let before = saved.bytes().await;
     let edited = saved.edited();
@@ -465,7 +445,6 @@ async fn refuse_invalid_edits(saved: &Saved, runtime: &Runtime) {
     assert_eq!(saved.bytes().await, before);
 }
 
-/// Keeps the saved key while changing everything else.
 async fn keep_key(saved: &Saved, runtime: &Runtime) {
     assert_eq!(
         runtime
@@ -478,7 +457,6 @@ async fn keep_key(saved: &Saved, runtime: &Runtime) {
     assert_eq!(file.len(), 1);
     assert!(file[0].api_key == saved.key);
     assert_eq!(file[0].settings, saved.edited());
-    // The saved file keeps its flat format.
     let raw: Value = serde_json::from_slice(&saved.bytes().await).unwrap();
     assert_eq!(raw[0]["model"], "vendor/new");
     assert!(raw[0].get("settings").is_none());
@@ -490,7 +468,6 @@ async fn keep_key(saved: &Saved, runtime: &Runtime) {
     assert_eq!(mode & 0o777, 0o600);
 }
 
-/// Replaces the key, which survives the restart this returns.
 async fn replace_key(saved: &Saved, runtime: Runtime) -> (Runtime, SavedCustomModel) {
     let replaced = Uuid::new_v4().to_string();
     runtime
@@ -512,7 +489,6 @@ async fn replace_key(saved: &Saved, runtime: Runtime) -> (Runtime, SavedCustomMo
     saved
         .assert_probe(&runtime, ApiKey::Saved, Some(&replaced))
         .await;
-    // Saving the same settings again changes nothing.
     runtime
         .update_custom_model(saved.edit(ApiKey::Saved))
         .await
@@ -524,7 +500,6 @@ async fn replace_key(saved: &Saved, runtime: Runtime) -> (Runtime, SavedCustomMo
     (runtime, restarted)
 }
 
-/// Removes the key; the endpoint is then called without one.
 async fn remove_key(saved: &Saved, runtime: Runtime, restarted: SavedCustomModel) {
     runtime
         .update_custom_model(saved.edit(ApiKey::Keyless))
@@ -545,8 +520,6 @@ async fn remove_key(saved: &Saved, runtime: Runtime, restarted: SavedCustomModel
     saved.assert_probe(&runtime, ApiKey::Saved, None).await;
 }
 
-/// Edits a saved model through the runtime and checks what each one tests
-/// against, saves, and keeps across a restart.
 #[tokio::test]
 async fn editing_a_saved_model_keeps_replaces_or_removes_its_key() {
     tokio::time::timeout(Duration::from_secs(30), async {

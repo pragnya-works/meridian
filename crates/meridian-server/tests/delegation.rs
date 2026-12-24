@@ -1,11 +1,3 @@
-//! End to end: sub-agents that Meridian runs for agents which have none.
-//!
-//! Everything is real except what the agents decide: the runtime, the database
-//! on disk, the ACP provider, one child process per agent that speaks ACP and
-//! starts the tool server it is given, the relay process behind that server,
-//! and the socket back into the runtime. This binary is also both of those
-//! processes, which is why it has no test harness.
-
 #[path = "support/app.rs"]
 mod app;
 #[path = "support/delegating.rs"]
@@ -26,7 +18,6 @@ use std::io::Write;
 type Test = (&'static str, fn());
 
 fn main() {
-    // A relay is started by an agent, so it inherits that agent's variables.
     if std::env::var_os(meridian_server::TOKEN_VAR).is_some() {
         let tokio = tokio::runtime::Runtime::new().unwrap();
         let relay = meridian_server::relay(tokio::io::stdin(), tokio::io::stdout());
@@ -41,7 +32,6 @@ fn main() {
     run(&tests);
 }
 
-/// The part of libtest's command line that the test runners use.
 fn run(tests: &[Test]) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
@@ -70,7 +60,6 @@ fn run(tests: &[Test]) {
     }
 }
 
-/// Runs `work` on a runtime of its own, so no test's processes outlive it.
 pub fn scenario(work: impl std::future::Future<Output = ()>) {
     let tokio = tokio::runtime::Runtime::new().unwrap();
     tokio.block_on(work);

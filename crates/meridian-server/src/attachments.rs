@@ -1,5 +1,3 @@
-//! File uploads are validated before admission; the outbox owns host copies.
-
 use base64::{Engine, engine::general_purpose::STANDARD};
 use file_format::{FileFormat, Kind};
 use meridian_core::domain::{Attachment, Message};
@@ -98,7 +96,6 @@ impl AttachmentUpload {
         ))
     }
 
-    /// Runs on the desktop's background worker. Never sends the source path.
     pub fn read(path: &Path, remaining: usize) -> Result<(Self, usize), String> {
         let (name, bytes) = read_file(path, remaining)?;
         Self::from_bytes(&name, &bytes, remaining)
@@ -109,7 +106,6 @@ pub fn read_file(path: &Path, remaining: usize) -> Result<(String, Vec<u8>), Str
     read_attachment(path, remaining, None)?.ok_or_else(|| "Could not read the attachment.".into())
 }
 
-/// Read an attachment only when its header matches a lightweight check.
 pub fn read_file_if(
     path: &Path,
     remaining: usize,
@@ -264,7 +260,6 @@ impl AttachmentCache {
         }
     }
 
-    /// Removes the copies made for these messages' attachments.
     pub fn forget(&self, message_ids: &[MessageId]) -> std::io::Result<()> {
         let prefixes = message_ids
             .iter()
@@ -306,7 +301,6 @@ impl AttachmentCache {
                 .await
                 .map_err(|_| "Could not load the saved attachment.")?;
             let root = self.root.clone();
-            // Message IDs are client-supplied. Never use them as path components.
             let mut name = format!("{}-{index}", cache_prefix(&message.id));
             let ext = match meta.media_type.as_str() {
                 "image/png" => Some("png"),

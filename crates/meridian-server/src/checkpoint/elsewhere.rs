@@ -1,6 +1,3 @@
-//! Git repositories outside a thread's folder that its agent works in: the
-//! project's other worktrees, and any repository the agent went to.
-
 use super::evidence::Evidence;
 use super::staging::{Base, Limits, is_file_at, stand_in_text};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -8,11 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-/// Repositories outside the folder one turn's start records. The ones the
-/// thread worked in come first, then the most recently used.
 const MAX_RECORDED: usize = 16;
 
-/// A repository inside the thread's folder and its shadow repository's key.
 pub(super) struct Inside {
     pub key: String,
     pub path: PathBuf,
@@ -21,29 +15,19 @@ pub(super) struct Inside {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Repository {
     pub path: PathBuf,
-    /// Worktrees of one repository share a shadow repository, and with it
-    /// every file they have in common.
     pub key: String,
 }
 
-/// What was recorded before a turn's agent could edit anything.
 pub(super) struct Start {
     pub at: SystemTime,
-    /// The thread's own folder.
     pub root: PathBuf,
-    /// Why the thread's own folder could not be recorded.
     pub error: Option<String>,
-    /// Repositories elsewhere, each with its shadow repository's key and why
-    /// it could not be recorded.
     pub recorded: HashMap<PathBuf, (String, Option<String>)>,
-    /// Repositories elsewhere past [`MAX_RECORDED`].
     pub skipped: HashSet<PathBuf>,
 }
 
-/// The thread's folder and what lies outside it.
 pub(super) struct Surroundings<'a> {
     root: PathBuf,
-    /// Where Meridian keeps other threads' worktrees.
     managed: Option<PathBuf>,
     evidence: &'a Evidence,
     worktrees: Vec<Worktree>,
@@ -51,8 +35,6 @@ pub(super) struct Surroundings<'a> {
 
 struct Worktree {
     repository: Repository,
-    /// The repository's main checkout. Commands name it for many reasons, so
-    /// only work inside it counts.
     main: bool,
 }
 
@@ -90,9 +72,6 @@ impl<'a> Surroundings<'a> {
         surroundings
     }
 
-    /// A checkout that is neither inside the folder, where it is recorded
-    /// already, nor around it, nor around the home folder: a repository of
-    /// dotfiles is not a project.
     fn is_elsewhere(&self, path: &Path) -> bool {
         let home = std::env::home_dir().map(|home| real(&home));
         path.join(".git").exists()
@@ -101,8 +80,6 @@ impl<'a> Surroundings<'a> {
             && !home.is_some_and(|home| home.starts_with(path))
     }
 
-    /// The repositories the agent worked in, outermost first and without
-    /// those inside another.
     pub(super) fn worked_in(&self) -> Vec<Repository> {
         let mut found = self
             .worktrees
@@ -119,7 +96,6 @@ impl<'a> Surroundings<'a> {
                 && self.is_elsewhere(&path)
                 && !found.iter().any(|repository| repository.path == path)
             {
-                // Reached through a link, a worktree is still that worktree.
                 let known = self
                     .worktrees
                     .iter()
@@ -146,8 +122,6 @@ impl<'a> Surroundings<'a> {
         outermost
     }
 
-    /// What to record before a turn, and what there were too many of: where
-    /// the thread worked before, and every worktree it could go to next.
     pub(super) fn to_record(&self) -> (Vec<Repository>, HashSet<PathBuf>) {
         let mut record = self.worked_in();
         let mut others = self
@@ -155,7 +129,6 @@ impl<'a> Surroundings<'a> {
             .iter()
             .map(|worktree| &worktree.repository)
             .filter(|repository| {
-                // Another thread's worktree is that thread's to record.
                 !self
                     .managed
                     .as_ref()
@@ -183,7 +156,6 @@ pub(super) fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-/// The checkout a folder is in, also when the folder is gone by now.
 fn checkout_of(folder: &Path) -> Option<PathBuf> {
     let existing = folder.ancestors().find(|folder| folder.is_dir())?;
     real(existing)
@@ -192,14 +164,11 @@ fn checkout_of(folder: &Path) -> Option<PathBuf> {
         .map(Path::to_owned)
 }
 
-/// Every worktree of the repository at `owner`, the main checkout first.
 fn worktrees(owner: &Path) -> Vec<PathBuf> {
-    // Saves running Git for a repository that never had a second worktree.
     let git = owner.join(".git");
     if git.is_dir() && !git.join("worktrees").is_dir() {
         return Vec::new();
     }
-    // `-z` needs Git 2.36; older Git still lists every ordinary name.
     let (listed, end) = match owner_git(owner, &["worktree", "list", "--porcelain", "-z"]) {
         Some(listed) => (listed, 0),
         None => (
@@ -214,7 +183,6 @@ fn worktrees(owner: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// When Git last wrote the checkout's index, as commits and switches do.
 fn last_used(checkout: &Path) -> Option<SystemTime> {
     let git = checkout.join(".git");
     let folder = match std::fs::read_to_string(&git) {
@@ -227,13 +195,11 @@ fn last_used(checkout: &Path) -> Option<SystemTime> {
         .ok()
 }
 
-/// Reads from the user's own repository, without taking its locks.
 fn owner_git(checkout: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut command = Command::new("git");
     command
         .current_dir(checkout)
         .args(["-c", "core.fsmonitor=false"])
-        // Git LFS may not be found here; its files then compare by content.
         .args(["-c", "filter.lfs.clean=", "-c", "filter.lfs.process="])
         .args(["-c", "filter.lfs.required=false"])
         .args(args);
@@ -245,17 +211,12 @@ fn owner_git(checkout: &Path, args: &[&str]) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
-/// What a checkout that appeared during a turn held to begin with.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Origin {
-    /// `git init`: nothing.
     Empty,
-    /// `git worktree add` or `git clone`: this commit.
     Commit(String),
 }
 
-/// How `checkout` began, if that was after `since`. None for one that was
-/// there before or was copied: what the turn did to it cannot be told.
 pub(super) fn origin(checkout: &Path, since: SystemTime) -> Option<Origin> {
     let created = std::fs::symlink_metadata(checkout.join(".git")).ok()?;
     if created.created().ok()? < since {
@@ -263,13 +224,11 @@ pub(super) fn origin(checkout: &Path, since: SystemTime) -> Option<Origin> {
     }
     let path = owner_git(checkout, &["rev-parse", "--git-path", "logs/HEAD"])?;
     let path = String::from_utf8(path).ok()?;
-    // Absent until the first commit, or when the user turned reflogs off.
     let Ok(log) = std::fs::read(checkout.join(path.trim_end_matches('\n'))) else {
         let unborn = owner_git(checkout, &["rev-parse", "--verify", "-q", "HEAD"]).is_none();
         return unborn.then_some(Origin::Empty);
     };
     let first = String::from_utf8_lossy(log.split(|byte| *byte == b'\n').next()?).into_owned();
-    // `<old> <new> <name> <email> <seconds> <zone>\t<message>`
     let (head, message) = first.split_once('\t').unwrap_or((&first, ""));
     if message.starts_with("commit (initial)") {
         return Some(Origin::Empty);
@@ -285,8 +244,6 @@ pub(super) fn origin(checkout: &Path, since: SystemTime) -> Option<Origin> {
 }
 
 impl Base {
-    /// Swaps each blob over the size limit for a stand-in, as a snapshot
-    /// does with such a file on disk.
     fn within_limits(
         &self,
         mut files: Vec<(String, String, Vec<u8>)>,
@@ -299,7 +256,6 @@ impl Base {
         if ids.is_empty() {
             return Ok(files);
         }
-        // `<id> blob <size>`, in the order asked.
         let sizes = self.git_bytes(&["cat-file", "--batch-check"], Some(&ids), false)?;
         for ((_, id, _), line) in files.iter_mut().zip(sizes.split(|byte| *byte == b'\n')) {
             let size = String::from_utf8_lossy(line)
@@ -320,12 +276,6 @@ impl Base {
         Ok(files)
     }
 
-    /// The tree to compare `tree` with for a checkout that began at `commit`,
-    /// and the base that can read it: the commit is in the user's repository.
-    ///
-    /// It is `tree` with what Git says changed since put back. Comparing with
-    /// the commit itself would also report files a snapshot stores in its own
-    /// way: those with line endings or filters applied, and large ones.
     pub(super) fn before_turn(
         &self,
         tree: &str,
@@ -368,15 +318,12 @@ impl Base {
         base.remove_entries(&added)?;
         let mut originals = Vec::new();
         let mut records = super::staging::records(&changed);
-        // `:<old mode> <new mode> <old id> <new id> <status> NUL <path> NUL`
         while let (Some(change), Some(path)) = (records.next(), records.next()) {
             let change = String::from_utf8_lossy(change);
             let mut fields = change.trim_start_matches(':').split(' ');
             let (Some(mode), Some(id)) = (fields.next(), fields.nth(1)) else {
                 return Err(unreadable());
             };
-            // Neither a submodule nor a file snapshots leave out. A folder in
-            // a file's place means the file is gone.
             let gone = !is_file_at(&self.workspace, path);
             if mode != "160000" && original.contains(path) && (gone || current.contains(path)) {
                 originals.push((mode.to_owned(), id.to_owned(), path.to_vec()));
@@ -429,7 +376,6 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    /// A project with one commit, beside room for other checkouts.
     struct Case {
         _temp: tempfile::TempDir,
         home: PathBuf,
@@ -535,7 +481,6 @@ mod tests {
             self.take(&self.thread, run, &evidence, true)
         }
 
-        /// The changed files, by their path from the temporary folder.
         fn paths(&self, capture: &CheckpointCapture) -> Vec<String> {
             let prefix = format!("{}/", self.home.display());
             capture
@@ -555,7 +500,6 @@ mod tests {
     fn a_turns_work_in_another_worktree_is_recorded() {
         let mut case = Case::new();
         let fix = case.worktree("fix");
-        // Unfinished work from before the turn is not the turn's.
         write(&fix, "a.txt", "earlier\n");
         let run = RunId::new();
         case.before(&run);
@@ -588,7 +532,6 @@ mod tests {
         write(&theirs, "a.txt", "theirs\n");
         case.worked(&run, &mine);
         assert_eq!(case.paths(&case.after(&run)), ["mine/a.txt"]);
-        // The next turn stays home while the other agent carries on.
         let run = RunId::new();
         case.before(&run);
         write(&mine, "a.txt", "someone else now\n");
@@ -614,7 +557,6 @@ mod tests {
         git(&fix, &["commit", "-qam", "The agent's commit"]);
         write(&fix, "new.txt", "uncommitted\n");
         std::fs::remove_file(fix.join("b.txt")).unwrap();
-        // Named by the command that made it, not worked in by a stated folder.
         case.ran(
             &run,
             json!({"kind": "execute", "cwd": case.app, "command": "git worktree add ../fix"}),
@@ -627,7 +569,6 @@ mod tests {
         );
         assert!(capture.diff.unwrap().contains("-one\n+committed"));
 
-        // The next turn goes on from there.
         let run = RunId::new();
         case.before(&run);
         write(&fix, "new.txt", "again\n");
@@ -676,7 +617,6 @@ mod tests {
         case.before(&run);
         write(&other, "a.txt", "two\n");
         case.worked(&run, &other);
-        // Its state before the turn is unknown: not covered, not guessed.
         let first = case.after(&run);
         assert!(first.files.is_empty() && first.folders.is_empty());
         assert_eq!(first.error, None);
@@ -704,7 +644,6 @@ mod tests {
         let mut case = Case::new();
         let (good, bad) = (case.worktree("good"), case.worktree("bad"));
         let run = RunId::new();
-        // Repositories too deep inside each other fail the snapshot.
         let mut deep = bad.clone();
         for level in 0..9 {
             deep = deep.join(format!("r{level}"));
@@ -740,7 +679,6 @@ mod tests {
         let capture = case.after(&run);
         assert_eq!(capture.error, None);
         assert!(capture.files.is_empty() && capture.folders.is_empty());
-        // Made again in a later turn, it starts over.
         let run = RunId::new();
         case.before(&run);
         git(
@@ -761,7 +699,6 @@ mod tests {
         let used = case.worktree("used");
         std::fs::create_dir(case.home.join("managed")).unwrap();
         let managed = real(&case.worktree("managed/other-thread"));
-        // `used` was touched longest ago, yet the thread worked there.
         let earlier = RunId::new();
         case.worked(&earlier, &used);
         let evidence = Evidence::of_thread(&case.items, &case.app);
@@ -778,7 +715,6 @@ mod tests {
         assert!(!record.iter().any(|repository| repository.path == managed));
         assert!(!skipped.contains(&managed));
 
-        // Working in the one left out is reported, never passed over.
         let left_out = skipped.into_iter().next().unwrap();
         let run = RunId::new();
         case.before(&run);
@@ -912,7 +848,6 @@ mod tests {
         assert!(case.after(&run).files.is_empty());
     }
 
-    /// A reflog is a file anyone can write, so its time may be any number.
     #[test]
     fn a_checkout_with_an_impossible_reflog_time_has_no_known_origin() {
         let case = Case::new();

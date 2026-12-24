@@ -1,8 +1,3 @@
-//! An ACP agent with no sub-agents of its own, which does what its prompt
-//! says. A prompt that starts with `do:` is a list of steps; any other is
-//! echoed back. It starts the MCP server it is given and calls its tools as a
-//! real agent would.
-
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -13,12 +8,8 @@ use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
-/// Where the test holds the agent.
 pub const GATES_VAR: &str = "TOOL_AGENT_GATES";
-/// Set for an agent that waits at the gate `starting` before it opens a
-/// session.
 pub const SLOW_VAR: &str = "TOOL_AGENT_SLOW";
-/// Set for an agent that takes input while it works.
 pub const STEERS_VAR: &str = "TOOL_AGENT_STEERS";
 
 pub fn main() {
@@ -90,7 +81,6 @@ impl Mcp {
     }
 }
 
-/// What a running prompt can be told from outside.
 struct Running {
     cancel: watch::Sender<bool>,
     steer: mpsc::UnboundedSender<String>,
@@ -164,7 +154,6 @@ fn prompt_text(params: &Value) -> String {
     texts.collect::<Vec<_>>().join("\n")
 }
 
-/// The steps of a `do:` prompt. Whatever follows the list is not part of it.
 fn steps(text: &str) -> Vec<Value> {
     let Some(script) = text.strip_prefix("do:") else {
         return vec![json!({"say": format!("got: {text}")})];
@@ -173,7 +162,6 @@ fn steps(text: &str) -> Vec<Value> {
     values.next().unwrap().unwrap()
 }
 
-/// Says it has arrived at the gate `name`, and waits to be let through.
 async fn gate(name: &str) {
     let address = std::env::var(GATES_VAR).unwrap();
     let mut stream = TcpStream::connect(address).await.unwrap();
@@ -185,8 +173,6 @@ async fn gate(name: &str) {
     lines.next_line().await.unwrap();
 }
 
-/// Calls a tool once the prompt that asked for it is over, as a process left
-/// running by a real agent could. It reports at a gate what became of it.
 fn call_later(session: Arc<Session>, call: Value) {
     tokio::spawn(async move {
         gate("later").await;
@@ -197,7 +183,6 @@ fn call_later(session: Arc<Session>, call: Value) {
     });
 }
 
-/// Runs one step. An error ends the prompt with it.
 async fn step(
     agent: &Agent,
     session: &Arc<Session>,
@@ -279,7 +264,6 @@ async fn run_prompt(agent: Arc<Agent>, session: Arc<Session>, id: Value, text: S
         ended = work => Some(ended),
         _ = cancelled.wait_for(|cancelled| *cancelled) => None,
     };
-    // A call cut off half way leaves its answer in the pipe.
     if ended.is_none() {
         *session.mcp.lock().await = None;
     }

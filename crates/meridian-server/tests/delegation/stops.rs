@@ -1,5 +1,3 @@
-//! Stopping: one sub-agent, a tree of them, a whole turn, and a restart.
-
 use crate::app::item;
 use crate::delegating::{
     Gates, Setup, Stage, delegate, delegate_slow, replies, row, rows_in, runtime, said,
@@ -40,7 +38,6 @@ pub const TESTS: &[Test] = &[
     ),
 ];
 
-/// Three sub-agents, each held at a gate of its own.
 async fn three(stage: &Stage) {
     let held = |name: &str| {
         let work = json!([{"gate": name}, {"say": format!("{name} done")}]);
@@ -150,8 +147,6 @@ async fn by_agent() {
     );
 }
 
-/// Stops a sub-agent whose agent is still opening its session, which it goes
-/// on to do only if `starts`.
 async fn starting(starts: bool) {
     let stage = Stage::new(Setup::default()).await;
     stage
@@ -170,7 +165,6 @@ async fn starting(starts: bool) {
     }
 }
 
-/// Stops a turn with six sub-agents working and two waiting.
 async fn turn(agent_still_working: bool) {
     let stage = Stage::new(Setup::default()).await;
     let mut steps: Vec<Value> = (0..8)
@@ -206,7 +200,6 @@ async fn turn(agent_still_working: bool) {
     }
     assert!(!stage.gates.anyone_at("place").await, "a waiting one ran");
 
-    // The thread is as usable as before.
     stage
         .turn(json!([delegate("After", json!([{"say": "ok"}]))]))
         .await;
@@ -219,7 +212,6 @@ async fn turn(agent_still_working: bool) {
 }
 
 fn restart() {
-    // Outlives the app, to see its agents go.
     let outside = tokio::runtime::Runtime::new().unwrap();
     let gates = outside.block_on(Gates::new());
     let app = tokio::runtime::Runtime::new().unwrap();

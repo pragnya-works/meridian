@@ -1,5 +1,3 @@
-//! The tools an agent is offered, and what a call to one does.
-
 use super::drive::{self, Agent};
 use super::events::row;
 use super::turn::{NewTask, Turn};
@@ -13,11 +11,9 @@ use meridian_core::ids::{MessageId, ThreadId, TurnItemId};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-/// What one sub-agent may be asked to do.
 const TASK_BYTES: usize = 32 * 1024;
 const TITLE_CHARS: usize = 80;
 
-/// The tools, with the agents a task can be given to.
 pub(super) fn tools(agents: &[String]) -> Value {
     let id = json!({
         "type": "object",
@@ -59,7 +55,6 @@ pub(super) fn tools(agents: &[String]) -> Value {
     ])
 }
 
-/// Runs the tool `name` for the agent of `thread_id`.
 pub(super) async fn call(
     delegation: &Delegation,
     thread_id: &ThreadId,
@@ -88,7 +83,6 @@ pub(super) async fn call(
     }
 }
 
-/// The sub-agent of `node` that the call names.
 fn started(
     turn: &Turn,
     node: Option<&TurnItemId>,
@@ -146,8 +140,6 @@ async fn delegate(
     ))
 }
 
-/// What the sub-agent behind `launch` is run with: the thread's own request,
-/// so it works in the same folder and never with more access.
 pub(super) fn sub_agent(
     delegation: &Delegation,
     turn: &Turn,
@@ -194,7 +186,6 @@ pub(super) fn sub_agent(
             created_at: now,
             updated_at: now,
         };
-        // It may read the files the user attached, which the task can name.
         let mut files = turn.template.conversation.files.clone();
         files.extend(turn.template.attachments.iter().map(|file| file.path.clone()));
         request.conversation = Conversation {

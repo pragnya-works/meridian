@@ -1,6 +1,3 @@
-//! Puts recorded files back into a workspace, one at a time and only over the
-//! content that was expected there.
-
 use super::staging::path_from_bytes;
 use meridian_core::revert::KeptReason;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -11,7 +8,6 @@ const LINK: &str = "120000";
 const EXECUTABLE: &str = "100755";
 const REGULAR: &str = "100644";
 
-/// A file as a snapshot holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     pub mode: String,
@@ -19,14 +15,11 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    /// Git also has entries that are not files, such as submodules.
     pub(super) fn is_file(&self) -> bool {
         [LINK, EXECUTABLE, REGULAR].contains(&self.mode.as_str())
     }
 }
 
-/// Reads recorded contents from one snapshot store. Git stays running
-/// between reads: a revert may need thousands.
 pub(super) struct Blobs {
     child: Child,
     input: ChildStdin,
@@ -34,7 +27,6 @@ pub(super) struct Blobs {
 }
 
 impl Blobs {
-    /// `cat_file` is `git cat-file --batch` on the store.
     pub(super) fn open(mut cat_file: Command) -> Result<Self, String> {
         let mut child = cat_file
             .stdin(Stdio::piped())
@@ -57,7 +49,6 @@ impl Blobs {
         writeln!(self.input, "{id}")
             .and_then(|()| self.input.flush())
             .map_err(|_| gone())?;
-        // `<id> blob <size>`, the content, and a line break.
         let mut header = String::new();
         self.output.read_line(&mut header).map_err(|_| gone())?;
         let size = header
@@ -88,27 +79,19 @@ impl Drop for Blobs {
     }
 }
 
-/// What is at a path now.
 enum OnDisk {
     Absent,
-    File {
-        size: u64,
-        executable: bool,
-    },
+    File { size: u64, executable: bool },
     Link(PathBuf),
-    /// A folder, or something no snapshot holds.
     Other,
 }
 
-/// One file of a workspace.
 pub(super) struct Target {
     root: PathBuf,
-    /// Relative to the root and without `.` or `..`.
     relative: PathBuf,
 }
 
 impl Target {
-    /// Refuses a name that would leave the workspace or enter `.git`.
     pub(super) fn new(root: &Path, name: &[u8]) -> Option<Self> {
         let relative = path_from_bytes(name).into_owned();
         let inside = relative.components().all(
@@ -124,8 +107,6 @@ impl Target {
         self.root.join(&self.relative)
     }
 
-    /// Whether every folder on the way is there and is a folder. A link
-    /// would lead out of the workspace.
     fn reachable(&self) -> std::io::Result<bool> {
         let mut folder = self.root.clone();
         for part in self.relative.parent().into_iter().flat_map(Path::iter) {
@@ -161,8 +142,6 @@ impl Target {
         })
     }
 
-    /// Whether a file is there under exactly this name. On a disk that ignores
-    /// case, `a.txt` also answers to `A.txt`.
     pub(super) fn is_occupied(&self) -> bool {
         if !matches!(self.on_disk(), Ok(OnDisk::File { .. } | OnDisk::Link(_))) {
             return false;
@@ -195,15 +174,12 @@ impl Target {
             OnDisk::File { size, executable } => {
                 entry.mode != LINK
                     && (cfg!(not(unix)) || executable == (entry.mode == EXECUTABLE))
-                    // Saves reading a file that has grown huge since.
                     && size == recorded.len() as u64
                     && std::fs::read(self.path()).map_err(failed)? == recorded
             }
         })
     }
 
-    /// Makes the file `to` if it is still `from`. Doing it again changes
-    /// nothing.
     pub(super) fn replace(
         &self,
         from: Option<&Entry>,
@@ -230,8 +206,6 @@ impl Target {
         })
     }
 
-    /// Removes the file, and the folders that leaves empty: Git and snapshots
-    /// do not record those.
     fn remove(&self) -> std::io::Result<()> {
         std::fs::remove_file(self.path())?;
         let mut folder = self.relative.parent();
@@ -244,7 +218,6 @@ impl Target {
         Ok(())
     }
 
-    /// Creates the folders on the way. Never through a link.
     fn make_folder(&self) -> std::io::Result<PathBuf> {
         let mut folder = self.root.clone();
         for part in self.relative.parent().into_iter().flat_map(Path::iter) {
@@ -264,12 +237,9 @@ impl Target {
         Ok(folder)
     }
 
-    /// Writes beside the file and swaps it in, so no reader ever sees half
-    /// of it and a crash leaves either version.
     fn write(&self, entry: &Entry, content: &[u8]) -> std::io::Result<()> {
         let path = self.path();
         let folder = self.make_folder()?;
-        // The same name every time, so a restart cleans up after a crash.
         let scratch = folder.join(format!(".meridian-revert-{}", entry.id));
         match std::fs::remove_file(&scratch) {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
@@ -291,8 +261,6 @@ fn create(scratch: &Path, path: &Path, entry: &Entry, content: &[u8]) -> std::io
         return std::os::unix::fs::symlink(path_from_bytes(content), scratch);
     }
     let executable = entry.mode == EXECUTABLE;
-    // Snapshots record only whether a file runs. The rest, such as a file
-    // kept from other users, stays as the current file has it.
     let current = std::fs::symlink_metadata(path)
         .ok()
         .filter(std::fs::Metadata::is_file)
@@ -309,7 +277,6 @@ fn create(scratch: &Path, path: &Path, entry: &Entry, content: &[u8]) -> std::io
         .open(scratch)?;
     file.write_all(content)?;
     match current {
-        // Opening it left out what the umask leaves out.
         Some(mode) => file.set_permissions(std::fs::Permissions::from_mode(mode)),
         None => Ok(()),
     }
@@ -327,7 +294,6 @@ fn create(scratch: &Path, _path: &Path, entry: &Entry, content: &[u8]) -> std::i
         .write_all(content)
 }
 
-/// As Git tells it: by the owner's permission.
 #[cfg(unix)]
 fn is_executable(metadata: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;

@@ -1,6 +1,3 @@
-//! Records one workspace, and the Git repositories inside it, as commits in
-//! their shadow repositories.
-
 use super::elsewhere::{Inside, Origin, origin, real};
 use super::staging::{Base, UNTRACKED_FOLDERS, Unstaged, fit_patch};
 use super::{
@@ -13,18 +10,15 @@ use meridian_core::revert::RepositorySnapshot;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// What the repositories inside a workspace add to its snapshot.
 #[derive(Default)]
 pub(super) struct Nested {
     files: Vec<CheckpointFile>,
     diffs: Vec<String>,
-    /// One line per repository for the outer commit message.
     state: Vec<String>,
     changed: bool,
     repositories: Vec<RepositorySnapshot>,
 }
 
-/// The commit that records a workspace as it is now.
 pub(super) struct Snapshot {
     pub commit: String,
     parent: Option<String>,
@@ -32,11 +26,6 @@ pub(super) struct Snapshot {
 }
 
 impl CheckpointStore {
-    /// Capture one workspace. Independent nested Git repositories are captured
-    /// recursively into their own shadow repositories and excluded from the
-    /// parent index; otherwise Git would represent them as unusable gitlinks or
-    /// fail with `unpopulated submodule` errors. `key` names the shadow
-    /// repository, and `inside` collects each repository captured.
     pub(super) fn capture_level(
         &self,
         checkout: &Checkout<'_>,
@@ -82,8 +71,6 @@ impl CheckpointStore {
                 base.tree_without_ignored(parent, &tree, untracked_folders)?,
                 base,
             ),
-            // New since the turn began. A worktree or clone brought files the
-            // turn did not write.
             None => match checkout.since.and_then(|since| origin(workspace, since)) {
                 Some(Origin::Commit(commit)) => base.before_turn(&tree, &commit, self.limits)?,
                 Some(Origin::Empty) | None => (EMPTY_TREE.to_owned(), base),
@@ -133,7 +120,6 @@ impl CheckpointStore {
         Ok(nested)
     }
 
-    /// Stages the workspace and returns the tree it makes.
     pub(super) fn write_tree(
         &self,
         base: &Base,
@@ -145,9 +131,6 @@ impl CheckpointStore {
             Ok(base.git_stdout(&["write-tree"], true)?)
         };
         let tree = match write_tree() {
-            // Git killed midway leaves a lock, a crash can damage the file,
-            // and garbage collection drops objects only this index names.
-            // Each would fail every later snapshot, so start the index over.
             Err(Unstaged::Git(error)) => {
                 tracing::warn!(%error, "rebuilding a snapshot index");
                 base.discard_index();
@@ -158,7 +141,6 @@ impl CheckpointStore {
         Ok(tree)
     }
 
-    /// The files and patch between `before` and the snapshot.
     fn describe(
         &self,
         base: &Base,
@@ -166,8 +148,6 @@ impl CheckpointStore {
         snapshot: Snapshot,
         nested: Nested,
     ) -> Result<CheckpointCapture, String> {
-        // `diff-tree` ignores the user's diff settings, such as `noprefix`,
-        // and a rename reads as one file gone and one new.
         let stat_output = base.git_bytes(
             &[
                 "diff-tree",
@@ -212,9 +192,6 @@ impl CheckpointStore {
     }
 }
 
-/// The repository captured under `key` and those inside it, named from
-/// `path`, where the capture changed them. One without an earlier snapshot is
-/// left out: nothing tells how it was before.
 pub(super) fn changed_repositories(
     path: &str,
     key: &str,
@@ -238,26 +215,22 @@ pub(super) fn changed_repositories(
     own.into_iter().chain(inside).collect()
 }
 
-/// Creates the shadow repository if it is not there yet.
 pub(super) fn open_shadow(repo: &Path) -> Result<(), String> {
     if let Some(parent) = repo.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     if !repo.join("HEAD").exists() {
         let mut init = Command::new("git");
-        // Without the user's template, which may install hooks.
         init.args(["init", "--bare", "--template="]).arg(repo);
         for key in crate::git::SCRUBBED_ENV {
             init.env_remove(key);
         }
         run(&mut init)?;
     }
-    // Snapshots once rebuilt one shared index from scratch every time.
     let _ = std::fs::remove_file(repo.join("index"));
     Ok(())
 }
 
-/// Commits `tree` onto the thread's ref, unless nothing changed.
 pub(super) fn commit_snapshot(
     base: &Base,
     checkout: &Checkout<'_>,
@@ -294,7 +267,6 @@ pub(super) fn commit_snapshot(
     }
     args.extend(["-m", &message]);
     let commit = base.git_stdout(&args, false)?;
-    // As with the index: only a Git that was killed leaves this.
     let _ = std::fs::remove_file(base.repo.join(format!("{reference}.lock")));
     base.git(&["update-ref", reference, &commit], false)?;
     Ok(Snapshot {
@@ -342,7 +314,6 @@ fn scan_nested(
     }
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
-        // Git cannot read it either, or it went away during the scan.
         Err(error)
             if directory != root
                 && matches!(
@@ -382,8 +353,6 @@ pub(super) fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
-/// Reads `git diff --numstat -z`: `added TAB removed TAB path NUL`, with
-/// `-` counts for binary files.
 fn parse_numstat(output: &str) -> Vec<CheckpointFile> {
     output
         .split('\0')

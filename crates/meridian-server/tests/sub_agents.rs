@@ -1,10 +1,3 @@
-//! End to end: stopping one sub-agent and writing to it while the turn runs.
-//!
-//! Everything is real except the agent's script: the WebSocket API, the
-//! runtime, the database on disk, the Codex provider and a child process that
-//! speaks its protocol. This binary is also that process when started with
-//! `MERIDIAN_CODEX_MOCK_SERVER`, which is why it has no test harness.
-
 #[path = "support/app.rs"]
 mod app;
 #[path = "../../meridian-provider/src/bin/codex_mock_server.rs"]
@@ -49,7 +42,6 @@ fn main() {
     );
 }
 
-/// The Codex provider, with this binary as its app-server.
 fn codex() -> Arc<dyn ProviderDriver> {
     Arc::new(CodexProvider::new(CodexConfig {
         instance_id: "codex".into(),
@@ -81,7 +73,6 @@ fn ended(thread: &str, turn: &str, status: &str) -> Value {
         "turn": {"id": turn, "status": status, "error": null, "items": []}}})
 }
 
-/// The agent repeats what it received and ends its turn.
 fn wraps_up() -> [Value; 2] {
     [
         json!({"method": "item/completed", "params": {"threadId": "$ROOT", "turnId": "$TURN",
@@ -100,7 +91,6 @@ async fn one_is_stopped_and_the_turn_goes_on() {
         spawned("one").into(),
         spawned("two").into(),
         vec![runs("one", "one-turn", "make"), json!({"await": 1})],
-        // Codex takes its time: the request shows until the sub-agent ends.
         vec![runs("two", "two-turn", "asked"), json!({"await": 3})],
         vec![ended("one", "one-turn", "interrupted")],
         vec![ended("two", "two-turn", "completed")],
@@ -138,7 +128,6 @@ async fn one_is_stopped_and_the_turn_goes_on() {
     assert_eq!(heard.len(), 3);
     assert_eq!(heard[0], json!({"interrupt": "one"}));
     assert!(heard.contains(&json!({"steer": "two", "turn": "two-turn", "text": "carry on"})));
-    // The agent learns that it need not wait.
     let told = "The user stopped the sub-agent /root/one";
     let told = |heard: &Value| {
         heard["text"]
@@ -176,7 +165,6 @@ async fn messages_arrive_in_order_and_once() {
     for text in texts {
         let id = TurnItemId::new();
         app.tell(&one, &id, text).await.unwrap();
-        // A client that lost the answer asks again.
         app.tell(&one, &id, text).await.unwrap();
         sent.push(id);
     }
@@ -203,11 +191,9 @@ async fn messages_arrive_in_order_and_once() {
         assert_eq!(message.text.as_deref(), Some(text));
         assert_eq!(message.parent_item_id.as_ref(), Some(&one));
     }
-    // The conversation is still one question and one answer.
     assert_eq!(state.messages.len(), 2);
 }
 
-/// Codex lets only the agent write to some sub-agents.
 async fn a_message_the_agent_passes_on_is_delivered_once_it_did() {
     for passed_on in [true, false] {
         let app = App::new(codex()).await;
@@ -233,7 +219,6 @@ async fn a_message_the_agent_passes_on_is_delivered_once_it_did() {
         let two = app.call_shown("Delegate to two").await;
         let id = TurnItemId::new();
         app.tell(&one, &id, "look at the lexer").await.unwrap();
-        // The agent has it, the sub-agent does not.
         app.call_shown("asked").await;
         let state = app.load().await;
         assert_eq!(item(&state, &id).status, TurnItemStatus::Streaming);
@@ -252,7 +237,6 @@ async fn a_message_the_agent_passes_on_is_delivered_once_it_did() {
             .await;
         let delivered = item(&state, &id).status == TurnItemStatus::Completed;
         assert_eq!(delivered, passed_on);
-        // What the agent was asked to do is not the user's in the chat.
         assert_eq!(state.messages.len(), 2);
     }
 }
@@ -290,7 +274,6 @@ async fn what_does_not_arrive_says_why() {
     assert!(!item(&state, &stuck).stop_requested());
     for (id, status, reason) in [
         (&late, TurnItemStatus::Failed, "This sub-agent was not"),
-        // It may have arrived, so it does not count as undelivered.
         (&refused, TurnItemStatus::Cancelled, "Codex did not confirm"),
     ] {
         let message = item(&state, id);
@@ -298,7 +281,6 @@ async fn what_does_not_arrive_says_why() {
         let error = message.payload.as_ref().unwrap()["error"].as_str().unwrap();
         assert!(error.starts_with(reason), "{error}");
     }
-    // It works on and still takes messages.
     app.tell(&stuck, &TurnItemId::new(), "go on").await.unwrap();
     let state = app.finished().await;
     assert_eq!(state.runs[0].status, RunStatus::Completed);
@@ -364,7 +346,6 @@ fn a_message_on_its_way_when_the_app_quits_is_not_sent_later() {
         (app.data, app.thread_id, one)
     });
 
-    // The requests were committed and the app was gone before anyone heard.
     let message = TurnItemId::new();
     run(async {
         let store = Store::open(data.path().join("state.sqlite")).await.unwrap();
@@ -400,7 +381,6 @@ fn a_message_on_its_way_when_the_app_quits_is_not_sent_later() {
         assert!(!item(&state, &one).stop_requested());
         let mut items = state.turn_items.iter();
         assert!(!items.any(|item| item.kind == TurnItemKind::Error));
-        // The thread goes on, and neither request comes back to life.
         let thread_id = app.thread_id.clone();
         app.runtime.resume_queue(thread_id).await.unwrap();
         app.play(json!("hello")).await;

@@ -1,7 +1,3 @@
-//! The runtime's source-control service: reads of a thread's checkout, drafts
-//! written by the thread's agent, and the outbox worker that runs commits,
-//! pushes and pull requests.
-
 use crate::git::{self, Checkout, DiffScope, GitDiff, GitStatus};
 use crate::hosting::{Hosting, PullRequestRequest};
 use crate::{
@@ -22,12 +18,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc};
 
-/// Drafts run a model call; a couple at a time is plenty for one host.
 static DRAFT_SLOTS: Semaphore = Semaphore::const_new(2);
 const DRAFT_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The directory a thread's git operations run in, and the branch they must
-/// stay on when the thread owns one.
 struct ThreadCheckout {
     cwd: PathBuf,
     branch: Option<String>,
@@ -42,8 +35,6 @@ impl ThreadCheckout {
     }
 }
 
-/// An isolated thread works only in its own worktree, never in the
-/// project's checkout. Other threads work in the project's checkout.
 async fn thread_checkout(store: &Store, thread: &Thread) -> Result<ThreadCheckout, GitFailure> {
     if let Some(path) = &thread.worktree_path {
         return Ok(ThreadCheckout {
@@ -114,8 +105,6 @@ impl Runtime {
             .map_err(RuntimeError::Git)
     }
 
-    /// A commit message for the uncommitted changes, or for `paths` among
-    /// them, written by the thread's agent from the diff and conversation.
     pub async fn draft_commit_message(
         &self,
         thread_id: ThreadId,
@@ -147,7 +136,6 @@ impl Runtime {
         clean_commit_message(&reply).ok_or_else(empty_draft)
     }
 
-    /// A pull request title and description for the branch's commits.
     pub async fn draft_pull_request(&self, thread_id: ThreadId) -> RuntimeResult<PullRequestDraft> {
         let (thread, checkout) = self.git_thread(thread_id.clone()).await?;
         let diff = git::diff(&checkout.cwd, DiffScope::Branch)
@@ -210,7 +198,6 @@ impl Runtime {
         }
     }
 
-    /// Records a commit, push or pull request for the outbox to run.
     pub async fn request_git_operation(
         &self,
         thread_id: ThreadId,
@@ -244,7 +231,6 @@ fn file_summary(diff: &GitDiff) -> String {
         .join("\n")
 }
 
-/// Narrows a diff to the files a commit will include.
 fn keep_paths(diff: &mut GitDiff, paths: &[String]) {
     let wanted = |path: &str| paths.iter().any(|wanted| wanted == path);
     diff.files
@@ -265,9 +251,6 @@ fn keep_paths(diff: &mut GitDiff, paths: &[String]) {
     diff.patch = patch;
 }
 
-/// Runs one recorded operation and reports its result as durable state.
-/// A worker that restarts finds the operation running and runs it again;
-/// each action is safe to repeat.
 pub(crate) async fn execute_git_operation(
     thread_id: ThreadId,
     operation_id: GitOperationId,
@@ -366,8 +349,6 @@ async fn run(
     }
 }
 
-/// Pushes the branch when the remote is behind, then opens the pull
-/// request, or returns the one already open for the branch.
 async fn open_pull_request(
     checkout: Checkout<'_>,
     title: &str,
@@ -417,10 +398,6 @@ async fn open_pull_request(
             "This host doesn’t support pull requests.",
         ));
     }
-    // Always push rather than trusting the remote-tracking ref: it is only
-    // as fresh as the last fetch, so a force-push or a deletion on the host
-    // would otherwise open a pull request for commits that aren't there.
-    // Pushing an up-to-date branch is a no-op that needs no write access.
     let mut outcome = git::push(checkout, true).await?;
     let head = outcome.commit.clone().or(status.head).unwrap_or_default();
     if let Some(existing) = adapter.find_pull_request(cwd, &remote.url, &branch).await? {

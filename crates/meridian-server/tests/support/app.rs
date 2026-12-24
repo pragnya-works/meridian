@@ -1,6 +1,3 @@
-//! A runtime with one thread, driven as a client drives it: for the tests that
-//! start an agent process and stop or message its sub-agents.
-
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode, ThreadState, TurnItem};
 use meridian_core::ids::{ProjectId, ThreadId, TurnItemId};
@@ -26,7 +23,6 @@ pub async fn launch(data: &Path, agents: Vec<Arc<dyn ProviderDriver>>) -> Runtim
 }
 
 pub struct App {
-    /// Kept for as long as the runtime uses it.
     #[allow(dead_code, reason = "only the Codex test restarts the app on it")]
     pub data: tempfile::TempDir,
     pub runtime: Runtime,
@@ -34,8 +30,6 @@ pub struct App {
 }
 
 impl App {
-    /// A new project and thread of the agent named `instance` in `runtime`,
-    /// whose database is under `data`.
     pub async fn open(
         data: tempfile::TempDir,
         runtime: Runtime,
@@ -85,7 +79,6 @@ impl App {
             .unwrap()
     }
 
-    /// Waits for the committed state to satisfy `done`.
     pub async fn wait(&self, done: impl Fn(&ThreadState) -> bool) -> ThreadState {
         let mut events = self.runtime.subscribe_events();
         let settled = timeout(Duration::from_secs(30), async {
@@ -108,7 +101,6 @@ impl App {
         self.wait(done).await
     }
 
-    /// Calls the API over its WebSocket.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let config = TransportConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),

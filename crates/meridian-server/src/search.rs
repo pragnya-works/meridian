@@ -1,17 +1,11 @@
-//! Searching what was said in threads.
-
 use crate::{Runtime, RuntimeResult};
 use meridian_core::search::SearchQuery;
 use meridian_store::MessageMatches;
 
-/// How many threads a search names unless it asks for another number.
 const DEFAULT_MATCHES: usize = 20;
-/// The most threads one search names.
 pub const MAX_MATCHES: usize = 50;
 
 impl Runtime {
-    /// The threads with a message that matches `query`. A query with no words
-    /// matches nothing.
     pub async fn search_messages(
         &self,
         query: &str,

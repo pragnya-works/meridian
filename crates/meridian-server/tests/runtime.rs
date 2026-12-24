@@ -342,8 +342,6 @@ async fn restart_preserves_the_queue_and_does_not_replay_an_in_flight_turn() {
         target_run_id: first.clone(),
     })
     .await;
-    // The crashed host had one unanswered card and another answer committed
-    // to the outbox but not yet sent. Neither can be replayed on startup.
     let open_question = meridian_core::ids::RuntimeRequestId::new();
     let sending_question = meridian_core::ids::RuntimeRequestId::new();
     for request_id in [&open_question, &sending_question] {
@@ -891,7 +889,6 @@ async fn approval_required_permission_is_durable_and_resolves_the_waiting_provid
     assert_eq!(finished.runs[0].status, RunStatus::Completed);
 }
 
-/// Replay provider that reports which threads it was asked to close.
 struct ClosingProvider {
     inner: ReplayProvider,
     closed: tokio::sync::mpsc::UnboundedSender<ThreadId>,
@@ -1342,8 +1339,6 @@ async fn isolated_turn_in_a_non_git_folder_fails_without_launching_the_provider(
     assert!(!workspace.join("nested-repo").exists());
 }
 
-/// Reports context use twice, then finishes, as Codex and ACP agents do
-/// after each model call.
 struct UsageProvider;
 
 #[async_trait::async_trait]
@@ -1450,7 +1445,6 @@ async fn context_usage_streams_as_thread_updates_and_survives_a_restart() {
     })
     .await
     .expect("timed out waiting for usage reports");
-    // Reports that queue up behind a commit collapse to the newest one.
     assert!(
         reports == [latest] || reports == [ContextUsage::new(40_000, Some(250_000)), latest],
         "{reports:?}"
@@ -1621,7 +1615,6 @@ async fn retention_deletes_expired_archives_but_keeps_worktrees_with_unsaved_wor
         })
         .await
         .unwrap();
-    // The provider leaves an untracked file in the isolated thread's worktree.
     let unsaved = finished_thread(&runtime, &mut events, &project_id, "file-writing", true).await;
     let plain = finished_thread(&runtime, &mut events, &project_id, "file-writing", false).await;
     let open = finished_thread(&runtime, &mut events, &project_id, "file-writing", false).await;
@@ -1888,7 +1881,6 @@ async fn a_runtime_opened_after_the_last_handle_drops_waits_for_in_flight_effect
     let (thread_id, run_id) = create_title_probe_thread(&runtime, "hold the turn").await;
     wait_for_run_status(&mut events, &run_id, RunStatus::Running).await;
 
-    // The turn's effect is still running and keeps the database locked.
     drop(runtime);
     let mut reopened = Box::pin(Runtime::new(
         Store::open(&path).await.unwrap(),
@@ -1902,7 +1894,6 @@ async fn a_runtime_opened_after_the_last_handle_drops_waits_for_in_flight_effect
         "the new runtime must wait, not fail or start early"
     );
 
-    // It takes over as soon as the effect settles.
     provider.release.notify_one();
     let reopened = timeout(Duration::from_secs(5), reopened)
         .await

@@ -1,13 +1,3 @@
-//! Durable git snapshots used to attribute each turn's filesystem changes.
-//!
-//! Checkpoints never use the project's own git index or refs. Each project gets
-//! a hidden bare repository under Meridian's data directory and each thread gets
-//! a ref inside it. A staging index per workspace is kept between captures. It
-//! is only a cache: one that stops working is rebuilt from the workspace.
-//!
-//! A snapshot covers the thread's folder and the Git repositories elsewhere
-//! that its agent worked in, each compared with how the turn found it.
-
 use meridian_core::ids::{ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::CheckpointCapture;
 use std::collections::{HashMap, HashSet};
@@ -30,32 +20,23 @@ use snapshot::changed_repositories;
 use staging::{Base, LIMITS, Limits, fit_patch};
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-/// Inline, so no detached process outlives the call; cheap until loose
-/// objects pile up.
 const GC: [&str; 5] = ["-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"];
-/// A staging index unused this long is dropped: it is rebuilt when needed,
-/// and the worktree it was for is often gone.
 const UNUSED_INDEX: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// One thread's turn, and where its agent worked outside the folder.
 pub struct Turn<'a> {
     pub project_id: &'a ProjectId,
     pub workspace_root: &'a str,
     pub thread_id: &'a ThreadId,
     pub run_id: &'a RunId,
     pub evidence: &'a Evidence,
-    /// The folder Meridian keeps threads' own worktrees in.
     pub managed_worktrees: Option<&'a Path>,
 }
 
-/// One checkout being captured, with the repositories inside it.
 struct Checkout<'a> {
     project_id: &'a ProjectId,
     run_id: &'a RunId,
     reference: String,
-    /// The checkout's path, which tells staging indexes apart.
     root: &'a str,
-    /// When the turn began, for repositories it created.
     since: Option<SystemTime>,
     summarize: bool,
 }
@@ -64,7 +45,6 @@ struct Checkout<'a> {
 pub struct CheckpointStore {
     root: PathBuf,
     project_locks: Arc<Mutex<HashMap<ProjectId, Arc<Mutex<()>>>>>,
-    /// What was recorded before each running turn.
     starts: Arc<Mutex<HashMap<ThreadId, (RunId, Start)>>>,
     limits: Limits,
 }
@@ -79,9 +59,6 @@ impl CheckpointStore {
         }
     }
 
-    /// Capture all non-ignored files in the workspace, and what the turn
-    /// changed. Errors are returned in the capture so they become durable,
-    /// visible checkpoint state rather than only a worker log line.
     pub fn capture(&self, turn: &Turn<'_>) -> CheckpointCapture {
         let lock = self.project_lock(turn.project_id);
         let _guard = locked(&lock);
@@ -93,8 +70,6 @@ impl CheckpointStore {
         let since = start.as_ref().map(|start| start.at);
         let own = self.capture_own(turn, since, true, &mut inside);
         let mut capture = match (own, start.as_ref().and_then(|start| start.error.as_ref())) {
-            // The comparison reaches back past this turn, so it would blame
-            // the turn for everything changed since an older snapshot.
             (Ok(_), Some(error)) => failed(format!(
                 "the files could not be recorded before this turn: {error}"
             )),
@@ -106,8 +81,6 @@ impl CheckpointStore {
         capture
     }
 
-    /// Record the comparison point before the agent can edit. There is no
-    /// user-facing patch to compute against the previous turn at this point.
     pub fn capture_baseline(&self, turn: &Turn<'_>) -> CheckpointCapture {
         let lock = self.project_lock(turn.project_id);
         let _guard = locked(&lock);
@@ -151,8 +124,6 @@ impl CheckpointStore {
         )
     }
 
-    /// Adds what the turn changed in repositories outside the folder, named
-    /// by absolute path. One that cannot be told leaves the rest in place.
     fn add_elsewhere(
         &self,
         turn: &Turn<'_>,
@@ -163,7 +134,6 @@ impl CheckpointStore {
         let mut errors = Vec::from_iter(capture.error.take());
         let mut diffs = Vec::from_iter(capture.diff.take());
         for mut repository in self.surroundings(turn, inside).worked_in() {
-            // Recorded as part of a repository around it.
             if let Some(outer) = start.and_then(|start| {
                 let mut recorded = start.recorded.keys();
                 recorded
@@ -186,24 +156,19 @@ impl CheckpointStore {
                         report(error);
                         continue;
                     }
-                    // Compare with what was recorded, under the same key.
                     Some((key, None)) => {
                         repository.key.clone_from(key);
                         true
                     }
                     None => false,
                 },
-                // Meridian restarted since; the snapshot itself is durable.
                 None => self.has_snapshot(turn, &repository),
             };
             let since = start.map(|start| start.at);
             if !recorded {
-                // There before the turn, but not known to matter: the list
-                // says the agent worked there, and the next turn records it.
                 if since.is_none_or(|since| origin(&repository.path, since).is_none()) {
                     continue;
                 }
-                // A snapshot of an earlier checkout at the same path.
                 if let Err(error) = self.forget_repository(turn, &repository) {
                     report(&error);
                     continue;
@@ -297,11 +262,6 @@ impl CheckpointStore {
         Ok(())
     }
 
-    /// Drops a deleted thread's refs from the project's shadow repositories.
-    /// A repository no other thread references is removed; otherwise Git's
-    /// automatic garbage collection reclaims the unreachable snapshots. The
-    /// staging indexes of the thread's own worktree go too: a large
-    /// repository's index is megabytes.
     pub fn delete_thread(
         &self,
         project_id: &ProjectId,
@@ -339,7 +299,6 @@ impl CheckpointStore {
                 failures.push(format!("{}: {error}", repo.display()));
             }
         }
-        // Leave no empty directories behind; non-empty ones stay.
         if let Ok(entries) = std::fs::read_dir(project.join("nested")) {
             for entry in entries.flatten() {
                 let _ = std::fs::remove_dir(entry.path());
@@ -361,7 +320,6 @@ impl CheckpointStore {
             .clone()
     }
 
-    /// The project's shadow repositories that exist.
     fn repositories(&self, project_id: &ProjectId) -> Result<Vec<PathBuf>, String> {
         let project = self.root.join(project_id.as_str());
         let mut repositories = vec![project.join("git")];
@@ -391,7 +349,6 @@ impl CheckpointStore {
     }
 }
 
-/// A poisoned lock means a capture panicked; nothing behind it can be trusted.
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("checkpoint lock poisoned")
 }
@@ -420,8 +377,6 @@ fn join_patches(patches: impl IntoIterator<Item = String>) -> String {
         .join("\n")
 }
 
-/// Git stores objects readable by everyone, whatever the source file allowed,
-/// so the folder above them keeps other users out.
 fn private_folder(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -441,16 +396,11 @@ fn private_folder(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The staging index for the thread root `root` in one of the project's
-/// shadow repositories. Each nested repository has its own shadow
-/// repository, so the root alone tells their indexes apart.
 fn index_path(repo: &Path, root: &str) -> PathBuf {
     repo.join(format!("index-{}", stable_key(root)))
 }
 
 fn stable_key(path: &str) -> String {
-    // 64-bit FNV-1a. This is not security-sensitive; it only gives nested
-    // repositories stable, collision-resistant-enough directory names.
     let mut hash = 0xcbf29ce484222325_u64;
     for byte in path.as_bytes() {
         hash ^= u64::from(*byte);
@@ -463,7 +413,6 @@ fn join_relative(prefix: &str, path: &str) -> String {
     if prefix.is_empty() {
         path.trim_matches('/').to_owned()
     } else {
-        // A leading slash stays: a repository elsewhere has an absolute path.
         format!(
             "{}/{}",
             prefix.trim_end_matches('/'),
@@ -472,8 +421,6 @@ fn join_relative(prefix: &str, path: &str) -> String {
     }
 }
 
-/// Names a nested repository's files from the outer workspace. Only header
-/// lines are rewritten: inside a hunk, `--- a/x` is a removed `-- a/x`.
 fn prefix_diff(diff: &str, prefix: &str) -> String {
     let side = |line: &str, marker: &str, side: &str| {
         let quoted = format!("{marker}\"{side}");
@@ -488,7 +435,6 @@ fn prefix_diff(diff: &str, prefix: &str) -> String {
         .map(|line| {
             if let Some(rest) = line.strip_prefix("diff --git ") {
                 header = true;
-                // Snapshots never detect renames, so both sides are one path.
                 let half = rest.len().saturating_sub(1) / 2;
                 if let (Some(left), Some(right)) = (rest.get(..half), rest.get(half + 1..))
                     && rest.as_bytes().get(half) == Some(&b' ')
@@ -513,7 +459,6 @@ fn prefix_diff(diff: &str, prefix: &str) -> String {
         .join("\n")
 }
 
-/// A relative path as shown to people and used in keys.
 fn display_path(path: &Path) -> String {
     path.components()
         .map(|part| part.as_os_str().to_string_lossy())
@@ -530,7 +475,6 @@ mod tests {
     use std::process::Command;
     use tempfile::tempdir;
 
-    /// A turn whose agent stayed in its folder.
     fn turn<'a>(
         project_id: &'a ProjectId,
         workspace_root: &'a str,
@@ -712,7 +656,6 @@ mod tests {
         store: CheckpointStore,
         project: ProjectId,
         thread: ThreadId,
-        /// The turn the last baseline opened.
         run: std::cell::RefCell<RunId>,
     }
 
@@ -771,8 +714,6 @@ mod tests {
 
     #[test]
     fn a_nested_repository_the_parent_ignores_is_still_captured() {
-        // `merlin` ignores its own nested repositories, as a real workspace
-        // does; excluding an ignored path used to fail the whole capture.
         let case = Case::new(LIMITS);
         case.write("merlin/.gitignore", "/bonkers/\nvendor/\n");
         case.write("merlin/readme.md", "merlin\n");
@@ -802,7 +743,6 @@ mod tests {
         let case = Case::new(LIMITS);
         case.write("a.txt", "aaaa\n");
         case.baseline();
-        // Same size, same second: Git's racy-index check must catch it.
         case.write("a.txt", "bbbb\n");
         let first = case.capture();
         assert_eq!(Case::paths(&first), ["a.txt"]);
@@ -824,7 +764,6 @@ mod tests {
         });
         case.write("small.bin", vec![b'a'; limit as usize]);
         case.baseline();
-        // Exactly at the limit is content; one byte over is a stand-in.
         case.write("small.bin", vec![b'b'; limit as usize]);
         case.write("big.bin", vec![b'c'; limit as usize + 1]);
         let capture = case.capture();
@@ -840,8 +779,6 @@ mod tests {
             "no content stored"
         );
         assert!(diff.contains(&format!("+{}", "b".repeat(limit as usize))));
-        // Unchanged, the stand-in stays the same; grown, it changes; gone,
-        // it is a deletion.
         assert!(case.capture().files.is_empty());
         case.write("big.bin", vec![b'c'; limit as usize + 2]);
         assert_eq!(Case::paths(&case.capture()), ["big.bin"]);
@@ -889,7 +826,6 @@ mod tests {
         git_in(&case.workspace.join("repo"), &["init", "-q"]);
         let first = case.capture();
         assert_eq!(first.error, None);
-        // A repository's own `.gitignore` decides; it has none here.
         assert_eq!(
             Case::paths(&first),
             [
@@ -938,8 +874,6 @@ mod tests {
         case.write("lib/a.rs", "one\ntwo\n");
         let capture = case.capture();
         assert_eq!(capture.error, None);
-        // The outer snapshot loses the folder and its own snapshot starts
-        // with it, as when the index was rebuilt every time.
         assert_eq!(Case::paths(&capture), ["lib/a.rs", "lib/a.rs"]);
         std::fs::remove_dir_all(case.workspace.join("lib/.git")).unwrap();
         case.write("lib/a.rs", "one\ntwo\nthree\n");
@@ -988,7 +922,6 @@ mod tests {
             .delete_thread(&case.project, &other, worktree.to_str())
             .unwrap();
         assert_eq!(indexes().len(), 1, "the project folder keeps its index");
-        // The remaining thread still captures incrementally.
         case.write("a.txt", "a\nb\n");
         assert_eq!(Case::paths(&case.capture()), ["a.txt"]);
     }
@@ -1010,7 +943,6 @@ mod tests {
         let case = Case::new(LIMITS);
         case.write("a.txt", "one\n");
         case.baseline();
-        // Left by a Git killed midway, such as when the app quits.
         let mut lock = staging_index(&case).into_os_string();
         lock.push(".lock");
         std::fs::write(&lock, "").unwrap();
@@ -1031,7 +963,6 @@ mod tests {
         let case = Case::new(LIMITS);
         let write_old = |name: &str, text: &str| {
             case.write(name, text);
-            // Old enough that Git trusts the index instead of reading again.
             std::fs::File::options()
                 .write(true)
                 .open(case.workspace.join(name))
@@ -1051,7 +982,6 @@ mod tests {
         case.store
             .delete_thread(&case.project, &other, None)
             .unwrap();
-        // What Git's own collection does to unreachable objects in time.
         let repo = case.data.join(case.project.as_str()).join("git");
         git_in(&repo, &["gc", "--quiet", "--prune=now"]);
         case.write("a.txt", "three\n");
@@ -1101,8 +1031,6 @@ mod tests {
         assert_eq!(capture.error, None);
         assert_eq!(Case::paths(&capture), ["seen.txt"]);
 
-        // A repository that ignores the whole folder, as one of dotfiles in
-        // the home folder does, says nothing about the files in it.
         std::fs::write(outer.join(".gitignore"), "*\n").unwrap();
         case.write("more.txt", "x\n");
         assert!(Case::paths(&case.capture()).contains(&"more.txt"));
@@ -1146,7 +1074,6 @@ mod tests {
         assert_eq!(Case::paths(&capture), ["a.txt", "z-new.txt", "z-old.txt"]);
         let diff = capture.diff.as_deref().unwrap();
         assert!(diff.len() <= 1024);
-        // Whichever file the patch ends in, it ends on one of its whole lines.
         let last = diff.lines().last().unwrap();
         assert!(
             diff.ends_with('\n') || ["+filler", "+edited", "-line 99"].contains(&last),
@@ -1182,7 +1109,6 @@ mod tests {
         assert!(!capture.diff.as_deref().unwrap().contains(&large));
     }
 
-    // APFS refuses such names, so only Linux can hold the file.
     #[cfg(target_os = "linux")]
     #[test]
     fn names_that_are_not_text_are_handled_by_their_bytes() {
@@ -1247,7 +1173,6 @@ mod tests {
         });
         case.write("a.txt", "one\n");
         case.baseline();
-        // The user changes two files between turns: too many to record.
         case.write("a.txt", "two\n");
         case.write("b.txt", "two\n");
         let run = RunId::new();
@@ -1262,7 +1187,6 @@ mod tests {
             .capture(&turn(&case.project, workspace, &case.thread, &run));
         assert!(after.error.as_deref().unwrap().contains("before this turn"));
         assert!(after.files.is_empty());
-        // The next turn starts from a recorded point again.
         case.baseline();
         case.write("a.txt", "three\n");
         assert_eq!(Case::paths(&case.capture()), ["a.txt"]);
@@ -1275,7 +1199,6 @@ mod tests {
             ..LIMITS
         });
         case.baseline();
-        // Sorted before the others: a minified bundle, and a long ordinary file.
         case.write("a-bundle.js", "y".repeat(100_000));
         case.write("b-long.txt", "line\n".repeat(5000));
         case.write("c.rs", "fn c() {}\n");
@@ -1286,7 +1209,6 @@ mod tests {
         assert!(diff.len() <= 4096, "{}", diff.len());
         assert!(diff.contains("+fn c() {}"), "{diff}");
         assert!(diff.contains("+fn d() {}"), "{diff}");
-        // What room is left still shows the start of a file too large for it.
         assert!(diff.contains("a-bundle.js"), "{diff}");
     }
 }

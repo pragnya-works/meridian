@@ -1,5 +1,3 @@
-//! Permanent deletion of a project with every thread recorded in it.
-
 use crate::{Runtime, RuntimeActor, RuntimeError, RuntimeRequest, RuntimeResult};
 use chrono::Utc;
 use meridian_core::ids::{CommandId, ProjectId, ThreadId};
@@ -10,18 +8,10 @@ use tokio::sync::oneshot;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeletedProject {
     pub project_id: ProjectId,
-    /// Every thread removed with the project, archived ones included.
     pub thread_ids: Vec<ThreadId>,
 }
 
 impl Runtime {
-    /// Permanently deletes a project and all of its threads, archived or not,
-    /// with their messages, attachments and file history. Managed worktrees
-    /// are removed with any uncommitted changes; their branches stay. The
-    /// project's own folder is never touched.
-    ///
-    /// Nothing is deleted while any thread still has a turn or a Git
-    /// operation in progress. The deletion commits atomically.
     pub async fn delete_project(&self, project_id: ProjectId) -> RuntimeResult<DeletedProject> {
         let (reply, answer) = oneshot::channel();
         let deleted = self
@@ -36,8 +26,6 @@ impl Runtime {
 }
 
 impl RuntimeActor {
-    /// Runs on the actor, so no command for the project's threads, and no
-    /// new thread for the project, can interleave with the decision.
     pub(crate) async fn delete_project(
         &mut self,
         project_id: ProjectId,
@@ -45,9 +33,6 @@ impl RuntimeActor {
         if self.store.get_project(project_id.clone()).await?.is_none() {
             return Err(RuntimeError::ProjectNotFound);
         }
-        // ponytail: reads every thread of the store and each project thread's
-        // full state on the actor; fine for a rare user action, page it if
-        // projects grow to thousands of long threads.
         let threads = self
             .store
             .list_threads()

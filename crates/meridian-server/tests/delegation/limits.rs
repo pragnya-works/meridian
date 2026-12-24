@@ -1,5 +1,3 @@
-//! Failures, limits, and what the tool server refuses.
-
 use crate::delegating::{Setup, Stage, delegate, replies, row, script};
 use crate::{Test, scenario};
 use meridian_core::domain::{RunStatus, TurnItemKind, TurnItemStatus};
@@ -116,8 +114,6 @@ async fn afterwards() {
     assert_eq!(after.turn_items.len(), state.turn_items.len());
 }
 
-/// Speaks to the tool server directly, as a process that got hold of its
-/// address could.
 struct Line(BufReader<TcpStream>);
 
 impl Line {
@@ -129,11 +125,9 @@ impl Line {
 
     async fn send(&mut self, text: &str) {
         let text = format!("{text}\n");
-        // A server that already hung up refuses the write.
         let _ = self.0.get_mut().write_all(text.as_bytes()).await;
     }
 
-    /// The next response, or `None` once the server has hung up.
     async fn next(&mut self) -> Option<Value> {
         let mut text = String::new();
         let read = timeout(Duration::from_secs(20), self.0.read_line(&mut text));
@@ -197,7 +191,6 @@ async fn refusals() {
     assert!(failed && reason.contains("at most 32768 bytes"), "{reason}");
     assert!(row(&stage.app.load().await, "x").is_none());
 
-    // As much as a task may be, with a title to shorten.
     let most = "x".repeat(32 * 1024);
     let title = "long title ".repeat(20);
     let arguments = json!({"task": most, "title": title});

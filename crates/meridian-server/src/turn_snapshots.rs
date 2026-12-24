@@ -1,5 +1,3 @@
-//! Takes the snapshots around a turn, off the async workers.
-
 use super::{RuntimeError, RuntimeResult, WorkspaceEffects};
 use crate::checkpoint::evidence::Evidence;
 use crate::checkpoint::{CheckpointStore, Turn};
@@ -8,9 +6,6 @@ use meridian_core::ids::RunId;
 use meridian_core::orchestration::CheckpointCapture;
 use std::path::Path;
 
-/// Records the thread's folder, and the repositories its agent may go to,
-/// before the turn can change them. A failure does not stop the turn; its
-/// snapshot reports it.
 pub(super) async fn before_turn(
     effects: &WorkspaceEffects,
     project: &Project,
@@ -32,7 +27,6 @@ pub(super) async fn before_turn(
     }
 }
 
-/// What the turn changed. None when snapshots are off.
 pub(super) async fn after_turn(
     effects: &WorkspaceEffects,
     project: &Project,
@@ -51,7 +45,6 @@ pub(super) async fn after_turn(
     .await
 }
 
-/// The folder the thread's agent works in.
 pub(super) fn thread_folder(project: &Project, thread: &Thread) -> String {
     thread
         .worktree_path

@@ -1,10 +1,3 @@
-//! Host-owned agent catalog.
-//!
-//! `providers.json` is the durable record. While Meridian is running this
-//! service is the only writer, and it registers or retires drivers to match
-//! that file without restarting the process. Agents pinned with `--acp` are
-//! left untouched for the rest of the launch.
-
 use meridian_provider::ProviderRegistry;
 use meridian_provider::acp::AcpProviderConfig;
 use meridian_provider::agents::{
@@ -25,7 +18,6 @@ pub struct Agents {
 
 struct State {
     file: ProvidersFile,
-    /// Fingerprint of the driver currently registered for an id this service owns.
     managed: HashMap<String, String>,
     launches: BTreeMap<String, LaunchAgent>,
 }
@@ -68,10 +60,6 @@ impl Agents {
     }
 
     pub async fn reload(&self) -> Result<AgentInventory, String> {
-        // The read stays inside the lock. A save holds the same lock across
-        // its write, so a reload that waited cannot apply a snapshot older
-        // than that write. Reading first would let the reload overwrite the
-        // newer settings, and the next save would persist the stale copy.
         let mut state = self.inner.lock().await;
         let file = read_file(&self.path).await?;
         self.reconcile(&mut state, &file);
@@ -125,8 +113,6 @@ impl Agents {
         agents::probe(&self.catalog, input)
     }
 
-    /// Enable uses the command Meridian already knows. A missing binary is not
-    /// something the user can fill in here.
     fn ensure_installed(&self, state: &State, id: &str) -> Result<(), String> {
         if let Some(provider) = state
             .file
@@ -183,8 +169,6 @@ impl Agents {
         )
     }
 
-    /// Registers drivers the file asks for and retires ones it no longer does.
-    /// An unchanged launch keeps its process so a running session is not reset.
     fn reconcile(&self, state: &mut State, file: &ProvidersFile) {
         let mut next = HashMap::new();
         for agent in self.catalog.resolve_all(file) {

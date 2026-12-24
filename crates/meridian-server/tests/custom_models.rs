@@ -45,7 +45,6 @@ const REPLY: &str = "The workspace files were read and written.";
 struct Endpoint {
     protocol: ModelProtocol,
     key: String,
-    /// The key, base path, and model ID the model is edited to mid-turn.
     edited_key: String,
     file: String,
     output: String,
@@ -60,7 +59,6 @@ async fn endpoint(
 ) -> Response {
     let edited = assert_request(&state, &uri, &headers, &body);
     let Some(tools) = body["tools"].as_array() else {
-        // OpenCode can use the same model to title the session in parallel.
         return text_response(state.protocol, "Workspace file");
     };
     let available = |name: &str| {
@@ -72,8 +70,6 @@ async fn endpoint(
         })
     };
     let step = state.calls.fetch_add(1, Ordering::SeqCst);
-    // The turn running during the edit finishes on the settings it started
-    // with; every later turn uses the edited endpoint, model ID, and key.
     assert_eq!(
         edited,
         step >= 3,
@@ -127,8 +123,6 @@ async fn endpoint(
     }
 }
 
-/// Checks where a model call went and how it authenticated, and returns
-/// whether it used the edited settings.
 fn assert_request(state: &Endpoint, uri: &Uri, headers: &HeaderMap, body: &Value) -> bool {
     let operation = match state.protocol {
         ModelProtocol::OpenAi => "chat/completions",
@@ -162,7 +156,6 @@ fn assert_request(state: &Endpoint, uri: &Uri, headers: &HeaderMap, body: &Value
     edited
 }
 
-/// Each model call carries the reasoning settings chosen for its turn.
 fn assert_reasoning(protocol: ModelProtocol, step: usize, body: &Value) {
     match (protocol, step) {
         (ModelProtocol::OpenAi, 0..=2) => assert_eq!(body["reasoning_effort"], "vendor_deep"),
@@ -195,8 +188,6 @@ fn assert_reasoning(protocol: ModelProtocol, step: usize, body: &Value) {
     }
 }
 
-// The real coding-agent executable is deliberately not downloaded by tests.
-// Run with OpenCode 2.x installed on the host.
 #[tokio::test]
 #[ignore = "requires OpenCode 2.x; use cargo test -p meridian-server --test custom_models -- --ignored"]
 async fn openai_compatible_runs_workspace_tool_through_opencode() {
@@ -215,7 +206,6 @@ const CUSTOM_DATABASE: &str = "DuckDB";
 const CUSTOM_FEATURE: &str = "Point-in-time recovery";
 const DONE: &str = "The model received both answers.";
 
-/// Asks two questions, then checks that the tool result carries the answers.
 async fn question_endpoint(Json(body): Json<Value>) -> Response {
     let Some(tools) = body["tools"].as_array() else {
         return text_response(ModelProtocol::OpenAi, "Database choices");
@@ -348,7 +338,6 @@ async fn answer_questions(address: std::net::SocketAddr) {
     );
 }
 
-/// Answers the one question form, and waits for the turn to complete.
 async fn answer_until_done(runtime: &Runtime, thread_id: &ThreadId, mut events: Events) {
     let mut answered = false;
     let mut tool_output = None;
@@ -442,7 +431,6 @@ async fn create_project(runtime: &Runtime, workspace: &Path, title: &str) -> Pro
     project_id
 }
 
-/// The reasoning effort each protocol starts with and is edited to.
 struct Efforts {
     first: &'static str,
     budgets: Vec<u32>,
@@ -469,7 +457,6 @@ impl Efforts {
     }
 }
 
-/// One custom model taking turns against the local endpoint.
 struct Session {
     data: tempfile::TempDir,
     workspace: PathBuf,
@@ -546,7 +533,6 @@ impl Session {
         format!("http://{}/edited/v1", self.upstream_address)
     }
 
-    /// The `provider.updateCustomModel` params for the edit.
     fn edit(&self, reasoning: Value, api_key: Value) -> Value {
         json!({
             "id": self.custom.id, "name": EDITED_NAME, "model": EDITED_MODEL,
@@ -556,7 +542,6 @@ impl Session {
         })
     }
 
-    /// Adds the model, then restarts so the turns run on the saved copy.
     async fn add_and_restart(&self) -> Runtime {
         let store = Store::open_in_memory().await.unwrap();
         let runtime = open(store.clone(), self.data.path()).await;
@@ -569,7 +554,6 @@ impl Session {
         open(store, self.data.path()).await
     }
 
-    /// Checks the model offers its reasoning choices, and returns its ID.
     async fn assert_offered(&self, runtime: &Runtime) -> String {
         let provider = runtime
             .providers()
@@ -603,7 +587,6 @@ impl Session {
         models[0].id.clone()
     }
 
-    /// Starts the first turn, which asks approval before it writes.
     async fn start_turn(&self, runtime: &Runtime, selection: ModelSelection) -> (ThreadId, Events) {
         let project_id = create_project(runtime, &self.workspace, "Endpoint test").await;
         let thread_id = ThreadId::new();
@@ -631,8 +614,6 @@ impl Session {
         (thread_id, events)
     }
 
-    /// Edits the model while the turn waits for approval, approves it, and
-    /// waits for the turn to complete.
     async fn edit_during_approval(
         &self,
         runtime: &Runtime,
@@ -689,7 +670,6 @@ impl Session {
         assert_eq!(self.calls(), 3);
     }
 
-    /// A reserved effort is refused; the real edit then takes effect.
     async fn edit_model(&self, runtime: &Runtime, settings: &mut Settings) {
         let (before, error) = settings.list().await;
         assert!(error.is_none());
@@ -758,8 +738,6 @@ impl Session {
         assert_eq!(self.calls(), 2);
     }
 
-    /// Three later turns: on the edit, on its new effort, and after an edit
-    /// that keeps the saved key.
     async fn follow_up_turns(
         &self,
         runtime: &Runtime,
@@ -804,8 +782,6 @@ impl Session {
         );
     }
 
-    /// Keeping the saved key: the last turn still authenticates with the key
-    /// entered in the first edit.
     async fn drop_reasoning(&self, runtime: &Runtime, settings: &mut Settings) {
         let (result, error) = settings.update(self.edit(json!({}), json!("saved"))).await;
         assert!(error.is_none(), "{error:?}");
@@ -868,7 +844,6 @@ async fn acknowledge(runtime: &Runtime, thread_id: &ThreadId) {
 
 type Reply = (Option<Value>, Option<meridian_server::transport::WireError>);
 
-/// The settings calls, made over an authenticated websocket.
 struct Settings {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     transport: TransportHandle,

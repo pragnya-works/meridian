@@ -1,5 +1,3 @@
-//! A provider driver with Meridian's sub-agents on top, for one turn.
-
 use super::Delegation;
 use super::drive::{self, Agent, Sink};
 use super::turn::{Post, Target, Turn};
@@ -18,8 +16,6 @@ pub(super) struct DelegatingDriver {
     inner: Arc<dyn ProviderDriver>,
     delegation: Delegation,
     turn: OnceLock<Arc<Turn>>,
-    /// Set from the moment the user stops the turn, which can be before the
-    /// turn is running.
     stop: watch::Sender<bool>,
 }
 
@@ -38,7 +34,6 @@ impl DelegatingDriver {
     }
 }
 
-/// Leaves no sub-agent behind a turn that is dropped half way.
 struct EndTurn(Arc<Turn>);
 
 impl Drop for EndTurn {
@@ -114,7 +109,6 @@ impl ProviderDriver for DelegatingDriver {
         if steered == SteerDelivery::Accepted {
             return Ok(steered);
         }
-        // The agent only waits for its sub-agents, so this is its next prompt.
         let (taken, delivered) = oneshot::channel();
         let post = Post {
             text: message.text.clone(),

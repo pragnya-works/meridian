@@ -1,5 +1,3 @@
-//! Reverts against real folders and repositories.
-
 #[cfg(unix)]
 mod unix;
 
@@ -28,7 +26,6 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// A thread in a Git project, with everything its turns recorded.
 struct Case {
     _temp: tempfile::TempDir,
     home: PathBuf,
@@ -49,7 +46,6 @@ impl Case {
         case
     }
 
-    /// A folder that is not a repository.
     fn plain() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let home = real(temp.path());
@@ -94,7 +90,6 @@ impl Case {
         std::fs::remove_file(self.app.join(path)).unwrap();
     }
 
-    /// Says the agent worked in `folder`, outside its own.
     fn worked_in(&mut self, folder: &Path) {
         let now = Utc::now();
         self.items.push(TurnItem {
@@ -115,7 +110,6 @@ impl Case {
         });
     }
 
-    /// One turn whose agent does `work`.
     fn turn(&mut self, work: impl FnOnce(&Self)) -> &Checkpoint {
         let run = RunId::new();
         let evidence = Evidence::of_thread(&self.items, &self.app);
@@ -162,7 +156,6 @@ impl Case {
             .unwrap()
     }
 
-    /// Reverts to before the turn at `from`, as the user would.
     fn revert(&mut self, from: usize) -> Applied {
         let plan = self.preview(from).plan;
         let mut recorded = None;
@@ -240,7 +233,6 @@ fn a_turn_is_taken_back_and_put_back_file_by_file() {
     assert_eq!(case.read("a.txt"), "one\n");
     assert_eq!(case.read("b.txt"), "one\n");
     assert!(!case.exists("new"), "folders the turn made go too");
-    // The project's own Git state is not part of it.
     assert_eq!(git(&case.app, &["rev-parse", "HEAD"]), head);
     assert_eq!(
         std::fs::read(case.app.join(".git/index")).unwrap(),
@@ -259,7 +251,6 @@ fn a_turn_is_taken_back_and_put_back_file_by_file() {
 fn every_later_turn_goes_too_and_each_file_to_how_the_agent_first_found_it() {
     let mut case = Case::new();
     case.turn(|case| case.write("a.txt", "two\n"));
-    // The user's own work between turns.
     case.write("b.txt", "mine\n");
     case.write("notes.txt", "mine\n");
     case.turn(|case| {
@@ -291,11 +282,9 @@ fn starting_at_a_later_turn_keeps_the_earlier_ones() {
     case.turn(|case| case.write("a.txt", "three\n"));
     case.revert(1);
     assert_eq!(case.read("a.txt"), "two\n");
-    // And going further back afterwards starts from there.
     assert_eq!(files(&case.preview(0)), [("a.txt", Restore, false)]);
     case.revert(0);
     assert_eq!(case.read("a.txt"), "one\n");
-    // Undone in turn, each step returns to the one before it.
     case.undo(0);
     assert_eq!(case.read("a.txt"), "two\n");
     case.undo(1);
@@ -331,7 +320,6 @@ fn an_undo_that_failed_does_not_make_later_turns_look_edited() {
     case.turn(|case| case.write("a.txt", "two\n"));
     case.revert(1);
     case.turn(|case| case.write("a.txt", "three\n"));
-    // The undo found nothing it could put back, and the revert holds.
     case.turns[1].revert.as_mut().unwrap().updated_at = Utc::now();
     assert_eq!(
         files(&case.preview(0)),
@@ -376,7 +364,6 @@ fn a_plan_that_no_longer_holds_touches_nothing() {
     let mut case = Case::new();
     case.turn(|case| case.write("a.txt", "two\n"));
     let plan = case.preview(0).plan;
-    // Unrelated work does not matter.
     case.write("elsewhere.txt", "mine\n");
     assert_eq!(case.preview(0).plan, plan);
     case.write("a.txt", "typed while the dialog was open\n");
@@ -413,10 +400,8 @@ fn a_revert_cut_off_midway_goes_on_and_running_it_again_is_harmless() {
     });
     case.revert(0);
     let repositories = case.turns[0].revert.clone().unwrap().repositories;
-    // As if only `b.txt` had been written.
     case.write("a.txt", "two\n");
     case.write("c.txt", "two\n");
-    // A fresh host has only what was recorded.
     case.store = CheckpointStore::new(case.home.join("data"));
     for _ in 0..2 {
         let applied = case
@@ -445,7 +430,6 @@ fn a_file_with_unrecorded_content_is_left_alone() {
         case.write("exact.txt", "b".repeat(64));
         case.write("a.txt", "two\n");
     });
-    // Small when the turn ended, large by now: undoing could not restore it.
     case.write("a.txt", big("z"));
     case.write("b.txt", "unrelated\n");
     let preview = case.preview(0);
@@ -521,7 +505,6 @@ fn files_and_folders_can_trade_places() {
 fn what_stands_in_the_way_of_a_file_is_pointed_out_and_comes_back() {
     let mut case = Case::new();
     case.turn(|case| case.remove("a.txt"));
-    // The user puts a folder where the file was.
     case.write("a.txt/mine.txt", "mine\n");
     assert_eq!(
         files(&case.preview(0)),
@@ -549,7 +532,6 @@ fn an_ignored_file_inside_a_folder_in_the_way_is_not_lost() {
 }
 
 impl Case {
-    /// A revert where some file cannot be changed.
     fn revert_partly(&mut self, from: usize) -> Applied {
         let applied = self.revert(from);
         let preview_kept = self.turns[from].revert.as_ref().unwrap().kept.len();
@@ -615,7 +597,6 @@ fn a_change_of_case_alone_is_taken_back() {
         names.sort();
         names
     };
-    // A Git that ignores case may not have seen the rename at all.
     if case.turns[0].files.is_empty() {
         return;
     }
@@ -652,7 +633,6 @@ fn repositories_inside_the_folder_are_reverted_too() {
         case.write("vendor/lib/deep/er/y.txt", "two\n");
         case.write("vendor/lib/deep/er/z.txt", "new\n");
     });
-    // Only the inner repositories changed, and only one of them later on.
     case.turn(|case| case.write("vendor/lib/deep/er/y.txt", "three\n"));
     let expected = [
         "vendor/lib/deep/er/y.txt",
@@ -665,7 +645,6 @@ fn repositories_inside_the_folder_are_reverted_too() {
     assert!(!case.exists("vendor/lib/deep/er/z.txt"));
     assert_eq!(case.undo(0).files, expected);
     assert_eq!(case.read("vendor/lib/deep/er/y.txt"), "three\n");
-    // The next turn compares with what is there now.
     case.turn(|case| case.write("vendor/lib/x.txt", "four\n"));
     assert_eq!(case.turns[2].files.len(), 1);
 }
@@ -699,7 +678,6 @@ fn a_file_now_inside_another_repository_stays() {
     let preview = case.preview(0);
     assert_eq!(files(&preview), []);
     assert!(preview.kept.is_empty(), "already gone from this repository");
-    // And one the turn deleted does not come back into it.
     case.turn(|case| case.remove("src/lib.rs"));
     case.write("src/other.rs", "mine\n");
     git(&case.app.join("src"), &["init", "-q"]);
@@ -738,7 +716,6 @@ fn work_in_another_worktree_is_reverted_there() {
     assert_eq!(there("a.txt"), "two\n");
     assert_eq!(there("inner/y.txt"), "two\n");
 
-    // A worktree that was removed since cannot take part, and says so.
     git(
         &case.app,
         &["worktree", "remove", "--force", fix.to_str().unwrap()],

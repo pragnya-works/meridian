@@ -1,6 +1,3 @@
-//! OpenCode in a runtime, told to use a scripted model, and what the tests of
-//! its sub-agents ask of it.
-
 use super::app::{App, item};
 use super::model::Model;
 
@@ -20,7 +17,6 @@ pub struct Stage {
     _home: tempfile::TempDir,
 }
 
-/// OpenCode, told to use the scripted model and nothing of the user's.
 fn opencode(model: &Model, home: &Path) -> Arc<dyn ProviderDriver> {
     let profile = json!({
         "model": "scripted/model",
@@ -74,7 +70,6 @@ pub async fn stage(mode: RuntimeMode) -> Stage {
     }
 }
 
-/// The row of the sub-agent called `name`, in the latest turn that has one.
 pub fn row<'a>(state: &'a ThreadState, name: &str) -> Option<&'a TurnItem> {
     state.turn_items.iter().rev().find(|item| {
         let launches = item
@@ -85,7 +80,6 @@ pub fn row<'a>(state: &'a ThreadState, name: &str) -> Option<&'a TurnItem> {
     })
 }
 
-/// What the sub-agent behind `launch` said.
 pub fn said(state: &ThreadState, launch: &TurnItemId) -> String {
     state
         .turn_items
@@ -110,7 +104,6 @@ pub fn last_run(state: &ThreadState) -> RunStatus {
 }
 
 impl Stage {
-    /// The rows of `names`, once each is shown working.
     pub async fn working(&self, names: &[&str]) -> Vec<TurnItemId> {
         let shown = |state: &ThreadState| {
             names.iter().all(|name| {
@@ -141,7 +134,6 @@ impl Stage {
         state
     }
 
-    /// The thread still takes a turn.
     pub async fn takes_another_turn(&self) {
         self.say("Are you there?").await;
         let state = self
@@ -164,7 +156,6 @@ impl Stage {
             .unwrap();
     }
 
-    /// The requests that wait for the user, once there are `count`.
     pub async fn asks(&self, count: usize) -> ThreadState {
         let open = |state: &ThreadState| {
             let requests = state.runtime_requests.iter();

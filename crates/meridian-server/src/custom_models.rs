@@ -1,6 +1,3 @@
-//! Host-owned model configuration. The coding agent talks to a private
-//! loopback relay and never receives the upstream credential.
-
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -31,8 +28,6 @@ pub enum ModelProtocol {
     Anthropic,
 }
 
-/// Everything about a saved model except its ID and API key. The ID names
-/// the provider instance that threads point at, so it never changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomModelSettings {
     pub name: String,
@@ -47,8 +42,6 @@ pub struct CustomModelSettings {
     pub reasoning: CustomReasoning,
 }
 
-/// A new model, and the record saved on the host. Write-only at the RPC
-/// boundary: don't derive Debug or return this in responses, logs, or events.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomModelInput {
     pub id: String,
@@ -58,20 +51,15 @@ pub struct CustomModelInput {
     pub api_key: String,
 }
 
-/// The key a connection test or an edit uses. Clients never read a saved
-/// key back, so an edit names the one already on the host instead.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiKey {
-    /// The key saved for this model ID, if it has one.
     #[default]
     Saved,
     Keyless,
     Entered(String),
 }
 
-/// A saved model's new settings, or a draft to test. Write-only, like
-/// [`CustomModelInput`].
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct CustomModelEdit {
     pub id: String,
@@ -88,7 +76,6 @@ pub struct CustomReasoning {
     pub budgets: Vec<u32>,
 }
 
-/// A saved model as clients see it: everything except the key itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedCustomModel {
     pub id: String,
@@ -187,7 +174,6 @@ impl std::fmt::Debug for ApiKey {
 }
 
 impl ApiKey {
-    /// Whether sending this carries a credential over the connection.
     pub fn is_entered(&self) -> bool {
         matches!(self, Self::Entered(key) if !key.is_empty())
     }
@@ -196,8 +182,6 @@ impl ApiKey {
 const NOT_SAVED: &str = "This custom model is not saved on the host.";
 
 impl CustomModelEdit {
-    /// The record this edit describes, taking the key from `saved` when the
-    /// edit keeps it.
     fn resolve(self, saved: Option<&CustomModelInput>) -> Result<CustomModelInput, String> {
         let api_key = match self.api_key {
             ApiKey::Saved => saved
@@ -217,7 +201,6 @@ impl CustomModelEdit {
 }
 
 impl CustomModelSettings {
-    /// Checks the name, token limits, and reasoning choices.
     fn validate_limits(&mut self) -> Result<(), String> {
         self.name = self.name.trim().to_owned();
         if self.name.is_empty() || self.name.len() > 128 || self.name.chars().any(char::is_control)
@@ -448,9 +431,6 @@ impl CustomModels {
             .collect()
     }
 
-    /// Replaces a saved model's settings. A turn already running finishes
-    /// on the old settings; the next turn resumes the same agent session on
-    /// the new ones.
     pub async fn update(&self, edit: CustomModelEdit) -> Result<String, String> {
         let mut models = self.models.lock().await;
         let mut saved = models.configs.clone();
@@ -599,10 +579,6 @@ impl OpenCode {
         })
     }
 
-    /// A driver for `input` and the relay route it calls. The driver owns
-    /// the route, so a session still running on an older profile keeps its
-    /// own route until that session is replaced. `storage` carries the agent
-    /// sessions over from the driver being replaced.
     async fn prepare_unregistered(
         &self,
         input: &CustomModelInput,
@@ -721,7 +697,6 @@ impl OpenCode {
 
 struct Relay {
     client: Client,
-    /// Each route lives as long as a driver profile that calls it.
     routes: Mutex<BTreeMap<String, std::sync::Weak<Route>>>,
 }
 
@@ -734,7 +709,6 @@ impl Relay {
 }
 
 struct Route {
-    /// The unguessable path segment the agent's base URL starts with.
     id: String,
     base: Url,
     protocol: ModelProtocol,
@@ -1228,8 +1202,6 @@ mod tests {
             }
             assert_eq!(calls.load(Ordering::Relaxed), 2);
 
-            // An edited model's driver owns a new route. The old route keeps
-            // answering while something still holds it, then stops.
             let replacement = route("replacement");
             relay.insert(replacement.clone()).await;
             assert_eq!(
@@ -1245,7 +1217,6 @@ mod tests {
                     .status(),
                 StatusCode::NOT_FOUND
             );
-            // The next insert forgets routes nothing holds any more.
             relay.insert(route("next")).await;
             assert_eq!(
                 relay.routes.lock().await.keys().collect::<Vec<_>>(),

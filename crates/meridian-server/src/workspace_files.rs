@@ -1,6 +1,3 @@
-//! Reads files out of a thread's workspace for the file inspector: text in
-//! any common encoding, and raster images the desktop can decode.
-
 use crate::{Runtime, RuntimeError, RuntimeResult};
 use base64::Engine;
 use file_format::FileFormat;
@@ -12,11 +9,8 @@ use std::path::{Path, PathBuf};
 
 pub mod folders;
 
-/// Text files larger than this are not sent to the UI at all.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
-/// Images larger than this are not sent to the UI at all.
 const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
-/// Image types the desktop decodes itself.
 const PREVIEW_IMAGES: &[&str] = &[
     "image/png",
     "image/jpeg",
@@ -27,7 +21,6 @@ const PREVIEW_IMAGES: &[&str] = &[
     "image/x-icon",
     "image/vnd.microsoft.icon",
 ];
-/// Text files larger than this are truncated before they cross the wire.
 const TRUNCATE_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +36,6 @@ pub enum WorkspaceFile {
         contents: String,
         truncated: bool,
     },
-    /// Base64 `data`, so the bytes survive the JSON transport.
     Image {
         media_type: String,
         data: String,
@@ -54,10 +46,6 @@ pub enum WorkspaceFile {
 }
 
 impl Runtime {
-    /// Reads one file for the thread. Relative paths resolve inside the
-    /// workspace the thread runs in and must not escape it. An absolute path
-    /// is read only when the thread's own activity names it, such as a file
-    /// an agent wrote to a temporary folder.
     pub async fn workspace_file(&self, input: WorkspaceFileInput) -> RuntimeResult<WorkspaceFile> {
         let path = if Path::new(&input.path).is_absolute() {
             let state = self.load_thread(input.thread_id).await?;
@@ -75,15 +63,11 @@ impl Runtime {
             };
             resolve_inside(&root, &input.path)?
         };
-        // Path resolution above is metadata-only. The bytes can be several
-        // megabytes, so they leave the async runtime's worker threads.
         tokio::task::spawn_blocking(move || read_workspace_file(&path))
             .await
             .map_err(|_| RuntimeError::WorkerStopped)?
     }
 
-    /// Resolves the directory the thread works in: its managed worktree when
-    /// it has one, else the project's workspace root.
     async fn thread_workspace(&self, thread_id: ThreadId) -> RuntimeResult<Option<PathBuf>> {
         let Some(thread) = self.store.get_thread(thread_id).await? else {
             return Ok(None);
@@ -98,7 +82,6 @@ impl Runtime {
     }
 }
 
-/// Whether a tool call, reply or message in the thread names the path.
 fn mentions(state: &ThreadState, path: &str) -> bool {
     fn names(value: &Value, path: &str) -> bool {
         match value {
@@ -175,9 +158,6 @@ fn read_workspace_file(path: &Path) -> RuntimeResult<WorkspaceFile> {
     })
 }
 
-/// Decodes UTF-8 (with or without a byte order mark) and UTF-16 with a byte
-/// order mark. Other bytes count as text when they hold no NUL, as git
-/// decides; characters outside UTF-8 then show as replacement characters.
 fn decode_text(bytes: &[u8]) -> Option<String> {
     let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
         let units = bytes
@@ -200,7 +180,6 @@ fn decode_text(bytes: &[u8]) -> Option<String> {
     }
 }
 
-/// Caps text at `TRUNCATE_BYTES`, cutting on a character boundary.
 fn truncate(mut contents: String) -> WorkspaceFile {
     let truncated = contents.len() > TRUNCATE_BYTES;
     if truncated {
@@ -257,7 +236,6 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
-        // The name does not decide the kind; the bytes do.
         std::fs::write(root.join("shot.dat"), png).unwrap();
         assert_eq!(
             read_workspace_file(&root.join("shot.dat")).unwrap(),

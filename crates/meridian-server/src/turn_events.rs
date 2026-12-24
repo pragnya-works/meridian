@@ -1,21 +1,14 @@
-//! Turns what a provider reports during a turn into orchestration commands.
-
 use meridian_core::domain::{AgentSession, PermissionDecision};
 use meridian_core::ids::CommandId;
 use meridian_core::orchestration::{OrchestrationCommand, TerminalRunStatus};
 use meridian_provider::ProviderEvent;
 use tokio::sync::mpsc;
 
-/// The agent and directory a turn runs on.
 pub(crate) struct TurnOrigin {
     pub provider_instance_id: String,
     pub cwd: String,
 }
 
-/// Merges provider events that queued up while the previous command was
-/// committing. Under load this turns hundreds of token deltas into a few
-/// commits; when the runtime keeps up, every event still commits on its own.
-/// Returns the merged event and the first event that could not be merged.
 pub(crate) fn coalesce(
     mut event: ProviderEvent,
     rx: &mut mpsc::Receiver<ProviderEvent>,
@@ -87,7 +80,6 @@ pub(crate) fn coalesce(
                         *text = Some(next_text);
                         *append_text = next_append;
                     }
-                    // Only a status changed, so earlier text is still appended.
                     (_, None) => {}
                 }
             }
@@ -183,7 +175,6 @@ pub(crate) fn provider_event_command(
             prompt,
             payload,
         }),
-        // Refused if the user answered in the meantime.
         ProviderEvent::PermissionWithdrawn {
             thread_id,
             request_id,

@@ -1,11 +1,3 @@
-//! Takes back what turns did to files.
-//!
-//! A revert is planned as a tree: the workspace as it is, with each file the
-//! turns changed put back to how the first of them found it. Both are
-//! committed to the thread's snapshots before a file is written, so what the
-//! revert replaces is never lost, and undoing it is the same operation with
-//! the two swapped.
-
 use super::elsewhere::real;
 use super::files::{Blobs, Entry, Target};
 use super::snapshot::{Nested, commit_snapshot, find_nested_repositories, open_shadow};
@@ -22,7 +14,6 @@ use meridian_core::revert::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-/// Where a thread's files are.
 #[derive(Clone, Copy)]
 pub struct Workspace<'a> {
     pub project_id: &'a ProjectId,
@@ -30,46 +21,36 @@ pub struct Workspace<'a> {
     pub root: &'a str,
 }
 
-/// What became of the files of a revert or an undo.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     pub files: Vec<String>,
     pub kept: Vec<KeptFile>,
 }
 
-/// One file between two trees.
 struct Change {
     path: Vec<u8>,
     before: Option<Entry>,
     after: Option<Entry>,
 }
 
-/// What the turns did to one file.
 struct Wanted {
-    /// How the first turn that changed it found it.
     target: Option<Entry>,
-    /// How the last recorded change left it.
     last: Option<Entry>,
-    /// Something else changed it between the turns.
     edited: bool,
 }
 
-/// The files the turns changed in one repository.
 struct Work {
     key: String,
     files: BTreeMap<Vec<u8>, Wanted>,
 }
 
-/// A repository on disk and the store of its snapshots.
 struct Site {
     base: Base,
     nested: Vec<PathBuf>,
     reference: String,
-    /// The folder its staging index belongs to.
     root: String,
 }
 
-/// A repository's files as they are, and as the revert leaves them.
 struct PlannedSite {
     site: Site,
     path: String,
@@ -84,8 +65,6 @@ struct Plan {
 }
 
 impl CheckpointStore {
-    /// What taking back `turns` would do: the turn to start from and every
-    /// later one, oldest first. Changes no file.
     pub fn preview_revert(
         &self,
         workspace: Workspace<'_>,
@@ -96,10 +75,6 @@ impl CheckpointStore {
         self.plan(workspace, turns).map(|plan| plan.preview)
     }
 
-    /// Takes back `turns`. Fails without touching a file if that is no longer
-    /// what the user confirmed as `plan`. `record` is told what is about to
-    /// be replaced and has to keep it: a revert that stops midway goes on
-    /// from there, and undoing it starts there.
     pub fn revert(
         &self,
         workspace: Workspace<'_>,
@@ -107,7 +82,6 @@ impl CheckpointStore {
         plan: &str,
         record: impl FnOnce(&[RepositorySnapshot], &[KeptFile]) -> Result<(), String>,
     ) -> Result<Applied, String> {
-        // Held throughout, so no turn starts in between.
         let lock = self.project_lock(workspace.project_id);
         let _guard = locked(&lock);
         let current = self.plan(workspace, turns)?;
@@ -128,8 +102,6 @@ impl CheckpointStore {
         self.swap(workspace, repositories)
     }
 
-    /// Goes on with a revert that began at `start`, was recorded and then cut
-    /// off.
     pub fn resume_revert(
         &self,
         workspace: Workspace<'_>,
@@ -142,7 +114,6 @@ impl CheckpointStore {
         self.swap(workspace, repositories.to_vec())
     }
 
-    /// Puts back what a revert that began at `start` replaced.
     pub fn undo_revert(
         &self,
         workspace: Workspace<'_>,
@@ -164,15 +135,11 @@ impl CheckpointStore {
         self.swap(workspace, swapped.collect())
     }
 
-    /// Turns files from `before` into `after`. One that is neither is left
-    /// alone. Safe to run again.
     fn swap(
         &self,
         workspace: Workspace<'_>,
         repositories: Vec<RepositorySnapshot>,
     ) -> Result<Applied, String> {
-        // Every snapshot is read before the first file is written, so an
-        // error means that nothing was touched.
         let mut work = Vec::new();
         for repository in repositories {
             let store = Base::bare(&self.repository(workspace.project_id, &repository.key));
@@ -199,7 +166,6 @@ impl CheckpointStore {
                     continue;
                 }
             };
-            // Files that go make room for folders of the same name.
             let (gone, written): (Vec<_>, Vec<_>) =
                 changes.iter().partition(|change| change.after.is_none());
             for change in gone.into_iter().chain(written) {
@@ -279,23 +245,17 @@ impl CheckpointStore {
         Ok(plan)
     }
 
-    /// The files `turns` changed, by repository, and those among them that no
-    /// snapshot can bring back. Exactly the files the turns list as changed.
     fn work(
         &self,
         workspace: Workspace<'_>,
         turns: &[Checkpoint],
     ) -> Result<(BTreeMap<String, Work>, BTreeSet<String>), String> {
-        // Earlier reverts moved files too; without them every file one had
-        // put back would look edited by someone else.
         let mut steps = Vec::new();
         for turn in turns {
             steps.push((turn.created_at, Some(turn), turn.snapshots()));
             if let Some(revert) = &turn.revert
                 && revert.status == RevertStatus::Reverted
             {
-                // Not when it last changed: an undo that failed since moved
-                // no file. No turn ran between the request and the files.
                 steps.push((revert.requested_at, None, revert.repositories.clone()));
             }
         }
@@ -309,8 +269,6 @@ impl CheckpointStore {
                 .unwrap_or_else(HashSet::new);
             for snapshot in snapshots {
                 let store = Base::bare(&self.repository(workspace.project_id, &snapshot.key));
-                // Deleting the project's other threads, or a crash of the
-                // disk, may have taken old snapshots.
                 let changes = changes(&store, &snapshot.before, &snapshot.after)
                     .map_err(|_| "The snapshots of these turns are no longer there.".to_owned())?;
                 for change in changes {
@@ -324,8 +282,6 @@ impl CheckpointStore {
                         continue;
                     }
                     let shown = shown(&snapshot.path, &change.path);
-                    // Files that only left the snapshot, such as one ignored
-                    // since, are not the turn's doing.
                     if !listed.remove(&shown) {
                         continue;
                     }
@@ -348,7 +304,6 @@ impl CheckpointStore {
             }
             unknown.extend(listed.into_iter().cloned());
         }
-        // Known from another of the turns after all.
         for (path, work) in &work {
             for file in work.files.keys() {
                 unknown.remove(&shown(path, file));
@@ -357,7 +312,6 @@ impl CheckpointStore {
         Ok((work, unknown))
     }
 
-    /// Adds one repository to the plan and returns what identifies its part.
     fn plan_site(
         &self,
         site: Site,
@@ -389,14 +343,16 @@ impl CheckpointStore {
                 let file = path_from_bytes(file);
                 file.starts_with(nested) || nested.starts_with(&file)
             });
+            let ignored_file_present = || {
+                current.is_none()
+                    && Target::new(&base.workspace, file).is_none_or(|file| file.is_occupied())
+            };
             let reason = if inside_other {
                 Some(KeptReason::NotRecorded)
-            } else if !recorded(current) || !recorded(wanted.target.as_ref()) {
-                Some(KeptReason::ContentNotRecorded)
-            } else if current.is_none()
-                && Target::new(&base.workspace, file).is_none_or(|file| file.is_occupied())
+            } else if !recorded(current)
+                || !recorded(wanted.target.as_ref())
+                || ignored_file_present()
             {
-                // It is there, but ignored: snapshots leave it out.
                 Some(KeptReason::ContentNotRecorded)
             } else {
                 None
@@ -424,7 +380,6 @@ impl CheckpointStore {
                     (_, None) => FileChange::Delete,
                     _ => FileChange::Restore,
                 },
-                // Not among the turns' files: it is in the way of one.
                 edited: edited.get(change.path.as_slice()).copied().unwrap_or(true),
             });
         }
@@ -442,8 +397,6 @@ impl CheckpointStore {
         let folder = folder_of(workspace.root, path)?;
         let repo = self.repository(workspace.project_id, key);
         open_shadow(&repo)?;
-        // A repository elsewhere keeps its snapshots, and those of what is
-        // inside it, under its own path.
         let elsewhere = Path::new(path).is_absolute().then(|| {
             let recorded = folder.ancestors().find(|outer| {
                 let reference = elsewhere_reference(workspace.thread_id, &outer.to_string_lossy());
@@ -474,8 +427,6 @@ impl CheckpointStore {
         })
     }
 
-    /// Another thread's agent may be working in the same files. Its turn has
-    /// recorded where, and any turn that starts now waits for this lock.
     fn refuse_busy<'a>(
         &self,
         workspace: Workspace<'_>,
@@ -505,9 +456,6 @@ impl CheckpointStore {
     }
 }
 
-/// A thread can move to a worktree of its own between turns. Its earlier turns
-/// changed the files it left behind, which are not its to write any more, and
-/// the same names in the worktree are other files.
 fn refuse_moved<'a>(
     workspace: Workspace<'_>,
     turns: impl IntoIterator<Item = &'a Checkpoint>,
@@ -525,7 +473,6 @@ fn refuse_moved<'a>(
     Ok(())
 }
 
-/// Commits both sides of a planned swap to the thread's snapshots.
 fn commit_both(
     workspace: Workspace<'_>,
     run_id: &RunId,
@@ -551,8 +498,6 @@ fn commit_both(
     })
 }
 
-/// The folder a repository's files are in, if it is still there and still a
-/// repository. The way there from the thread's folder must not be a link.
 fn folder_of(root: &str, path: &str) -> Result<PathBuf, String> {
     let root = Path::new(root);
     let folder = root.join(path);
@@ -607,7 +552,6 @@ fn changes(store: &Base, before: &str, after: &str) -> Result<Vec<Change>, Strin
     Ok(parse_changes(&raw))
 }
 
-/// Reads `:<old mode> <new mode> <old id> <new id> <status> NUL <path> NUL`.
 fn parse_changes(raw: &[u8]) -> Vec<Change> {
     let mut records = records(raw);
     let mut changes = Vec::new();
@@ -635,13 +579,11 @@ fn parse_changes(raw: &[u8]) -> Vec<Change> {
     changes
 }
 
-/// How `tree` holds the files in `wanted`.
 fn entries(
     base: &Base,
     tree: &str,
     wanted: &BTreeMap<Vec<u8>, Wanted>,
 ) -> Result<HashMap<Vec<u8>, Entry>, String> {
-    // `<mode> <type> <id> TAB <path> NUL`
     let listed = base.git_bytes(&["ls-tree", "-r", "-z", "--full-tree", tree], None, false)?;
     Ok(records(&listed)
         .filter_map(|record| {
@@ -664,8 +606,6 @@ fn entries(
 }
 
 impl Base {
-    /// `tree` with some files replaced or, without an entry, removed. A file
-    /// takes the place of a folder of the same name, and the other way round.
     fn tree_with(
         &self,
         tree: &str,
@@ -696,7 +636,6 @@ impl Base {
         result
     }
 
-    /// Which of `entries` stand in for a file recorded by size and time.
     fn stand_ins<'a>(
         &self,
         entries: impl Iterator<Item = &'a Entry>,
@@ -710,7 +649,6 @@ impl Base {
         }
         let mut blobs = Blobs::open(self.command(&["cat-file", "--batch"], false))?;
         for id in ids {
-            // A submodule's id names nothing in this store.
             if blobs.read(id).is_ok_and(|content| is_stand_in(&content)) {
                 found.insert(id.to_owned());
             }

@@ -1,13 +1,9 @@
-//! Assembles what a provider needs to continue a thread's conversation.
-
 use crate::attachments::AttachmentCache;
 use meridian_core::domain::{MessageRole, ThreadState};
 use meridian_core::handoff::{Conversation, MessageFiles, conversation};
 use meridian_core::ids::{MessageId, RunId};
 use meridian_store::Store;
 
-/// The newest earlier messages whose files are put back on disk for a new
-/// session to read.
 const MESSAGES_WITH_FILES: usize = 8;
 
 pub(crate) async fn conversation_for(
@@ -26,8 +22,6 @@ pub(crate) async fn conversation_for(
             && !message.attachments.is_empty()
     });
     for message in earlier.take(MESSAGES_WITH_FILES) {
-        // An unreadable old file is named without a path rather than
-        // stopping the turn.
         match attachment_cache.materialize(store, message).await {
             Ok(attachments) => {
                 let paths = attachments.into_iter().map(|file| file.path).collect();

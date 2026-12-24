@@ -1,5 +1,3 @@
-//! Hourly deletion of threads whose archive retention ended.
-
 use crate::terminal::TerminalService;
 use crate::{
     RuntimeError, RuntimeRequest, RuntimeResult, WorkspaceEffects, submit_accepted, worktree,
@@ -15,8 +13,6 @@ use tokio::sync::{mpsc, watch};
 const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const RETENTION_PAGE: usize = 64;
 
-/// Deletes archived threads once their retention ends, through the same
-/// command path as a manual delete.
 #[derive(Clone)]
 pub(crate) struct RetentionSweep {
     pub(crate) store: Store,
@@ -57,7 +53,6 @@ impl RetentionSweep {
             };
             after = last.archived_at.map(|at| (at, last.id.clone()));
             for thread in page {
-                // Deleting would discard uncommitted work; the user decides.
                 if self.has_unsaved_worktree(&thread).await {
                     continue;
                 }
@@ -76,7 +71,6 @@ impl RetentionSweep {
                         deleted += 1;
                     }
                     Ok(_) => {}
-                    // Deleted or reopened by the user since the page was read.
                     Err(RuntimeError::CommandRejected(
                         CommandRejection::ThreadMissing | CommandRejection::ThreadBusy,
                     )) => {}

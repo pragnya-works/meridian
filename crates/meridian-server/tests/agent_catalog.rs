@@ -1,5 +1,3 @@
-//! End-to-end coverage for the agent catalog over the websocket.
-
 use futures_util::{SinkExt, StreamExt};
 use meridian_provider::ProviderRegistry;
 use meridian_provider::agents::LaunchAgent;

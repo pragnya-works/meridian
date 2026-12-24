@@ -1,6 +1,3 @@
-//! A runtime that runs sub-agents for scripted agents which have none, and
-//! the test's hold on those agents.
-
 use crate::app::{App, launch};
 use crate::tool_agent::{GATES_VAR, SLOW_VAR, STEERS_VAR};
 use meridian_core::domain::{
@@ -21,8 +18,6 @@ use tokio::time::{Duration, timeout};
 pub const AGENT_VAR: &str = "MERIDIAN_TOOL_AGENT";
 const LIMIT: Duration = Duration::from_secs(30);
 
-/// The gates scripted agents wait at. Each arrival is a live connection, so
-/// its end shows that the agent behind it is gone.
 pub struct Gates {
     pub address: String,
     arrivals: Mutex<mpsc::UnboundedReceiver<(String, TcpStream)>>,
@@ -73,12 +68,10 @@ impl Gates {
         waiting.entry(name.to_owned()).or_default().push(stream);
     }
 
-    /// Waits until an agent is held at `name`.
     pub async fn arrived(&self, name: &str) {
         self.held(name, 1).await;
     }
 
-    /// Waits until `count` agents are held at `name`.
     pub async fn held(&self, name: &str, count: usize) {
         let mut held = Vec::new();
         for _ in 0..count {
@@ -89,13 +82,11 @@ impl Gates {
         }
     }
 
-    /// Lets one agent held at `name` go on.
     pub async fn open(&self, name: &str) {
         let mut stream = self.take(name).await;
         stream.write_all(b"go\n").await.unwrap();
     }
 
-    /// Waits until the agent held at `name` has ended its prompt or died.
     pub async fn abandoned(&self, name: &str) {
         let mut stream = self.take(name).await;
         let mut rest = Vec::new();
@@ -104,7 +95,6 @@ impl Gates {
             .ok();
     }
 
-    /// Whether anyone is held at `name` right now.
     pub async fn anyone_at(&self, name: &str) -> bool {
         let mut arrivals = self.arrivals.lock().await;
         let mut waiting = self.waiting.lock().await;
@@ -115,7 +105,6 @@ impl Gates {
     }
 }
 
-/// A scripted agent registered as `name`, with `flags` set in its process.
 pub fn agent(name: &str, gates: &str, flags: &[&str]) -> AcpProvider {
     let program = std::env::current_exe().unwrap();
     let mut env = vec![
@@ -133,18 +122,15 @@ pub fn agent(name: &str, gates: &str, flags: &[&str]) -> AcpProvider {
     })
 }
 
-/// A `do:` prompt.
 pub fn script(steps: Value) -> String {
     format!("do:{steps}")
 }
 
-/// The step that gives the task to the agent that is slow to start.
 pub fn delegate_slow(title: &str, steps: Value) -> Value {
     let args = json!({"title": title, "agent": "slow", "task": script(steps)});
     json!({"tool": "delegate_task", "args": args})
 }
 
-/// The step that starts a sub-agent with its own steps.
 pub fn delegate(title: &str, steps: Value) -> Value {
     json!({"tool": "delegate_task", "args": {"title": title, "task": script(steps)}})
 }
@@ -154,7 +140,6 @@ pub struct Stage {
     pub gates: Gates,
 }
 
-/// How the thread's agent is set up.
 #[derive(Clone)]
 pub struct Setup {
     pub mode: RuntimeMode,
@@ -192,7 +177,6 @@ impl Stage {
         Self::with(setup, Gates::new().await).await
     }
 
-    /// A stage whose agents wait at `gates`, which may outlive it.
     pub async fn with(setup: Setup, gates: Gates) -> Self {
         let data = tempfile::tempdir().unwrap();
         let runtime = runtime(data.path(), &gates.address, setup.steers).await;
@@ -212,7 +196,6 @@ impl Stage {
             .unwrap();
     }
 
-    /// Starts a turn whose agent follows `steps`.
     pub async fn turn(&self, steps: Value) {
         self.say(script(steps)).await;
     }
@@ -222,8 +205,6 @@ impl Stage {
         row(&state, title).unwrap().id.clone()
     }
 
-    /// Waits for every run to end, and returns the state. Nothing of an ended
-    /// turn is left open, on screen or waiting for the user.
     pub async fn done(&self) -> ThreadState {
         let state = self.app.finished().await;
         let open = state.turn_items.iter().filter(|item| item.status.is_open());
@@ -250,7 +231,6 @@ pub fn row<'a>(state: &'a ThreadState, title: &str) -> Option<&'a TurnItem> {
     rows.next_back()
 }
 
-/// What the thread's own agent replied, all of it.
 pub fn replies(state: &ThreadState) -> String {
     let replies = state
         .messages
@@ -259,7 +239,6 @@ pub fn replies(state: &ThreadState) -> String {
     replies.map(|message| message.text.as_str()).collect()
 }
 
-/// Waits until `count` rows of sub-agents have the status `status`.
 pub async fn rows_in(stage: &Stage, status: TurnItemStatus, count: usize) -> ThreadState {
     let reached = |state: &ThreadState| {
         let rows = state.turn_items.iter().filter(|item| item.launches_agent());
@@ -268,7 +247,6 @@ pub async fn rows_in(stage: &Stage, status: TurnItemStatus, count: usize) -> Thr
     stage.app.wait(reached).await
 }
 
-/// What the sub-agent behind `launch` said.
 pub fn said(state: &ThreadState, launch: &TurnItemId) -> String {
     let said = state.turn_items.iter().filter(|item| {
         item.parent_item_id.as_ref() == Some(launch) && item.kind == TurnItemKind::AssistantMessage

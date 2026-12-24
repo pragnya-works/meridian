@@ -1,10 +1,3 @@
-//! Folders a new project can open: what a typed path names or completes to,
-//! and the repositories the user worked in most recently.
-//!
-//! Every lookup is bounded: it reads one directory for a typed path and a
-//! fixed set of parent directories for recent repositories, stops after a
-//! fixed number of entries or a deadline, and runs on a blocking worker.
-
 use crate::{Runtime, RuntimeError, RuntimeResult};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -13,24 +6,14 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Longest query read at all; longer text names no folder.
 pub const MAX_QUERY_BYTES: usize = 4096;
-/// Completions listed for one typed path.
 pub const MAX_MATCHES: usize = 8;
-/// Recent repositories listed when nothing is typed.
 pub const MAX_RECENT: usize = 5;
-/// Directory entries read from any one directory.
 const MAX_ENTRIES: usize = 4096;
-/// Directory entries read from one parent while looking for recent work.
 const MAX_RECENT_ENTRIES: usize = 512;
-/// Parent directories searched for recent work.
 const MAX_PARENTS: usize = 24;
-/// How long the recent-work search may take, so a slow disk or network
-/// mount cannot hold the popover open on an empty list.
 const RECENT_BUDGET: Duration = Duration::from_millis(250);
-/// Bytes read from a `.git` file or `HEAD`; both are one short line.
 const MAX_GIT_POINTER_BYTES: u64 = 1024;
-/// Where people commonly keep repositories, under the home directory.
 const COMMON_PARENTS: &[&str] = &[
     "",
     "Code",
@@ -52,47 +35,36 @@ const COMMON_PARENTS: &[&str] = &[
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderQuery {
-    /// A path as typed: absolute, `~`-relative, or relative to the home
-    /// directory. Empty asks for recent repositories.
     pub query: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Folder {
     pub name: String,
-    /// Absolute, the way a project's workspace root stores it.
     pub path: String,
-    /// The folder is the root of a Git repository or worktree.
     pub repository: bool,
-    /// The checked-out branch, when the repository is on one.
     pub branch: Option<String>,
-    /// A project already opens this folder.
     pub project: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FolderListing {
-    /// Nothing typed: repositories with the most recent Git activity that
-    /// no project opens yet.
-    Recent { folders: Vec<Folder> },
-    /// `exact` is the folder the path itself names; `folders` are the other
-    /// folders it completes to, best first.
+    Recent {
+        folders: Vec<Folder>,
+    },
     Matches {
         exact: Option<Folder>,
         folders: Vec<Folder>,
     },
-    /// Nothing is at the path. `nearest` is a sibling whose name is a likely
-    /// typo of the one typed.
-    Missing { nearest: Option<Folder> },
-    /// The path names a file.
+    Missing {
+        nearest: Option<Folder>,
+    },
     NotAFolder,
-    /// The directory the path points into cannot be read.
     Unreadable,
 }
 
 impl Runtime {
-    /// Answers the add-project popover for one query.
     pub async fn folders(&self, input: FolderQuery) -> RuntimeResult<FolderListing> {
         let roots = self
             .list_projects()
@@ -107,8 +79,6 @@ impl Runtime {
     }
 }
 
-/// The listing for `query`, with `~` and relative paths resolved against
-/// `home` and folders in `roots` marked as projects.
 pub fn list(query: &str, home: Option<&Path>, roots: &HashSet<PathBuf>) -> FolderListing {
     if query.len() > MAX_QUERY_BYTES || query.contains('\0') {
         return FolderListing::Missing { nearest: None };
@@ -131,7 +101,6 @@ pub fn list(query: &str, home: Option<&Path>, roots: &HashSet<PathBuf>) -> Folde
             (Some(parent), Some(name)) => {
                 (parent.to_path_buf(), name.to_string_lossy().into_owned())
             }
-            // The filesystem root names itself and completes to its children.
             _ => (path.clone(), String::new()),
         }
     };
@@ -171,7 +140,6 @@ pub fn list(query: &str, home: Option<&Path>, roots: &HashSet<PathBuf>) -> Folde
     FolderListing::Missing { nearest }
 }
 
-/// Expands `~` and resolves a relative path against the home directory.
 fn resolve(query: &str, home: Option<&Path>) -> Option<PathBuf> {
     let rest = query.strip_prefix('~');
     match rest {
@@ -179,14 +147,12 @@ fn resolve(query: &str, home: Option<&Path>) -> Option<PathBuf> {
         Some(rest) if rest.starts_with(std::path::is_separator) => {
             Some(home?.join(rest.trim_start_matches(std::path::is_separator)))
         }
-        // `~user` is another account's home; it is not resolved.
         Some(_) => None,
         None if Path::new(query).is_absolute() => Some(PathBuf::from(query)),
         None => Some(home?.join(query)),
     }
 }
 
-/// Names of the directories in `parent`, at most [`MAX_ENTRIES`] of them.
 fn read_folders(parent: &Path) -> std::io::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(parent)?.take(MAX_ENTRIES) {
@@ -201,7 +167,6 @@ fn read_folders(parent: &Path) -> std::io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// A directory, or a link to one.
 fn is_folder(entry: &fs::DirEntry) -> bool {
     match entry.file_type() {
         Ok(kind) if kind.is_dir() => true,
@@ -210,13 +175,9 @@ fn is_folder(entry: &fs::DirEntry) -> bool {
     }
 }
 
-/// What makes two paths the same folder. A case-insensitive volume, such as
-/// the default macOS one, and symbolic links give one folder many spellings,
-/// so folders are told apart by the directory itself, never by the path.
 #[cfg(unix)]
 type FolderId = (u64, u64);
 
-/// The device and inode of the directory `path` leads to, links followed.
 #[cfg(unix)]
 fn folder_id(path: &Path) -> Option<FolderId> {
     use std::os::unix::fs::MetadataExt;
@@ -232,8 +193,6 @@ fn folder_id(path: &Path) -> Option<FolderId> {
     fs::canonicalize(path).ok()
 }
 
-/// The project roots that exist, by folder, each with the path its project
-/// stores.
 fn projects(roots: &HashSet<PathBuf>) -> HashMap<FolderId, &Path> {
     roots
         .iter()
@@ -241,8 +200,6 @@ fn projects(roots: &HashSet<PathBuf>) -> HashMap<FolderId, &Path> {
         .collect()
 }
 
-/// The folder at `path`. A folder a project opens is reported at the path
-/// the project stores, however `path` spells it.
 fn folder(path: &Path, projects: &HashMap<FolderId, &Path>) -> Folder {
     let repository = git_dir(path);
     let root = folder_id(path).and_then(|id| projects.get(&id).copied());
@@ -258,7 +215,6 @@ fn folder(path: &Path, projects: &HashMap<FolderId, &Path>) -> Folder {
     }
 }
 
-/// The Git directory of a repository or worktree rooted at `path`.
 fn git_dir(path: &Path) -> Option<PathBuf> {
     let dot = path.join(".git");
     let metadata = fs::symlink_metadata(&dot).ok()?;
@@ -268,14 +224,12 @@ fn git_dir(path: &Path) -> Option<PathBuf> {
     if !metadata.is_file() {
         return None;
     }
-    // A worktree or submodule points at its Git directory from a file.
     let pointer = read_short(&dot)?;
     let target = pointer.trim().strip_prefix("gitdir:")?.trim();
     let target = path.join(target);
     target.is_dir().then_some(target)
 }
 
-/// The branch `HEAD` is on; none while detached.
 fn branch(git_dir: &Path) -> Option<String> {
     let head = read_short(&git_dir.join("HEAD"))?;
     let name = head.trim().strip_prefix("ref:")?.trim();
@@ -293,9 +247,6 @@ fn read_short(path: &Path) -> Option<String> {
     Some(text)
 }
 
-/// Repositories next to the user's projects and in the usual places under
-/// the home directory, most recently active first. Each folder is searched
-/// and listed once however many of those paths lead to it.
 fn recent(
     home: Option<&Path>,
     roots: &HashSet<PathBuf>,
@@ -359,8 +310,6 @@ fn recent(
         .collect()
 }
 
-/// When Git last changed the repository: the index moves on staging,
-/// commits and checkouts; `HEAD` on commits and branch switches.
 fn activity(git_dir: &Path) -> SystemTime {
     ["index", "HEAD"]
         .iter()
@@ -369,7 +318,6 @@ fn activity(git_dir: &Path) -> SystemTime {
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-/// The name closest to `typed` within a typo's distance, if any.
 fn nearest<'a>(typed: &str, names: impl Iterator<Item = &'a String>) -> Option<&'a String> {
     let typed = typed.to_lowercase().chars().collect::<Vec<_>>();
     if typed.is_empty() || typed.len() > 255 {
@@ -386,7 +334,6 @@ fn nearest<'a>(typed: &str, names: impl Iterator<Item = &'a String>) -> Option<&
         .map(|(_, name)| name)
 }
 
-/// Levenshtein distance, or none once it must exceed `limit`.
 fn edit_distance(a: &[char], b: &[char], limit: usize) -> Option<usize> {
     if a.len().abs_diff(b.len()) > limit {
         return None;
@@ -480,7 +427,6 @@ mod tests {
         assert_eq!(names(&folders), ["atlas-marketing"]);
         assert!(!folders[0].project);
 
-        // A trailing separator names the folder itself and lists its children.
         fs::create_dir_all(code.join("atlas/src")).unwrap();
         let FolderListing::Matches { exact, folders } =
             list("~/Code/atlas/", Some(home.path()), &roots)
@@ -620,7 +566,6 @@ mod tests {
         let code = home.path().join("Code");
         repository(&code.join("meridian"), "main");
         repository(&code.join("atlas"), "main");
-        // `~/projects` is searched too, and here it leads to `~/Code`.
         std::os::unix::fs::symlink(&code, home.path().join("projects")).unwrap();
         let root = home.path().join("projects/meridian");
         let roots = HashSet::from([root.clone()]);
@@ -650,7 +595,6 @@ mod tests {
         assert!(folders[1].project);
         assert_eq!(folders[1].path, stored);
 
-        // On a case-insensitive volume, the macOS default, `~/code` is `~/Code`.
         if home.path().join("cODE").is_dir() {
             let FolderListing::Matches { exact, .. } =
                 list("~/code/MERIDIAN", Some(home.path()), &roots)
@@ -689,7 +633,6 @@ mod tests {
         assert_eq!(list("~someone/code", Some(home.path()), &roots), none);
         assert_eq!(list("code", None, &roots), none);
 
-        // One byte under the limit is still read as a path.
         let folder = home.path().join("x");
         fs::create_dir_all(&folder).unwrap();
         let typed = format!("{}/", folder.display());
@@ -708,7 +651,6 @@ mod tests {
         let locked = home.path().join("locked");
         fs::create_dir_all(&locked).unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        // Root reads anything, so the check only holds for other users.
         let readable = fs::read_dir(&locked).is_ok();
         let listing = list("~/locked/a", Some(home.path()), &HashSet::new());
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();

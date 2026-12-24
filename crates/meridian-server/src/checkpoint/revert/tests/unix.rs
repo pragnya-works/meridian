@@ -1,5 +1,3 @@
-//! Links, permissions and names only Unix has.
-
 use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -57,7 +55,6 @@ fn nothing_is_written_through_a_link_out_of_the_folder() {
     case.turn(|case| case.write("src/lib.rs", "two\n"));
     std::fs::remove_dir_all(case.app.join("src")).unwrap();
     symlink(&outside, case.app.join("src")).unwrap();
-    // The link itself gives way, and comes back.
     assert_eq!(
         files(&case.preview(0)),
         [("src", Delete, true), ("src/lib.rs", Recreate, true)]
@@ -105,7 +102,6 @@ fn a_folder_that_cannot_be_written_keeps_its_files_and_the_rest_goes_on() {
     let locked = case.app.join("src");
     set_mode(&locked, 0o555);
     if std::fs::write(locked.join("probe"), "").is_ok() {
-        // Running as root, whom permissions do not stop.
         return;
     }
     let applied = case.revert(0);
@@ -124,7 +120,6 @@ fn a_name_that_is_not_text_is_restored() {
     let mut case = Case::new();
     let name = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
     if std::fs::write(case.app.join(name), "one\n").is_err() {
-        // Not every disk takes such a name.
         return;
     }
     case.turn(|case| std::fs::write(case.app.join(name), "two\n").unwrap());

@@ -13,8 +13,6 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{Notify, broadcast};
 use tokio::time::{Duration, timeout};
 
-/// Writes the prompt into the turn's workspace, then finishes; or, for a
-/// prompt of "hold", waits until released. Records every closed session.
 #[derive(Default)]
 struct Probe {
     closes: Mutex<HashMap<ThreadId, usize>>,
@@ -91,8 +89,6 @@ async fn wait_until(notify: &Notify, ready: impl Fn() -> bool) {
     .expect("timed out waiting for the provider");
 }
 
-/// File cleanup runs on a blocking worker and reports nothing, so its result
-/// is read back from disk until a bounded deadline.
 async fn wait_until_removed(path: &Path) {
     timeout(Duration::from_secs(10), async {
         while tokio::fs::try_exists(path).await.unwrap() {
@@ -123,7 +119,6 @@ async fn wait_for_run(
     .expect("timed out waiting for the run");
 }
 
-/// Runs git in `cwd` as a fixed test identity and returns its output.
 async fn git(cwd: &Path, args: &[&str]) -> String {
     let output = tokio::process::Command::new("git")
         .env_remove("GIT_DIR")
@@ -233,7 +228,6 @@ impl Host {
         }
     }
 
-    /// Starts a thread and returns it with its first run.
     async fn thread(
         &mut self,
         project_id: &ProjectId,
@@ -349,7 +343,6 @@ async fn deleting_a_project_removes_every_thread_and_its_files_but_not_the_folde
         );
     }
 
-    // The open thread's session is released; the archived one was already.
     wait_until(&probe.progress, || probe.closes(&isolated) == 1).await;
     assert_eq!(probe.closes(&archived), 1);
     assert_eq!(probe.closes(&other), 0);
@@ -360,7 +353,6 @@ async fn deleting_a_project_removes_every_thread_and_its_files_but_not_the_folde
         "the deleted thread's shell is closed"
     );
 
-    // The project folder and the thread's commits are the user's.
     assert_eq!(
         tokio::fs::read_to_string(host.workspace.join("base.txt"))
             .await
@@ -391,7 +383,6 @@ async fn deleting_a_project_removes_every_thread_and_its_files_but_not_the_folde
         .unwrap_err();
     assert_eq!(again.to_string(), "project does not exist");
 
-    // The deletion is durable.
     drop(host.runtime);
     let (runtime, _) = Host::start(&host.temp, &host.probe).await;
     host.runtime = runtime;

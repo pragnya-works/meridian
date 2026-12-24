@@ -1,6 +1,3 @@
-//! The runtime's file reverts: what one would do, asking for it, undoing it,
-//! and the outbox worker that carries it out.
-
 use crate::checkpoint::CheckpointStore;
 use crate::checkpoint::revert::{Applied, Workspace};
 use crate::turn_snapshots::thread_folder;
@@ -18,18 +15,15 @@ use meridian_core::revert::{
 use meridian_store::Store;
 use tokio::sync::{mpsc, oneshot};
 
-/// What a revert is about to replace, and the files it leaves alone.
 type Found = (Vec<RepositorySnapshot>, Vec<KeptFile>);
 
 impl Runtime {
-    /// What taking back the turn, and every later one, would do to files.
     pub async fn preview_revert(
         &self,
         thread_id: ThreadId,
         checkpoint_id: CheckpointId,
     ) -> RuntimeResult<RevertPreview> {
         let state = self.store.load_thread(thread_id.clone()).await?;
-        // Refuses what the request itself would refuse.
         let request = OrchestrationCommand::CheckpointRevertRequest {
             command_id: CommandId::new(),
             thread_id,
@@ -48,7 +42,6 @@ impl Runtime {
         .await
     }
 
-    /// Records the revert the user confirmed for the outbox to carry out.
     pub async fn revert_files(
         &self,
         thread_id: ThreadId,
@@ -78,7 +71,6 @@ impl Runtime {
     }
 }
 
-/// The turn a revert starts at and every later one, oldest first.
 fn turns_from(state: &ThreadState, start: &CheckpointId) -> Vec<Checkpoint> {
     let first = state
         .checkpoints
@@ -95,7 +87,6 @@ fn turns_from(state: &ThreadState, start: &CheckpointId) -> Vec<Checkpoint> {
     turns
 }
 
-/// Where a new revert records what it replaces.
 fn snapshots(effects: &WorkspaceEffects) -> RuntimeResult<CheckpointStore> {
     effects.capture().ok_or_else(|| {
         RuntimeError::Revert(
@@ -104,7 +95,6 @@ fn snapshots(effects: &WorkspaceEffects) -> RuntimeResult<CheckpointStore> {
     })
 }
 
-/// A thread's folder and the snapshots of it.
 struct Files {
     store: CheckpointStore,
     thread: Thread,
@@ -129,7 +119,6 @@ impl Files {
         })
     }
 
-    /// Off the async workers: this reads and writes files and runs Git.
     async fn run<T: Send + 'static>(
         self,
         work: impl FnOnce(&CheckpointStore, Workspace<'_>) -> Result<T, String> + Send + 'static,
@@ -148,8 +137,6 @@ impl Files {
     }
 }
 
-/// Carries out the revert or undo recorded on a checkpoint and reports how it
-/// went. A worker that restarts finds it running and goes on with it.
 pub(crate) async fn execute(
     thread_id: ThreadId,
     checkpoint_id: CheckpointId,
@@ -168,7 +155,6 @@ pub(crate) async fn execute(
         return Ok(());
     };
     let changed = change_files(state, &checkpoint_id, revert, store, tx.clone(), effects).await;
-    // Turns wait for a running revert, so every failure has to end it.
     let result = match changed {
         Ok(Applied { files, kept }) => RevertResult::Finished { files, kept },
         Err(error) => RevertResult::Failed {
@@ -182,7 +168,6 @@ pub(crate) async fn execute(
         result,
     };
     match submit_command(tx, settled).await {
-        // The thread was deleted meanwhile.
         Err(RuntimeError::CommandRejected(CommandRejection::ThreadMissing)) => Ok(()),
         result => result,
     }
@@ -198,7 +183,6 @@ async fn change_files(
 ) -> RuntimeResult<Applied> {
     let turns = turns_from(&state, checkpoint_id);
     if !revert.repositories.is_empty() {
-        // Recorded already, so this works with snapshots turned off since.
         let recorded = effects.checkpoints.clone().ok_or_else(|| {
             RuntimeError::Revert("The snapshots of these turns are no longer there.".to_owned())
         })?;
@@ -219,8 +203,6 @@ async fn change_files(
             .await;
     }
     let files = Files::of(store, snapshots(effects)?, state.thread).await?;
-    // The worker keeps the project locked while what it found is stored, and
-    // writes the first file only once it is.
     let (found_tx, found) = oneshot::channel::<Found>();
     let (stored, stored_rx) = oneshot::channel();
     let thread_id = files.thread.id.clone();
@@ -234,7 +216,6 @@ async fn change_files(
         })
     });
     let record = async {
-        // Without an answer the plan no longer held, and `changes` says so.
         let Ok((repositories, kept)) = found.await else {
             return;
         };
@@ -246,7 +227,6 @@ async fn change_files(
             kept,
         };
         let result = submit_command(tx, started).await;
-        // A worker that is gone has written nothing.
         let _ = stored.send(result.map_err(|error| error.to_string()));
     };
     tokio::join!(changes, record).0

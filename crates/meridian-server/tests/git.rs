@@ -1,6 +1,3 @@
-//! Commit, push and pull requests through the runtime against real Git
-//! repositories and a local bare remote.
-
 use async_trait::async_trait;
 use meridian_core::domain::{InteractionMode, ModelSelection, RunStatus, RuntimeMode};
 use meridian_core::git::{
@@ -24,8 +21,6 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tokio::time::{Duration, timeout};
 
-/// Writes the file its prompt names, then finishes the turn. Drafts come
-/// from the replay provider.
 struct WritingAgent;
 
 #[async_trait]
@@ -80,7 +75,6 @@ impl ProviderDriver for WritingAgent {
     }
 }
 
-/// A host that serves every remote and records what it was asked to open.
 #[derive(Default)]
 struct RecordingHost {
     opened: Mutex<Vec<(String, String, String, bool)>>,
@@ -144,8 +138,6 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(args)
         .current_dir(cwd)
-        // Keeps a hostile process environment out of the fixture itself, so
-        // a green run proves the server's own scrubbing.
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_LITERAL_PATHSPECS")
@@ -160,7 +152,6 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-/// A repository on `main` with one commit, pushed to a bare `origin`.
 fn repository(root: &Path) -> (PathBuf, PathBuf) {
     let remote = root.join("remote.git");
     let repo = root.join("repo");
@@ -238,7 +229,6 @@ async fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    /// A thread whose finished first turn wrote `file`.
     async fn thread(&mut self, file: &str, isolated: bool) -> ThreadId {
         let thread_id = ThreadId::new();
         self.runtime
@@ -306,7 +296,6 @@ impl Fixture {
         .expect("timed out waiting for an event");
     }
 
-    /// Requests an operation and waits for its committed outcome.
     async fn run(
         &mut self,
         thread_id: &ThreadId,
@@ -328,7 +317,6 @@ impl Fixture {
                 if operation.id == operation_id && operation.status.is_terminal())
         })
         .await;
-        // The durable record, not the event, is what every client reads.
         self.runtime
             .load_thread(thread_id.clone())
             .await
@@ -368,7 +356,6 @@ async fn a_worktree_thread_commits_pushes_and_opens_a_pull_request() {
     assert_eq!(uncommitted.files[0].path, "feature.txt");
     assert_eq!(uncommitted.files[0].change, FileChange::Added);
     assert!(uncommitted.patch.contains("+agent work"));
-    // Reading the untracked file must not stage it in the thread's index.
     assert_eq!(git(&worktree, &["diff", "--cached", "--name-only"]), "");
 
     let message = fixture
@@ -407,7 +394,6 @@ async fn a_worktree_thread_commits_pushes_and_opens_a_pull_request() {
         git(&worktree, &["log", "-1", "--format=%an <%ae>"]),
         "Dev <dev@example.com>"
     );
-    // The project's own checkout never moved.
     assert_eq!(git(&fixture.repo, &["rev-parse", "HEAD"]), main_head);
     assert_eq!(git(&fixture.repo, &["status", "--porcelain"]), "");
 
@@ -459,7 +445,6 @@ async fn a_worktree_thread_commits_pushes_and_opens_a_pull_request() {
         vec![(branch.clone(), "main".to_owned(), draft.title, true)]
     );
 
-    // Asking again returns the open pull request instead of a second one.
     let again = fixture
         .run(
             &thread_id,
@@ -494,7 +479,6 @@ async fn a_rejected_push_is_durable_state_and_force_is_never_used() {
         GitOperationStatus::Succeeded
     );
 
-    // Someone else pushes to the thread's branch.
     let other = fixture._temp.path().join("other");
     git(
         fixture._temp.path(),
@@ -596,13 +580,11 @@ async fn a_commit_repeated_after_a_restart_is_not_made_twice() {
     let first = git::commit(checkout, "Add a", &paths, false, before.as_deref())
         .await
         .unwrap();
-    // The worker ran again with the HEAD it recorded the first time.
     let repeated = git::commit(checkout, "Add a", &paths, false, before.as_deref())
         .await
         .unwrap();
     assert_eq!(repeated.commit, first.commit);
     assert_eq!(git(&repo, &["rev-list", "--count", "main..feature"]), "1");
-    // Only the selected file was committed; the other stays untracked.
     assert_eq!(git(&repo, &["status", "--porcelain"]), "?? b.txt");
 
     let nothing = git::commit(checkout, "Add a", &paths, false, None).await;
@@ -675,9 +657,6 @@ async fn a_first_commit_interrupted_by_a_restart_finishes_once() {
     assert_eq!(git(&repo, &["rev-list", "--count", "HEAD"]), "1");
 }
 
-/// The first host process starts a commit on `repo`'s `feature` branch and
-/// Git makes it, then the process dies before recording the outcome. The
-/// next process must record that commit, not make another or fail.
 async fn finishes_once_after_a_restart(root: &Path, repo: &Path) {
     use meridian_core::orchestration::{OrchestrationCommand, Orchestrator};
     let repo = repo.to_path_buf();
@@ -686,7 +665,6 @@ async fn finishes_once_after_a_restart(root: &Path, repo: &Path) {
     let project_id = ProjectId::new();
     let thread_id = ThreadId::new();
     let operation_id = GitOperationId::new();
-    // What the worker records as it starts.
     let before = git::head_before_write(&repo).await;
     assert!(before.is_some());
     {
@@ -791,20 +769,17 @@ async fn a_staged_rename_commits_as_one_rename() {
     std::fs::write(repo.join("old.rs"), "fn one() {}\n").unwrap();
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "Add old"]);
-    // `git mv` stages both halves of the rename at once.
     git(&repo, &["mv", "old.rs", "new.rs"]);
     std::fs::write(repo.join("unrelated.txt"), "u\n").unwrap();
     let checkout = Checkout {
         cwd: &repo,
         branch: Some("feature"),
     };
-    // The row the user checked carries both paths, like the panel sends.
     let paths = ["new.rs".to_owned(), "old.rs".to_owned()];
     let outcome = git::commit(checkout, "Rename old to new", &paths, false, None)
         .await
         .unwrap();
     assert!(outcome.commit.is_some());
-    // One rename in the commit, nothing split and nothing left behind.
     let diff = git(
         &repo,
         &[
@@ -828,7 +803,6 @@ async fn an_unstaged_rename_commits_as_one_rename() {
     std::fs::write(repo.join("old.rs"), "fn one() {}\n").unwrap();
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "Add old"]);
-    // A plain `mv`: the deletion is in no index entry yet.
     std::fs::rename(repo.join("old.rs"), repo.join("new.rs")).unwrap();
     let checkout = Checkout {
         cwd: &repo,
@@ -853,7 +827,6 @@ async fn an_unstaged_rename_commits_as_one_rename() {
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
 }
 
-/// Writes each `(path, contents)` under `root`, creating folders.
 fn write_files(root: &Path, files: &[(&str, &str)]) {
     for (path, contents) in files {
         let path = root.join(path);
@@ -862,7 +835,6 @@ fn write_files(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
-/// The diff's files as `(change, previous, path)`, sorted by path.
 fn listed(diff: &git::GitDiff) -> Vec<(FileChange, Option<&str>, &str)> {
     let mut files = diff
         .files
@@ -909,7 +881,6 @@ async fn a_project_below_the_repository_top_reads_and_commits_only_its_folder() 
         })
         .await
         .unwrap();
-    // The agent writes `app/notes.txt`: it works in the project's folder.
     let thread_id = fixture.thread("notes.txt", false).await;
 
     write_files(
@@ -923,12 +894,9 @@ async fn a_project_below_the_repository_top_reads_and_commits_only_its_folder() 
         ],
     );
     std::fs::rename(app.join("old.rs"), app.join("renamed.rs")).unwrap();
-    // Renames across the project's edge, staged by hand.
     git(&repo, &["mv", "app/out.rs", "lib/out.rs"]);
     git(&repo, &["mv", "lib/in.rs", "app/in.rs"]);
 
-    // Only the project's files, named from the project's folder. A rename
-    // across its edge is the half inside it: an addition or a deletion.
     let uncommitted = fixture
         .runtime
         .git_diff(thread_id.clone(), DiffScope::Uncommitted)
@@ -960,8 +928,6 @@ async fn a_project_below_the_repository_top_reads_and_commits_only_its_folder() 
         "{}",
         uncommitted.patch
     );
-    // Every listed path opens in the inspector, which reads it from the
-    // project's folder.
     for path in ["src/lib.rs", "new/dir/n.txt", "renamed.rs", "in.rs"] {
         let file = fixture
             .runtime
@@ -976,11 +942,9 @@ async fn a_project_below_the_repository_top_reads_and_commits_only_its_folder() 
             "{path}: {file:?}"
         );
     }
-    // Git counts the renamed file's two halves; nothing outside counts.
     let status = fixture.runtime.git_status(thread_id.clone()).await.unwrap();
     assert_eq!(status.changed_files, 8);
 
-    // A selected path is taken from the project's folder.
     let selected = fixture
         .run(
             &thread_id,
@@ -1001,7 +965,6 @@ async fn a_project_below_the_repository_top_reads_and_commits_only_its_folder() 
         "app/src/lib.rs"
     );
 
-    // Committing everything takes what the list showed and nothing else.
     let all = fixture
         .run(
             &thread_id,
@@ -1035,7 +998,6 @@ async fn a_project_below_the_repository_top_reads_and_commits_only_its_folder() 
             "R100\tapp/old.rs\tapp/renamed.rs",
         ]
     );
-    // What lies outside is left as it was, staged halves included.
     assert_eq!(
         git(&repo, &["status", "--porcelain", "--no-renames"])
             .lines()
@@ -1048,7 +1010,6 @@ async fn a_project_below_the_repository_top_reads_and_commits_only_its_folder() 
         ]
     );
 
-    // Changes outside the folder are not changes the project can commit.
     let status = fixture.runtime.git_status(thread_id.clone()).await.unwrap();
     assert_eq!(status.changed_files, 0);
     let empty = fixture
@@ -1075,7 +1036,6 @@ async fn a_project_below_the_repository_top_reads_and_commits_only_its_folder() 
         Some(GitFailureKind::NothingToCommit)
     );
 
-    // The branch's commits, seen from the project, are the project's part.
     let branch = fixture
         .runtime
         .git_diff(thread_id.clone(), DiffScope::Branch)
@@ -1117,7 +1077,6 @@ async fn paths_are_named_from_the_project_at_any_depth() {
             .starts_with("diff --git a/deep.txt b/deep.txt\n")
     );
     assert_eq!(git::status(&deep).await.unwrap().changed_files, 1);
-    // At the top nothing is narrowed or renamed.
     let from_top = git::diff(&repo, DiffScope::Uncommitted).await.unwrap();
     assert_eq!(
         listed(&from_top),
@@ -1145,7 +1104,6 @@ async fn paths_are_named_from_the_project_at_any_depth() {
     let empty = git::diff(&deep, DiffScope::Uncommitted).await.unwrap();
     assert!(empty.files.is_empty() && empty.patch.is_empty() && !empty.truncated);
 
-    // A commit at the top still takes the whole repository.
     let top = Checkout {
         cwd: &repo,
         branch: Some("feature"),
@@ -1173,20 +1131,17 @@ async fn a_first_commit_is_told_apart_from_no_commit() {
     let before = git::head_before_write(&repo).await;
     assert_eq!(before.as_deref(), Some(git::UNBORN_HEAD));
 
-    // Never started: the branch is still unborn, so this is a first commit.
     std::fs::write(repo.join("a.txt"), "a\n").unwrap();
     let first = git::commit(checkout, "Start", &[], false, before.as_deref())
         .await
         .unwrap();
     assert_eq!(first.commit, git::head(&repo).await);
-    // Started before: the commit it made is the result.
     let repeated = git::commit(checkout, "Start", &[], false, before.as_deref())
         .await
         .unwrap();
     assert_eq!(repeated.commit, first.commit);
     assert_eq!(git(&repo, &["rev-list", "--count", "HEAD"]), "1");
 
-    // Someone else's first commit is not this operation's.
     let other = temp.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
     git(&other, &["init", "-q", "-b", "feature"]);
@@ -1301,7 +1256,6 @@ async fn the_worker_records_an_unborn_branch_as_its_starting_head() {
         GitOperationStatus::Succeeded,
         "{operation:?}"
     );
-    // A restart after this commit would see HEAD moved from "no commit".
     assert_eq!(operation.head_before.as_deref(), Some(git::UNBORN_HEAD));
     assert_eq!(operation.outcome.unwrap().commit, git::head(&repo).await);
 }
@@ -1309,7 +1263,6 @@ async fn the_worker_records_an_unborn_branch_as_its_starting_head() {
 #[tokio::test]
 async fn status_names_the_pull_request_the_host_has_open_for_the_branch() {
     let mut fixture = fixture().await;
-    // The default branch is never a pull request's head.
     let on_main = fixture.thread("main.txt", false).await;
     let status = fixture.runtime.git_status(on_main).await.unwrap();
     assert!(status.on_default_branch);
@@ -1349,7 +1302,6 @@ async fn status_names_the_pull_request_the_host_has_open_for_the_branch() {
         Some(pull_request(1))
     );
 
-    // A detached HEAD has no branch to have a pull request.
     git(&worktree, &["checkout", "-q", "--detach"]);
     let status = fixture.runtime.git_status(thread_id).await.unwrap();
     assert_eq!(status.branch, None);

@@ -1,5 +1,3 @@
-//! What happens to an approval that the agent no longer waits for.
-
 use async_trait::async_trait;
 use meridian_core::domain::{
     InteractionMode, ModelSelection, PermissionDecision, ProviderRequestKind, RunStatus,
@@ -19,7 +17,6 @@ use tokio::time::{Duration, timeout};
 
 const DEADLINE: Duration = Duration::from_secs(10);
 
-/// Asks for approval, takes the request back, and works on until released.
 #[derive(Default)]
 struct Withdraws {
     released: Notify,
@@ -77,7 +74,6 @@ impl ProviderDriver for Withdraws {
             prompt,
             payload: None,
         };
-        // Whoever waits for the answer is let go too.
         let decision = request.permission_handler.request_permission(asked).await?;
         assert_eq!(decision, PermissionDecision::Cancel);
         self.released.notified().await;

@@ -1,11 +1,3 @@
-//! End to end: stopping a sub-agent of an ACP agent that runs each in a session
-//! of its own, as Claude Code does.
-//!
-//! Everything is real except the agent's script: the WebSocket API, the
-//! runtime, the database on disk, the ACP provider and a child process that
-//! speaks the protocol. This binary is also that process when started with
-//! `MERIDIAN_ACP_MOCK_AGENT`, which is why it has no test harness.
-
 #[path = "support/app.rs"]
 mod app;
 #[path = "../../meridian-provider/src/bin/acp_mock_agent.rs"]
@@ -85,7 +77,6 @@ async fn a_sub_agent_in_its_own_session_is_stopped() {
     script.extend(launched("one", json!({"cancel": {}})));
     script.extend(launched("fixed", json!({})));
     script.extend([
-        // The prompt returns while both work.
         json!({"jsonrpc": "2.0", "id": "$PROMPT", "result": {"stopReason": "end_turn"}}),
         json!({"await": 1}),
         idle("one", "cancelled"),
@@ -104,7 +95,6 @@ async fn a_sub_agent_in_its_own_session_is_stopped() {
         .await;
     assert!(!item(&state, &fixed).stoppable());
 
-    // Only the one the agent offers to stop, and nobody can write to either.
     let refused = app.stop(&fixed).await.unwrap_err();
     assert!(refused.contains("cannot stop one"), "{refused}");
     let refused = app.tell(&one, &Default::default(), "hi").await.unwrap_err();

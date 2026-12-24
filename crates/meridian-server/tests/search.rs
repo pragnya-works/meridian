@@ -1,5 +1,3 @@
-//! Searching message text over a real socket and a database on disk.
-
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode, TurnItemKind};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
@@ -17,7 +15,6 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// The reply to `method`, or the code of its error.
 async fn call(socket: &mut Socket, method: &str, params: Value) -> Result<Value, i64> {
     let request = json!({"id": method, "method": method, "params": params});
     socket
@@ -91,14 +88,12 @@ async fn a_client_searches_what_was_said() {
                 .unwrap();
             threads.push(thread_id);
         }
-        // Every reply is in once no run is open.
         for thread_id in &threads {
             loop {
                 let state = runtime.load_thread(thread_id.clone()).await.unwrap();
                 if state.runs.iter().all(|run| run.completed_at.is_some()) {
                     break;
                 }
-                // Lagging behind is fine: the state is read again.
                 let _ = finished.recv().await;
             }
         }
@@ -161,7 +156,6 @@ async fn a_client_searches_what_was_said() {
                 .matches
                 .is_empty()
         );
-        // The socket still serves after all of that.
         call(&mut socket, "thread.list", json!({})).await.unwrap();
         server.shutdown().await.unwrap();
     })

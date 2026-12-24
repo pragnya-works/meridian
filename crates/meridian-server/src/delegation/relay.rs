@@ -1,16 +1,9 @@
-//! The process an agent starts as its MCP server: it only carries bytes
-//! between the agent and the running Meridian.
-
 use tokio::io::{self, AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// Where the running Meridian listens.
 pub const ADDRESS_VAR: &str = "MERIDIAN_DELEGATE_ADDRESS";
-/// Who the agent is.
 pub const TOKEN_VAR: &str = "MERIDIAN_DELEGATE_TOKEN";
 
-/// Connects `input` and `output` to the Meridian that the environment names,
-/// until either side closes.
 pub async fn relay(
     mut input: impl AsyncRead + Unpin,
     mut output: impl AsyncWrite + Unpin,

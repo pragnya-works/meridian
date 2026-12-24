@@ -1,5 +1,3 @@
-//! Streams replies the way OpenAI and Anthropic endpoints do.
-
 use super::{MODEL, ModelProtocol};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};

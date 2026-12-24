@@ -1,6 +1,3 @@
-//! Projects. They have no domain events, so every change to the list is
-//! announced on its own for the clients that show it.
-
 use crate::{CreateProjectInput, Runtime, RuntimeRequest, RuntimeResult};
 use chrono::Utc;
 use meridian_core::domain::Project;
@@ -38,7 +35,6 @@ impl Runtime {
             .await
     }
 
-    /// Marked as changed whenever a project was added, edited or deleted.
     pub fn subscribe_project_changes(&self) -> watch::Receiver<()> {
         self.project_changes.subscribe()
     }
