@@ -199,6 +199,24 @@ async fn clients_share_a_host_that_outlives_the_one_that_started_it() {
 }
 
 #[tokio::test]
+async fn a_client_owns_a_database_whose_path_no_socket_fits() {
+    let data = tempfile::tempdir().unwrap();
+    let deep = data.path().join("d".repeat(120));
+    let mut client = Client::start(&deep, &[]).await;
+    client.new_thread("Deep").await;
+    client.leave().await;
+
+    // Meridian opens there too, only without MCP clients beside it.
+    let server = serve(&deep).await;
+    let refused = timeout(DEADLINE, meridian(&deep, "mcp").output()).await;
+    assert!(!refused.unwrap().unwrap().status.success());
+    quit(server).await;
+    let mut client = Client::start(&deep, &[]).await;
+    assert_eq!(client.titles().await, ["Deep"]);
+    client.leave().await;
+}
+
+#[tokio::test]
 async fn a_client_cannot_exceed_the_access_it_was_given() {
     let data = tempfile::tempdir().unwrap();
     let server = serve(data.path()).await;

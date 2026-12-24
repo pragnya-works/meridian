@@ -1,9 +1,7 @@
-//! `meridian mcp` where processes cannot share a runtime yet. It owns the
-//! database itself, so it runs only while the desktop does not.
+//! `meridian mcp` on systems where processes cannot share a runtime yet.
 
-use crate::{CliResult, build_runtime, default_data_dir};
+use crate::{CliResult, Desktop, build_runtime, default_data_dir, mcp_direct};
 use meridian_core::domain::RuntimeMode;
-use meridian_mcp::McpServer;
 use meridian_server::Runtime;
 use std::path::{Path, PathBuf};
 
@@ -13,11 +11,7 @@ pub async fn run(
     max_access: RuntimeMode,
 ) -> CliResult {
     let data_dir = data_dir.unwrap_or_else(default_data_dir);
-    let (runtime, _) = build_runtime(&data_dir, acp_providers).await?;
-    McpServer::new(runtime, max_access)
-        .serve(tokio::io::stdin(), tokio::io::stdout())
-        .await?;
-    Ok(())
+    mcp_direct::run(&data_dir, acp_providers, max_access).await
 }
 
 pub async fn host(_data_dir: Option<PathBuf>, _acp_providers: Vec<String>) -> CliResult {
@@ -29,6 +23,11 @@ pub async fn claim_runtime(
     acp_providers: Vec<String>,
 ) -> CliResult<(Runtime, PathBuf)> {
     build_runtime(data_dir, acp_providers).await
+}
+
+pub async fn claim_desktop(data_dir: &Path, acp_providers: Vec<String>) -> CliResult<Desktop<()>> {
+    let (runtime, database) = claim_runtime(data_dir, acp_providers).await?;
+    Ok(Desktop::Owned(Box::new(runtime), database))
 }
 
 pub async fn share(_data_dir: &Path, _runtime: Runtime) -> Option<()> {

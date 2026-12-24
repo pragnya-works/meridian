@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use meridian_core::domain::RuntimeMode;
-use meridian_mcp::sharing::{self, Host, Link, SharingError, Tenure};
+use meridian_mcp::sharing::{self, Host, Link, Server, SharingError, Tenure};
 use meridian_provider::{
     ProviderCapabilities, ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent,
     ProviderRegistry, ProviderTurnRequest,
@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, duplex};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{TcpStream, UnixListener, UnixStream};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::{JoinHandle, LocalSet, spawn_local};
 use tokio::time::timeout;
@@ -102,6 +102,35 @@ impl Client {
         assert_ne!(result["isError"], true, "{name} failed: {result}");
         result["structuredContent"].clone()
     }
+
+    /// Puts the held agent to work, and returns its thread.
+    async fn start_work(&mut self, provider: &HeldProvider) -> Value {
+        let project = json!({"title": "Held", "workspaceRoot": "/tmp/meridian-held"});
+        let project = self.tool("meridian_project_create", project).await;
+        let thread = json!({"projectId": project["projectId"], "title": "Held", "providerInstanceId": "held"});
+        let thread = self.tool("meridian_thread_create", thread).await;
+        let message = json!({"threadId": thread["threadId"], "text": "Go"});
+        self.tool("meridian_message_send", message).await;
+        timeout(DEADLINE, provider.started.notified())
+            .await
+            .unwrap();
+        thread
+    }
+}
+
+/// The status a runtime's server answers a request for a ticket with, or
+/// `None` if nothing listens there any more.
+async fn ticket_status(server: &Server, auth_token: &str) -> Option<u16> {
+    let address = server.url.strip_prefix("http://").unwrap();
+    let mut stream = TcpStream::connect(address).await.ok()?;
+    let request = format!(
+        "POST /auth/tickets HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {auth_token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut lines = BufReader::new(stream).lines();
+    let status = timeout(DEADLINE, lines.next_line()).await.unwrap();
+    let status = status.unwrap().unwrap();
+    status.split(' ').nth(1)?.parse().ok()
 }
 
 async fn open(data_dir: &Path) -> Result<Link, String> {
@@ -112,45 +141,99 @@ async fn open(data_dir: &Path) -> Result<Link, String> {
 
 #[tokio::test]
 async fn a_host_keeps_the_database_while_an_agent_works() {
-    LocalSet::new().run_until(async {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Arc::new(HeldProvider::default());
+            let (_runtime, running) = host(dir.path(), provider.clone()).await;
+            let mut client = Client::connect(dir.path()).await;
+            let thread = client.start_work(&provider).await;
+
+            let refused = sharing::take_over(dir.path()).await;
+            assert!(
+                matches!(&refused, Err(SharingError::Refused(why)) if why.contains("still working"))
+            );
+            // Nothing changed for the client that uses it.
+            client
+                .tool(
+                    "meridian_thread_read",
+                    json!({"threadId": thread["threadId"]}),
+                )
+                .await;
+
+            assert!(!running.is_finished());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_host_lends_its_runtime_to_the_desktop_while_an_agent_works() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Arc::new(HeldProvider::default());
+            let (_runtime, running) = host(dir.path(), provider.clone()).await;
+            let mut client = Client::connect(dir.path()).await;
+            let thread = client.start_work(&provider).await;
+
+            // The desktop's own code would hide when the host hangs up.
+            let desktop = UnixStream::connect(dir.path().join("mcp.sock")).await;
+            let mut desktop = BufReader::new(desktop.unwrap());
+            let hello = b"{\"want\":\"database\",\"attach\":true}\n";
+            desktop.write_all(hello).await.unwrap();
+            let mut welcome = String::new();
+            let read = timeout(DEADLINE, desktop.read_line(&mut welcome)).await;
+            read.unwrap().unwrap();
+            let mut welcome: Value = serde_json::from_str(&welcome).unwrap();
+            let server: Server = serde_json::from_value(welcome["server"].take()).unwrap();
+            let token = &server.auth_token;
+            assert_eq!(ticket_status(&server, token).await, Some(200));
+            assert_eq!(ticket_status(&server, "guess").await, Some(401));
+            // Both use the same runtime.
+            let read = json!({"threadId": thread["threadId"]});
+            client.tool("meridian_thread_read", read).await;
+
+            // There is one desktop at a time.
+            for second in [
+                sharing::take_over(dir.path()).await,
+                sharing::take_over_or_attach(dir.path()).await.map(|_| ()),
+            ] {
+                assert!(
+                    matches!(&second, Err(SharingError::Refused(why)) if why.contains("already open")),
+                );
+            }
+
+            // Its server ends with it, and the agent goes on.
+            desktop.shutdown().await.unwrap();
+            let hung_up = timeout(DEADLINE, desktop.read_line(&mut String::new())).await;
+            assert_eq!(hung_up.unwrap().unwrap(), 0);
+            let again = sharing::take_over_or_attach(dir.path()).await;
+            let again = again.unwrap().expect("the host is at work");
+            assert_ne!(again.server.auth_token, server.auth_token);
+            assert_eq!(ticket_status(&server, token).await, None);
+            assert!(!running.is_finished());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn an_idle_host_gives_the_desktop_the_database_itself() {
     let dir = tempfile::tempdir().unwrap();
-    let provider = Arc::new(HeldProvider::default());
-    let (_runtime, running) = host(dir.path(), provider.clone()).await;
-    let mut client = Client::connect(dir.path()).await;
-    let project = client
-        .tool(
-            "meridian_project_create",
-            json!({"title": "Held", "workspaceRoot": "/tmp/meridian-held"}),
-        )
-        .await;
-    let thread = client
-        .tool(
-            "meridian_thread_create",
-            json!({"projectId": project["projectId"], "title": "Held", "providerInstanceId": "held"}),
-        )
-        .await;
-    client
-        .tool(
-            "meridian_message_send",
-            json!({"threadId": thread["threadId"], "text": "Go"}),
-        )
-        .await;
-    timeout(DEADLINE, provider.started.notified())
-        .await
-        .unwrap();
+    let (_runtime, running) = host(dir.path(), Arc::default()).await;
+    let _client = open(dir.path()).await.unwrap();
+    let desktop = timeout(DEADLINE, sharing::take_over_or_attach(dir.path())).await;
+    assert!(desktop.unwrap().unwrap().is_none());
+    timeout(DEADLINE, running).await.unwrap().unwrap();
+}
 
-    let refused = sharing::take_over(dir.path()).await;
-    assert!(matches!(&refused, Err(SharingError::Refused(why)) if why.contains("still working")));
-    // Nothing changed for the client that uses it.
-    client
-        .tool(
-            "meridian_thread_read",
-            json!({"threadId": thread["threadId"]}),
-        )
-        .await;
-
-    assert!(!running.is_finished());
-    }).await;
+#[tokio::test]
+async fn a_path_too_long_for_a_socket_has_no_owner_to_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = dir.path().join("d".repeat(120));
+    std::fs::create_dir(&deep).unwrap();
+    assert!(sharing::can_share(dir.path()) && !sharing::can_share(&deep));
+    assert!(matches!(sharing::connect(&deep, ACCESS).await, Ok(None)));
+    sharing::take_over(&deep).await.unwrap();
 }
 
 #[tokio::test]

@@ -5,7 +5,8 @@
 //! whoever owns the database at the time. The desktop and `meridian serve` own
 //! theirs until they quit. When neither runs, `meridian mcp` starts a host of
 //! its own, which quits with its last client or when the desktop wants the
-//! database.
+//! database. While an agent is at work there, such as one that waits for the
+//! user's approval, the desktop uses the host's runtime instead.
 //!
 //! The socket gives no more than the directory it is in: only the user who
 //! owns the data can connect.
@@ -14,12 +15,16 @@ use crate::lines::{Lines, failure, not_json, request_id, write_line};
 use crate::{McpError, McpServer};
 use meridian_core::domain::RuntimeMode;
 use meridian_server::Runtime;
+use meridian_server::transport::{TransportConfig, serve};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::Permissions;
 use std::io;
+use std::net::Ipv4Addr;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -33,6 +38,10 @@ const MAX_CLIENTS: usize = 64;
 const GREETING: Duration = Duration::from_secs(5);
 /// How long a host that nobody uses stays, so a client that restarts finds it.
 const UNUSED: Duration = Duration::from_secs(3);
+/// How long the desktop's requests have to finish after it has quit.
+const DISCONNECT: Duration = Duration::from_secs(2);
+const ALREADY_OPEN: &str = "Meridian is already open with this data directory.";
+const AT_WORK: &str = "An agent started over MCP is still working. Open the Meridian app to follow it or to answer what it asks, wait for it to finish, or stop the MCP client that started it.";
 
 /// The first line a client sends.
 #[derive(Debug, Serialize, Deserialize)]
@@ -45,14 +54,21 @@ enum Hello {
     /// To use the tools, with threads up to this access.
     Tools { max_access: RuntimeMode },
     /// To own the database instead.
-    Database,
+    Database {
+        /// To use the owner's runtime if an agent is at work there.
+        #[serde(default)]
+        attach: bool,
+    },
 }
 
 /// The owner's reply to it. Without an error the client got what it wanted.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Welcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// Where the desktop finds the runtime that it does not get to own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<Server>,
 }
 
 /// Whether an owner gives the database up to one that asks.
@@ -62,6 +78,13 @@ pub enum Tenure {
     Permanent,
     /// Unless an agent is at work. It also ends when nobody uses it.
     Interim,
+}
+
+/// The address of a runtime, and the token that lets the desktop in.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Server {
+    pub url: String,
+    pub auth_token: String,
 }
 
 /// The owner's side: serves the runtime to other processes.
@@ -102,11 +125,12 @@ impl Host {
         let owner = tokio::fs::metadata(&self.path).await?.uid();
         let interim = self.tenure == Tenure::Interim;
         let mut clients = JoinSet::new();
+        let claimed = Arc::default();
         loop {
             tokio::select! {
                 accepted = self.listener.accept(), if clients.len() < MAX_CLIENTS => match accepted {
                     Ok((stream, _)) if stream.peer_cred().is_ok_and(|peer| peer.uid() == owner) => {
-                        clients.spawn(attend(stream, self.runtime.clone(), self.tenure));
+                        clients.spawn(attend(stream, self.runtime.clone(), self.tenure, Arc::clone(&claimed)));
                     }
                     Ok(_) => tracing::warn!("refused an MCP client of another user"),
                     Err(error) => {
@@ -116,7 +140,7 @@ impl Host {
                     }
                 },
                 Some(ended) = clients.join_next() => match ended {
-                    Ok(Ok(Departure::WithDatabase)) => return Ok(()),
+                    Ok(Ok(Departure::WithDatabase(_))) => return Ok(()),
                     Ok(Ok(Departure::Done)) => {}
                     Ok(Err(error)) => tracing::debug!(%error, "MCP client disconnected"),
                     Err(error) => tracing::warn!(%error, "MCP client task failed"),
@@ -129,13 +153,31 @@ impl Host {
 
 enum Departure {
     Done,
-    WithDatabase,
+    WithDatabase(#[expect(dead_code, reason = "keeps others out while the host quits")] Claim),
+}
+
+/// Held for the one Meridian that takes over the database or its runtime.
+struct Claim(Arc<AtomicBool>);
+
+impl Claim {
+    fn new(claimed: Arc<AtomicBool>) -> Option<Self> {
+        let taken = claimed.swap(true, Ordering::SeqCst);
+        // Not `then_some`: a claim that is dropped gives up the one in place.
+        if taken { None } else { Some(Self(claimed)) }
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 async fn attend(
     stream: UnixStream,
     runtime: Runtime,
     tenure: Tenure,
+    claimed: Arc<AtomicBool>,
 ) -> Result<Departure, McpError> {
     let (reader, mut writer) = stream.into_split();
     let mut lines = Lines::new(reader);
@@ -145,43 +187,123 @@ async fn attend(
     let Some(hello) = hello? else {
         return Ok(Departure::Done);
     };
-    let hello = serde_json::from_slice::<Hello>(&hello);
-    let error = match &hello {
-        Ok(Hello::Tools { .. }) => None,
-        Ok(Hello::Database) if tenure == Tenure::Permanent => {
-            Some("Meridian is already open with this data directory.".to_owned())
-        }
-        Ok(Hello::Database) => match runtime.is_working().await {
-            Ok(false) => None,
-            Ok(true) => Some(
-                "An agent started over MCP is still working. Wait for it to finish, or stop the MCP client that started it.".to_owned(),
-            ),
-            Err(error) => Some(error.to_string()),
-        },
-        Err(_) => Some("This Meridian does not know what the client wants. Update both.".to_owned()),
-    };
-    let refused = error.is_some();
-    write_line(&mut writer, &serde_json::to_value(Welcome { error })?).await?;
-    match hello {
+    let claim = match serde_json::from_slice::<Hello>(&hello) {
         Ok(Hello::Tools { max_access }) => {
+            welcome(&mut writer, Welcome::default()).await?;
             let server = McpServer::new(runtime, max_access);
             server.serve(lines.into_inner(), writer).await?;
+            return Ok(Departure::Done);
+        }
+        Ok(Hello::Database { attach }) => {
+            let claim = (tenure == Tenure::Interim).then(|| Claim::new(claimed));
+            match claim.flatten() {
+                Some(claim) => match runtime.is_working().await {
+                    Ok(false) => Ok(claim),
+                    Ok(true) if attach => {
+                        lend(runtime, lines, writer, claim).await?;
+                        return Ok(Departure::Done);
+                    }
+                    Ok(true) => Err(AT_WORK.to_owned()),
+                    Err(error) => Err(error.to_string()),
+                },
+                None => Err(ALREADY_OPEN.to_owned()),
+            }
+        }
+        Err(_) => Err("This Meridian does not know what the client wants. Update both.".to_owned()),
+    };
+    match claim {
+        Ok(claim) => {
+            welcome(&mut writer, Welcome::default()).await?;
+            Ok(Departure::WithDatabase(claim))
+        }
+        Err(error) => {
+            let error = Some(error);
+            welcome(
+                &mut writer,
+                Welcome {
+                    error,
+                    server: None,
+                },
+            )
+            .await?;
             Ok(Departure::Done)
         }
-        Ok(Hello::Database) if !refused => Ok(Departure::WithDatabase),
-        _ => Ok(Departure::Done),
     }
+}
+
+async fn welcome(writer: &mut OwnedWriteHalf, welcome: Welcome) -> Result<(), McpError> {
+    write_line(writer, &serde_json::to_value(welcome)?).await
+}
+
+/// Serves the desktop from this runtime until it hangs up.
+async fn lend(
+    runtime: Runtime,
+    mut lines: Lines<OwnedReadHalf>,
+    mut writer: OwnedWriteHalf,
+    claim: Claim,
+) -> Result<(), McpError> {
+    let auth_token = uuid::Uuid::new_v4().simple().to_string();
+    let config = TransportConfig {
+        bind_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+        auth_token: Some(auth_token.clone()),
+    };
+    let transport = match serve(runtime, config).await {
+        Ok(transport) => transport,
+        Err(error) => {
+            let error = Some(error.to_string());
+            return welcome(
+                &mut writer,
+                Welcome {
+                    error,
+                    server: None,
+                },
+            )
+            .await;
+        }
+    };
+    let server = Some(Server {
+        url: format!("http://{}", transport.local_addr()),
+        auth_token,
+    });
+    let welcomed = welcome(
+        &mut writer,
+        Welcome {
+            error: None,
+            server,
+        },
+    )
+    .await;
+    if welcomed.is_ok() {
+        // It says nothing more, so this waits for its end to close.
+        let _ = lines.next().await;
+    }
+    // The user may open the desktop again at once.
+    drop(claim);
+    if timeout(DISCONNECT, transport.shutdown()).await.is_err() {
+        tracing::warn!("the desktop's connection did not close in time");
+    }
+    welcomed
+}
+
+/// Whether processes can share the database in `data_dir`. The path of a
+/// socket can be no longer than about 100 bytes.
+pub fn can_share(data_dir: &Path) -> bool {
+    std::os::unix::net::SocketAddr::from_pathname(data_dir.join(SOCKET)).is_ok()
 }
 
 /// A client's connection to the owner of the database.
 pub struct Link {
     lines: Lines<OwnedReadHalf>,
     writer: OwnedWriteHalf,
+    server: Option<Server>,
 }
 
 /// Greets the owner of the database in `data_dir`. `None` means that no owner
 /// listens there. The inner error is the owner's refusal.
 async fn greet(data_dir: &Path, hello: &Hello) -> Result<Option<Result<Link, String>>, McpError> {
+    if !can_share(data_dir) {
+        return Ok(None);
+    }
     let stream = match UnixStream::connect(data_dir.join(SOCKET)).await {
         Ok(stream) => stream,
         Err(error)
@@ -198,6 +320,7 @@ async fn greet(data_dir: &Path, hello: &Hello) -> Result<Option<Result<Link, Str
     let mut link = Link {
         lines: Lines::new(reader),
         writer,
+        server: None,
     };
     let reply = timeout(GREETING, async {
         write_line(&mut link.writer, &serde_json::to_value(hello)?).await?;
@@ -214,12 +337,12 @@ async fn greet(data_dir: &Path, hello: &Hello) -> Result<Option<Result<Link, Str
     let Some(reply) = reply else {
         return Ok(None);
     };
-    Ok(Some(
-        match serde_json::from_slice::<Welcome>(&reply)?.error {
-            Some(refusal) => Err(refusal),
-            None => Ok(link),
-        },
-    ))
+    let welcome = serde_json::from_slice::<Welcome>(&reply)?;
+    link.server = welcome.server;
+    Ok(Some(match welcome.error {
+        Some(refusal) => Err(refusal),
+        None => Ok(link),
+    }))
 }
 
 /// Connects to the owner of the database in `data_dir`, if there is one, to
@@ -235,13 +358,36 @@ pub async fn connect(
 /// Asks the owner of the database in `data_dir` to give it up, and returns
 /// once it has quit or if there was none.
 pub async fn take_over(data_dir: &Path) -> Result<(), SharingError> {
-    let link = greet(data_dir, &Hello::Database).await?;
-    if let Some(mut link) = link.transpose().map_err(SharingError::Refused)? {
-        // It says nothing more, so this waits for its end of the connection
-        // to close. Any error means the same.
-        let _ = timeout(GREETING, link.lines.next()).await;
+    claim(data_dir, false).await.map(|_| ())
+}
+
+/// Takes over like [`take_over`], but an owner whose agents are at work lends
+/// its runtime instead.
+pub async fn take_over_or_attach(data_dir: &Path) -> Result<Option<Attachment>, SharingError> {
+    claim(data_dir, true).await
+}
+
+async fn claim(data_dir: &Path, attach: bool) -> Result<Option<Attachment>, SharingError> {
+    let link = greet(data_dir, &Hello::Database { attach }).await?;
+    let Some(mut link) = link.transpose().map_err(SharingError::Refused)? else {
+        return Ok(None);
+    };
+    if let Some(server) = link.server.take() {
+        return Ok(Some(Attachment {
+            server,
+            _link: link,
+        }));
     }
-    Ok(())
+    // The owner says nothing more, so this waits for its end of the
+    // connection to close. Any error means the same.
+    let _ = timeout(GREETING, link.lines.next()).await;
+    Ok(None)
+}
+
+/// The use of a runtime that another process owns, until this is dropped.
+pub struct Attachment {
+    pub server: Server,
+    _link: Link,
 }
 
 #[derive(Debug, thiserror::Error)]

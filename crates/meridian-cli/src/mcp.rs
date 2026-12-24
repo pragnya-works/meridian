@@ -3,9 +3,9 @@
 //! The command itself never owns the database. It passes messages on to the
 //! owner, and starts a host in the background when there is none.
 
-use crate::{CliResult, build_runtime, default_data_dir};
+use crate::{CliResult, Desktop, build_runtime, default_data_dir, mcp_direct};
 use meridian_core::domain::RuntimeMode;
-use meridian_mcp::sharing::{self, Host, Link, Tenure};
+use meridian_mcp::sharing::{self, Attachment, Host, Link, Tenure};
 use meridian_server::{Runtime, RuntimeError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -37,6 +37,9 @@ pub async fn run(
     max_access: RuntimeMode,
 ) -> CliResult {
     let data_dir = data_dir.unwrap_or_else(default_data_dir);
+    if !sharing::can_share(&data_dir) {
+        return mcp_direct::run(&data_dir, acp_providers, max_access).await;
+    }
     let connect = async || open(&data_dir, &acp_providers, &max_access).await;
     let link = connect().await?;
     sharing::relay(tokio::io::stdin(), tokio::io::stdout(), link, connect).await?;
@@ -136,6 +139,24 @@ pub async fn claim_runtime(
             result => return result,
         }
     }
+}
+
+/// Finds the desktop a runtime. That of an MCP host whose agents are at work
+/// stays there, or opening the desktop would stop the agent that waits for it.
+pub async fn claim_desktop(
+    data_dir: &Path,
+    acp_providers: Vec<String>,
+) -> CliResult<Desktop<Attachment>> {
+    if let Some(attachment) = sharing::take_over_or_attach(data_dir).await? {
+        let server = attachment.server.clone();
+        return Ok(Desktop::Attached {
+            url: server.url,
+            auth_token: server.auth_token,
+            attachment,
+        });
+    }
+    let (runtime, database) = claim_runtime(data_dir, acp_providers).await?;
+    Ok(Desktop::Owned(Box::new(runtime), database))
 }
 
 /// Lets `meridian mcp` use this process's runtime. Meridian works without it,

@@ -63,6 +63,15 @@ fn native_options() -> eframe::NativeOptions {
     }
 }
 
+/// Says why the window could not open, and returns once the user has read it.
+pub fn show_startup_error(reason: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Meridian could not open")
+        .set_description(reason)
+        .show();
+}
+
 /// Opens the window. `appearance_file` holds the user's theme settings and
 /// is created on the first change.
 pub fn run(server: ServerConnection, appearance_file: PathBuf) -> eframe::Result<()> {

@@ -3,6 +3,7 @@ mod mcp;
 #[cfg(not(unix))]
 #[path = "mcp_unshared.rs"]
 mod mcp;
+mod mcp_direct;
 
 use clap::{Parser, Subcommand};
 use meridian_core::domain::RuntimeMode;
@@ -13,6 +14,7 @@ use meridian_provider::{ProviderRegistry, ReplayProvider};
 use meridian_server::Runtime;
 use meridian_server::transport::{TransportConfig, serve};
 use meridian_store::Store;
+use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -86,6 +88,19 @@ enum Command {
 
 type CliResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// The runtime behind the desktop.
+enum Desktop<A> {
+    /// Its own, and where the database is.
+    Owned(Box<Runtime>, PathBuf),
+    /// That of another process, for as long as `attachment` is held.
+    #[cfg_attr(not(unix), expect(dead_code, reason = "needs Unix sockets"))]
+    Attached {
+        url: String,
+        auth_token: String,
+        attachment: A,
+    },
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -118,7 +133,16 @@ fn main() {
             data_dir,
             acp_providers,
             connect,
-        } => ui_command(data_dir, acp_providers, connect),
+        } => {
+            let result = ui_command(data_dir, acp_providers, connect);
+            // Started from the Dock or a menu, nobody sees standard error.
+            if let Err(error) = &result
+                && !std::io::stderr().is_terminal()
+            {
+                meridian_ui::show_startup_error(&error.to_string());
+            }
+            result
+        }
         Command::Doctor { data_dir } => doctor_command(data_dir),
     };
     if let Err(error) = result {
@@ -209,11 +233,7 @@ fn ui_command(
     if let Some(url) = connect {
         let auth_token = std::env::var("MERIDIAN_AUTH_TOKEN")
             .map_err(|_| "--connect needs MERIDIAN_AUTH_TOKEN set to the server's master token")?;
-        return meridian_ui::run(
-            meridian_ui::ServerConnection { url, auth_token },
-            appearance,
-        )
-        .map_err(|error| error.to_string().into());
+        return open_window(url, auth_token, appearance);
     }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -221,27 +241,32 @@ fn ui_command(
         .thread_name("meridian-server")
         .enable_all()
         .build()?;
-    let auth_token = uuid::Uuid::new_v4().simple().to_string();
-    let (transport, sharing) = runtime.block_on(async {
-        let (orchestration, database) = mcp::claim_runtime(&data_dir, acp_providers).await?;
-        tracing::info!(database = %database.display(), "embedded server ready");
-        let sharing = mcp::share(&data_dir, orchestration.clone()).await;
-        let transport = serve(
-            orchestration,
-            TransportConfig {
-                bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
-                auth_token: Some(auth_token.clone()),
-            },
-        )
-        .await?;
-        CliResult::Ok((transport, sharing))
-    })?;
+    let (transport, sharing, auth_token) =
+        match runtime.block_on(mcp::claim_desktop(&data_dir, acp_providers))? {
+            Desktop::Attached {
+                url,
+                auth_token,
+                // Held until the window is closed.
+                attachment: _attachment,
+            } => {
+                tracing::info!("using the runtime of an MCP host whose agents are at work");
+                return open_window(url, auth_token, appearance);
+            }
+            Desktop::Owned(orchestration, database) => runtime.block_on(async {
+                tracing::info!(database = %database.display(), "embedded server ready");
+                let sharing = mcp::share(&data_dir, Runtime::clone(&orchestration)).await;
+                let auth_token = uuid::Uuid::new_v4().simple().to_string();
+                let config = TransportConfig {
+                    bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    auth_token: Some(auth_token.clone()),
+                };
+                let transport = serve(*orchestration, config).await?;
+                CliResult::Ok((transport, sharing, auth_token))
+            })?,
+        };
     let url = format!("http://{}", transport.local_addr());
 
-    let result = meridian_ui::run(
-        meridian_ui::ServerConnection { url, auth_token },
-        appearance,
-    );
+    let result = open_window(url, auth_token, appearance);
     runtime.block_on(async {
         mcp::unshare(sharing).await;
         if tokio::time::timeout(Duration::from_secs(2), transport.shutdown())
@@ -252,7 +277,15 @@ fn ui_command(
         }
     });
     runtime.shutdown_timeout(Duration::from_secs(1));
-    result.map_err(|error| error.to_string().into())
+    result
+}
+
+fn open_window(url: String, auth_token: String, appearance: PathBuf) -> CliResult {
+    meridian_ui::run(
+        meridian_ui::ServerConnection { url, auth_token },
+        appearance,
+    )
+    .map_err(|error| error.to_string().into())
 }
 
 async fn serve_command(

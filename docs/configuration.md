@@ -8,7 +8,7 @@ Run `meridian serve` to share a runtime or leave it running after closing the de
 
 Run `meridian mcp` to expose project, thread, and message tools over stdio. When running from source, use `cargo run -p meridian-cli --` in place of `meridian`.
 
-MCP clients work while Meridian is open. They use the runtime of the desktop or `meridian serve`, so what they do shows up there right away, and you approve requests there. With neither running, `meridian mcp` starts a runtime in the background. It quits shortly after its last client and makes way when you open the desktop, unless an agent is still working. `--acp` only applies to a runtime that `meridian mcp` starts.
+MCP clients work while Meridian is open. They use the runtime of the desktop or `meridian serve`, so what they do shows up there right away, and you approve requests there. With neither running, `meridian mcp` starts a runtime in the background. It makes way when you open the desktop. If one of its agents is still working or waits for your approval, the desktop uses that runtime instead, so you can answer there; `meridian serve` does not start until the agent is done. The background runtime quits shortly after the last MCP client and the desktop are gone, which stops any agent still at work. `--acp` only applies to a runtime that `meridian mcp` starts.
 
 A client's threads ask for approval by default. To allow more, pass `--max-access` with `auto-accept-edits`, `auto`, or `full-access`. This is the most any thread can have that the client creates or sends messages to. The client can ask for less with `runtimeMode` when it creates a thread. Only you can raise the limit, because it is part of the command that starts the server:
 
@@ -23,7 +23,7 @@ A client's threads ask for approval by default. To allow more, pass `--max-acces
 }
 ```
 
-The connection goes through `mcp.sock` in the data directory, which only your user account can open.
+The connection goes through `mcp.sock` in the data directory, which only your user account can open. Socket paths are limited to about 100 bytes. If the data directory's path is longer than that, `meridian mcp` runs only while Meridian is closed, and only one client at a time.
 
 ## Archived threads
 
