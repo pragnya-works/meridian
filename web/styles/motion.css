@@ -1,0 +1,119 @@
+.pixel-grid { display: inline-grid; flex: none; grid-template-columns: repeat(3, 3px); gap: 1.5px; }
+.pixel-grid i { width: 3px; height: 3px; border-radius: 1px; background: currentColor; opacity: 0.2; }
+.pixel-grid[data-live="true"] i { animation: pixel-on 650ms ease-in-out var(--pixel-delay) infinite; }
+@keyframes pixel-on {
+  0%, 100% { opacity: 0.2; }
+  40% { opacity: 1; }
+}
+
+.rolling { display: inline-flex; font-variant-numeric: tabular-nums; }
+.rolling-slot { position: relative; display: inline-block; height: 1em; overflow: hidden; line-height: 1em; vertical-align: -0.05em; }
+.rolling-reel { display: flex; flex-direction: column; transition: transform 350ms cubic-bezier(0.4, 0, 0.2, 1); }
+.rolling-reel > span { height: 1em; line-height: 1em; }
+
+.t-shimmer { position: relative; display: inline-block; color: var(--shimmer-base); }
+.t-shimmer::before {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(90deg, transparent 0%, transparent 40%, var(--shimmer-highlight) 50%, transparent 60%, transparent 100%);
+  background-size: 400% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: t-shimmer 2000ms linear infinite;
+}
+@keyframes t-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0% 0; }
+}
+[data-live="false"] .t-shimmer::before { display: none; }
+
+.t-think { position: relative; display: inline-block; }
+.t-think-sizer { display: block; visibility: hidden; white-space: nowrap; }
+.t-think-text {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: block;
+  color: var(--think-base);
+  white-space: nowrap;
+  transform: translateY(0);
+  filter: blur(0);
+  opacity: 1;
+  transition: transform 150ms ease-in-out, filter 150ms ease-in-out, opacity 150ms ease-in-out;
+}
+.t-think-text::before {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(90deg, transparent 0%, transparent 40%, var(--think-highlight) 50%, transparent 60%, transparent 100%);
+  background-size: 400% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: t-think-shimmer 2000ms linear infinite;
+}
+.t-think-text.is-still::before { display: none; }
+@keyframes t-think-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0% 0; }
+}
+.t-think-text.is-exit { transform: translateY(-8px); filter: blur(2px); opacity: 0; }
+.t-think-text.is-enter-start { transition: none; transform: translateY(8px); filter: blur(2px); opacity: 0; }
+
+.t-success-check { display: inline-block; flex: none; transform-origin: center; opacity: 0; }
+.t-success-check svg { display: block; overflow: visible; }
+.t-success-check svg path { stroke-dasharray: 20; stroke-dashoffset: 20; }
+.t-success-check[data-state="still"] { opacity: 1; }
+.t-success-check[data-state="still"] svg path { stroke-dashoffset: 0; }
+.t-success-check[data-state="in"] {
+  animation:
+    t-check-fade 500ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    t-check-rotate 500ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    t-check-blur 500ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    t-check-bob 500ms cubic-bezier(0.34, 1.35, 0.64, 1) forwards;
+}
+.t-success-check[data-state="in"] svg path { animation: t-check-draw 500ms cubic-bezier(0.22, 1, 0.36, 1) 80ms forwards; }
+@keyframes t-check-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes t-check-rotate { from { transform: rotate(80deg); } to { transform: rotate(0deg); } }
+@keyframes t-check-blur { from { filter: blur(10px); } to { filter: blur(0); } }
+@keyframes t-check-bob { from { translate: 0 10px; } to { translate: 0 0; } }
+@keyframes t-check-draw { to { stroke-dashoffset: 0; } }
+
+.t-toggle-thumb { translate: 0 0; }
+.t-toggle[data-on="true"] .t-toggle-thumb { translate: var(--toggle-travel) 0; }
+.t-toggle.is-init[data-on="true"] .t-toggle-thumb { animation: t-toggle-on 350ms cubic-bezier(0.34, 1.35, 0.64, 1) both; }
+.t-toggle.is-init[data-on="false"] .t-toggle-thumb { animation: t-toggle-off 350ms cubic-bezier(0.34, 1.35, 0.64, 1) both; }
+@keyframes t-toggle-on {
+  0% { translate: 0 0; }
+  55% { translate: calc(var(--toggle-travel) + 1px) 0; }
+  100% { translate: var(--toggle-travel) 0; }
+}
+@keyframes t-toggle-off {
+  0% { translate: var(--toggle-travel) 0; }
+  55% { translate: -1px 0; }
+  100% { translate: 0 0; }
+}
+
+.t-toast {
+  opacity: 0;
+  transform: translateY(16px) scale(0.97);
+  filter: blur(2px);
+  transition: opacity 250ms var(--ease), transform 250ms var(--ease), filter 250ms var(--ease);
+}
+.t-toast.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  filter: blur(0);
+  transition: opacity 350ms var(--ease), transform 350ms var(--ease), filter 350ms var(--ease);
+}
+
+@keyframes caret-blink { 50% { opacity: 0; } }
