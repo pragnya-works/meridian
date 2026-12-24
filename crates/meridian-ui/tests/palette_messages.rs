@@ -1,16 +1,88 @@
 //! Searching what was said from the command palette.
 
 use egui::Key;
-use meridian_core::ids::ThreadId;
+use egui_kittest::Harness;
+use meridian_core::domain::{
+    MessageRole, Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
+};
+use meridian_core::ids::{MessageId, ThreadId, TurnItemId};
+use meridian_store::{MessageMatch, MessageMatches};
 use meridian_ui::client::ClientUpdate;
+use meridian_ui::shell::Shell;
+use serde_json::json;
 
 mod support;
 
 #[path = "support/palette.rs"]
 mod driver;
-use driver::{
-    answer, hit, jump, load, open, painted, press, rows, searches, transcript, type_text, window,
-};
+use driver::{load, open, painted, press, rows, searches, type_text, window};
+use support::now;
+
+fn hit(thread: &Thread, excerpt: &str) -> MessageMatch {
+    MessageMatch {
+        thread_id: thread.id.clone(),
+        message_id: MessageId::new(),
+        role: MessageRole::User,
+        excerpt: excerpt.to_owned(),
+    }
+}
+
+fn answer(harness: &mut Harness<'_, Shell>, query: &str, matches: Vec<MessageMatch>) {
+    harness.state_mut().apply(ClientUpdate::MessagesFound {
+        query: query.to_owned(),
+        result: Ok(MessageMatches {
+            matches,
+            more: false,
+        }),
+    });
+    harness.run();
+}
+
+/// A transcript of `count` messages, the user's and the agent's in turn.
+fn transcript(thread: &Thread, count: u32) -> (ThreadState, Vec<MessageId>) {
+    let mut state = ThreadState {
+        thread: Some(thread.clone()),
+        ..ThreadState::default()
+    };
+    let mut messages = Vec::new();
+    for index in 0..count {
+        let message_id = MessageId::new();
+        state.turn_items.push(TurnItem {
+            id: TurnItemId::new(),
+            thread_id: thread.id.clone(),
+            run_id: None,
+            parent_item_id: None,
+            ordinal: index + 1,
+            kind: if index % 2 == 0 {
+                TurnItemKind::UserMessage
+            } else {
+                TurnItemKind::AssistantMessage
+            },
+            status: TurnItemStatus::Completed,
+            title: None,
+            text: Some(format!("remark {index:03}")),
+            payload: Some(json!({ "message_id": message_id })),
+            created_at: now(),
+            updated_at: now(),
+        });
+        messages.push(message_id);
+    }
+    (state, messages)
+}
+
+/// Picks the hit on `message` of `thread` in the palette.
+fn jump(harness: &mut Harness<'_, Shell>, thread: &Thread, message: &MessageId) {
+    open(harness);
+    type_text(harness, "remark");
+    let found = MessageMatch {
+        message_id: message.clone(),
+        ..hit(thread, "remark")
+    };
+    answer(harness, "remark", vec![found]);
+    // The hit is the last row.
+    press(harness, Key::ArrowUp);
+    press(harness, Key::Enter);
+}
 
 #[test]
 fn messages_are_searched_one_query_at_a_time_and_the_newest_follows() {

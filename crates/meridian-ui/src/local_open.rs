@@ -14,6 +14,10 @@ pub(crate) enum AppKind {
     /// A code editor from the capability table.
     Ide { agent: bool },
     /// Any other application registered for the file's type.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "only macOS lists the applications for a type")
+    )]
     App,
     /// The file manager. Selects the file instead of opening it.
     Reveal,
@@ -170,6 +174,10 @@ const REVEAL_EXECUTABLES: &[&str] = &["/usr/bin/open"];
 #[cfg(not(target_os = "macos"))]
 const REVEAL_EXECUTABLES: &[&str] = &["xdg-open"];
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only macOS names applications by bundle")
+)]
 fn known(bundle: Option<&str>) -> Option<&'static Known> {
     bundle.and_then(|bundle| KNOWN.iter().find(|known| known.bundle == bundle))
 }

@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
-#[path = "support/desktop.rs"]
+#[path = "support/desktop_chat.rs"]
 mod desktop;
 use desktop::{Desktop, final_reply};
 

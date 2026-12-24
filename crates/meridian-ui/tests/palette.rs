@@ -3,8 +3,11 @@
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
-use meridian_core::domain::ThreadState;
+use meridian_core::domain::{Thread, ThreadState};
+use meridian_core::ids::{EventId, ThreadId};
+use meridian_core::orchestration::{DomainEvent, DomainEventKind};
 use meridian_server::terminal::TerminalSnapshot;
+use meridian_store::StoredEvent;
 use meridian_ui::client::ClientCommand;
 use meridian_ui::client::ClientUpdate;
 use meridian_ui::shell::Shell;
@@ -15,10 +18,28 @@ use support::{now, project, shell_with_thread, thread};
 
 #[path = "support/palette.rs"]
 mod driver;
-use driver::{
-    command, deleted, harness_of, load, open, painted, press, rows, searches, selected,
-    settings_are_open, type_text, window,
-};
+use driver::{command, harness_of, load, open, painted, press, rows, searches, type_text, window};
+
+fn settings_are_open(harness: &egui_kittest::Harness<'_, Shell>) -> bool {
+    rows(harness, "Dark") > 0
+}
+
+fn selected(harness: &egui_kittest::Harness<'_, Shell>) -> Option<ThreadId> {
+    harness.state().model.selected_thread.clone()
+}
+
+fn deleted(thread: &Thread) -> ClientUpdate {
+    ClientUpdate::Events(vec![StoredEvent {
+        sequence: 9,
+        event: DomainEvent {
+            id: EventId::new(),
+            thread_id: thread.id.clone(),
+            run_id: None,
+            occurred_at: now(),
+            kind: DomainEventKind::ThreadDeleted,
+        },
+    }])
+}
 
 #[test]
 fn the_shortcut_opens_the_palette_and_closes_it_as_do_escape_and_a_click_outside() {
