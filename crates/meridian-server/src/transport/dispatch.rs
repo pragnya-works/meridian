@@ -7,6 +7,7 @@ mod workspace;
 
 use super::wire::WireError;
 use crate::Runtime;
+use crate::error::RuntimeResult;
 use changes::dispatch_changes;
 use conversation::dispatch_conversation;
 use providers::dispatch_providers;
@@ -42,4 +43,21 @@ fn to_value(value: impl Serialize) -> Result<Value, WireError> {
         code: -32603,
         message: error.to_string(),
     })
+}
+
+async fn answer<O: Serialize>(
+    result: impl Future<Output = RuntimeResult<O>>,
+) -> Result<Value, WireError> {
+    to_value(result.await.map_err(WireError::internal)?)
+}
+
+async fn reply<I, O, F>(
+    input: Result<I, WireError>,
+    run: impl FnOnce(I) -> F,
+) -> Result<Value, WireError>
+where
+    O: Serialize,
+    F: Future<Output = RuntimeResult<O>>,
+{
+    answer(run(input?)).await
 }

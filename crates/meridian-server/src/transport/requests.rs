@@ -7,6 +7,7 @@ use meridian_core::ids::{
     CheckpointId, GitOperationId, ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
 };
 use meridian_core::user_input::Answers;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -180,20 +181,31 @@ pub struct ProviderModelsInput {
     pub model: Option<String>,
 }
 
-pub(super) fn decode_submission<T: serde::de::DeserializeOwned>(
-    params: Value,
-) -> Result<WithAttachments<T>, WireError> {
+fn decode_as<T: DeserializeOwned>(params: Value, message: &str) -> Result<T, WireError> {
     serde_json::from_value(params).map_err(|_| WireError {
         code: -32602,
-        message: "Invalid message or attachment parameters.".into(),
+        message: message.into(),
     })
 }
 
-pub(super) fn custom_model_params<T: serde::de::DeserializeOwned>(
+pub(super) fn decode<T: DeserializeOwned>(params: Value) -> Result<T, WireError> {
+    serde_json::from_value(params).map_err(WireError::invalid_params)
+}
+
+pub(super) fn decode_submission<T: DeserializeOwned>(
     params: Value,
-) -> Result<T, WireError> {
-    serde_json::from_value(params).map_err(|_| WireError {
-        code: -32602,
-        message: "Invalid custom-model settings.".into(),
-    })
+) -> Result<WithAttachments<T>, WireError> {
+    decode_as(params, "Invalid message or attachment parameters.")
+}
+
+pub(super) fn decode_custom_model<T: DeserializeOwned>(params: Value) -> Result<T, WireError> {
+    decode_as(params, "Invalid custom-model settings.")
+}
+
+pub(super) fn decode_agent<T: DeserializeOwned>(params: Value) -> Result<T, WireError> {
+    decode_as(params, "Invalid agent settings.")
+}
+
+pub(super) fn decode_answer(params: Value) -> Result<UserInputResolveInput, WireError> {
+    decode_as(params, "Invalid question response.")
 }

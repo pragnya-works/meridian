@@ -1,9 +1,9 @@
-use super::to_value;
 use crate::Runtime;
 use crate::input::{CreateThreadInput, DispatchMessageInput, UpdateThreadInput};
+use crate::transport::dispatch::{answer, reply};
 use crate::transport::requests::{
     EventsAfterInput, MessageSearchInput, SteerMessageInput, SubAgentInput, SubAgentMessageInput,
-    ThreadGetInput, WithAttachments, decode_submission,
+    ThreadGetInput, WithAttachments, decode, decode_submission,
 };
 use crate::transport::wire::WireError;
 use meridian_core::search::MAX_QUERY_BYTES;
@@ -16,138 +16,93 @@ pub(super) async fn dispatch_conversation(
 ) -> Result<Value, WireError> {
     match method {
         "sub-agent.stop" => {
-            let input: SubAgentInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .stop_sub_agent(input.thread_id, input.item_id)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: SubAgentInput| {
+                runtime.stop_sub_agent(input.thread_id, input.item_id)
+            })
+            .await
         }
         "sub-agent.message" => {
-            let input: SubAgentMessageInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .message_sub_agent(input.thread_id, input.item_id, input.message_id, input.text)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: SubAgentMessageInput| {
+                runtime.message_sub_agent(
+                    input.thread_id,
+                    input.item_id,
+                    input.message_id,
+                    input.text,
+                )
+            })
+            .await
         }
         "thread.create" | "thread.create-with-attachments" => {
-            let input: WithAttachments<CreateThreadInput> = decode_submission(params)?;
-            let accepted = runtime
-                .create_thread_with_attachments(input.input, input.attachments)
-                .await
-                .map_err(WireError::internal)?;
-            serde_json::to_value(accepted).map_err(|error| WireError {
-                code: -32603,
-                message: error.to_string(),
-            })
+            reply(
+                decode_submission(params),
+                |input: WithAttachments<CreateThreadInput>| {
+                    runtime.create_thread_with_attachments(input.input, input.attachments)
+                },
+            )
+            .await
         }
         "thread.get" => {
-            let input: ThreadGetInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            let state = runtime
-                .load_thread(input.thread_id)
-                .await
-                .map_err(WireError::internal)?;
-            serde_json::to_value(state).map_err(|error| WireError {
-                code: -32603,
-                message: error.to_string(),
+            reply(decode(params), |input: ThreadGetInput| {
+                runtime.load_thread(input.thread_id)
             })
+            .await
         }
         "thread.update" => {
-            let input: UpdateThreadInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .update_thread(input)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: UpdateThreadInput| {
+                runtime.update_thread(input)
+            })
+            .await
         }
         "thread.archive" | "thread.unarchive" => {
-            let input: ThreadGetInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .set_thread_archived(input.thread_id, method == "thread.archive")
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: ThreadGetInput| {
+                runtime.set_thread_archived(input.thread_id, method == "thread.archive")
+            })
+            .await
         }
         "thread.delete" => {
-            let input: ThreadGetInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .delete_thread(input.thread_id)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: ThreadGetInput| {
+                runtime.delete_thread(input.thread_id)
+            })
+            .await
         }
         "message.search" => {
-            let input: MessageSearchInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let input: MessageSearchInput = decode(params)?;
             if input.query.len() > MAX_QUERY_BYTES {
                 return Err(WireError {
                     code: -32602,
                     message: format!("a search takes at most {MAX_QUERY_BYTES} bytes"),
                 });
             }
-            to_value(
-                runtime
-                    .search_messages(&input.query, input.limit)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            answer(runtime.search_messages(&input.query, input.limit)).await
         }
-        "thread.list" => {
-            let threads = runtime.list_threads().await.map_err(WireError::internal)?;
-            serde_json::to_value(threads).map_err(|error| WireError {
-                code: -32603,
-                message: error.to_string(),
-            })
-        }
+        "thread.list" => answer(runtime.list_threads()).await,
         "message.dispatch" | "message.dispatch-with-attachments" => {
-            let input: WithAttachments<DispatchMessageInput> = decode_submission(params)?;
-            let accepted = runtime
-                .dispatch_message_with_attachments(input.input, None, input.attachments)
-                .await
-                .map_err(WireError::internal)?;
-            serde_json::to_value(accepted).map_err(|error| WireError {
-                code: -32603,
-                message: error.to_string(),
-            })
+            reply(
+                decode_submission(params),
+                |input: WithAttachments<DispatchMessageInput>| {
+                    runtime.dispatch_message_with_attachments(input.input, None, input.attachments)
+                },
+            )
+            .await
         }
         "message.steer" | "message.steer-with-attachments" => {
-            let input: WithAttachments<SteerMessageInput> = decode_submission(params)?;
-            let accepted = runtime
-                .dispatch_message_with_attachments(
-                    input.input.message,
-                    Some(input.input.target_run_id),
-                    input.attachments,
-                )
-                .await
-                .map_err(WireError::internal)?;
-            serde_json::to_value(accepted).map_err(|error| WireError {
-                code: -32603,
-                message: error.to_string(),
-            })
+            reply(
+                decode_submission(params),
+                |input: WithAttachments<SteerMessageInput>| {
+                    runtime.dispatch_message_with_attachments(
+                        input.input.message,
+                        Some(input.input.target_run_id),
+                        input.attachments,
+                    )
+                },
+            )
+            .await
         }
         "events.after" => {
-            let input: EventsAfterInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            let events = runtime
-                .events_after(input.after_sequence, input.limit)
-                .await
-                .map_err(WireError::internal)?;
-            serde_json::to_value(events).map_err(|error| WireError {
-                code: -32603,
-                message: error.to_string(),
+            reply(decode(params), |input: EventsAfterInput| {
+                runtime.events_after(input.after_sequence, input.limit)
             })
+            .await
         }
         _ => Err(WireError::method_not_found(method)),
     }

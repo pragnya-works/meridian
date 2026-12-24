@@ -1,8 +1,8 @@
-use super::to_value;
 use crate::Runtime;
+use crate::transport::dispatch::{answer, reply};
 use crate::transport::requests::{
     CheckpointInput, GitCommitInput, GitDiffInput, GitDraftCommitInput, GitPullRequestInput,
-    GitPushInput, RevertInput, ThreadGetInput,
+    GitPushInput, RevertInput, ThreadGetInput, decode,
 };
 use crate::transport::wire::WireError;
 use meridian_core::git::GitAction;
@@ -15,123 +15,86 @@ pub(super) async fn dispatch_changes(
 ) -> Result<Value, WireError> {
     match method {
         "git.status" => {
-            let input: ThreadGetInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .git_status(input.thread_id)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: ThreadGetInput| {
+                runtime.git_status(input.thread_id)
+            })
+            .await
         }
         "git.diff" => {
-            let input: GitDiffInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .git_diff(input.thread_id, input.scope)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: GitDiffInput| {
+                runtime.git_diff(input.thread_id, input.scope)
+            })
+            .await
         }
         "git.draftCommit" => {
-            let input: GitDraftCommitInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .draft_commit_message(input.thread_id, input.paths)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: GitDraftCommitInput| {
+                runtime.draft_commit_message(input.thread_id, input.paths)
+            })
+            .await
         }
         "git.draftPullRequest" => {
-            let input: ThreadGetInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .draft_pull_request(input.thread_id)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: ThreadGetInput| {
+                runtime.draft_pull_request(input.thread_id)
+            })
+            .await
         }
         "git.commit" => {
-            let input: GitCommitInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let input: GitCommitInput = decode(params)?;
             let action = GitAction::Commit {
                 message: input.message,
                 paths: input.paths,
             };
-            to_value(
-                runtime
-                    .request_git_operation(
-                        input.thread_id,
-                        input.operation_id,
-                        action,
-                        input.allow_default_branch,
-                    )
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            answer(runtime.request_git_operation(
+                input.thread_id,
+                input.operation_id,
+                action,
+                input.allow_default_branch,
+            ))
+            .await
         }
         "git.push" => {
-            let input: GitPushInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .request_git_operation(
-                        input.thread_id,
-                        input.operation_id,
-                        GitAction::Push,
-                        input.allow_default_branch,
-                    )
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: GitPushInput| {
+                runtime.request_git_operation(
+                    input.thread_id,
+                    input.operation_id,
+                    GitAction::Push,
+                    input.allow_default_branch,
+                )
+            })
+            .await
         }
         "git.createPullRequest" => {
-            let input: GitPullRequestInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            let input: GitPullRequestInput = decode(params)?;
             let action = GitAction::CreatePullRequest {
                 title: input.title,
                 body: input.body,
                 draft: input.draft,
             };
-            to_value(
-                runtime
-                    .request_git_operation(input.thread_id, input.operation_id, action, false)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            answer(runtime.request_git_operation(
+                input.thread_id,
+                input.operation_id,
+                action,
+                false,
+            ))
+            .await
         }
         "checkpoint.preview-revert" => {
-            let input: CheckpointInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .preview_revert(input.thread_id, input.checkpoint_id)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: CheckpointInput| {
+                runtime.preview_revert(input.thread_id, input.checkpoint_id)
+            })
+            .await
         }
         "checkpoint.revert" => {
-            let input: RevertInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .revert_files(input.thread_id, input.checkpoint_id, input.plan)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: RevertInput| {
+                runtime.revert_files(input.thread_id, input.checkpoint_id, input.plan)
+            })
+            .await
         }
         "checkpoint.undo-revert" => {
-            let input: CheckpointInput =
-                serde_json::from_value(params).map_err(WireError::invalid_params)?;
-            to_value(
-                runtime
-                    .undo_revert(input.thread_id, input.checkpoint_id)
-                    .await
-                    .map_err(WireError::internal)?,
-            )
+            reply(decode(params), |input: CheckpointInput| {
+                runtime.undo_revert(input.thread_id, input.checkpoint_id)
+            })
+            .await
         }
         _ => Err(WireError::method_not_found(method)),
     }
