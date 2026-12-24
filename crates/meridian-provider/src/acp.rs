@@ -16,19 +16,22 @@ use meridian_acp::{
 };
 
 mod config;
+mod files;
+mod settings;
 mod subagents;
 mod tool_calls;
 mod wire;
 use config::{Catalog, Discovery, LiveConfig, Setting};
 use meridian_core::domain::{
-    ContextUsage, InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode,
-    TurnItemKind, TurnItemStatus,
+    ContextUsage, Message, PermissionDecision, ProviderRequestKind, RuntimeMode, TurnItemKind,
+    TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::{Value, json};
+use settings::{select_model, settle};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use subagents::{Subagents, launch_tag};
@@ -36,8 +39,7 @@ use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tool_calls::ToolCall;
 use wire::{
-    auth_hint, content_text, invalid_params, io_error, last_lines, normalize, permission_response,
-    plan_text, stop_status, tool_status,
+    auth_hint, content_text, last_lines, permission_response, plan_text, stop_status, tool_status,
 };
 
 use crate::approvals::{Approval, Approvals};
@@ -50,7 +52,6 @@ use crate::{
     ProviderTurnRequest, SteerDelivery, auto_approves, turn_cwd,
 };
 
-const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
 /// How long an agent may take to reload a session before a new one replaces it.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const STEER_METHOD: &str = "_session/steering";
@@ -600,191 +601,6 @@ impl LaunchProfile {
             auth_hint,
         })
     }
-
-    async fn apply_settings(
-        &self,
-        session: &AcpSession,
-        request: &ProviderTurnRequest,
-    ) -> Result<(), ProviderError> {
-        let mut settings = session.settings.lock().await;
-        let live = &session.live;
-        let session_id = session.session_id.as_str();
-        let selection = &request.thread.model_selection;
-        let wait = tokio::time::Instant::now() + SETTING_WAIT;
-        let asked_model = self
-            .fixed_model
-            .as_ref()
-            .map(|fixed| fixed.model.id.as_str())
-            .or(selection.model.as_deref());
-        // Settings this turn asks for may still be on their way from the agent.
-        if asked_model.is_some() {
-            live.wait_until(session_id, wait, Discovery::has_models)
-                .await;
-        }
-        let discovery = session.discovery();
-        if !settings.model_chosen {
-            settings.default_model = discovery.current_model();
-        }
-        if !settings.effort_chosen {
-            settings.default_effort = discovery
-                .reasoning()
-                .and_then(|control| control.default_value(self.fixed_model.is_some()));
-        }
-        if !settings.mode_chosen {
-            settings.default_mode = discovery.current_mode();
-        }
-        if let Some(FixedModel { model, .. }) = &self.fixed_model
-            && (discovery.current_model().as_deref() != Some(model.id.as_str())
-                || selection.model.as_deref().is_some_and(|id| id != model.id))
-        {
-            return Err(ProviderError::Runtime(
-                "The coding agent did not select the configured model. Custom models require OpenCode 2.x."
-                    .into(),
-            ));
-        }
-        let wanted_model = selection.model.clone().or_else(|| {
-            matches!(discovery.model_setting(), Setting::Config(_))
-                .then(|| settings.default_model.clone())
-                .flatten()
-        });
-        if let Some(model) = wanted_model.as_deref()
-            && discovery.current_model().as_deref() != Some(model)
-        {
-            if discovery.offers_model(model) {
-                select_model(&session.client, live, session_id, model)
-                    .await
-                    .map_err(|error| session.failure("model switch failed", error))?;
-                settings.model_chosen = true;
-                settings.default_effort = session
-                    .discovery()
-                    .reasoning()
-                    .and_then(|control| control.current);
-            } else if selection.model.is_some() {
-                return Err(ProviderError::Runtime(format!(
-                    "{} does not offer the model {model}. Choose another model.",
-                    session.agent_name
-                )));
-            }
-        }
-
-        let discovery = session.discovery();
-        let wanted_mode = match request.thread.interaction_mode {
-            InteractionMode::Plan => discovery.plan_mode(),
-            InteractionMode::Default => settings.default_mode.clone(),
-        };
-        if let Some(mode) = wanted_mode
-            && discovery.current_mode().as_deref() != Some(mode.as_str())
-        {
-            let setting = discovery.mode_setting();
-            let value = json!(mode);
-            let result = match setting {
-                Setting::Config(id) => {
-                    session
-                        .client
-                        .set_config_option(session_id, id, value.clone())
-                        .await
-                }
-                _ => session.client.set_mode(session_id, &mode).await,
-            };
-            match result {
-                Ok(reply) => {
-                    settings.mode_chosen = true;
-                    live.update(session_id, |discovery| {
-                        discovery.apply_reply(setting, &value, &reply);
-                        true
-                    });
-                }
-                Err(error) => tracing::warn!(%error, mode, "ACP mode switch failed"),
-            }
-        }
-
-        let wanted_effort = selection
-            .options
-            .get("effort")
-            .or_else(|| selection.options.get("reasoningEffort"))
-            .and_then(Value::as_str);
-        if wanted_effort.is_some() {
-            live.wait_until(session_id, wait, |discovery| {
-                discovery.reasoning().is_some()
-            })
-            .await;
-        }
-        let reasoning = session.discovery().reasoning();
-        let wanted_effort = wanted_effort.filter(|wanted| {
-            self.fixed_model.is_none()
-                || reasoning
-                    .as_ref()
-                    .is_some_and(|control| control.offers(wanted))
-        });
-        let Some(target) = wanted_effort
-            .or(settings.default_effort.as_deref())
-            .map(str::to_owned)
-        else {
-            return Ok(());
-        };
-        let Some(control) = reasoning.filter(|control| control.offers(&target)) else {
-            return if wanted_effort.is_some() {
-                Err(ProviderError::Runtime(format!(
-                    "The active ACP model does not offer reasoning level {target}"
-                )))
-            } else {
-                Ok(())
-            };
-        };
-        if control.current.as_deref() == Some(&target) {
-            return Ok(());
-        }
-        let value = control.wire_value(&target);
-        let reply = session
-            .client
-            .set_config_option(session_id, &control.id, value.clone())
-            .await
-            .map_err(|error| session.failure("reasoning setting failed", error))?;
-        settings.effort_chosen = true;
-        live.update(session_id, |discovery| {
-            discovery.chosen = true;
-            discovery.apply_reply(Setting::Config(&control.id), &value, &reply);
-            true
-        });
-        Ok(())
-    }
-}
-
-/// Waits for the agent's burst of setting reports to end. The session's
-/// current values then count as the agent's defaults.
-async fn settle(live: &LiveConfig, session_id: &str) {
-    live.settle(SETTLE_QUIET, tokio::time::Instant::now() + SETTLE_LIMIT)
-        .await;
-    live.update(session_id, |discovery| {
-        !std::mem::replace(&mut discovery.settled, true)
-    });
-}
-
-/// Switches the session's model the way the agent advertised it.
-async fn select_model(
-    client: &AcpClient,
-    live: &LiveConfig,
-    session_id: &str,
-    model: &str,
-) -> Result<(), ProviderError> {
-    let config_id = live.read(session_id, |discovery| match discovery.model_setting() {
-        Setting::Config(id) => Some(id.to_owned()),
-        _ => None,
-    });
-    let reply = match &config_id {
-        Some(id) => client.set_config_option(session_id, id, json!(model)).await,
-        None => client.set_model(session_id, model).await,
-    }
-    .map_err(|error| ProviderError::Runtime(format!("ACP model switch failed: {error}")))?;
-    let setting = config_id
-        .as_deref()
-        .map_or(Setting::LegacyModel, Setting::Config);
-    live.update(session_id, |discovery| {
-        discovery.chosen = true;
-        discovery.apply_reply(setting, &json!(model), &reply);
-        true
-    });
-    Ok(())
 }
 
 fn client_capabilities() -> ClientCapabilities {
@@ -1789,100 +1605,5 @@ impl TurnState {
                 permission_response(decision, &params)
             })
             .await
-    }
-
-    fn resolve_path(&self, params: &Value) -> Result<PathBuf, JsonRpcError> {
-        let raw = params
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid_params("path is required"))?;
-        let path = Path::new(raw);
-        if !path.is_absolute() {
-            return Err(invalid_params("path must be absolute"));
-        }
-        let path = normalize(path);
-        if self.runtime_mode != RuntimeMode::FullAccess
-            && !path.starts_with(normalize(&self.workspace_root))
-        {
-            return Err(JsonRpcError {
-                code: -32602,
-                message: format!(
-                    "{} is outside the workspace; full access is required",
-                    path.display()
-                ),
-                data: None,
-            });
-        }
-        Ok(path)
-    }
-
-    async fn read_text_file(&self, params: &Value) -> Result<Value, JsonRpcError> {
-        let attachment = params
-            .get("path")
-            .and_then(Value::as_str)
-            .map(Path::new)
-            .filter(|path| self.attachment_paths.iter().any(|file| file == path));
-        let path = match attachment {
-            Some(path)
-                if tokio::fs::symlink_metadata(path)
-                    .await
-                    .map_err(io_error)?
-                    .is_file() =>
-            {
-                path.to_path_buf()
-            }
-            Some(_) => return Err(invalid_params("attachment is not a regular file")),
-            None => self.resolve_path(params)?,
-        };
-        let metadata = tokio::fs::metadata(&path).await.map_err(io_error)?;
-        if metadata.len() > MAX_READ_BYTES {
-            return Err(invalid_params("file is larger than 8 MiB"));
-        }
-        let content = tokio::fs::read_to_string(&path).await.map_err(io_error)?;
-        let line = params
-            .get("line")
-            .and_then(Value::as_u64)
-            .unwrap_or(1)
-            .max(1) as usize;
-        let limit = params
-            .get("limit")
-            .and_then(Value::as_u64)
-            .map(|limit| limit as usize);
-        let content = if line == 1 && limit.is_none() {
-            content
-        } else {
-            content
-                .split_inclusive('\n')
-                .skip(line - 1)
-                .take(limit.unwrap_or(usize::MAX))
-                .collect()
-        };
-        Ok(json!({ "content": content }))
-    }
-
-    async fn write_text_file(&self, params: &Value) -> Result<Value, JsonRpcError> {
-        let path = self.resolve_path(params)?;
-        let content = params
-            .get("content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid_params("content is required"))?;
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
-        }
-        tokio::fs::write(&path, content).await.map_err(io_error)?;
-        Ok(Value::Null)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_removes_parent_traversal() {
-        assert_eq!(
-            normalize(Path::new("/work/project/../../etc/passwd")),
-            PathBuf::from("/etc/passwd")
-        );
     }
 }
