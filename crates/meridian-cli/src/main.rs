@@ -33,7 +33,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start the orchestration server.
+    #[command(about = "Start the orchestration server")]
     Serve {
         #[arg(long, default_value = "127.0.0.1:7373")]
         bind: SocketAddr,
@@ -41,49 +41,62 @@ enum Command {
         data_dir: Option<PathBuf>,
         #[arg(long)]
         auth_token: Option<String>,
-        /// Register an ACP provider as instance=program,arg1,arg2.
-        #[arg(long = "acp")]
+        #[arg(
+            long = "acp",
+            help = "Register an ACP provider as instance=program,arg1,arg2"
+        )]
         acp_providers: Vec<String>,
     },
-    /// Run a stdio MCP server for orchestration tools.
+    #[command(about = "Run a stdio MCP server for orchestration tools")]
     Mcp {
         #[arg(long)]
         data_dir: Option<PathBuf>,
-        /// Register an ACP provider as instance=program,arg1,arg2. This has no
-        /// effect while the desktop or `meridian serve` is running.
-        #[arg(long = "acp")]
+        #[arg(
+            long = "acp",
+            help = "Register an ACP provider as instance=program,arg1,arg2. This has no effect while the desktop or `meridian serve` is running"
+        )]
         acp_providers: Vec<String>,
-        /// The most access the client's threads may have: approval-required,
-        /// auto-accept-edits, auto or full-access.
-        #[arg(long, default_value = "approval-required", value_parser = parse_access)]
+        #[arg(
+            long,
+            default_value = "approval-required",
+            value_parser = parse_access,
+            help = "The most access the client's threads may have: approval-required, auto-accept-edits, auto or full-access"
+        )]
         max_access: RuntimeMode,
     },
-    /// Connect an agent to the running Meridian's sub-agent tools. The agents
-    /// Meridian runs start it themselves.
-    #[command(hide = true)]
+    #[command(
+        about = "Connect an agent to the running Meridian's sub-agent tools. The agents Meridian runs start it themselves",
+        hide = true
+    )]
     McpDelegate,
-    /// Own the database for `meridian mcp` clients. They start it themselves.
-    #[command(hide = true)]
+    #[command(
+        about = "Own the database for `meridian mcp` clients. They start it themselves",
+        hide = true
+    )]
     McpHost {
         #[arg(long)]
         data_dir: Option<PathBuf>,
         #[arg(long = "acp")]
         acp_providers: Vec<String>,
     },
-    /// Open the desktop interface. Starts a private in-process server unless
-    /// --connect points at a running one.
+    #[command(
+        about = "Open the desktop interface. Starts a private in-process server unless --connect points at a running one"
+    )]
     Ui {
         #[arg(long)]
         data_dir: Option<PathBuf>,
-        /// Register an ACP provider as instance=program,arg1,arg2.
-        #[arg(long = "acp")]
+        #[arg(
+            long = "acp",
+            help = "Register an ACP provider as instance=program,arg1,arg2"
+        )]
         acp_providers: Vec<String>,
-        /// URL of a running `meridian serve`; its master token is read from
-        /// MERIDIAN_AUTH_TOKEN.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "URL of a running `meridian serve`; its master token is read from MERIDIAN_AUTH_TOKEN"
+        )]
         connect: Option<String>,
     },
-    /// Check provider and environment health.
+    #[command(about = "Check provider and environment health")]
     Doctor {
         #[arg(long)]
         data_dir: Option<PathBuf>,
@@ -92,11 +105,8 @@ enum Command {
 
 type CliResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// The runtime behind the desktop.
 enum Desktop<A> {
-    /// Its own, and where the database is.
     Owned(Box<Runtime>, PathBuf),
-    /// That of another process, for as long as `attachment` is held.
     #[cfg_attr(not(unix), expect(dead_code, reason = "needs Unix sockets"))]
     Attached {
         url: String,
@@ -131,8 +141,6 @@ fn main() {
         } => block_on(mcp::run(data_dir, acp_providers, max_access)),
         Command::McpDelegate => block_on(async {
             meridian_server::relay(tokio::io::stdin(), tokio::io::stdout()).await?;
-            // A read of standard input can still be waiting, which would
-            // keep the process alive behind an agent that has gone.
             std::process::exit(0)
         }),
         Command::McpHost {
@@ -145,7 +153,6 @@ fn main() {
             connect,
         } => {
             let result = ui_command(data_dir, acp_providers, connect);
-            // Started from the Dock or a menu, nobody sees standard error.
             if let Err(error) = &result
                 && !std::io::stderr().is_terminal()
             {
@@ -176,9 +183,6 @@ impl Cli {
     }
 }
 
-/// Records panics locally, never transmits them, and leaves the sharing choice
-/// with the user. The desktop surfaces the newest unreported file once on the
-/// next launch.
 fn install_crash_hook(data_dir: PathBuf) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -230,9 +234,6 @@ fn block_on(future: impl std::future::Future<Output = CliResult>) -> CliResult {
         .block_on(future)
 }
 
-/// The window must own the main thread (macOS requires it), so the server
-/// runs on a small runtime alongside it and the UI talks to it over loopback
-/// with a token that lives only for this launch.
 fn ui_command(
     data_dir: Option<PathBuf>,
     acp_providers: Vec<String>,
@@ -256,7 +257,6 @@ fn ui_command(
             Desktop::Attached {
                 url,
                 auth_token,
-                // Held until the window is closed.
                 attachment: _attachment,
             } => {
                 tracing::info!("using the runtime of an MCP host whose agents are at work");
@@ -334,7 +334,6 @@ async fn build_runtime(
     let database = data_dir.join("state.sqlite");
     let store = Store::open(&database).await?;
     let (providers, launches) = build_providers(data_dir, acp_providers)?;
-    // Turn snapshots are how the Turns list sees edits no agent reported.
     let checkpoints = std::env::var("MERIDIAN_CHECKPOINTS").as_deref() != Ok("0");
     let runtime =
         Runtime::with_workspace(store, providers, data_dir.to_owned(), checkpoints).await?;
@@ -343,8 +342,6 @@ async fn build_runtime(
     Ok((runtime, database))
 }
 
-/// Gives ACP agents Meridian's sub-agents. The app works without them, so a
-/// failure is only logged.
 async fn enable_delegation(runtime: &Runtime) {
     let enabled = match std::env::current_exe() {
         Ok(program) => {
