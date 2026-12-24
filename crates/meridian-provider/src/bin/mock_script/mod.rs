@@ -25,6 +25,9 @@ impl Script {
 
     pub fn play(&mut self, write: impl Fn(Value)) {
         while let Some(step) = self.steps.pop_front() {
+            if let Some(code) = step.get("exit").and_then(Value::as_i64) {
+                std::process::exit(code as i32);
+            }
             if let Some(wanted) = step.get("await").and_then(Value::as_u64) {
                 if (self.received.len() as u64) < wanted {
                     self.steps.push_front(step);

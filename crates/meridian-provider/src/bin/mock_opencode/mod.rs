@@ -31,7 +31,9 @@ impl OpenCode {
             json!({"jsonrpc": "2.0", "id": id, "error": error})
         };
         let (reply, did) = match method {
-            "session/close" if self.close_fails => (refused("cannot close"), None),
+            "session/close" if self.close_fails => {
+                (refused("cannot close"), Some(json!({"refused": session})))
+            }
             "session/close" => (result(json!({})), Some(json!({"close": session}))),
             "session/resume" => (result(json!({})), Some(json!({"resume": session}))),
             "_session/steering" if params["prompt"][0]["type"] == "image" => {

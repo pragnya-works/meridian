@@ -9,7 +9,7 @@ use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::{SteerDelivery, SubAgentMessage};
 use std::collections::HashMap;
 use std::future::Future;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 type Delivered = Result<SteerDelivery, ProviderError>;
 
@@ -18,9 +18,18 @@ pub(super) struct Aim {
     pub(super) thread_id: ThreadId,
     pub(super) run_id: RunId,
     pub(super) launches: HashMap<String, TurnItemId>,
+    pub(super) titles: watch::Receiver<Vec<String>>,
 }
 
 impl Aim {
+    pub(super) async fn saw(&self, title: &str) {
+        let mut titles = self.titles.clone();
+        titles
+            .wait_for(|titles| titles.iter().any(|seen| seen == title))
+            .await
+            .unwrap();
+    }
+
     pub(super) async fn stop(&self, title: &str) -> Delivered {
         self.provider
             .stop_sub_agent(&self.thread_id, &self.run_id, &self.launches[title])
@@ -54,6 +63,7 @@ where
     let (done, outcome) = oneshot::channel();
     let mut act = Some((act, done));
     let mut launches = HashMap::new();
+    let titles = watch::Sender::new(Vec::new());
     let report = session
         .play_with(script, |event, run_id| {
             let ProviderEvent::TurnItemUpdate {
@@ -65,6 +75,7 @@ where
                 return;
             };
             launches.insert(title.clone(), item_id.clone());
+            titles.send_modify(|titles| titles.push(title.clone()));
             if title == cue
                 && let Some((act, done)) = act.take()
             {
@@ -73,6 +84,7 @@ where
                     thread_id: session.thread_id.clone(),
                     run_id: run_id.clone(),
                     launches: launches.clone(),
+                    titles: titles.subscribe(),
                 });
                 tokio::spawn(async move { done.send(acting.await).unwrap() });
             }
@@ -146,6 +158,7 @@ async fn an_agent_that_cannot_do_it_says_so_up_front() {
         thread_id: ThreadId::new(),
         run_id: RunId::new(),
         launches: HashMap::from([("x".to_owned(), TurnItemId::new())]),
+        titles: watch::channel(Vec::new()).1,
     };
     assert_eq!(aim.stop("x").await.unwrap(), SteerDelivery::Unavailable);
     assert_eq!(

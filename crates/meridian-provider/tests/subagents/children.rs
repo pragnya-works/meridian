@@ -1,5 +1,5 @@
 #[path = "children/stops.rs"]
-mod stops;
+pub(super) mod stops;
 
 use super::control::during;
 use super::*;
@@ -421,4 +421,23 @@ async fn a_later_message_to_a_sub_agent_does_not_move_it() {
             "tool run send (completed)",
         ]
     );
+}
+
+#[tokio::test]
+async fn an_approval_left_open_by_a_sub_agent_that_ends_is_withdrawn() {
+    let [asks, _] = asks(
+        "session/request_permission",
+        json!({"sessionId": "one",
+               "toolCall": {"toolCallId": "make", "title": "run make"},
+               "options": [{"optionId": "yes", "kind": "allow_once", "name": "Allow"}]}),
+    );
+    let script = script([
+        launched(ROOT, "one").into(),
+        vec![asks, idle(ROOT, "one", "end_turn"), answered()],
+    ]);
+    let mut session = Session::new(claude());
+    session.decision = None;
+    let report = session.play(script).await;
+    assert_eq!((report.asked.len(), report.withdrawn), (1, 1));
+    assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
 }

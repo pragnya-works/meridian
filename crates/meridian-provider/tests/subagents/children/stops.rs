@@ -3,6 +3,7 @@ use super::super::*;
 use super::{
     ROOT, announced, answered, command, heard, idle, launched, received, says, script, state,
 };
+use crate::children::update;
 use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::SteerDelivery;
 
@@ -105,7 +106,7 @@ async fn only_a_working_sub_agent_that_says_so_can_be_stopped() {
     );
 }
 
-pub(super) fn note() -> Message {
+pub(crate) fn note() -> Message {
     Session::new(claude()).request("go on".into()).prompt
 }
 
@@ -226,4 +227,37 @@ async fn a_stop_that_meets_a_finished_reply_leaves_the_turn_completed() {
         })
         .await;
     assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
+}
+
+#[tokio::test]
+async fn a_stopped_sub_agent_that_starts_over_is_stopped_again() {
+    let again = update(
+        ROOT,
+        json!({"sessionUpdate": "subagent_update", "sessionId": "one",
+               "state": {"state": "running"}}),
+    );
+    let script = script([
+        launched(ROOT, "one").into(),
+        vec![
+            command("one", "make", "pending"),
+            json!({"await": 1}),
+            idle(ROOT, "one", "cancelled"),
+            again,
+            json!({"await": 2}),
+            received(),
+            idle(ROOT, "one", "cancelled"),
+            answered(),
+        ],
+    ]);
+    let (report, stopped) = during(
+        &Session::new(claude()),
+        script,
+        "run make",
+        |aim| async move { aim.stop("launch one").await.unwrap() },
+    )
+    .await;
+    assert_eq!(stopped, SteerDelivery::Accepted);
+    let heard = heard(&report);
+    assert_eq!(heard.matches(r#"{"cancel":"one"}"#).count(), 2, "{heard}");
+    assert_eq!(report.outline()[0], "tool launch one (cancelled)");
 }

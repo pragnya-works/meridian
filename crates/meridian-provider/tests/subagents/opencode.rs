@@ -1,6 +1,11 @@
+#[path = "opencode/endings.rs"]
+mod endings;
+#[path = "opencode/links.rs"]
+mod links;
+
+use super::children::stops::note;
 use super::control::during;
 use super::*;
-use meridian_core::domain::TurnItemStatus;
 use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::SteerDelivery;
 
@@ -254,6 +259,7 @@ async fn a_close_that_is_refused_is_reported() {
         started("alpha").into(),
         vec![
             command("alpha", "in_progress"),
+            after(1),
             says("m1", "Working."),
             status("alpha", "completed"),
             answered(),
@@ -263,14 +269,8 @@ async fn a_close_that_is_refused_is_reported() {
         aim.stop("alpha").await
     })
     .await;
-    let refused = match stopped {
-        Err(error) => error.to_string(),
-        Ok(delivery) => format!("{delivery:?}"),
-    };
-    assert!(
-        refused.contains("cannot close") || refused == "Unavailable",
-        "{refused}"
-    );
+    let error = stopped.unwrap_err().to_string();
+    assert!(error.contains("cannot close"), "{error}");
 }
 
 #[tokio::test]
@@ -324,79 +324,43 @@ async fn an_opencode_that_cannot_steer_shows_and_stops_but_takes_no_message() {
 }
 
 #[tokio::test]
-async fn a_stopped_turn_interrupts_the_parent_that_reads_a_report() {
-    let session = steering(&[("MOCK_OPENCODE_BUSY", "20")]);
-    let play = script([
-        started("alpha").into(),
-        started("beta").into(),
-        vec![
-            status("alpha", "completed"),
-            answered(),
-            command("beta", "in_progress"),
-            after(1),
-            status("beta", "interrupted"),
-        ],
-    ]);
-    let report = session
-        .stop(play, |event| {
-            matches!(event, ProviderEvent::TurnItemUpdate { title: Some(title), .. }
-                     if title == "shell")
-        })
-        .await;
-    assert_eq!(report.outcome, Some(TerminalRunStatus::Interrupted));
-    assert!(
-        report
-            .items
-            .iter()
-            .all(|item| item.status != TurnItemStatus::Streaming)
-    );
-}
-
-#[tokio::test]
-async fn a_stop_that_no_sub_agent_answers_still_ends_the_turn() {
-    let play = script([
-        started("alpha").into(),
-        vec![command("alpha", "in_progress"), answered()],
-    ]);
-    let report = steering(&[])
-        .stop(play, |event| {
-            matches!(event, ProviderEvent::TurnItemUpdate { title: Some(title), .. }
-                     if title == "shell")
-        })
-        .await;
-    assert_eq!(report.outcome, Some(TerminalRunStatus::Interrupted));
-}
-
-#[tokio::test]
-async fn a_prompt_the_agent_refuses_leaves_no_sub_agent_running() {
-    let session = steering(&[]);
+async fn a_message_to_the_agent_lets_a_stopped_sub_agent_work_again() {
     let play = script([
         started("alpha").into(),
         vec![
-            json!({"jsonrpc": "2.0", "id": "$PROMPT",
-                   "error": {"code": -32000, "message": "model unavailable"}}),
+            command("alpha", "in_progress"),
             after(1),
             status("alpha", "interrupted"),
-            says("m1", "$RECEIVED"),
+            after(2),
+            status("alpha", "running"),
+            says("m1", "again"),
+            session_update(json!({"sessionUpdate": "tool_call", "toolCallId": "cue",
+                                  "title": "cue", "status": "completed"})),
+            after(4),
+            status("alpha", "completed"),
+            says("m2", "$RECEIVED"),
+            answered(),
         ],
     ]);
-    let report = session.play(play).await;
-    assert_eq!(report.outcome, Some(TerminalRunStatus::Failed));
-    let heard: Vec<Value> = serde_json::from_str(report.said()[0]).unwrap();
-    assert_eq!(heard, [json!({"close": "alpha"})]);
-    assert!(
-        report.outline()[0].ends_with("(cancelled)"),
-        "{:#?}",
-        report.outline()
+    let (report, told) = during(&steering(&[]), play, "shell", |aim| async move {
+        aim.stop("alpha").await.unwrap();
+        aim.provider
+            .steer_turn(&aim.thread_id, &aim.run_id, &note(), &[])
+            .await
+            .unwrap();
+        aim.saw("cue").await;
+        aim.tell("alpha", "use blue").await.unwrap()
+    })
+    .await;
+    assert_eq!(told, SteerDelivery::Accepted);
+    let heard: Vec<Value> = serde_json::from_str(report.said()[1]).unwrap();
+    assert_eq!(
+        heard,
+        [
+            json!({"close": "alpha"}),
+            json!({"steer": "mock-session", "text": "go on"}),
+            json!({"resume": "alpha"}),
+            json!({"steer": "alpha", "text": "use blue"}),
+        ]
     );
-}
-
-#[tokio::test]
-async fn another_session_s_sub_agents_are_not_this_turn_s() {
-    let mut stray = status("stray", "running");
-    stray["params"]["rootSessionId"] = json!("someone-else");
-    let report = steering(&[])
-        .play(json!([stray, says("m1", "Hello."), answered()]))
-        .await;
-    assert!(report.outline().is_empty(), "{:#?}", report.outline());
 }

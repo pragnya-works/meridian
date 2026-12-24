@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use super::children::{Announced, Protocol};
 use super::tool_calls::ToolCall;
 use super::turn::TurnState;
@@ -60,6 +63,14 @@ async fn is_running(client: &AcpClient, session: &str) -> bool {
     )
 }
 
+fn session_launched_by(launch: &ToolCall) -> Option<&str> {
+    launch
+        .payload
+        .get("rawOutput")?
+        .pointer("/metadata/sessionID")?
+        .as_str()
+}
+
 impl TurnState {
     pub(super) fn follow_message(&mut self, update: &Value) {
         let source = update["messageId"].as_str();
@@ -95,6 +106,9 @@ impl TurnState {
             child.announced.title = Some(title.to_owned());
         }
         self.remember_child(session);
+        if let Some(call) = self.launch_that_returned(session) {
+            self.link_child(&call).await?;
+        }
         match params["type"].as_str() {
             Some("status") => match params["status"].as_str() {
                 Some("created" | "running") => self.child_started(session).await,
@@ -191,16 +205,22 @@ impl TurnState {
         named.next().is_none().then(|| call.clone())
     }
 
+    fn launch_that_returned(&self, session: &str) -> Option<String> {
+        self.children
+            .sessions
+            .get(session)
+            .filter(|child| child.launch.is_none())?;
+        self.tools
+            .iter()
+            .find(|(_, tool)| session_launched_by(tool) == Some(session))
+            .map(|(call, _)| call.clone())
+    }
+
     pub(super) async fn link_child(&mut self, call: &str) -> Result<(), ProviderError> {
         let Some(session) = self
             .tools
             .get(call)
-            .and_then(|tool| {
-                tool.payload
-                    .get("rawOutput")?
-                    .pointer("/metadata/sessionID")
-            })
-            .and_then(Value::as_str)
+            .and_then(session_launched_by)
             .map(str::to_owned)
         else {
             return Ok(());
