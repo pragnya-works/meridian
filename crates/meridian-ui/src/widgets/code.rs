@@ -45,3 +45,56 @@ pub fn code_job(
     keep_sections_whole(&mut job);
     job
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme;
+
+    #[test]
+    fn code_without_a_known_language_keeps_the_callers_color_and_font() {
+        let ctx = egui::Context::default();
+        let font = theme::mono(12.0);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (path, text) in [
+                ("notes.txt", "fn main() {}"),
+                ("Makefile", "all: build"),
+                ("a.rs", "   "),
+            ] {
+                let job = code_job(
+                    ui,
+                    text,
+                    code_language(path),
+                    font.clone(),
+                    theme::diff_add(),
+                );
+                assert_eq!(job.text, text);
+                assert!(
+                    job.sections
+                        .iter()
+                        .all(|section| section.format.color == theme::diff_add()
+                            && section.format.font_id == font),
+                    "{path} must not be highlighted"
+                );
+            }
+            let job = code_job(
+                ui,
+                "fn main() {}",
+                code_language("src/main.rs"),
+                font.clone(),
+                theme::diff_add(),
+            );
+            assert!(
+                job.sections
+                    .iter()
+                    .all(|section| section.format.font_id == font)
+            );
+            assert!(
+                job.sections
+                    .iter()
+                    .any(|section| section.format.color == theme::syntax_keyword())
+            );
+        });
+        output.textures_delta.clear();
+    }
+}
