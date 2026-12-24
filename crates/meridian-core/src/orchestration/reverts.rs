@@ -1,6 +1,6 @@
-use super::{
-    CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent, existing_thread,
-};
+use super::decision::{CommandDecision, CommandRejection};
+use super::events::{DomainEvent, DomainEventKind, EffectIntent};
+use super::existing_thread;
 use crate::domain::{Checkpoint, RunStatus, ThreadState};
 use crate::git::GitAction;
 use crate::ids::{CheckpointId, ThreadId};

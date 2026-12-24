@@ -1,6 +1,6 @@
-use super::{
-    CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent, existing_thread,
-};
+use super::decision::{CommandDecision, CommandRejection};
+use super::events::{DomainEvent, DomainEventKind, EffectIntent};
+use super::existing_thread;
 use crate::domain::{Thread, ThreadState};
 use crate::ids::{ProjectId, ThreadId};
 use chrono::{DateTime, Utc};

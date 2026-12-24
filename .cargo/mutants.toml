@@ -5,7 +5,7 @@ minimum_test_timeout = 20.0
 gitignore = true
 
 exclude_re = [
-    '^crates/meridian-core/src/orchestration\.rs:\d+:43: replace == with != in ThreadState::apply$',
-    '^crates/meridian-core/src/orchestration\.rs:\d+:54: replace && with \|\| in ThreadState::apply$',
+    '^crates/meridian-core/src/orchestration/events\.rs:\d+:43: replace == with != in ThreadState::apply$',
+    '^crates/meridian-core/src/orchestration/events\.rs:\d+:54: replace && with \|\| in ThreadState::apply$',
     '^crates/meridian-core/src/title\.rs:\d+:57: replace \+ with \* in derive_title$',
 ]

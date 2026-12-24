@@ -1,33 +1,42 @@
-pub use crate::domain::CheckpointCapture;
-use crate::domain::{
-    Checkpoint, CheckpointStatus, Message, MessageRole, MessageStatus, PermissionDecision,
-    ProviderRequestKind, Run, RunStatus, RuntimeRequest, Thread, ThreadState, ThreadTitleOrigin,
-    ThreadTitleState, TurnItem, TurnItemKind, TurnItemStatus,
-};
-use crate::git::{GitAction, GitOperation, GitOperationResult, GitOperationStatus};
-use crate::ids::{
-    CheckpointId, EventId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
-    TurnItemId,
-};
-use crate::title::{
-    clean_generated_title, completed_user_turns, derived_initial_title, legacy_title_is_automatic,
-    title_checkpoint_crossed, title_generation_due,
-};
-use crate::user_input::InputStatus;
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
 mod agent;
+mod checkpoints;
 mod command;
+mod decision;
 mod delete;
+mod events;
 mod git_operations;
 mod provider_items;
+mod queue;
+mod requests;
 mod reverts;
 mod sub_agents;
+mod threads;
+mod turns;
 
+pub use crate::domain::CheckpointCapture;
+use crate::domain::{RunStatus, Thread, ThreadState};
+use crate::ids::{MessageId, ThreadId};
+use checkpoints::record_checkpoint;
+use chrono::{DateTime, Utc};
 pub use command::OrchestrationCommand;
-use git_operations::{git_decision, git_operation, request_git_operation};
+pub use decision::{CommandDecision, CommandRejection};
+pub use events::{
+    DomainEvent, DomainEventKind, EffectIntent, SteerOutcome, SubAgentMessageOutcome,
+    TerminalRunStatus,
+};
+use git_operations::{request_git_operation, settle_git_operation, start_git_operation};
+use queue::{
+    cancel_waiting_run, edit_queued_run, push_user_turn, queue_state_event, queued_user_turn,
+    steer_queued_run,
+};
+use requests::{close_user_input, resolve_permission, resolve_user_input};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use threads::{
+    NewThread, ThreadChange, accept_generated_title, archive_thread, create_thread,
+    record_context_usage, update_thread,
+};
+use turns::{finish_steer, finish_turn, interrupt_run, prepare_turn, start_steer, start_turn};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageInput {
@@ -37,275 +46,6 @@ pub struct MessageInput {
     pub attachments: Vec<crate::domain::Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TerminalRunStatus {
-    Completed,
-    Failed,
-    Cancelled,
-    Interrupted,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SteerOutcome {
-    Delivered,
-    Queue,
-    Failed(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SubAgentMessageOutcome {
-    Delivered,
-    Refused(String),
-    Unconfirmed(String),
-}
-
-impl From<TerminalRunStatus> for RunStatus {
-    fn from(value: TerminalRunStatus) -> Self {
-        match value {
-            TerminalRunStatus::Completed => Self::Completed,
-            TerminalRunStatus::Failed => Self::Failed,
-            TerminalRunStatus::Cancelled => Self::Cancelled,
-            TerminalRunStatus::Interrupted => Self::Interrupted,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum DomainEventKind {
-    ThreadCreated { thread: Thread },
-    ThreadUpdated { thread: Thread },
-    MessageUpdated { message: Message },
-    RunUpdated { run: Run },
-    TurnItemUpdated { item: TurnItem },
-    RuntimeRequestUpdated { request: RuntimeRequest },
-    CheckpointUpdated { checkpoint: Checkpoint },
-    GitOperationUpdated { operation: GitOperation },
-    ThreadDeleted,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DomainEvent {
-    pub id: EventId,
-    pub thread_id: ThreadId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<RunId>,
-    pub occurred_at: DateTime<Utc>,
-    #[serde(flatten)]
-    pub kind: DomainEventKind,
-}
-
-impl DomainEvent {
-    fn new(
-        thread_id: ThreadId,
-        run_id: Option<RunId>,
-        occurred_at: DateTime<Utc>,
-        kind: DomainEventKind,
-    ) -> Self {
-        Self {
-            id: EventId::new(),
-            thread_id,
-            run_id,
-            occurred_at,
-            kind,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum EffectIntent {
-    OpenProviderSession {
-        thread_id: ThreadId,
-    },
-    StartProviderTurn {
-        thread_id: ThreadId,
-        run_id: RunId,
-        message_id: MessageId,
-    },
-    SteerProviderTurn {
-        thread_id: ThreadId,
-        run_id: RunId,
-        target_run_id: RunId,
-        message_id: MessageId,
-    },
-    InterruptProviderTurn {
-        thread_id: ThreadId,
-        run_id: RunId,
-    },
-    DeliverUserInput {
-        thread_id: ThreadId,
-        run_id: RunId,
-        request_id: RuntimeRequestId,
-    },
-    CaptureCheckpoint {
-        thread_id: ThreadId,
-        run_id: RunId,
-    },
-    GenerateThreadTitle {
-        thread_id: ThreadId,
-        revision: u32,
-    },
-    CloseProviderSession {
-        thread_id: ThreadId,
-        provider_instance_id: String,
-    },
-    DeleteThreadFiles {
-        thread_id: ThreadId,
-        project_id: ProjectId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        worktree_path: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        attachment_message_ids: Vec<MessageId>,
-    },
-    RevertFiles {
-        thread_id: ThreadId,
-        checkpoint_id: CheckpointId,
-    },
-    StopSubAgent {
-        thread_id: ThreadId,
-        run_id: RunId,
-        item_id: TurnItemId,
-    },
-    MessageSubAgent {
-        thread_id: ThreadId,
-        run_id: RunId,
-        item_id: TurnItemId,
-        message_id: TurnItemId,
-    },
-    RunGitOperation {
-        thread_id: ThreadId,
-        operation_id: GitOperationId,
-    },
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct CommandDecision {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub events: Vec<DomainEvent>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub effects: Vec<EffectIntent>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum CommandRejection {
-    #[error("thread already exists")]
-    ThreadAlreadyExists,
-    #[error("thread does not exist")]
-    ThreadMissing,
-    #[error("thread is archived")]
-    ThreadArchived,
-    #[error("archive the thread before deleting it")]
-    ThreadNotArchived,
-    #[error("run does not exist")]
-    RunMissing,
-    #[error("run is already terminal")]
-    RunAlreadyTerminal,
-    #[error("run has already started")]
-    RunNotQueued,
-    #[error("another run is ahead of this run in the thread")]
-    RunNotFirst,
-    #[error("the requested turn is no longer accepting steering")]
-    RunNotSteerable,
-    #[error("this follow-up is being delivered to the provider")]
-    SteerInFlight,
-    #[error("message text is empty")]
-    EmptyMessage,
-    #[error("the tool call that launched this sub-agent is not part of the turn")]
-    ParentItemMissing,
-    #[error("runtime request does not exist or is already resolved")]
-    RuntimeRequestMissing,
-    #[error("the answers do not match the questions")]
-    InvalidUserInput,
-    #[error("thread title is empty")]
-    EmptyTitle,
-    #[error("thread has an active run; interrupt it first")]
-    ThreadBusy,
-    #[error("another git operation is still running on this thread")]
-    GitOperationInFlight,
-    #[error("git operation does not exist")]
-    GitOperationMissing,
-    #[error("git operation already finished")]
-    GitOperationFinished,
-    #[error("commit message is empty")]
-    EmptyCommitMessage,
-    #[error("pull request title is empty")]
-    EmptyPullRequestTitle,
-    #[error("the agent is working; try again after the turn finishes")]
-    AgentWorking,
-    #[error("this sub-agent does not exist")]
-    SubAgentMissing,
-    #[error("this sub-agent is no longer working")]
-    SubAgentNotWorking,
-    #[error("another message was already sent under this id")]
-    MessageIdTaken,
-    #[error("the turn’s file snapshot does not exist")]
-    CheckpointMissing,
-    #[error("no file changes were recorded for this turn")]
-    NothingToRevert,
-    #[error("a revert already covers this turn; undo it first")]
-    AlreadyReverted,
-    #[error("files on this thread are still being reverted")]
-    RevertInFlight,
-    #[error("this revert is not running")]
-    RevertNotRunning,
-    #[error("there is no revert to undo")]
-    NothingToUndo,
-}
-
-impl ThreadState {
-    pub fn apply(&mut self, event: &DomainEvent) {
-        if self
-            .thread
-            .as_ref()
-            .is_some_and(|thread| thread.id != event.thread_id)
-        {
-            return;
-        }
-        match &event.kind {
-            DomainEventKind::ThreadCreated { thread }
-            | DomainEventKind::ThreadUpdated { thread } => {
-                self.thread = Some(thread.clone());
-            }
-            DomainEventKind::MessageUpdated { message } => {
-                upsert_by(&mut self.messages, message, |item| &item.id);
-            }
-            DomainEventKind::RunUpdated { run } => upsert_by(&mut self.runs, run, |item| &item.id),
-            DomainEventKind::TurnItemUpdated { item } => {
-                let moved = item.kind == TurnItemKind::UserMessage
-                    && self
-                        .turn_items
-                        .iter()
-                        .any(|old| old.id == item.id && old.ordinal != item.ordinal);
-                upsert_by(&mut self.turn_items, item, |item| &item.id);
-                if moved {
-                    self.turn_items.sort_by_key(|item| item.ordinal);
-                }
-            }
-            DomainEventKind::RuntimeRequestUpdated { request } => {
-                upsert_by(&mut self.runtime_requests, request, |item| &item.id);
-            }
-            DomainEventKind::CheckpointUpdated { checkpoint } => {
-                upsert_by(&mut self.checkpoints, checkpoint, |item| &item.id);
-            }
-            DomainEventKind::GitOperationUpdated { operation } => {
-                upsert_by(&mut self.git_operations, operation, |item| &item.id);
-            }
-            DomainEventKind::ThreadDeleted => *self = Self::default(),
-        }
-    }
-}
-
-fn upsert_by<T: Clone, K: PartialEq>(items: &mut Vec<T>, item: &T, key: impl Fn(&T) -> &K) {
-    match items.iter_mut().find(|existing| key(existing) == key(item)) {
-        Some(existing) => *existing = item.clone(),
-        None => items.push(item.clone()),
-    }
 }
 
 pub struct Orchestrator;
@@ -347,73 +87,22 @@ impl Orchestrator {
                 worktree_isolation,
                 initial_message,
                 ..
-            } => {
-                if state.thread.is_some() {
-                    return Err(CommandRejection::ThreadAlreadyExists);
-                }
-
-                let title_origin = initial_message
-                    .as_ref()
-                    .map(|input| {
-                        let derived = derived_initial_title(
-                            &input.text,
-                            input.attachments.first().map(|file| file.name.as_str()),
-                        );
-                        if *title == derived {
-                            ThreadTitleOrigin::Automatic
-                        } else {
-                            ThreadTitleOrigin::Manual
-                        }
-                    })
-                    .unwrap_or(ThreadTitleOrigin::Manual);
-                let thread = Thread {
-                    id: thread_id.clone(),
-                    project_id: project_id.clone(),
-                    title: title.clone(),
-                    title_state: ThreadTitleState {
-                        origin: title_origin,
-                        scheduled_revision: 0,
-                        generated_revision: 0,
-                    },
-                    model_selection: model_selection.clone(),
-                    runtime_mode: runtime_mode.clone(),
-                    interaction_mode: interaction_mode.clone(),
-                    branch: branch.clone(),
-                    worktree_path: worktree_path.clone(),
-                    worktree_isolation: *worktree_isolation || worktree_path.is_some(),
-                    queue_paused: false,
-                    created_at: now,
-                    updated_at: now,
-                    archived_at: None,
-                    settled_at: None,
-                    context_usage: None,
-                    last_provider_instance_id: None,
-                    agent_session: None,
-                };
-                let mut decision = CommandDecision::default();
-                decision.events.push(DomainEvent::new(
-                    thread_id.clone(),
-                    None,
-                    now,
-                    DomainEventKind::ThreadCreated { thread },
-                ));
-
-                if let Some(input) = initial_message {
-                    if input.text.trim().is_empty() && input.attachments.is_empty() {
-                        return Err(CommandRejection::EmptyMessage);
-                    }
-                    let (message, item, run) = queued_user_turn(
-                        state,
-                        thread_id.clone(),
-                        input.message_id.clone(),
-                        input.text.clone(),
-                        input.attachments.clone(),
-                        now,
-                    );
-                    push_user_turn(&mut decision, message, item, run, now);
-                }
-                Ok(decision)
-            }
+            } => create_thread(
+                state,
+                thread_id,
+                NewThread {
+                    project_id,
+                    title,
+                    model_selection,
+                    runtime_mode,
+                    interaction_mode,
+                    branch: branch.as_deref(),
+                    worktree_path: worktree_path.as_deref(),
+                    worktree_isolation: *worktree_isolation,
+                    initial_message: initial_message.as_ref(),
+                },
+                now,
+            ),
             OrchestrationCommand::ThreadUpdate {
                 thread_id,
                 title,
@@ -424,118 +113,31 @@ impl Orchestrator {
                 branch,
                 worktree_path,
                 ..
-            } => {
-                let current = existing_thread(state, thread_id)?;
-                let mut thread = current.clone();
-                if let Some(title) = title {
-                    let title = title.trim();
-                    if title.is_empty() {
-                        return Err(CommandRejection::EmptyTitle);
-                    }
-                    let changed = title != current.title;
-                    title.clone_into(&mut thread.title);
-                    if changed {
-                        thread.title_state.origin = ThreadTitleOrigin::Manual;
-                    }
-                }
-                let mut effects = vec![];
-                if let Some(selection) = model_selection {
-                    effects.extend(agent::select(state, &mut thread, selection)?);
-                }
-                if let Some(mode) = runtime_mode {
-                    thread.runtime_mode = mode.clone();
-                }
-                if let Some(mode) = interaction_mode {
-                    thread.interaction_mode = mode.clone();
-                }
-                if let Some(branch) = branch {
-                    thread.branch = Some(branch.clone());
-                }
-                if let Some(path) = worktree_path {
-                    thread.worktree_path = Some(path.clone());
-                }
-                thread.worktree_isolation = thread.worktree_path.is_some()
-                    || worktree_isolation.unwrap_or(current.worktree_isolation);
-                if thread == *current {
-                    return Ok(CommandDecision::default());
-                }
-                thread.updated_at = now;
-                Ok(CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        None,
-                        now,
-                        DomainEventKind::ThreadUpdated { thread },
-                    )],
-                    effects,
-                })
-            }
+            } => update_thread(
+                state,
+                thread_id,
+                ThreadChange {
+                    title: title.as_deref(),
+                    model_selection: model_selection.as_ref(),
+                    runtime_mode: runtime_mode.as_ref(),
+                    interaction_mode: interaction_mode.as_ref(),
+                    worktree_isolation: *worktree_isolation,
+                    branch: branch.as_deref(),
+                    worktree_path: worktree_path.as_deref(),
+                },
+                now,
+            ),
             OrchestrationCommand::ThreadTitleGenerated {
                 thread_id,
                 revision,
                 title,
                 ..
-            } => {
-                let current = existing_thread(state, thread_id)?;
-                if !title_generation_due(state, *revision) {
-                    return Ok(CommandDecision::default());
-                }
-                let Some(title) = clean_generated_title(title) else {
-                    return Ok(CommandDecision::default());
-                };
-                let mut thread = current.clone();
-                thread.title = title;
-                thread.title_state.origin = ThreadTitleOrigin::Automatic;
-                thread.title_state.generated_revision =
-                    thread.title_state.generated_revision.max(*revision);
-                if thread == *current {
-                    return Ok(CommandDecision::default());
-                }
-                thread.updated_at = current.updated_at;
-                Ok(CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        None,
-                        now,
-                        DomainEventKind::ThreadUpdated { thread },
-                    )],
-                    effects: vec![],
-                })
-            }
+            } => accept_generated_title(state, thread_id, *revision, title, now),
             OrchestrationCommand::ThreadArchive {
                 thread_id,
                 archived,
                 ..
-            } => {
-                let current = existing_thread(state, thread_id)?;
-                if current.archived_at.is_some() == *archived {
-                    return Ok(CommandDecision::default());
-                }
-                let mut thread = current.clone();
-                let mut effects = vec![];
-                if *archived {
-                    if state.active_run().is_some() {
-                        return Err(CommandRejection::ThreadBusy);
-                    }
-                    thread.archived_at = Some(now);
-                    effects.push(EffectIntent::CloseProviderSession {
-                        thread_id: thread_id.clone(),
-                        provider_instance_id: thread.model_selection.provider_instance_id.clone(),
-                    });
-                } else {
-                    thread.archived_at = None;
-                }
-                thread.updated_at = now;
-                Ok(CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        None,
-                        now,
-                        DomainEventKind::ThreadUpdated { thread },
-                    )],
-                    effects,
-                })
-            }
+            } => archive_thread(state, thread_id, *archived, now),
             OrchestrationCommand::ThreadDelete {
                 thread_id,
                 archived_before,
@@ -603,53 +205,10 @@ impl Orchestrator {
                 run_id,
                 reason,
                 ..
-            } => {
-                let run = find_run(state, thread_id, run_id)?;
-                if run.status == RunStatus::Queued {
-                    return Ok(cancel_queued_run(state, run, now));
-                }
-                if run.status == RunStatus::Steering {
-                    return Err(CommandRejection::SteerInFlight);
-                }
-                if run.status == RunStatus::Interrupting {
-                    return Ok(CommandDecision::default());
-                }
-                if run.status.is_terminal() {
-                    return Err(CommandRejection::RunAlreadyTerminal);
-                }
-
-                let mut run = run.clone();
-                run.status = RunStatus::Interrupting;
-                if let Some(reason) = reason {
-                    run.metadata
-                        .insert("interrupt_reason".to_owned(), Value::String(reason.clone()));
-                }
-                let effects = run.started_at.is_some().then(|| interrupt_effect(&run));
-                let mut decision = CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        Some(run_id.clone()),
-                        now,
-                        DomainEventKind::RunUpdated { run },
-                    )],
-                    effects: effects.into_iter().collect(),
-                };
-                cancel_open_requests(state, run_id, now, &mut decision);
-                pause_pending_queue(state, run_id, now, &mut decision);
-                Ok(decision)
-            }
+            } => interrupt_run(state, thread_id, run_id, reason.as_deref(), now),
             OrchestrationCommand::RunCancelQueued {
                 thread_id, run_id, ..
-            } => {
-                let run = find_run(state, thread_id, run_id)?;
-                if run.status == RunStatus::Cancelled {
-                    return Ok(CommandDecision::default());
-                }
-                if run.status != RunStatus::Queued {
-                    return Err(CommandRejection::RunNotQueued);
-                }
-                Ok(cancel_queued_run(state, run, now))
-            }
+            } => cancel_waiting_run(state, thread_id, run_id, now),
             OrchestrationCommand::QueueResume { thread_id, .. } => {
                 existing_thread(state, thread_id)?;
                 Ok(CommandDecision {
@@ -662,33 +221,7 @@ impl Orchestrator {
                 run_id,
                 target_run_id,
                 ..
-            } => {
-                let run = find_run(state, thread_id, run_id)?;
-                if run.status == RunStatus::Steering {
-                    return Ok(CommandDecision::default());
-                }
-                if run.status != RunStatus::Queued {
-                    return Err(CommandRejection::RunNotQueued);
-                }
-                if state.active_run().is_none_or(|active| {
-                    active.id != *target_run_id || active.status != RunStatus::Running
-                }) {
-                    return Ok(CommandDecision::default());
-                }
-                let message_id = run
-                    .trigger_message_id
-                    .clone()
-                    .ok_or(CommandRejection::RunNotSteerable)?;
-                Ok(CommandDecision {
-                    events: vec![],
-                    effects: vec![EffectIntent::SteerProviderTurn {
-                        thread_id: thread_id.clone(),
-                        run_id: run_id.clone(),
-                        target_run_id: target_run_id.clone(),
-                        message_id,
-                    }],
-                })
-            }
+            } => steer_queued_run(state, thread_id, run_id, target_run_id),
             OrchestrationCommand::RunEditQueued {
                 thread_id,
                 run_id,
@@ -697,121 +230,23 @@ impl Orchestrator {
             } => edit_queued_run(state, thread_id, run_id, text, now),
             OrchestrationCommand::ProviderTurnPreparing {
                 thread_id, run_id, ..
-            } => {
-                let mut run = find_run(state, thread_id, run_id)?.clone();
-                if run.status != RunStatus::Queued {
-                    return Err(CommandRejection::RunNotQueued);
-                }
-                if state.active_run().is_none_or(|first| first.id != *run_id) {
-                    return Err(CommandRejection::RunNotFirst);
-                }
-                if state.git_operations.iter().any(|operation| {
-                    matches!(operation.action, GitAction::Commit { .. })
-                        && !operation.status.is_terminal()
-                }) {
-                    return Err(CommandRejection::GitOperationInFlight);
-                }
-                if state.is_reverting() {
-                    return Err(CommandRejection::RevertInFlight);
-                }
-                run.status = RunStatus::Preparing;
-                let mut events = vec![DomainEvent::new(
-                    thread_id.clone(),
-                    Some(run_id.clone()),
-                    now,
-                    DomainEventKind::RunUpdated { run },
-                )];
-                if let Some(item) = user_item(state, run_id) {
-                    let mut item = item.clone();
-                    item.ordinal = state.next_item_ordinal();
-                    item.updated_at = now;
-                    events.push(DomainEvent::new(
-                        thread_id.clone(),
-                        Some(run_id.clone()),
-                        now,
-                        DomainEventKind::TurnItemUpdated { item },
-                    ));
-                }
-                Ok(CommandDecision {
-                    events,
-                    effects: vec![],
-                })
-            }
+            } => prepare_turn(state, thread_id, run_id, now),
             OrchestrationCommand::ProviderSteerStarted {
                 thread_id,
                 run_id,
                 target_run_id,
                 ..
-            } => {
-                let mut run = find_run(state, thread_id, run_id)?.clone();
-                if run.status != RunStatus::Queued {
-                    return Err(CommandRejection::RunNotQueued);
-                }
-                if state.active_run().is_none_or(|active| {
-                    active.id != *target_run_id || active.status != RunStatus::Running
-                }) {
-                    return Err(CommandRejection::RunNotSteerable);
-                }
-                run.status = RunStatus::Steering;
-                Ok(run_decision(run, now))
-            }
+            } => start_steer(state, thread_id, run_id, target_run_id, now),
             OrchestrationCommand::ProviderSteerSettled {
                 thread_id,
                 run_id,
                 target_run_id,
                 outcome,
                 ..
-            } => {
-                let run = find_run(state, thread_id, run_id)?;
-                if run.status != RunStatus::Steering {
-                    return Err(CommandRejection::RunNotSteerable);
-                }
-                settle_steer(state, run, target_run_id, outcome, now)
-            }
+            } => finish_steer(state, thread_id, run_id, target_run_id, outcome, now),
             OrchestrationCommand::ProviderTurnStarted {
                 thread_id, run_id, ..
-            } => {
-                let mut run = find_run(state, thread_id, run_id)?.clone();
-                if run.status.is_terminal() {
-                    return Err(CommandRejection::RunAlreadyTerminal);
-                }
-                if run.started_at.is_some() {
-                    return Ok(CommandDecision::default());
-                }
-                let title_revision = run
-                    .trigger_message_id
-                    .is_some()
-                    .then(|| completed_user_turns(state, run_id))
-                    .filter(|revision| *revision == 1);
-                let effects = if run.status == RunStatus::Interrupting {
-                    vec![interrupt_effect(&run)]
-                } else {
-                    run.status = RunStatus::Running;
-                    vec![]
-                };
-                run.started_at = Some(now);
-                let mut decision = CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        Some(run_id.clone()),
-                        now,
-                        DomainEventKind::RunUpdated { run },
-                    )],
-                    effects,
-                };
-                if let Some(revision) = title_revision {
-                    schedule_title_generation(
-                        state,
-                        thread_id,
-                        run_id,
-                        revision,
-                        now,
-                        &mut decision,
-                    );
-                }
-                agent::record_turn(state, now, &mut decision);
-                Ok(decision)
-            }
+            } => start_turn(state, thread_id, run_id, now),
             OrchestrationCommand::ProviderSessionBound {
                 thread_id, session, ..
             } => agent::bind_session(state, thread_id, session, now),
@@ -854,84 +289,19 @@ impl Orchestrator {
                 request_id,
                 decision,
                 ..
-            } => {
-                let request = state
-                    .runtime_requests
-                    .iter()
-                    .find(|request| {
-                        request.id == *request_id
-                            && request.thread_id == *thread_id
-                            && request.resolved_at.is_none()
-                            && request.kind != ProviderRequestKind::UserInput
-                    })
-                    .ok_or(CommandRejection::RuntimeRequestMissing)?;
-                let mut request = request.clone();
-                request.resolved_at = Some(now);
-                request.decision = Some(decision.clone());
-                let run_id = request.run_id.clone();
-                Ok(CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        run_id,
-                        now,
-                        DomainEventKind::RuntimeRequestUpdated { request },
-                    )],
-                    effects: vec![],
-                })
-            }
+            } => resolve_permission(state, thread_id, request_id, decision, now),
             OrchestrationCommand::UserInputResolve {
                 thread_id,
                 request_id,
                 answers,
                 ..
-            } => {
-                let mut request = input_request(state, thread_id, request_id)?.clone();
-                if request.resolved_at.is_some() {
-                    return Err(CommandRejection::RuntimeRequestMissing);
-                }
-                let form = request
-                    .question_form()
-                    .ok_or(CommandRejection::InvalidUserInput)?;
-                if answers
-                    .as_ref()
-                    .is_some_and(|answers| !form.accepts(answers))
-                {
-                    return Err(CommandRejection::InvalidUserInput);
-                }
-                let run_id = request.run_id.clone().ok_or(CommandRejection::RunMissing)?;
-                request.resolved_at = Some(now);
-                request.input_status = Some(InputStatus::Sending);
-                Ok(CommandDecision {
-                    events: vec![input_event(request, now)],
-                    effects: vec![EffectIntent::DeliverUserInput {
-                        thread_id: thread_id.clone(),
-                        run_id,
-                        request_id: request_id.clone(),
-                    }],
-                })
-            }
+            } => resolve_user_input(state, thread_id, request_id, answers.as_ref(), now),
             OrchestrationCommand::ProviderUserInputClosed {
                 thread_id,
                 request_id,
                 status,
                 ..
-            } => {
-                let mut request = input_request(state, thread_id, request_id)?.clone();
-                let status = match (request.input_status, status) {
-                    (None, InputStatus::Closed) => InputStatus::Closed,
-                    (Some(InputStatus::Sending), InputStatus::Closed) => InputStatus::Unconfirmed,
-                    (Some(InputStatus::Sending), status) if *status != InputStatus::Sending => {
-                        *status
-                    }
-                    _ => return Ok(CommandDecision::default()),
-                };
-                request.resolved_at.get_or_insert(now);
-                request.input_status = Some(status);
-                Ok(CommandDecision {
-                    events: vec![input_event(request, now)],
-                    effects: vec![],
-                })
-            }
+            } => close_user_input(state, thread_id, request_id, *status, now),
             OrchestrationCommand::ProviderTurnItemUpdate {
                 thread_id,
                 run_id,
@@ -963,158 +333,20 @@ impl Orchestrator {
                 status,
                 error,
                 ..
-            } => {
-                let mut run = find_run(state, thread_id, run_id)?.clone();
-                if run.status.is_terminal() {
-                    return Err(CommandRejection::RunAlreadyTerminal);
-                }
-                let pause_queue = *status != TerminalRunStatus::Completed
-                    || run.status == RunStatus::Interrupting;
-                run.status = (*status).into();
-                run.completed_at = Some(now);
-                run.error = error.clone();
-                let user_triggered = run.trigger_message_id.is_some();
-
-                let mut decision = CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        Some(run_id.clone()),
-                        now,
-                        DomainEventKind::RunUpdated { run },
-                    )],
-                    effects: vec![EffectIntent::CaptureCheckpoint {
-                        thread_id: thread_id.clone(),
-                        run_id: run_id.clone(),
-                    }],
-                };
-                if *status == TerminalRunStatus::Completed && user_triggered {
-                    let revision = completed_user_turns(state, run_id);
-                    schedule_title_generation(
-                        state,
-                        thread_id,
-                        run_id,
-                        revision,
-                        now,
-                        &mut decision,
-                    );
-                }
-                cancel_open_requests(state, run_id, now, &mut decision);
-                if pause_queue {
-                    pause_pending_queue(state, run_id, now, &mut decision);
-                }
-
-                for message in state.messages.iter().filter(|message| {
-                    message.run_id.as_ref() == Some(run_id)
-                        && message.status == MessageStatus::Streaming
-                }) {
-                    let mut message = message.clone();
-                    message.status = match status {
-                        TerminalRunStatus::Completed => MessageStatus::Completed,
-                        TerminalRunStatus::Failed => MessageStatus::Failed,
-                        TerminalRunStatus::Cancelled | TerminalRunStatus::Interrupted => {
-                            MessageStatus::Cancelled
-                        }
-                    };
-                    message.updated_at = now;
-                    decision.events.push(DomainEvent::new(
-                        thread_id.clone(),
-                        Some(run_id.clone()),
-                        now,
-                        DomainEventKind::MessageUpdated { message },
-                    ));
-                }
-
-                for item in state
-                    .turn_items
-                    .iter()
-                    .filter(|item| item.run_id.as_ref() == Some(run_id) && item.status.is_open())
-                {
-                    let mut item = item.clone();
-                    item.status = match status {
-                        _ if item.is_sub_agent_message() => TurnItemStatus::Cancelled,
-                        TerminalRunStatus::Completed => TurnItemStatus::Completed,
-                        TerminalRunStatus::Failed => TurnItemStatus::Failed,
-                        TerminalRunStatus::Cancelled | TerminalRunStatus::Interrupted => {
-                            TurnItemStatus::Cancelled
-                        }
-                    };
-                    item.release_sub_agent();
-                    item.updated_at = now;
-                    decision.events.push(DomainEvent::new(
-                        thread_id.clone(),
-                        Some(run_id.clone()),
-                        now,
-                        DomainEventKind::TurnItemUpdated { item },
-                    ));
-                }
-
-                Ok(decision)
-            }
+            } => finish_turn(state, thread_id, run_id, *status, error.as_deref(), now),
             OrchestrationCommand::ProviderContextUsage {
                 thread_id,
                 run_id,
                 provider_instance_id,
                 usage,
                 ..
-            } => {
-                find_run(state, thread_id, run_id)?;
-                let current = existing_thread(state, thread_id)?;
-                if current.model_selection.provider_instance_id != *provider_instance_id
-                    || current.context_usage == Some(*usage)
-                {
-                    return Ok(CommandDecision::default());
-                }
-                let mut thread = current.clone();
-                thread.context_usage = Some(*usage);
-                Ok(CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        None,
-                        now,
-                        DomainEventKind::ThreadUpdated { thread },
-                    )],
-                    effects: vec![],
-                })
-            }
+            } => record_context_usage(state, thread_id, run_id, provider_instance_id, *usage, now),
             OrchestrationCommand::CheckpointCaptured {
                 thread_id,
                 run_id,
                 capture,
                 ..
-            } => {
-                find_run(state, thread_id, run_id)?;
-                let status = if capture.error.is_some() {
-                    CheckpointStatus::Failed
-                } else {
-                    CheckpointStatus::Completed
-                };
-                let checkpoint = Checkpoint {
-                    id: CheckpointId::new(),
-                    thread_id: thread_id.clone(),
-                    run_id: run_id.clone(),
-                    ordinal: state.next_checkpoint_ordinal(),
-                    status,
-                    commit_id: capture.commit_id.clone(),
-                    parent_commit_id: capture.parent_commit_id.clone(),
-                    files: capture.files.clone(),
-                    diff: capture.diff.clone(),
-                    error: capture.error.clone(),
-                    folders: capture.folders.clone(),
-                    repositories: capture.repositories.clone(),
-                    workspace: capture.workspace.clone(),
-                    revert: None,
-                    created_at: now,
-                };
-                Ok(CommandDecision {
-                    events: vec![DomainEvent::new(
-                        thread_id.clone(),
-                        Some(run_id.clone()),
-                        now,
-                        DomainEventKind::CheckpointUpdated { checkpoint },
-                    )],
-                    effects: vec![],
-                })
-            }
+            } => record_checkpoint(state, thread_id, run_id, capture, now),
             OrchestrationCommand::CheckpointRevertRequest {
                 thread_id,
                 checkpoint_id,
@@ -1180,124 +412,14 @@ impl Orchestrator {
                 operation_id,
                 head,
                 ..
-            } => {
-                existing_thread(state, thread_id)?;
-                let mut operation = git_operation(state, operation_id)?.clone();
-                operation.status = GitOperationStatus::Running;
-                if operation.head_before.is_none() {
-                    operation.head_before.clone_from(head);
-                }
-                operation.updated_at = now;
-                Ok(git_decision(thread_id, operation, now, vec![]))
-            }
+            } => start_git_operation(state, thread_id, operation_id, head.as_ref(), now),
             OrchestrationCommand::GitOperationSettled {
                 thread_id,
                 operation_id,
                 result,
                 ..
-            } => {
-                existing_thread(state, thread_id)?;
-                let mut operation = git_operation(state, operation_id)?.clone();
-                match result {
-                    GitOperationResult::Succeeded(outcome) => {
-                        operation.status = GitOperationStatus::Succeeded;
-                        operation.outcome = Some(outcome.clone());
-                    }
-                    GitOperationResult::Failed(failure) => {
-                        operation.status = GitOperationStatus::Failed;
-                        operation.failure = Some(failure.clone());
-                    }
-                }
-                operation.updated_at = now;
-                operation.completed_at = Some(now);
-                Ok(git_decision(thread_id, operation, now, vec![]))
-            }
+            } => settle_git_operation(state, thread_id, operation_id, result, now),
         }
-    }
-}
-
-fn input_request<'a>(
-    state: &'a ThreadState,
-    thread_id: &ThreadId,
-    request_id: &RuntimeRequestId,
-) -> Result<&'a RuntimeRequest, CommandRejection> {
-    state
-        .runtime_requests
-        .iter()
-        .find(|request| {
-            request.id == *request_id
-                && request.thread_id == *thread_id
-                && request.kind == ProviderRequestKind::UserInput
-        })
-        .ok_or(CommandRejection::RuntimeRequestMissing)
-}
-
-fn input_event(request: RuntimeRequest, now: DateTime<Utc>) -> DomainEvent {
-    DomainEvent::new(
-        request.thread_id.clone(),
-        request.run_id.clone(),
-        now,
-        DomainEventKind::RuntimeRequestUpdated { request },
-    )
-}
-
-fn cancel_open_requests(
-    state: &ThreadState,
-    run_id: &RunId,
-    now: DateTime<Utc>,
-    decision: &mut CommandDecision,
-) {
-    for request in state.runtime_requests.iter().filter(|request| {
-        request.run_id.as_ref() == Some(run_id)
-            && (request.resolved_at.is_none() || request.input_status == Some(InputStatus::Sending))
-    }) {
-        let mut request = request.clone();
-        request.resolved_at.get_or_insert(now);
-        if request.kind == ProviderRequestKind::UserInput {
-            request.input_status = Some(if request.input_status == Some(InputStatus::Sending) {
-                InputStatus::Unconfirmed
-            } else {
-                InputStatus::Closed
-            });
-        } else {
-            request.decision = Some(PermissionDecision::Cancel);
-        }
-        decision.events.push(input_event(request, now));
-    }
-}
-
-fn schedule_title_generation(
-    state: &ThreadState,
-    thread_id: &ThreadId,
-    run_id: &RunId,
-    revision: u32,
-    now: DateTime<Utc>,
-    decision: &mut CommandDecision,
-) {
-    let Some(current) = &state.thread else {
-        return;
-    };
-    let legacy_automatic =
-        current.title_state.origin == ThreadTitleOrigin::Legacy && legacy_title_is_automatic(state);
-    let eligible = current.title_state.origin == ThreadTitleOrigin::Automatic || legacy_automatic;
-    if eligible
-        && title_checkpoint_crossed(current.title_state.scheduled_revision, revision)
-        && current.title_state.generated_revision < revision
-    {
-        let mut thread = current.clone();
-        thread.title_state.origin = ThreadTitleOrigin::Automatic;
-        thread.title_state.scheduled_revision = revision;
-        thread.updated_at = current.updated_at;
-        decision.events.push(DomainEvent::new(
-            thread_id.clone(),
-            Some(run_id.clone()),
-            now,
-            DomainEventKind::ThreadUpdated { thread },
-        ));
-        decision.effects.push(EffectIntent::GenerateThreadTitle {
-            thread_id: thread_id.clone(),
-            revision,
-        });
     }
 }
 
@@ -1310,325 +432,4 @@ fn existing_thread<'a>(
         .as_ref()
         .filter(|thread| thread.id == *thread_id)
         .ok_or(CommandRejection::ThreadMissing)
-}
-
-fn find_run<'a>(
-    state: &'a ThreadState,
-    thread_id: &ThreadId,
-    run_id: &RunId,
-) -> Result<&'a Run, CommandRejection> {
-    state
-        .runs
-        .iter()
-        .find(|run| run.thread_id == *thread_id && run.id == *run_id)
-        .ok_or(CommandRejection::RunMissing)
-}
-
-fn interrupt_effect(run: &Run) -> EffectIntent {
-    EffectIntent::InterruptProviderTurn {
-        thread_id: run.thread_id.clone(),
-        run_id: run.id.clone(),
-    }
-}
-
-fn user_item<'a>(state: &'a ThreadState, run_id: &RunId) -> Option<&'a TurnItem> {
-    state.turn_items.iter().find(|item| {
-        item.kind == TurnItemKind::UserMessage
-            && !item.is_sub_agent_message()
-            && item.run_id.as_ref() == Some(run_id)
-    })
-}
-
-fn run_decision(run: Run, now: DateTime<Utc>) -> CommandDecision {
-    CommandDecision {
-        events: vec![DomainEvent::new(
-            run.thread_id.clone(),
-            Some(run.id.clone()),
-            now,
-            DomainEventKind::RunUpdated { run },
-        )],
-        effects: vec![],
-    }
-}
-
-fn settle_steer(
-    state: &ThreadState,
-    run: &Run,
-    target: &RunId,
-    outcome: &SteerOutcome,
-    now: DateTime<Utc>,
-) -> Result<CommandDecision, CommandRejection> {
-    let mut run = run.clone();
-    let (message_status, item_status, destination) = match outcome {
-        SteerOutcome::Queue => {
-            run.status = RunStatus::Queued;
-            return Ok(run_decision(run, now));
-        }
-        SteerOutcome::Delivered => {
-            find_run(state, &run.thread_id, target)?;
-            run.status = RunStatus::Completed;
-            run.metadata
-                .insert("steered_into".to_owned(), Value::String(target.to_string()));
-            (
-                MessageStatus::Completed,
-                TurnItemStatus::Completed,
-                target.clone(),
-            )
-        }
-        SteerOutcome::Failed(error) => {
-            run.status = RunStatus::Failed;
-            run.error = Some(error.clone());
-            (
-                MessageStatus::Failed,
-                TurnItemStatus::Failed,
-                run.id.clone(),
-            )
-        }
-    };
-    run.completed_at = Some(now);
-    Ok(settle_followup(
-        state,
-        run,
-        destination,
-        message_status,
-        item_status,
-        now,
-    ))
-}
-
-fn edit_queued_run(
-    state: &ThreadState,
-    thread_id: &ThreadId,
-    run_id: &RunId,
-    text: &str,
-    now: DateTime<Utc>,
-) -> Result<CommandDecision, CommandRejection> {
-    if existing_thread(state, thread_id)?.archived_at.is_some() {
-        return Err(CommandRejection::ThreadArchived);
-    }
-    let run = find_run(state, thread_id, run_id)?;
-    match run.status {
-        RunStatus::Queued => {}
-        RunStatus::Steering => return Err(CommandRejection::SteerInFlight),
-        status if status.is_terminal() => return Err(CommandRejection::RunAlreadyTerminal),
-        _ => return Err(CommandRejection::RunNotQueued),
-    }
-    let mut message = run
-        .trigger_message_id
-        .as_ref()
-        .and_then(|id| state.messages.iter().find(|message| message.id == *id))
-        .cloned()
-        .ok_or(CommandRejection::RunMissing)?;
-    if text.trim().is_empty() && message.attachments.is_empty() {
-        return Err(CommandRejection::EmptyMessage);
-    }
-    if message.text == text {
-        return Ok(CommandDecision::default());
-    }
-    message.text = text.to_owned();
-    message.updated_at = now;
-    let mut events = vec![DomainEvent::new(
-        thread_id.clone(),
-        Some(run_id.clone()),
-        now,
-        DomainEventKind::MessageUpdated { message },
-    )];
-    if let Some(item) = user_item(state, run_id) {
-        let mut item = item.clone();
-        item.text = Some(text.to_owned());
-        item.updated_at = now;
-        events.push(DomainEvent::new(
-            thread_id.clone(),
-            Some(run_id.clone()),
-            now,
-            DomainEventKind::TurnItemUpdated { item },
-        ));
-    }
-    Ok(CommandDecision {
-        events,
-        effects: vec![],
-    })
-}
-
-fn cancel_queued_run(state: &ThreadState, run: &Run, now: DateTime<Utc>) -> CommandDecision {
-    let mut run = run.clone();
-    run.status = RunStatus::Cancelled;
-    run.completed_at = Some(now);
-    let run_id = run.id.clone();
-    let mut decision = settle_followup(
-        state,
-        run,
-        run_id.clone(),
-        MessageStatus::Cancelled,
-        TurnItemStatus::Cancelled,
-        now,
-    );
-    cancel_open_requests(state, &run_id, now, &mut decision);
-    decision
-}
-
-fn has_pending_followups(state: &ThreadState, except: &RunId) -> bool {
-    state.runs.iter().any(|run| {
-        run.id != *except && matches!(run.status, RunStatus::Queued | RunStatus::Steering)
-    })
-}
-
-fn pause_pending_queue(
-    state: &ThreadState,
-    run_id: &RunId,
-    now: DateTime<Utc>,
-    decision: &mut CommandDecision,
-) {
-    if has_pending_followups(state, run_id) {
-        decision.events.extend(queue_state_event(state, true, now));
-    }
-}
-
-fn queue_state_event(state: &ThreadState, paused: bool, now: DateTime<Utc>) -> Option<DomainEvent> {
-    let mut thread = state
-        .thread
-        .as_ref()
-        .filter(|thread| thread.queue_paused != paused)?
-        .clone();
-    thread.queue_paused = paused;
-    thread.updated_at = now;
-    Some(DomainEvent::new(
-        thread.id.clone(),
-        None,
-        now,
-        DomainEventKind::ThreadUpdated { thread },
-    ))
-}
-
-fn settle_followup(
-    state: &ThreadState,
-    run: Run,
-    destination: RunId,
-    message_status: MessageStatus,
-    item_status: TurnItemStatus,
-    now: DateTime<Utc>,
-) -> CommandDecision {
-    let mut kinds = Vec::with_capacity(3);
-    if let Some(message) = state
-        .messages
-        .iter()
-        .find(|message| Some(&message.id) == run.trigger_message_id.as_ref())
-    {
-        let mut message = message.clone();
-        message.status = message_status;
-        message.run_id = Some(destination.clone());
-        message.updated_at = now;
-        kinds.push(DomainEventKind::MessageUpdated { message });
-    }
-    if let Some(item) = user_item(state, &run.id) {
-        let mut item = item.clone();
-        item.status = item_status;
-        item.run_id = Some(destination.clone());
-        item.updated_at = now;
-        kinds.push(DomainEventKind::TurnItemUpdated { item });
-    }
-    let thread_id = run.thread_id.clone();
-    let run_id = run.id.clone();
-    kinds.push(DomainEventKind::RunUpdated { run });
-    let events = kinds.into_iter().map(|kind| {
-        let event_run = if matches!(kind, DomainEventKind::RunUpdated { .. }) {
-            &run_id
-        } else {
-            &destination
-        };
-        DomainEvent::new(thread_id.clone(), Some(event_run.clone()), now, kind)
-    });
-    let unpause = (!has_pending_followups(state, &run_id))
-        .then(|| queue_state_event(state, false, now))
-        .flatten();
-    CommandDecision {
-        events: events.chain(unpause).collect(),
-        effects: vec![],
-    }
-}
-
-fn queued_user_turn(
-    state: &ThreadState,
-    thread_id: ThreadId,
-    message_id: MessageId,
-    text: String,
-    attachments: Vec<crate::domain::Attachment>,
-    now: DateTime<Utc>,
-) -> (Message, TurnItem, Run) {
-    let run_id = RunId::new();
-    let payload = (!attachments.is_empty()).then(|| serde_json::json!({"message_id": message_id}));
-    let message = Message {
-        id: message_id.clone(),
-        thread_id: thread_id.clone(),
-        run_id: Some(run_id.clone()),
-        role: MessageRole::User,
-        text: text.clone(),
-        attachments,
-        status: MessageStatus::Completed,
-        created_at: now,
-        updated_at: now,
-    };
-    let item = TurnItem {
-        id: TurnItemId::new(),
-        thread_id: thread_id.clone(),
-        run_id: Some(run_id.clone()),
-        parent_item_id: None,
-        ordinal: state.next_item_ordinal(),
-        kind: TurnItemKind::UserMessage,
-        status: TurnItemStatus::Completed,
-        title: None,
-        text: Some(text),
-        payload,
-        created_at: now,
-        updated_at: now,
-    };
-    let run = Run {
-        id: run_id,
-        thread_id,
-        ordinal: state.next_run_ordinal(),
-        status: RunStatus::Queued,
-        trigger_message_id: Some(message_id),
-        root_node_id: None,
-        created_at: now,
-        started_at: None,
-        completed_at: None,
-        error: None,
-        metadata: Default::default(),
-    };
-    (message, item, run)
-}
-
-fn push_user_turn(
-    decision: &mut CommandDecision,
-    message: Message,
-    item: TurnItem,
-    run: Run,
-    now: DateTime<Utc>,
-) {
-    let thread_id = run.thread_id.clone();
-    let run_id = run.id.clone();
-    let message_id = message.id.clone();
-    decision.events.push(DomainEvent::new(
-        thread_id.clone(),
-        Some(run_id.clone()),
-        now,
-        DomainEventKind::MessageUpdated { message },
-    ));
-    decision.events.push(DomainEvent::new(
-        thread_id.clone(),
-        Some(run_id.clone()),
-        now,
-        DomainEventKind::TurnItemUpdated { item },
-    ));
-    decision.events.push(DomainEvent::new(
-        thread_id.clone(),
-        Some(run_id.clone()),
-        now,
-        DomainEventKind::RunUpdated { run },
-    ));
-    decision.effects.push(EffectIntent::StartProviderTurn {
-        thread_id,
-        run_id,
-        message_id,
-    });
 }

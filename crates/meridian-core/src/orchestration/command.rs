@@ -1,4 +1,5 @@
-use super::{MessageInput, SteerOutcome, SubAgentMessageOutcome, TerminalRunStatus};
+use super::MessageInput;
+use super::events::{SteerOutcome, SubAgentMessageOutcome, TerminalRunStatus};
 use crate::domain::{
     AgentSession, AssistantStreamTiming, Attachment, CheckpointCapture, ContextUsage,
     InteractionMode, ModelSelection, PermissionDecision, ProviderRequestKind, RuntimeMode,

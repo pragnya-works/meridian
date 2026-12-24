@@ -1,10 +1,11 @@
+#[path = "reverts/outcomes.rs"]
+mod outcomes;
+
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use meridian_core::domain::{
-    AgentSession, Checkpoint, CheckpointFile, InteractionMode, ModelSelection, RuntimeMode,
-    ThreadState,
+    Checkpoint, CheckpointFile, InteractionMode, ModelSelection, RuntimeMode, ThreadState,
 };
 use meridian_core::git::GitAction;
-use meridian_core::handoff::conversation;
 use meridian_core::ids::{
     CheckpointId, CommandId, GitOperationId, MessageId, ProjectId, RunId, ThreadId,
 };
@@ -12,9 +13,7 @@ use meridian_core::orchestration::{
     CheckpointCapture, CommandDecision, CommandRejection, DomainEventKind, EffectIntent,
     OrchestrationCommand, Orchestrator, TerminalRunStatus,
 };
-use meridian_core::revert::{
-    FileRevert, KeptFile, KeptReason, RepositorySnapshot, RevertResult, RevertStatus,
-};
+use meridian_core::revert::{FileRevert, RepositorySnapshot, RevertResult, RevertStatus};
 
 struct Thread {
     id: ThreadId,
@@ -378,145 +377,4 @@ fn a_revert_covers_the_later_turns_and_they_come_back_in_order() {
     thread.apply(thread.undo(&first));
     thread.apply(thread.settled(&first, finished(&["a.txt"])));
     thread.apply(inner);
-}
-
-#[test]
-fn a_failed_revert_says_why_and_can_be_tried_again() {
-    let mut thread = Thread::new();
-    let turn = thread.turn(&["a.txt"]);
-    thread.apply(thread.request(&turn, "plan"));
-    let failed = RevertResult::Failed {
-        message: "review it again".into(),
-    };
-    thread.apply(thread.settled(&turn, failed.clone()));
-    let revert = thread.revert_of(&turn);
-    assert_eq!(revert.status, RevertStatus::Failed);
-    assert_eq!(revert.error.as_deref(), Some("review it again"));
-    assert!(!thread.state.is_reverting());
-    assert_eq!(thread.state.reverted_by(thread.checkpoint(&turn)), None);
-    let undo = thread.undo(&turn);
-    assert_eq!(thread.decide(&undo), Err(CommandRejection::NothingToUndo));
-
-    assert_eq!(thread.apply(thread.request(&turn, "plan")).effects.len(), 1);
-    assert_eq!(thread.revert_of(&turn).error, None);
-    thread.apply(thread.started(&turn));
-    let kept = KeptFile {
-        path: "a.txt".into(),
-        reason: KeptReason::ChangedSince,
-    };
-    thread.apply(thread.settled(
-        &turn,
-        RevertResult::Finished {
-            files: vec![],
-            kept: vec![kept.clone()],
-        },
-    ));
-    assert_eq!(thread.revert_of(&turn).status, RevertStatus::Failed);
-    assert_eq!(thread.revert_of(&turn).kept, [kept]);
-
-    thread.revert(&turn, &["a.txt"]);
-    thread.apply(thread.undo(&turn));
-    thread.apply(thread.settled(&turn, failed));
-    assert_eq!(thread.revert_of(&turn).status, RevertStatus::Reverted);
-    assert!(thread.revert_of(&turn).error.is_some());
-    assert_eq!(thread.apply(thread.undo(&turn)).effects.len(), 1);
-}
-
-#[test]
-fn the_agent_hears_once_what_was_taken_back_or_put_back() {
-    let mut thread = Thread::new();
-    let bind = |thread: &mut Thread, run_id: &RunId| {
-        thread.apply(OrchestrationCommand::ProviderSessionBound {
-            command_id: CommandId::new(),
-            thread_id: thread.id.clone(),
-            session: AgentSession {
-                provider_instance_id: "agent".into(),
-                session_id: "session".into(),
-                cwd: "/work".into(),
-                run_id: run_id.clone(),
-            },
-        });
-    };
-    let told = |thread: &Thread, run_id: &RunId| {
-        let told = conversation(&thread.state, run_id, "agent", "/work", &Default::default());
-        (told.missed, told.history.unwrap_or_default())
-    };
-    let first = thread.send();
-    thread.start(&first);
-    bind(&mut thread, &first);
-    let turn = thread.finish(&first, &["a.txt", "odd\n\"name\".txt"]);
-    thread.revert(&turn, &["a.txt", "odd\n\"name\".txt"]);
-
-    let second = thread.send();
-    let (missed, history) = told(&thread, &second);
-    let missed = missed.unwrap();
-    assert!(missed.contains("took back your changes"), "{missed}");
-    assert!(
-        missed.contains(r#""a.txt", "odd\n\"name\".txt""#),
-        "{missed}"
-    );
-    assert!(history.contains("took back your changes"));
-    thread.start(&second);
-    bind(&mut thread, &second);
-    thread.finish(&second, &[]);
-
-    let third = thread.send();
-    let (missed, history) = told(&thread, &third);
-    assert_eq!(missed, None, "a session that knows is not told again");
-    assert!(
-        history.contains("took back your changes"),
-        "a new session still needs to know"
-    );
-
-    thread.apply(thread.undo(&turn));
-    thread.apply(thread.settled(&turn, finished(&["a.txt"])));
-    let (missed, history) = told(&thread, &third);
-    let missed = missed.unwrap();
-    assert!(missed.contains("put back your earlier changes"), "{missed}");
-    assert!(!missed.contains("took back"));
-    assert!(
-        !history.contains("meridian-files"),
-        "nothing is gone for it"
-    );
-}
-
-#[test]
-fn a_revert_undone_before_the_next_turn_is_not_mentioned() {
-    let mut thread = Thread::new();
-    let turn = thread.turn(&["a.txt"]);
-    thread.revert(&turn, &["a.txt"]);
-    thread.apply(thread.undo(&turn));
-    thread.apply(thread.settled(&turn, finished(&["a.txt"])));
-    let next = thread.send();
-    let told = conversation(&thread.state, &next, "agent", "/work", &Default::default());
-    assert!(!told.history.unwrap_or_default().contains("meridian-files"));
-}
-
-#[test]
-fn a_large_revert_is_summed_up() {
-    let mut thread = Thread::new();
-    let files = (0..45).map(|n| format!("f{n:02}.txt")).collect::<Vec<_>>();
-    let files = files.iter().map(String::as_str).collect::<Vec<_>>();
-    let turn = thread.turn(&files);
-    thread.revert(&turn, &files);
-    let next = thread.send();
-    let told = conversation(&thread.state, &next, "agent", "/work", &Default::default());
-    let history = told.history.unwrap();
-    assert!(history.contains("f39.txt\" and 5 more"), "{history}");
-    assert!(!history.contains("\"f40.txt\""));
-}
-
-#[test]
-fn a_snapshot_saved_before_reverts_existed_still_loads() {
-    let mut thread = Thread::new();
-    let turn = thread.turn(&["a.txt"]);
-    let mut saved = serde_json::to_value(thread.checkpoint(&turn)).unwrap();
-    let fields = saved.as_object_mut().unwrap();
-    for field in ["repositories", "workspace", "revert"] {
-        fields.remove(field);
-    }
-    let loaded: Checkpoint = serde_json::from_value(saved).unwrap();
-    assert!(loaded.can_revert());
-    assert_eq!(loaded.snapshots().len(), 1);
-    assert_eq!(loaded.revert, None);
 }

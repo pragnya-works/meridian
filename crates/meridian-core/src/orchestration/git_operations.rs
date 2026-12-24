@@ -1,7 +1,8 @@
-use super::{
-    CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent, existing_thread,
-};
+use super::decision::{CommandDecision, CommandRejection};
+use super::events::{DomainEvent, DomainEventKind, EffectIntent};
+use super::existing_thread;
 use crate::domain::{RunStatus, ThreadState};
+use crate::git::GitOperationResult;
 use crate::git::{GitAction, GitOperation, GitOperationStatus};
 use crate::ids::{GitOperationId, ThreadId};
 use chrono::{DateTime, Utc};
@@ -119,4 +120,45 @@ pub(super) fn git_decision(
         )],
         effects,
     }
+}
+
+pub(super) fn start_git_operation(
+    state: &ThreadState,
+    thread_id: &ThreadId,
+    operation_id: &GitOperationId,
+    head: Option<&String>,
+    now: DateTime<Utc>,
+) -> Result<CommandDecision, CommandRejection> {
+    existing_thread(state, thread_id)?;
+    let mut operation = git_operation(state, operation_id)?.clone();
+    operation.status = GitOperationStatus::Running;
+    if operation.head_before.is_none() {
+        operation.head_before = head.cloned();
+    }
+    operation.updated_at = now;
+    Ok(git_decision(thread_id, operation, now, vec![]))
+}
+
+pub(super) fn settle_git_operation(
+    state: &ThreadState,
+    thread_id: &ThreadId,
+    operation_id: &GitOperationId,
+    result: &GitOperationResult,
+    now: DateTime<Utc>,
+) -> Result<CommandDecision, CommandRejection> {
+    existing_thread(state, thread_id)?;
+    let mut operation = git_operation(state, operation_id)?.clone();
+    match result {
+        GitOperationResult::Succeeded(outcome) => {
+            operation.status = GitOperationStatus::Succeeded;
+            operation.outcome = Some(outcome.clone());
+        }
+        GitOperationResult::Failed(failure) => {
+            operation.status = GitOperationStatus::Failed;
+            operation.failure = Some(failure.clone());
+        }
+    }
+    operation.updated_at = now;
+    operation.completed_at = Some(now);
+    Ok(git_decision(thread_id, operation, now, vec![]))
 }
