@@ -1,5 +1,3 @@
-//! Decisions that remove a thread and everything recorded for it.
-
 use super::{
     CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent, existing_thread,
 };
@@ -7,9 +5,6 @@ use crate::domain::{Thread, ThreadState};
 use crate::ids::{ProjectId, ThreadId};
 use chrono::{DateTime, Utc};
 
-/// A user or retention delete of one thread. Only archived threads qualify.
-/// With `archived_before`, a thread that is no longer archived, or was
-/// archived after that time, is kept.
 pub(super) fn archived_thread(
     state: &ThreadState,
     thread_id: &ThreadId,
@@ -31,9 +26,6 @@ pub(super) fn archived_thread(
     Ok(deletion(state, thread, vec![], now))
 }
 
-/// Deleting a project removes each of its threads, archived or not. Archiving
-/// already released an archived thread's provider session; an open thread's
-/// session is released before its files go.
 pub(super) fn project_thread(
     state: &ThreadState,
     thread_id: &ThreadId,
@@ -47,7 +39,6 @@ pub(super) fn project_thread(
     if state.active_run().is_some() {
         return Err(CommandRejection::ThreadBusy);
     }
-    // A commit or push still running would race the worktree's removal.
     if state
         .git_operations
         .iter()
@@ -73,8 +64,6 @@ pub(super) fn project_thread(
     ))
 }
 
-/// The deletion event, then `before`, then file cleanup. The outbox runs
-/// file cleanup only after every earlier effect for the thread finished.
 fn deletion(
     state: &ThreadState,
     thread: &Thread,

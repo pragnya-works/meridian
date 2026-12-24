@@ -1,9 +1,5 @@
-//! Cutting text to a length without tearing what a reader sees as one
-//! character: an emoji sequence, a flag, or a letter with its marks.
-
 use unicode_segmentation::UnicodeSegmentation as _;
 
-/// The longest start of `text` that is whole and at most `max_chars` long.
 pub fn prefix(text: &str, max_chars: usize) -> &str {
     let mut chars = 0;
     for (at, grapheme) in text.grapheme_indices(true) {
@@ -15,7 +11,6 @@ pub fn prefix(text: &str, max_chars: usize) -> &str {
     text
 }
 
-/// The longest end of `text` that is whole and at most `max_chars` long.
 pub fn suffix(text: &str, max_chars: usize) -> &str {
     let mut chars = 0;
     for (at, grapheme) in text.grapheme_indices(true).rev() {

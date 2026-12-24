@@ -1,5 +1,3 @@
-//! Provider-neutral questions and validation shared by the runtime and desktop.
-
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;

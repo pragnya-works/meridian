@@ -1,6 +1,3 @@
-//! Reverts of what turns did to files, and undoing them. A revert lives on the
-//! snapshot of the turn it starts at.
-
 use super::{
     CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent, existing_thread,
 };
@@ -10,7 +7,6 @@ use crate::ids::{CheckpointId, ThreadId};
 use crate::revert::{FileRevert, KeptFile, RepositorySnapshot, RevertResult, RevertStatus};
 use chrono::{DateTime, Utc};
 
-/// The snapshot a command names, and when it was decided.
 #[derive(Clone, Copy)]
 pub(super) struct Target<'a> {
     pub state: &'a ThreadState,
@@ -29,7 +25,6 @@ impl<'a> Target<'a> {
             .ok_or(CommandRejection::CheckpointMissing)
     }
 
-    /// The snapshot, if its files may be written now.
     fn writable(&self) -> Result<&'a Checkpoint, CommandRejection> {
         let checkpoint = self.checkpoint()?;
         let thread = existing_thread(self.state, self.thread_id)?;
@@ -39,8 +34,6 @@ impl<'a> Target<'a> {
         if self.state.is_reverting() {
             return Err(CommandRejection::RevertInFlight);
         }
-        // Queued follow-ups wait for the files; a turn past that point is
-        // reading and writing them.
         if self
             .state
             .runs
@@ -89,7 +82,6 @@ impl<'a> Target<'a> {
 
 pub(super) fn request(target: Target<'_>, plan: &str) -> Result<CommandDecision, CommandRejection> {
     let checkpoint = target.checkpoint()?;
-    // A retried request names the plan it already started.
     if checkpoint.revert.as_ref().is_some_and(|revert| {
         revert.plan == plan
             && matches!(
@@ -133,8 +125,6 @@ pub(super) fn undo(target: Target<'_>) -> Result<CommandDecision, CommandRejecti
         RevertStatus::Reverted => {}
     }
     target.writable()?;
-    // A later revert that starts further back has to be undone first: this
-    // one's files are not what it left any more.
     if target
         .state
         .reverted_by(checkpoint)
@@ -149,7 +139,6 @@ pub(super) fn undo(target: Target<'_>) -> Result<CommandDecision, CommandRejecti
     Ok(target.decide(revert, true))
 }
 
-/// The worker recorded the files as it found them and is about to write.
 pub(super) fn started(
     target: Target<'_>,
     repositories: &[RepositorySnapshot],
@@ -172,7 +161,6 @@ pub(super) fn settled(
     let mut revert = target.running()?;
     let undoing = revert.status == RevertStatus::Undoing;
     let (failed, done) = if undoing {
-        // The files are still as the revert left them.
         (RevertStatus::Reverted, RevertStatus::Undone)
     } else {
         (RevertStatus::Failed, RevertStatus::Reverted)

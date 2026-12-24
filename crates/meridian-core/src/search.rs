@@ -1,23 +1,15 @@
-//! What a search query matches. Thread titles are searched by the app as the
-//! user types and message text by the server, so both ask here.
-
 use crate::text::{prefix, suffix};
 
-/// The longest query that is taken.
 pub const MAX_QUERY_BYTES: usize = 256;
-/// How much of the text around a match an excerpt shows.
 const EXCERPT_BEFORE: usize = 32;
 const EXCERPT_AFTER: usize = 96;
 
-/// The words of a query. A text matches when every one occurs in it, in any
-/// order and in either case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchQuery {
     words: Vec<String>,
 }
 
 impl SearchQuery {
-    /// `None` for a query with no words.
     pub fn parse(query: &str) -> Option<Self> {
         let mut words: Vec<String> = query.split_whitespace().map(lowered).collect();
         words.sort_unstable();
@@ -25,8 +17,6 @@ impl SearchQuery {
         (!words.is_empty()).then_some(Self { words })
     }
 
-    /// Whether every word of the query starts some word of `text`, for short
-    /// names that a match in the middle of a word would not be meant for.
     pub fn starts_words(&self, text: &str) -> bool {
         let text = lowered(text);
         self.words
@@ -34,9 +24,6 @@ impl SearchQuery {
             .all(|word| text.split_whitespace().any(|part| part.starts_with(word)))
     }
 
-    /// Where the first match starts in `text`, as a byte offset into it.
-    /// `buffer` holds the lowercased text, so that searching many texts need
-    /// not allocate for each.
     pub fn find(&self, text: &str, buffer: &mut String) -> Option<usize> {
         buffer.clear();
         fold_into(buffer, text);
@@ -54,8 +41,6 @@ fn lowered(text: &str) -> String {
     lowered
 }
 
-/// Appends `text` with every character [`folded`]. Most of what is searched is
-/// ASCII, which is lowercased a run at a time.
 fn fold_into(buffer: &mut String, mut text: &str) {
     while !text.is_empty() {
         let ascii = text.bytes().position(|byte| !byte.is_ascii());
@@ -71,15 +56,12 @@ fn fold_into(buffer: &mut String, mut text: &str) {
     }
 }
 
-/// The lowercase of `character`, with the two forms of the Greek sigma as one.
 fn folded(character: char) -> impl Iterator<Item = char> {
     character
         .to_lowercase()
         .map(|lower| if lower == 'ς' { 'σ' } else { lower })
 }
 
-/// The offset in `text` of the character that lowercases to `offset` in the
-/// lowercased text. Lowercasing changes how long some characters are.
 fn offset_in(text: &str, offset: usize) -> usize {
     let mut lowered = 0;
     for (at, character) in text.char_indices() {
@@ -91,7 +73,6 @@ fn offset_in(text: &str, offset: usize) -> usize {
     text.len()
 }
 
-/// The text around the match at `at`, on one line.
 pub fn excerpt(text: &str, at: usize) -> String {
     let before = suffix(&text[..at], EXCERPT_BEFORE);
     let after = prefix(&text[at..], EXCERPT_AFTER);
@@ -150,7 +131,6 @@ mod tests {
         assert!(find("ÉCOLE", "à l'école").is_some());
         assert!(find("привет", "ПРИВЕТ").is_some());
         assert!(find("σοφία", "ΣΟΦΊΑ").is_some());
-        // A Greek word ends in another form of its last letter.
         assert!(find("ΟΔΟΣ", "η οδος").is_some());
         assert!(find("οδος", "η οδοσ").is_some());
         assert!(find("नमस्ते", "कहो नमस्ते").is_some());
@@ -167,7 +147,6 @@ mod tests {
 
     #[test]
     fn the_match_is_placed_in_the_text_as_it_was_written() {
-        // `İ` lowercases to two characters, one byte longer together.
         let text = "İİİ needle 🇮🇳";
         assert_eq!(find("needle", text), text.find("needle"));
         assert_eq!(find("🇮🇳", text), text.find('🇮'));
@@ -187,7 +166,6 @@ mod tests {
         assert!(shown.contains("needle"));
         assert!(shown.chars().count() <= EXCERPT_BEFORE + EXCERPT_AFTER + 2);
 
-        // An emoji is one character to the reader and is never cut apart.
         let family = "👨‍👩‍👧";
         let text = format!("{}needle{}", family.repeat(30), family.repeat(30));
         let shown = excerpt(&text, find("needle", &text).unwrap());

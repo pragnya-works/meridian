@@ -1,6 +1,3 @@
-//! What a provider reports while a turn runs: messages, timeline items and
-//! requests for the user.
-
 use super::{
     CommandDecision, CommandRejection, DomainEvent, DomainEventKind, find_run, sub_agents,
 };
@@ -14,7 +11,6 @@ use crate::user_input::InputStatus;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-/// The turn a report belongs to and when it arrived.
 #[derive(Clone, Copy)]
 pub(super) struct Report<'a> {
     pub state: &'a ThreadState,
@@ -51,8 +47,6 @@ impl Report<'_> {
         Ok(self)
     }
 
-    /// Whether `id` is a tool call of this turn, and so may have launched a
-    /// sub-agent.
     fn launched(self, id: &TurnItemId) -> bool {
         self.state.turn_items.iter().any(|item| {
             item.id == *id
@@ -97,8 +91,6 @@ pub(super) fn assistant_message(
     }
     message.updated_at = now;
 
-    // Each assistant message owns one timeline item so text that
-    // arrives between tool calls keeps its position in the turn.
     let existing_item = state.turn_items.iter().find(|item| {
         item.kind == TurnItemKind::AssistantMessage
             && item
@@ -138,7 +130,6 @@ pub(super) fn assistant_message(
     ]))
 }
 
-/// The fields of one item report, as the provider sent them.
 pub(super) struct ItemUpdate<'a> {
     pub item_id: &'a TurnItemId,
     pub parent_item_id: Option<&'a TurnItemId>,
@@ -150,9 +141,6 @@ pub(super) struct ItemUpdate<'a> {
     pub append_text: bool,
 }
 
-/// Creates or updates an item. Who produced an item is settled when it first
-/// appears, and its launching tool call must already be in the turn, so the
-/// items of a turn always form a tree.
 pub(super) fn turn_item(
     report: Report<'_>,
     update: ItemUpdate<'_>,
@@ -200,8 +188,6 @@ pub(super) fn turn_item(
         created_at: existing.map(|item| item.created_at).unwrap_or(now),
         updated_at: now,
     };
-    // The provider knows nothing of what the user asked. It holds until the
-    // sub-agent ends, so one that is launched again starts afresh.
     let stopping = existing.is_some_and(|item| item.stop_requested() && item.status.is_open());
     let ended = !item.status.is_open();
     item.set_stop_requested(stopping && !ended);
@@ -214,8 +200,6 @@ pub(super) fn turn_item(
     Ok(report.decision(items.map(|item| DomainEventKind::TurnItemUpdated { item })))
 }
 
-/// A request the agent waits on, before the thread's state decides whether
-/// it is still open.
 pub(super) struct Ask<'a> {
     pub request_id: &'a RuntimeRequestId,
     pub parent_item_id: Option<&'a TurnItemId>,
@@ -243,8 +227,6 @@ pub(super) fn permission_request(
         id: ask.request_id.clone(),
         thread_id: report.thread_id.clone(),
         run_id: Some(report.run_id.clone()),
-        // An agent is blocked on the answer, so a request is shown without
-        // its sub-agent rather than refused when that one is not known.
         parent_item_id: ask
             .parent_item_id
             .filter(|parent| report.launched(parent))

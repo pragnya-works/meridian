@@ -1,6 +1,3 @@
-//! Work a sub-agent does is recorded under the tool call that launched it,
-//! never as the thread's own agent.
-
 use chrono::{DateTime, TimeZone, Utc};
 use meridian_core::domain::{
     InteractionMode, ModelSelection, PermissionDecision, ProviderRequestKind, RuntimeMode,
@@ -164,12 +161,10 @@ fn items_keep_the_launch_they_first_appeared_under() {
     let second = turn.launch();
     let child = TurnItemId::new();
     turn.update(&child, Some(&first), TOOL).unwrap();
-    // Later updates may omit the launch or name another one.
     turn.update(&child, None, TOOL).unwrap();
     assert_eq!(turn.item(&child).parent_item_id.as_ref(), Some(&first));
     turn.update(&child, Some(&second), TOOL).unwrap();
     assert_eq!(turn.item(&child).parent_item_id.as_ref(), Some(&first));
-    // What the thread's own agent did cannot be handed to a sub-agent later.
     turn.update(&second, Some(&first), TOOL).unwrap();
     assert_eq!(turn.item(&second).parent_item_id, None);
 }
@@ -230,7 +225,6 @@ fn sub_agents_nest_and_settle_with_the_turn() {
         assert_eq!(turn.item(&inner).status, expected);
         assert_eq!(turn.item(&reply).status, expected);
         assert_eq!(turn.item(&reply).parent_item_id.as_ref(), Some(&inner));
-        // Sub-agent prose is activity; the conversation holds none of it.
         assert_eq!(turn.state.messages.len(), 1);
     }
 }
@@ -339,7 +333,5 @@ fn a_restored_agent_is_not_told_it_said_what_its_sub_agent_said() {
     assert!(history.contains("Sub-agent's plan:\n[ ] read tokens"));
     assert!(history.contains("Sub-agent tool call: Read lexer.rs"));
     assert!(history.contains("\n\nTool call: Explore the parser"));
-    // The agent's own recent call keeps its whole output, however many calls
-    // its sub-agent made after it.
     assert!(history.contains(&output));
 }

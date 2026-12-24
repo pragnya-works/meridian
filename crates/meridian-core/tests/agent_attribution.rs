@@ -1,5 +1,3 @@
-//! Which agent a thread belongs to as it switches between providers.
-
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use meridian_core::domain::{
     InteractionMode, ModelSelection, RunStatus, RuntimeMode, Thread, ThreadState,
@@ -22,7 +20,6 @@ fn selection(provider: &str) -> ModelSelection {
     }
 }
 
-/// A thread driven through the same decisions the server commits.
 struct Chat {
     state: ThreadState,
     id: ThreadId,
@@ -257,7 +254,6 @@ fn a_follow_up_held_in_a_paused_queue_belongs_to_the_agent_that_runs_it() {
     assert_eq!(chat.agent(), "codex");
 }
 
-/// A thread as saved before the running agent was recorded.
 fn saved_without_agent(chat: &mut Chat) {
     let thread = chat.state.thread.as_mut().unwrap();
     thread.last_provider_instance_id = None;

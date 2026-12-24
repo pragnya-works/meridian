@@ -1,5 +1,3 @@
-//! Commits, pushes and pull requests recorded on a thread.
-
 use super::{
     CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent, existing_thread,
 };
@@ -17,7 +15,6 @@ pub(super) fn request_git_operation(
     now: DateTime<Utc>,
 ) -> Result<CommandDecision, CommandRejection> {
     let thread = existing_thread(state, thread_id)?;
-    // A retried request names the operation it already started.
     if state.git_operations.iter().any(|op| op.id == *operation_id) {
         return Ok(CommandDecision::default());
     }
@@ -37,7 +34,6 @@ pub(super) fn request_git_operation(
             if message.is_empty() {
                 return Err(CommandRejection::EmptyCommitMessage);
             }
-            // Committing while the agent edits would record a half-made change.
             if state
                 .runs
                 .iter()
@@ -45,7 +41,6 @@ pub(super) fn request_git_operation(
             {
                 return Err(CommandRejection::AgentWorking);
             }
-            // So would committing files that are half reverted.
             if state.is_reverting() {
                 return Err(CommandRejection::RevertInFlight);
             }
@@ -94,7 +89,6 @@ pub(super) fn request_git_operation(
     ))
 }
 
-/// An operation the worker may still report on.
 pub(super) fn git_operation<'a>(
     state: &'a ThreadState,
     operation_id: &GitOperationId,

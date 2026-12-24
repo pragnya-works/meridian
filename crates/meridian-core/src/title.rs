@@ -1,9 +1,3 @@
-//! deterministic preparation for thread titles.
-//!
-//! Title generation is a background task. These helpers bound its input,
-//! decide the rare checkpoints worth a model call, and clean every candidate
-//! before it can reach the event log.
-
 use crate::domain::{MessageRole, ThreadState};
 use crate::ids::RunId;
 
@@ -12,7 +6,6 @@ const ARC_ITEM_CHARS: usize = 160;
 const RECENT_ITEM_CHARS: usize = 700;
 const CONTEXT_CHARS: usize = 6_000;
 
-/// First line of text, trimmed to a sidebar-friendly title.
 pub fn derive_title(text: &str) -> String {
     let line = text
         .lines()
@@ -40,7 +33,6 @@ pub fn derive_title(text: &str) -> String {
     title
 }
 
-/// The placeholder the desktop client would have made for this message.
 pub fn derived_initial_title(text: &str, first_attachment: Option<&str>) -> String {
     if text.is_empty() {
         derive_title(first_attachment.unwrap_or_default())
@@ -49,8 +41,6 @@ pub fn derived_initial_title(text: &str, first_attachment: Option<&str>) -> Stri
     }
 }
 
-/// Whether a thread saved before title provenance existed still carries the
-/// automatic placeholder rather than a name a user chose.
 pub fn legacy_title_is_automatic(state: &ThreadState) -> bool {
     let Some(thread) = &state.thread else {
         return false;
@@ -69,10 +59,6 @@ pub fn legacy_title_is_automatic(state: &ThreadState) -> bool {
         )
 }
 
-/// Whether a generated result for `revision` may still be applied. This is
-/// evaluated both before an expensive provider call and inside the serialized
-/// command decision. Only the newest scheduled revision remains due, which
-/// closes the manual-rename and overlapping-job races.
 pub fn title_generation_due(state: &ThreadState, revision: u32) -> bool {
     let Some(thread) = &state.thread else {
         return false;
@@ -88,7 +74,6 @@ pub fn title_generation_due(state: &ThreadState, revision: u32) -> bool {
         || legacy_title_is_automatic(state)
 }
 
-/// Completed user-triggered turns, counting the turn that is settling now.
 pub fn completed_user_turns(state: &ThreadState, settling: &RunId) -> u32 {
     state
         .runs
@@ -101,23 +86,14 @@ pub fn completed_user_turns(state: &ThreadState, settling: &RunId) -> u32 {
         .min(u32::MAX as usize) as u32
 }
 
-/// Title checkpoints: with the first turn, again once the conversation has
-/// settled at turn three, then at doubling intervals. The logarithmic schedule
-/// keeps renames responsive early without a recurring per-turn model cost.
 pub fn title_checkpoint(turns: u32) -> bool {
     turns == 1 || (turns >= 3 && turns.is_multiple_of(3) && (turns / 3).is_power_of_two())
 }
 
-/// Whether any checkpoint was crossed since `previous`. Steered turns can add
-/// several completed user inputs before their target finishes, so testing only
-/// the final revision would skip the first title altogether.
 pub fn title_checkpoint_crossed(previous: u32, current: u32) -> bool {
     (previous.saturating_add(1)..=current).any(title_checkpoint)
 }
 
-/// Cleans a model-produced candidate. The model is untrusted input here:
-/// markdown, JSON wrappers, control characters, extra lines and excess length
-/// never reach the projection.
 pub fn clean_generated_title(raw: &str) -> Option<String> {
     let mut line = raw
         .lines()
@@ -136,7 +112,6 @@ pub fn clean_generated_title(raw: &str) -> Option<String> {
         .trim()
         .to_owned();
     for prefix in ["title:", "chat title:", "conversation title:"] {
-        // The length can fall inside a character, which then is no label.
         if let Some((label, rest)) = line.split_at_checked(prefix.len())
             && !rest.is_empty()
             && label.eq_ignore_ascii_case(prefix)
@@ -194,8 +169,6 @@ fn truncate_words(text: &str, limit: usize) -> String {
     title
 }
 
-/// Text plus attachment names. Attachment-only prompts otherwise produce an
-/// empty context even though their file names often carry the user's intent.
 fn contextual_text(message: &crate::domain::Message) -> String {
     let mut parts = Vec::new();
     if !message.text.trim().is_empty() {
@@ -207,10 +180,6 @@ fn contextual_text(message: &crate::domain::Message) -> String {
     parts.join(" ")
 }
 
-/// A bounded transcript for title generation. The user-request arc covers
-/// topic changes across the whole thread; recent assistant context disambiguates
-/// what the current objective means. Long histories are represented by their
-/// first and latest requests rather than silently dropping the ending.
 pub fn title_context(state: &ThreadState) -> String {
     let messages = state
         .messages
@@ -305,9 +274,6 @@ fn excerpt(text: &str, limit: usize) -> String {
     truncate_chars(&scrub_secret_like_text(text), limit)
 }
 
-/// Removes common credential shapes before conversation text is sent to a
-/// title model. This is deliberately conservative: losing an identifier from
-/// the title prompt is cheap compared with persisting a secret in a sidebar.
 fn scrub_secret_like_text(text: &str) -> String {
     let mut scrubbed: Vec<String> = Vec::new();
     let mut redact_next = false;
@@ -434,12 +400,9 @@ mod tests {
             Some("Refactor store projections".to_owned())
         );
         assert_eq!(clean_generated_title(" \n"), None);
-        // rust-doctor: allow(rust_doctor::repo::hardcoded_credential) -- documented fake input proving generated titles never retain credential-shaped text.
         assert_eq!(clean_generated_title("sk-1234567890abcdefghijklmnop"), None);
     }
 
-    /// A label is matched by bytes, and its length falls inside a character
-    /// of most titles that are not English.
     #[test]
     fn generated_titles_in_any_script_are_kept_whole() {
         for title in [

@@ -1,5 +1,3 @@
-//! Which reverts are allowed, how they settle, and what the agent hears.
-
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use meridian_core::domain::{
     AgentSession, Checkpoint, CheckpointFile, InteractionMode, ModelSelection, RuntimeMode,
@@ -18,7 +16,6 @@ use meridian_core::revert::{
     FileRevert, KeptFile, KeptReason, RepositorySnapshot, RevertResult, RevertStatus,
 };
 
-/// A thread driven one command per second.
 struct Thread {
     id: ThreadId,
     state: ThreadState,
@@ -116,7 +113,6 @@ impl Thread {
         self.state.checkpoints.last().unwrap().id.clone()
     }
 
-    /// A turn that changed `files`.
     fn turn(&mut self, files: &[&str]) -> CheckpointId {
         let run_id = self.send();
         self.start(&run_id);
@@ -159,7 +155,6 @@ impl Thread {
         }
     }
 
-    /// The whole of a revert that changes `files`.
     fn revert(&mut self, checkpoint_id: &CheckpointId, files: &[&str]) {
         self.apply(self.request(checkpoint_id, "plan"));
         self.apply(self.started(checkpoint_id));
@@ -221,7 +216,6 @@ fn a_revert_is_recorded_carried_out_once_and_undone_once() {
         DomainEventKind::CheckpointUpdated { .. }
     ));
     assert!(thread.state.is_reverting());
-    // Two clicks, or two clients that confirmed the same preview.
     assert_eq!(thread.apply(request.clone()), CommandDecision::default());
     let other = thread.request(&turn, "another plan");
     assert_eq!(thread.decide(&other), Err(CommandRejection::RevertInFlight));
@@ -252,7 +246,6 @@ fn a_revert_is_recorded_carried_out_once_and_undone_once() {
     thread.apply(thread.settled(&turn, finished(&["a.txt"])));
     assert_eq!(thread.revert_of(&turn).status, RevertStatus::Undone);
     assert_eq!(thread.apply(undo), CommandDecision::default());
-    // And it can be taken back again, even with the same plan.
     assert_eq!(thread.apply(thread.request(&turn, "plan")).effects.len(), 1);
 }
 
@@ -262,7 +255,6 @@ fn a_revert_waits_for_the_agent_and_the_agent_for_a_revert() {
     let turn = thread.turn(&["a.txt"]);
     let request = thread.request(&turn, "plan");
 
-    // A queued follow-up lets the revert go first, and then waits for it.
     let queued = thread.send();
     thread.apply(request);
     let preparing = OrchestrationCommand::ProviderTurnPreparing {
@@ -405,7 +397,6 @@ fn a_failed_revert_says_why_and_can_be_tried_again() {
     let undo = thread.undo(&turn);
     assert_eq!(thread.decide(&undo), Err(CommandRejection::NothingToUndo));
 
-    // The same plan again is a new attempt, not a repeat of the failed one.
     assert_eq!(thread.apply(thread.request(&turn, "plan")).effects.len(), 1);
     assert_eq!(thread.revert_of(&turn).error, None);
     thread.apply(thread.started(&turn));
@@ -423,7 +414,6 @@ fn a_failed_revert_says_why_and_can_be_tried_again() {
     assert_eq!(thread.revert_of(&turn).status, RevertStatus::Failed);
     assert_eq!(thread.revert_of(&turn).kept, [kept]);
 
-    // An undo that fails leaves the revert as it was.
     thread.revert(&turn, &["a.txt"]);
     thread.apply(thread.undo(&turn));
     thread.apply(thread.settled(&turn, failed));

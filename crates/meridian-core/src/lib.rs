@@ -1,5 +1,3 @@
-//! Core domain and pure orchestration decisions for Meridian.
-
 pub mod domain;
 pub mod git;
 pub mod handoff;

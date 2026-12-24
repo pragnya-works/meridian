@@ -727,7 +727,6 @@ fn only_archived_idle_threads_can_be_deleted_and_deletion_clears_the_state() {
         Err(CommandRejection::ThreadNotArchived)
     );
 
-    // The queued turn keeps the thread busy, so it cannot be archived yet.
     let run_id = state.runs[0].id.clone();
     let cancel = OrchestrationCommand::RunCancelQueued {
         command_id: CommandId::new(),
@@ -1283,8 +1282,6 @@ fn custom_and_manual_titles_are_never_overwritten_by_generation() {
             .any(|effect| matches!(effect, EffectIntent::GenerateThreadTitle { .. }))
     );
 
-    // Even if a job was already in flight, a rename committed before its
-    // result wins inside the serialized command decision.
     let mut state = ThreadState::default();
     let text = "Investigate the OAuth callback regression";
     let mut command = create_command(
@@ -1425,7 +1422,6 @@ fn legacy_titles_only_generate_while_they_are_known_placeholders() {
         let mut state = ThreadState::default();
         let create = Orchestrator::decide(&state, &command, now()).unwrap();
         apply(&mut state, &create);
-        // Rows saved before provenance existed deserialize as Legacy.
         state.thread.as_mut().unwrap().title_state.origin =
             meridian_core::domain::ThreadTitleOrigin::Legacy;
         let finish = finish_turn(&state, &thread_id);

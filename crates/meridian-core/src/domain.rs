@@ -65,12 +65,8 @@ pub struct Project {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThreadTitleOrigin {
-    /// Placeholder or generated text that Meridian may replace.
     Automatic,
-    /// A name supplied after creation through the rename flow.
     Manual,
-    /// Saved before provenance existed. Legacy rows become eligible only
-    /// while their title still exactly matches the deterministic placeholder.
     #[default]
     Legacy,
 }
@@ -79,10 +75,8 @@ pub enum ThreadTitleOrigin {
 pub struct ThreadTitleState {
     #[serde(default)]
     pub origin: ThreadTitleOrigin,
-    /// Latest conversation revision for which generation was scheduled.
     #[serde(default)]
     pub scheduled_revision: u32,
-    /// Latest conversation revision whose generated title was accepted.
     #[serde(default)]
     pub generated_revision: u32,
 }
@@ -111,16 +105,10 @@ pub struct Thread {
     pub archived_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<DateTime<Utc>>,
-    /// The provider's latest report of how full the conversation's context
-    /// window is. Cleared when the thread moves to another provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<ContextUsage>,
-    /// The provider that ran the latest turn. `model_selection` is what the
-    /// next turn will use; this moves only once a provider takes a turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_provider_instance_id: Option<String>,
-    /// The agent's own session for this conversation, so a restarted agent or
-    /// app can reattach to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<AgentSession>,
 }
@@ -128,27 +116,20 @@ pub struct Thread {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSession {
     pub provider_instance_id: String,
-    /// The id the agent gave the session.
     pub session_id: String,
-    /// The directory the session works in.
     pub cwd: String,
-    /// The latest run the agent is known to have taken in this session.
     pub run_id: RunId,
 }
 
 impl Thread {
-    /// How long Meridian keeps an archived thread before deleting it.
     pub const ARCHIVE_RETENTION: chrono::TimeDelta = chrono::TimeDelta::days(30);
 
-    /// The agent this conversation belongs to: whoever ran its latest turn,
-    /// or the selected one while none has.
     pub fn agent_instance_id(&self) -> &str {
         self.last_provider_instance_id
             .as_deref()
             .unwrap_or(&self.model_selection.provider_instance_id)
     }
 
-    /// When the retention sweep deletes this thread, if it is archived.
     pub fn deletes_at(&self) -> Option<DateTime<Utc>> {
         self.archived_at
             .map(|archived_at| archived_at + Self::ARCHIVE_RETENTION)
@@ -157,14 +138,12 @@ impl Thread {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextUsage {
-    /// Tokens the conversation occupies in the model's context window.
     pub used_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_tokens: Option<u64>,
 }
 
 impl ContextUsage {
-    /// A zero window is how providers say they do not know it.
     pub fn new(used_tokens: u64, window_tokens: Option<u64>) -> Self {
         Self {
             used_tokens,
@@ -172,8 +151,6 @@ impl ContextUsage {
         }
     }
 
-    /// Share of the window in use, capped at 1. Providers can briefly report
-    /// more than the window, for example right before they compact.
     pub fn fraction(&self) -> Option<f64> {
         let window = self.window_tokens.filter(|window| *window > 0)?;
         Some((self.used_tokens as f64 / window as f64).min(1.0))
@@ -307,20 +284,15 @@ pub enum TurnItemStatus {
 }
 
 impl TurnItemStatus {
-    /// Whether the item is not over. Agents differ in what they call a step
-    /// that is under way, so both count.
     pub fn is_open(&self) -> bool {
         matches!(self, Self::Pending | Self::Streaming)
     }
 }
 
-/// A snapshot of the visible text received from the provider. Byte offsets
-/// identify the first chunk and the end of the measured prefix of the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantStreamTiming {
     pub first_chunk_bytes: usize,
     pub streamed_bytes: usize,
-    /// Time between receipt of the first and latest nonempty text deltas.
     pub elapsed_ms: u64,
 }
 
@@ -330,8 +302,6 @@ pub struct TurnItem {
     pub thread_id: ThreadId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<RunId>,
-    /// The tool call that launched the sub-agent this item belongs to. Items
-    /// of the thread's own agent have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_item_id: Option<TurnItemId>,
     pub ordinal: u32,
@@ -356,40 +326,30 @@ impl TurnItem {
         AssistantStreamTiming::deserialize(self.payload.as_ref()?.get("stream_timing")?).ok()
     }
 
-    /// Whether this call launched a sub-agent.
     pub fn launches_agent(&self) -> bool {
         let payload = self.payload.as_ref();
         payload.is_some_and(|payload| payload["launchesAgent"] == true)
     }
 
-    /// Whether the sub-agent that this call launched can be stopped. An agent
-    /// that stops any of its sub-agents says so as a whole instead.
     pub fn stoppable(&self) -> bool {
         let payload = self.payload.as_ref();
         payload.is_some_and(|payload| payload[STOPPABLE] == true)
     }
 
-    /// Whether the sub-agent that this call launched takes messages. An agent
-    /// that takes them for any of its sub-agents says so as a whole instead.
     pub fn messageable(&self) -> bool {
         let payload = self.payload.as_ref();
         payload.is_some_and(|payload| payload[MESSAGEABLE] == true)
     }
 
-    /// Whether the sub-agent that this call launched has yet to start, and
-    /// takes messages to read when it does.
     pub fn is_queued(&self) -> bool {
         self.status == TurnItemStatus::Pending && self.launches_agent() && self.messageable()
     }
 
-    /// Whether the user asked for the sub-agent that this call launched to
-    /// stop, and it has not yet.
     pub fn stop_requested(&self) -> bool {
         let payload = self.payload.as_ref();
         payload.is_some_and(|payload| payload[STOP_REQUESTED] == true)
     }
 
-    /// Ends what the user could ask of a sub-agent whose turn is over.
     pub(crate) fn release_sub_agent(&mut self) {
         if let Some(Value::Object(fields)) = &mut self.payload {
             fields.remove(STOP_REQUESTED);
@@ -411,8 +371,6 @@ impl TurnItem {
         }
     }
 
-    /// Whether this is a message the user sent to a sub-agent rather than to
-    /// the agent of the thread.
     pub fn is_sub_agent_message(&self) -> bool {
         self.kind == TurnItemKind::UserMessage && self.parent_item_id.is_some()
     }
@@ -460,24 +418,17 @@ pub struct Checkpoint {
     pub diff: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Repositories outside the thread's folder that this snapshot covers as
-    /// well, by absolute path. Their files are named the same way.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
-    /// Repositories besides the thread's folder that changed, inside it or
-    /// elsewhere, with what is needed to take the change back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<RepositorySnapshot>,
-    /// The folder the thread worked in, which can change between turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
-    /// Set once the user took this turn's changes, and those since, back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revert: Option<FileRevert>,
     pub created_at: DateTime<Utc>,
 }
 
-/// What a snapshot found, before it is recorded as a [`Checkpoint`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CheckpointCapture {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -490,15 +441,10 @@ pub struct CheckpointCapture {
     pub diff: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Repositories outside the thread's folder that this snapshot covers as
-    /// well, by absolute path. Their files are named the same way.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
-    /// Repositories besides the thread's folder that changed, inside it or
-    /// elsewhere, with what is needed to take the change back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<RepositorySnapshot>,
-    /// The folder the thread worked in, which can change between turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
 }
@@ -573,7 +519,6 @@ pub struct RuntimeRequest {
     pub thread_id: ThreadId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<RunId>,
-    /// The tool call that launched the sub-agent asking, if one asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_item_id: Option<TurnItemId>,
     pub kind: ProviderRequestKind,
@@ -617,7 +562,6 @@ pub struct ThreadState {
 }
 
 impl ThreadState {
-    /// The oldest unfinished run owns the thread. Later queued runs wait for it.
     pub fn active_run(&self) -> Option<&Run> {
         self.runs.iter().find(|run| run.status.is_active())
     }

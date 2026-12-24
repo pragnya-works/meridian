@@ -1,5 +1,3 @@
-//! Stopping one sub-agent and writing to it while its turn runs.
-
 use SubAgentMessageOutcome::{Delivered, Refused, Unconfirmed};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use meridian_core::domain::{
@@ -16,7 +14,6 @@ use serde_json::json;
 
 type Decided = Result<CommandDecision, CommandRejection>;
 
-/// A thread whose agent is at work, driven one command per second.
 struct Turn {
     state: ThreadState,
     thread_id: ThreadId,
@@ -103,7 +100,6 @@ impl Turn {
             status,
             title: Some("Explore".into()),
             text: None,
-            // What a provider says of a call replaces what it said before.
             payload: Some(json!({ "agent": "explorer" })),
             append_text: false,
         })
@@ -193,7 +189,6 @@ fn a_stop_is_asked_for_once_and_shows_until_the_sub_agent_ends() {
     assert_eq!(turn.item(&launch).status, LIVE);
     assert_eq!(turn.stop(&launch).unwrap(), CommandDecision::default());
 
-    // What the provider still reports of it does not undo the request.
     turn.update(&launch, LIVE);
     assert!(turn.item(&launch).stop_requested());
     assert_eq!(
@@ -207,7 +202,6 @@ fn a_stop_is_asked_for_once_and_shows_until_the_sub_agent_ends() {
         Err(CommandRejection::SubAgentNotWorking)
     );
 
-    // Put to work again, it is a sub-agent like any other.
     turn.update(&launch, LIVE);
     assert!(!turn.item(&launch).stop_requested());
     assert_eq!(turn.stop(&launch).unwrap().effects.len(), 1);
@@ -232,7 +226,6 @@ fn a_provider_cannot_claim_that_the_user_asked_for_a_stop() {
     })
     .unwrap();
     assert!(!turn.item(&launch).stop_requested());
-    // Nor does word that it goes on working amount to one.
     turn.update(&launch, LIVE);
     assert!(!turn.item(&launch).stop_requested());
 }
@@ -263,7 +256,6 @@ fn a_stop_is_over_once_nothing_below_works_any_more() {
     turn.update(&two, TurnItemStatus::Cancelled);
     assert!(!turn.item(&outer).stop_requested());
 
-    // Its agent puts one to work again, which can be stopped like before.
     turn.update(&two, LIVE);
     assert_eq!(turn.stop(&outer).unwrap().effects.len(), 1);
 }
@@ -283,7 +275,6 @@ fn an_open_plan_alone_is_not_work() {
 fn a_stop_that_failed_says_so_and_can_be_asked_for_again() {
     let mut turn = Turn::new();
     let launch = turn.call(None, LIVE);
-    // One nobody asked for has nothing to report.
     assert_eq!(
         turn.stop_failed(&launch).unwrap(),
         CommandDecision::default()
@@ -298,7 +289,6 @@ fn a_stop_that_failed_says_so_and_can_be_asked_for_again() {
     assert_eq!(error.text.as_deref(), Some("It would not."));
     assert_eq!(turn.stop(&launch).unwrap().effects.len(), 1);
 
-    // It ended by itself meanwhile, so there is nothing left to complain of.
     turn.update(&launch, DONE);
     let items = turn.state.turn_items.len();
     turn.stop_failed(&launch).unwrap();
@@ -382,7 +372,6 @@ fn a_message_is_recorded_below_its_sub_agent_and_settles() {
         assert!(item.is_sub_agent_message());
         assert_eq!(item.status, LIVE);
         assert_eq!(item.parent_item_id.as_ref(), Some(&launch));
-        // Written as typed, and no part of the conversation.
         assert_eq!(item.text.as_deref(), Some(" look at the lexer \n"));
         assert_eq!(turn.state.messages.len(), 1);
 
@@ -407,7 +396,6 @@ fn a_message_sent_again_is_one_message() {
         turn.message(&launch, &note, "hello").unwrap(),
         CommandDecision::default()
     );
-    // Even once the sub-agent is done, the retry is not an error.
     turn.settle(&note, Delivered).unwrap();
     turn.update(&launch, DONE);
     assert_eq!(
@@ -424,7 +412,6 @@ fn an_id_that_is_taken_is_no_retry() {
     let note = TurnItemId::new();
     turn.message(&launch, &note, "hello").unwrap();
     let before = turn.state.clone();
-    // Taken for a retry, each of these would be lost without a word.
     for (to, id, text) in [
         (&launch, &note, "hello there"),
         (&other, &note, "hello"),
@@ -438,7 +425,6 @@ fn an_id_that_is_taken_is_no_retry() {
 
 #[test]
 fn a_turn_that_ends_leaves_nothing_of_it_open() {
-    // Claude Code calls a command that runs "pending".
     for status in [
         TerminalRunStatus::Completed,
         TerminalRunStatus::Failed,
@@ -535,7 +521,6 @@ fn a_sub_agent_that_waits_to_start_takes_a_message_if_it_says_so() {
     let id = TurnItemId::new();
     turn.message(&waiting, &id, "hi").unwrap();
     assert_eq!(turn.item(&id).parent_item_id.as_ref(), Some(&waiting));
-    // One that is being stopped will never read it.
     turn.stop(&waiting).unwrap();
     assert_eq!(
         turn.message(&waiting, &TurnItemId::new(), "hi"),
@@ -559,7 +544,6 @@ fn a_turn_that_ends_leaves_no_message_on_its_way() {
         turn.finish(status);
         assert_eq!(turn.item(&unsent).status, TurnItemStatus::Cancelled);
         assert!(!turn.item(&launch).stop_requested());
-        // The worker had one of them in hand and knows better.
         turn.settle(&sent, Delivered).unwrap();
         assert_eq!(turn.item(&sent).status, DONE);
     }
@@ -595,8 +579,6 @@ fn the_conversation_never_mistakes_a_sub_agents_message_for_its_own() {
     turn.settle(&lost, Refused("Too late.".into())).unwrap();
     turn.update(&launch, DONE);
 
-    // A follow-up that joins the running turn moves behind what came first;
-    // the notes to the sub-agent stay where they are.
     let order = |turn: &Turn| {
         let position = |id: &TurnItemId| {
             let mut items = turn.state.turn_items.iter();
@@ -629,7 +611,6 @@ fn a_message_on_its_way_is_no_work_of_the_sub_agent() {
         turn.stop(&launch),
         Err(CommandRejection::SubAgentNotWorking)
     );
-    // Work below it is.
     turn.call(Some(&launch), LIVE);
     turn.stop(&launch).unwrap();
 }

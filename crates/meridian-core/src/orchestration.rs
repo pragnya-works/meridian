@@ -56,14 +56,11 @@ pub enum SteerOutcome {
     Failed(String),
 }
 
-/// What became of a message to a sub-agent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SubAgentMessageOutcome {
     Delivered,
-    /// It did not arrive, so sending it again is safe.
     Refused(String),
-    /// Nobody can tell. Sent again, it may arrive twice.
     Unconfirmed(String),
 }
 
@@ -81,32 +78,14 @@ impl From<TerminalRunStatus> for RunStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DomainEventKind {
-    ThreadCreated {
-        thread: Thread,
-    },
-    ThreadUpdated {
-        thread: Thread,
-    },
-    MessageUpdated {
-        message: Message,
-    },
-    RunUpdated {
-        run: Run,
-    },
-    TurnItemUpdated {
-        item: TurnItem,
-    },
-    RuntimeRequestUpdated {
-        request: RuntimeRequest,
-    },
-    CheckpointUpdated {
-        checkpoint: Checkpoint,
-    },
-    GitOperationUpdated {
-        operation: GitOperation,
-    },
-    /// The thread and everything recorded for it were removed. This is the
-    /// only event the store keeps for a deleted thread.
+    ThreadCreated { thread: Thread },
+    ThreadUpdated { thread: Thread },
+    MessageUpdated { message: Message },
+    RunUpdated { run: Run },
+    TurnItemUpdated { item: TurnItem },
+    RuntimeRequestUpdated { request: RuntimeRequest },
+    CheckpointUpdated { checkpoint: Checkpoint },
+    GitOperationUpdated { operation: GitOperation },
     ThreadDeleted,
 }
 
@@ -168,22 +147,14 @@ pub enum EffectIntent {
         thread_id: ThreadId,
         run_id: RunId,
     },
-    /// Generates a semantic title outside the conversation. `revision` is the
-    /// user-turn revision whose transcript the worker must use; stale revisions
-    /// are ignored before any provider call.
     GenerateThreadTitle {
         thread_id: ThreadId,
         revision: u32,
     },
-    /// Releases a provider's session for a thread, for example after the
-    /// thread moved to another provider or was archived.
     CloseProviderSession {
         thread_id: ThreadId,
         provider_instance_id: String,
     },
-    /// Removes files a deleted thread left on the host: its managed worktree,
-    /// checkpoint refs and cached attachment copies. Runs after every earlier
-    /// effect for the thread has finished.
     DeleteThreadFiles {
         thread_id: ThreadId,
         project_id: ProjectId,
@@ -192,25 +163,21 @@ pub enum EffectIntent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachment_message_ids: Vec<MessageId>,
     },
-    /// Carries out the revert, or the undo, recorded on a checkpoint.
     RevertFiles {
         thread_id: ThreadId,
         checkpoint_id: CheckpointId,
     },
-    /// Stops the sub-agent that the tool call `item_id` launched.
     StopSubAgent {
         thread_id: ThreadId,
         run_id: RunId,
         item_id: TurnItemId,
     },
-    /// Delivers the item `message_id` to the sub-agent that `item_id` launched.
     MessageSubAgent {
         thread_id: ThreadId,
         run_id: RunId,
         item_id: TurnItemId,
         message_id: TurnItemId,
     },
-    /// Executes a commit, push or pull request recorded on the thread.
     RunGitOperation {
         thread_id: ThreadId,
         operation_id: GitOperationId,
@@ -292,10 +259,6 @@ pub enum CommandRejection {
 }
 
 impl ThreadState {
-    /// Folds a committed event into this projection. Events carry full entity
-    /// snapshots, so applying one twice, or applying an older snapshot before
-    /// a newer one, converges on the newest state. Events for other threads
-    /// are ignored.
     pub fn apply(&mut self, event: &DomainEvent) {
         if self
             .thread
@@ -491,7 +454,6 @@ impl Orchestrator {
                 if let Some(path) = worktree_path {
                     thread.worktree_path = Some(path.clone());
                 }
-                // Once prepared, later turns stay with the thread's files.
                 thread.worktree_isolation = thread.worktree_path.is_some()
                     || worktree_isolation.unwrap_or(current.worktree_isolation);
                 if thread == *current {
@@ -529,8 +491,6 @@ impl Orchestrator {
                 if thread == *current {
                     return Ok(CommandDecision::default());
                 }
-                // A title-only write is not conversation activity. Keeping
-                // `updated_at` stable avoids reordering the sidebar.
                 thread.updated_at = current.updated_at;
                 Ok(CommandDecision {
                     events: vec![DomainEvent::new(
@@ -745,10 +705,6 @@ impl Orchestrator {
                 if state.active_run().is_none_or(|first| first.id != *run_id) {
                     return Err(CommandRejection::RunNotFirst);
                 }
-                // A commit accepted while this turn was queued owns the
-                // checkout until it settles, even when the worker claimed
-                // the turn before the commit was requested. Commits refuse
-                // a turn that got this far, so the two never overlap.
                 if state.git_operations.iter().any(|operation| {
                     matches!(operation.action, GitAction::Commit { .. })
                         && !operation.status.is_terminal()
@@ -765,7 +721,6 @@ impl Orchestrator {
                     now,
                     DomainEventKind::RunUpdated { run },
                 )];
-                // The prompt joins the transcript after the previous turn's final items.
                 if let Some(item) = user_item(state, run_id) {
                     let mut item = item.clone();
                     item.ordinal = state.next_item_ordinal();
@@ -1076,8 +1031,6 @@ impl Orchestrator {
                 {
                     let mut item = item.clone();
                     item.status = match status {
-                        // One still on its way did not arrive, unless the
-                        // worker that has it reports otherwise.
                         _ if item.is_sub_agent_message() => TurnItemStatus::Cancelled,
                         TerminalRunStatus::Completed => TurnItemStatus::Completed,
                         TerminalRunStatus::Failed => TurnItemStatus::Failed,
@@ -1111,8 +1064,6 @@ impl Orchestrator {
                 {
                     return Ok(CommandDecision::default());
                 }
-                // Usage is not activity: `updated_at` stays so the thread
-                // keeps its place in recency-ordered lists.
                 let mut thread = current.clone();
                 thread.context_usage = Some(*usage);
                 Ok(CommandDecision {
@@ -1232,8 +1183,6 @@ impl Orchestrator {
             } => {
                 existing_thread(state, thread_id)?;
                 let mut operation = git_operation(state, operation_id)?.clone();
-                // A worker that restarted mid-operation starts it again; the
-                // first HEAD it saw is the one that tells what already ran.
                 operation.status = GitOperationStatus::Running;
                 if operation.head_before.is_none() {
                     operation.head_before.clone_from(head);
@@ -1292,7 +1241,6 @@ fn input_event(request: RuntimeRequest, now: DateTime<Utc>) -> DomainEvent {
     )
 }
 
-/// Requests cannot outlive their turn.
 fn cancel_open_requests(
     state: &ThreadState,
     run_id: &RunId,
@@ -1318,10 +1266,6 @@ fn cancel_open_requests(
     }
 }
 
-/// Schedules an isolated title job when this revision crosses a checkpoint.
-/// The first revision is scheduled when its turn starts so a useful title is
-/// not held hostage to a long-running coding task; later revisions still wait
-/// for turns to settle before the transcript is summarized again.
 fn schedule_title_generation(
     state: &ThreadState,
     thread_id: &ThreadId,
@@ -1343,7 +1287,6 @@ fn schedule_title_generation(
         let mut thread = current.clone();
         thread.title_state.origin = ThreadTitleOrigin::Automatic;
         thread.title_state.scheduled_revision = revision;
-        // Metadata-only write: do not treat scheduling as activity.
         thread.updated_at = current.updated_at;
         decision.events.push(DomainEvent::new(
             thread_id.clone(),
@@ -1453,9 +1396,6 @@ fn settle_steer(
     ))
 }
 
-/// A queued follow-up can change until a worker claims it. Once the run
-/// leaves `Queued` the provider may already have the prompt, so the edit is
-/// refused rather than silently diverging from what the agent received.
 fn edit_queued_run(
     state: &ThreadState,
     thread_id: &ThreadId,

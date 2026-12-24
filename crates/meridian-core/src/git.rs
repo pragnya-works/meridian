@@ -1,25 +1,16 @@
-//! Source-control operations a user starts on a thread's checkout: commit,
-//! push and opening a pull request. Each one is a durable entity so its
-//! progress and failure survive restarts and stay visible to every client.
-
 use crate::ids::{GitOperationId, ThreadId};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// What the user asked Meridian to do with the thread's branch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum GitAction {
-    /// Stages and commits. An empty `paths` list stages every change,
-    /// including untracked files; otherwise only the listed paths.
     Commit {
         message: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         paths: Vec<String>,
     },
-    /// Pushes the thread's branch and sets its upstream. Never forces.
     Push,
-    /// Opens a pull request from the pushed branch into the base branch.
     CreatePullRequest {
         title: String,
         #[serde(default)]
@@ -54,41 +45,23 @@ impl GitOperationStatus {
     }
 }
 
-/// Why an operation failed, so a client can say what to do next rather than
-/// only echoing Git's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GitFailureKind {
-    /// The checkout is not inside a Git repository.
     NotARepository,
-    /// There was nothing to commit.
     NothingToCommit,
-    /// The checkout is on the repository's default branch and the user did
-    /// not confirm writing to it.
     ProtectedBranch,
-    /// The checkout left the thread's branch, or HEAD is detached.
     BranchMismatch,
-    /// The repository has no remote to push to.
     NoRemote,
-    /// Git or the hosting tool has no usable credentials.
     AuthRequired,
-    /// The remote has commits the branch does not; it must be integrated first.
     Diverged,
-    /// The remote refused the push for another reason, such as a hook.
     PushRejected,
-    /// The remote could not be reached.
     Network,
-    /// The branch has not been pushed, or the remote does not have its HEAD.
     NotPushed,
-    /// No adapter can open pull requests on this remote.
     HostUnsupported,
-    /// The hosting command-line tool is not installed.
     HostToolMissing,
-    /// The operation did not finish within its time limit.
     TimedOut,
-    /// Git refused the commit, usually because a hook failed.
     CommitRejected,
-    /// Git has no author name or email for the commit.
     IdentityMissing,
     Other,
 }
@@ -114,10 +87,8 @@ pub struct PullRequestRef {
     pub url: String,
 }
 
-/// What a successful operation produced.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitOutcome {
-    /// The commit created, or the commit pushed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,12 +111,9 @@ pub struct GitOperation {
     pub id: GitOperationId,
     pub thread_id: ThreadId,
     pub action: GitAction,
-    /// The user confirmed writing to the repository's default branch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_default_branch: bool,
     pub status: GitOperationStatus,
-    /// HEAD when the worker first started the operation. A worker that
-    /// restarts mid-commit compares against it instead of committing twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,21 +126,14 @@ pub struct GitOperation {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
-/// Longest diff excerpt included in a drafting prompt. Larger diffs are cut
-/// at a line boundary and the file summary still lists every file.
 pub const DRAFT_DIFF_BYTES: usize = 24 * 1024;
 
-/// Upper bound on a drafted commit message or pull request.
 pub const DRAFT_OUTPUT_BYTES: usize = 8 * 1024;
 
-/// What the drafting prompt knows about the change.
 pub struct DraftInput<'a> {
-    /// What the user asked for in this thread, oldest first.
     pub conversation: &'a str,
-    /// One line per changed file: `+added −removed path`.
     pub files: &'a str,
     pub diff: &'a str,
-    /// Subjects of recent commits, used to match the repository's style.
     pub recent_subjects: &'a [String],
 }
 
@@ -230,7 +191,6 @@ fn push_context(prompt: &mut String, input: &DraftInput<'_>) {
     prompt.push('\n');
 }
 
-/// The longest prefix of `text` within `limit` bytes that ends on a line.
 fn clip_at_line(text: &str, limit: usize) -> &str {
     if text.len() <= limit {
         return text;
@@ -242,9 +202,6 @@ fn clip_at_line(text: &str, limit: usize) -> &str {
     }
 }
 
-/// Turns a model reply into a commit message: drops a code fence or quotes
-/// wrapped around it, trailing spaces and runs of blank lines. Returns None
-/// when nothing usable is left.
 pub fn clean_commit_message(raw: &str) -> Option<String> {
     let text = unwrap_reply(raw);
     let mut lines: Vec<&str> = Vec::new();
@@ -280,7 +237,6 @@ pub struct PullRequestDraft {
     pub body: String,
 }
 
-/// Splits a model reply into a pull request title and body.
 pub fn parse_pull_request_draft(raw: &str) -> Option<PullRequestDraft> {
     let text = unwrap_reply(raw);
     let mut lines = text.lines();
@@ -306,7 +262,6 @@ pub fn parse_pull_request_draft(raw: &str) -> Option<PullRequestDraft> {
 fn unwrap_reply(raw: &str) -> &str {
     let text = raw.trim();
     if let Some(inner) = text.strip_prefix("```") {
-        // Skip the fence's info string, keep what is between the fences.
         let inner = inner.split_once('\n').map_or("", |(_, rest)| rest);
         return inner.trim_end().strip_suffix("```").unwrap_or(inner).trim();
     }

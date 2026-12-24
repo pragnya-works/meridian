@@ -1,7 +1,3 @@
-//! What a user asks of one sub-agent while its turn runs. A sub-agent goes by
-//! the tool call that launched it; messages to it are items below that call,
-//! never part of the conversation.
-
 use super::{
     CommandDecision, CommandRejection, DomainEvent, DomainEventKind, EffectIntent,
     SubAgentMessageOutcome, existing_thread, find_run,
@@ -10,7 +6,6 @@ use crate::domain::{RunStatus, ThreadState, TurnItem, TurnItemKind, TurnItemStat
 use crate::ids::{RunId, ThreadId, TurnItemId};
 use chrono::{DateTime, Utc};
 
-/// The item a command names, and when it was decided.
 #[derive(Clone, Copy)]
 pub(super) struct Target<'a> {
     pub state: &'a ThreadState,
@@ -29,7 +24,6 @@ impl<'a> Target<'a> {
             .ok_or(CommandRejection::SubAgentMissing)
     }
 
-    /// The call that launched the sub-agent, and its turn, while that runs.
     fn launch(&self) -> Result<(&'a TurnItem, &'a RunId), CommandRejection> {
         let launch = self.item()?;
         let run_id = launch
@@ -53,7 +47,6 @@ impl<'a> Target<'a> {
         )
     }
 
-    /// A new item below the launch.
     fn below(
         &self,
         launch: &TurnItem,
@@ -79,20 +72,14 @@ impl<'a> Target<'a> {
     }
 }
 
-/// `item` and the launches above it, the nearest first.
 fn upwards<'a>(state: &'a ThreadState, item: &'a TurnItem) -> impl Iterator<Item = &'a TurnItem> {
-    // An item's launch always came before it, so this walk ends.
     std::iter::successors(Some(item), |item| {
         let parent = item.parent_item_id.as_ref()?;
         state.turn_items.iter().find(|item| item.id == *parent)
     })
 }
 
-/// Whether the sub-agent that `launch` started, or one below it, is at work,
-/// without regard to an item that has `ended`.
 fn works(state: &ThreadState, launch: &TurnItem, ended: Option<&TurnItemId>) -> bool {
-    // A plan stays open for as long as it can still change, and a message on
-    // its way is the user's doing.
     let open = |item: &&TurnItem| {
         item.status.is_open()
             && !matches!(item.kind, TurnItemKind::Plan | TurnItemKind::UserMessage)
@@ -102,8 +89,6 @@ fn works(state: &ThreadState, launch: &TurnItem, ended: Option<&TurnItemId>) -> 
     open.any(|item| upwards(state, item).any(|above| above.id == launch.id))
 }
 
-/// The launches above `ended` whose stop is complete with it, no longer marked
-/// as stopping. A launch that is done itself gets no report that would do so.
 pub(super) fn completed_stops<'a>(
     state: &'a ThreadState,
     ended: &'a TurnItem,
@@ -120,7 +105,6 @@ pub(super) fn completed_stops<'a>(
     })
 }
 
-/// Asks a sub-agent and those below it to stop. Asking twice is asking once.
 pub(super) fn stop(target: Target<'_>) -> Result<CommandDecision, CommandRejection> {
     let (launch, run_id) = target.launch()?;
     if !works(target.state, launch, None) {
@@ -141,7 +125,6 @@ pub(super) fn stop(target: Target<'_>) -> Result<CommandDecision, CommandRejecti
     })
 }
 
-/// The agent could not be asked to stop the sub-agent, which works on.
 pub(super) fn stop_failed(
     target: Target<'_>,
     error: &str,
@@ -168,8 +151,6 @@ pub(super) fn stop_failed(
     })
 }
 
-/// Sends a sub-agent a message. The client chooses `message_id`, so a retried
-/// request is not a second message.
 pub(super) fn message(
     target: Target<'_>,
     message_id: &TurnItemId,
@@ -177,7 +158,6 @@ pub(super) fn message(
 ) -> Result<CommandDecision, CommandRejection> {
     let mut items = target.state.turn_items.iter();
     if let Some(sent) = items.find(|item| item.id == *message_id) {
-        // Taking anything else for a retry would lose it without a word.
         let retried = sent.is_sub_agent_message()
             && sent.parent_item_id.as_ref() == Some(target.item_id)
             && sent.text.as_deref() == Some(text);
@@ -191,7 +171,6 @@ pub(super) fn message(
         return Err(CommandRejection::EmptyMessage);
     }
     let (launch, run_id) = target.launch()?;
-    // One that has yet to start reads it along with its task.
     let reads = launch.status == TurnItemStatus::Streaming || launch.is_queued();
     if !reads || launch.stop_requested() {
         return Err(CommandRejection::SubAgentNotWorking);
@@ -213,8 +192,6 @@ pub(super) fn message(
     })
 }
 
-/// Records whether the message in `target` arrived. Its turn may have ended
-/// meanwhile, which does not change what the sub-agent got.
 pub(super) fn message_settled(
     target: Target<'_>,
     outcome: &SubAgentMessageOutcome,

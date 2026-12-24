@@ -24,8 +24,6 @@ fn decide(state: &mut ThreadState, command: OrchestrationCommand) {
     apply(state, &decision);
 }
 
-/// A thread in `project_id` whose first message carries an attachment and
-/// whose queued turn was cancelled, so it is idle.
 fn idle_thread(project_id: &ProjectId) -> (ThreadState, ThreadId, MessageId) {
     let thread_id = ThreadId::new();
     let photo = MessageId::new();

@@ -1,6 +1,3 @@
-//! Everything that can be asked of a thread, by a user or by the workers that
-//! report what an agent, a snapshot or a Git operation did.
-
 use super::{MessageInput, SteerOutcome, SubAgentMessageOutcome, TerminalRunStatus};
 use crate::domain::{
     AgentSession, AssistantStreamTiming, Attachment, CheckpointCapture, ContextUsage,
@@ -38,8 +35,6 @@ pub enum OrchestrationCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         initial_message: Option<MessageInput>,
     },
-    /// Changes thread settings. Absent fields are left unchanged; settings
-    /// apply from the next turn.
     ThreadUpdate {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -58,9 +53,6 @@ pub enum OrchestrationCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worktree_path: Option<String>,
     },
-    /// Applies a title produced by the background title worker. This command
-    /// is internal: user renames continue through `ThreadUpdate` so provenance
-    /// cannot be spoofed by a client.
     ThreadTitleGenerated {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -72,18 +64,12 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         archived: bool,
     },
-    /// Permanently removes an archived thread and everything recorded for it.
-    /// With `archived_before`, a thread that is no longer archived, or was
-    /// archived after that time, is kept. The retention sweep uses this so it
-    /// never deletes a thread the user unarchived or archived again.
     ThreadDelete {
         command_id: CommandId,
         thread_id: ThreadId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         archived_before: Option<DateTime<Utc>>,
     },
-    /// Permanently removes a thread, archived or not, as part of deleting
-    /// its project. The thread must belong to `project_id` and be idle.
     ProjectThreadDelete {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -126,8 +112,6 @@ pub enum OrchestrationCommand {
         run_id: RunId,
         target_run_id: RunId,
     },
-    /// Replaces the text of a follow-up that is still waiting in the queue.
-    /// Attachments stay as they were sent.
     RunEditQueued {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -161,8 +145,6 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         run_id: RunId,
     },
-    /// The agent took this turn in the session it calls `session_id`.
-    /// Reports from a provider the thread no longer uses are ignored.
     ProviderSessionBound {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -184,7 +166,6 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         run_id: RunId,
         request_id: RuntimeRequestId,
-        /// The tool call that launched the sub-agent asking, if one asks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_item_id: Option<TurnItemId>,
         kind: ProviderRequestKind,
@@ -202,7 +183,6 @@ pub enum OrchestrationCommand {
         command_id: CommandId,
         thread_id: ThreadId,
         request_id: RuntimeRequestId,
-        // Answer text only lives in the live delivery broker, never in storage.
         #[serde(skip)]
         answers: Option<Answers>,
     },
@@ -217,7 +197,6 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         run_id: RunId,
         item_id: TurnItemId,
-        /// The tool call that launched the sub-agent this item belongs to.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_item_id: Option<TurnItemId>,
         kind: TurnItemKind,
@@ -228,7 +207,6 @@ pub enum OrchestrationCommand {
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<Value>,
-        /// Append `text` to the existing item text instead of replacing it.
         #[serde(default)]
         append_text: bool,
     },
@@ -240,8 +218,6 @@ pub enum OrchestrationCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// A provider's report of the thread's context window use. Reports from a
-    /// provider the thread no longer uses are ignored.
     ProviderContextUsage {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -255,8 +231,6 @@ pub enum OrchestrationCommand {
         run_id: RunId,
         capture: CheckpointCapture,
     },
-    /// A user takes back what one turn and every later one did to files.
-    /// `plan` names the preview they confirmed.
     CheckpointRevertRequest {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -268,13 +242,11 @@ pub enum OrchestrationCommand {
         thread_id: ThreadId,
         checkpoint_id: CheckpointId,
     },
-    /// The worker recorded the files as they are and is about to write them.
     CheckpointRevertStarted {
         command_id: CommandId,
         thread_id: ThreadId,
         checkpoint_id: CheckpointId,
         repositories: Vec<RepositorySnapshot>,
-        /// Files the plan already leaves alone.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         kept: Vec<KeptFile>,
     },
@@ -284,8 +256,6 @@ pub enum OrchestrationCommand {
         checkpoint_id: CheckpointId,
         result: RevertResult,
     },
-    /// A user stops one sub-agent and those below it; the turn goes on.
-    /// `item_id` is the tool call that launched it.
     SubAgentStop {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -297,8 +267,6 @@ pub enum OrchestrationCommand {
         item_id: TurnItemId,
         error: String,
     },
-    /// A user writes to one sub-agent while it works. `message_id` is the
-    /// item the message gets, chosen by the client.
     SubAgentMessage {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -306,16 +274,12 @@ pub enum OrchestrationCommand {
         message_id: TurnItemId,
         text: String,
     },
-    /// Whether the message `item_id` reached its sub-agent.
     SubAgentMessageSettled {
         command_id: CommandId,
         thread_id: ThreadId,
         item_id: TurnItemId,
         outcome: SubAgentMessageOutcome,
     },
-    /// A user asks for a commit, push or pull request on the thread's
-    /// checkout. `operation_id` is chosen by the client so a retried request
-    /// cannot start the operation twice.
     GitOperationRequest {
         command_id: CommandId,
         thread_id: ThreadId,
@@ -324,7 +288,6 @@ pub enum OrchestrationCommand {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         allow_default_branch: bool,
     },
-    /// The git worker began the operation. `head` is HEAD at that moment.
     GitOperationStarted {
         command_id: CommandId,
         thread_id: ThreadId,

@@ -102,7 +102,6 @@ fn a_request_records_a_pending_operation_and_one_durable_effect() {
         }
     );
 
-    // The client retried the same request: nothing new happens.
     let retry = Orchestrator::decide(
         &state,
         &request(&thread_id, &operation_id, commit("Add parser")),
@@ -111,7 +110,6 @@ fn a_request_records_a_pending_operation_and_one_durable_effect() {
     .unwrap();
     assert_eq!(retry, CommandDecision::default());
 
-    // A different operation waits for this one to finish.
     assert_eq!(
         Orchestrator::decide(
             &state,
@@ -182,7 +180,6 @@ fn a_restarted_worker_keeps_the_first_head_and_a_settled_operation_is_final() {
         Err(CommandRejection::GitOperationFinished)
     );
 
-    // With the first one finished, the next operation may start.
     let push = Orchestrator::decide(
         &state,
         &request(&thread_id, &GitOperationId::new(), GitAction::Push),
@@ -202,7 +199,6 @@ fn commits_wait_for_the_agent_and_need_a_message() {
         ),
         Err(CommandRejection::EmptyCommitMessage)
     );
-    // A queued turn has not touched the files yet.
     assert!(
         Orchestrator::decide(
             &state,
@@ -220,7 +216,6 @@ fn commits_wait_for_the_agent_and_need_a_message() {
         ),
         Err(CommandRejection::AgentWorking)
     );
-    // Pushing does not read the working tree, so it may run during a turn.
     assert!(
         Orchestrator::decide(
             &state,
@@ -284,8 +279,6 @@ fn a_queued_turn_and_a_commit_never_overlap() {
             now(),
         )
     };
-    // The worker may claim the turn before the commit is requested; the
-    // turn still can't leave the queue while the commit is in flight.
     let operation_id = GitOperationId::new();
     let requested = Orchestrator::decide(
         &state,
@@ -313,7 +306,6 @@ fn a_queued_turn_and_a_commit_never_overlap() {
     apply(&mut committing, &settled);
     assert!(preparing(&committing).is_ok());
 
-    // A push doesn't touch the working tree and holds nothing back.
     let mut pushing = state.clone();
     let push = Orchestrator::decide(
         &pushing,
@@ -324,7 +316,6 @@ fn a_queued_turn_and_a_commit_never_overlap() {
     apply(&mut pushing, &push);
     assert!(preparing(&pushing).is_ok());
 
-    // The other order: a turn that left the queue refuses the commit.
     let prepared = preparing(&state).unwrap();
     apply(&mut state, &prepared);
     assert_eq!(state.runs[0].status, RunStatus::Preparing);

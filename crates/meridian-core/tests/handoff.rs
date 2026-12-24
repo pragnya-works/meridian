@@ -1,6 +1,3 @@
-//! What an agent is told about a thread's earlier turns, built from state the
-//! orchestrator itself produced.
-
 use chrono::Utc;
 use meridian_core::domain::{
     AgentSession, Attachment, ContextUsage, InteractionMode, ModelSelection, RuntimeMode,
@@ -267,7 +264,6 @@ fn a_long_conversation_stays_within_the_window_and_keeps_both_ends() {
     thread.start(&first);
     thread.finish(&first, TerminalRunStatus::Completed);
     for turn in 0..30 {
-        // Multibyte text, so cuts must land on character boundaries.
         let run = thread.send(&format!("request {turn} {}", "é🙂".repeat(3000)));
         thread.start(&run);
         thread.runs_tool(
@@ -292,7 +288,6 @@ fn a_long_conversation_stays_within_the_window_and_keeps_both_ends() {
     );
     assert!(history.contains("left out for length"));
 
-    // A small window shrinks the record to fit it.
     thread.apply(OrchestrationCommand::ProviderContextUsage {
         command_id: CommandId::new(),
         thread_id: thread.id.clone(),
@@ -377,7 +372,6 @@ fn earlier_files_are_named_with_where_they_are_now() {
     thread.finish(&first, TerminalRunStatus::Interrupted);
     let next = thread.send("continue");
 
-    // Only the first file could be put back on disk.
     let path = PathBuf::from("/cache/mock.png");
     let files = MessageFiles::from([(message_id, vec![path.clone()])]);
     let continuation = conversation(&thread.state, &next, "devin", "/work", &files);
@@ -455,7 +449,6 @@ impl Thread {
     }
 }
 
-/// The size of the history of a long thread whose agent reports `window`.
 fn history_size(window: Option<u64>) -> usize {
     let mut thread = Thread::new();
     for turn in 0..400 {
@@ -485,7 +478,6 @@ fn the_record_is_sized_from_the_agents_window() {
         (Some(1_000_000), 96 * 1024),
     ] {
         let size = history_size(window);
-        // The budget covers the entries; the wrapper and separators are extra.
         assert!(
             (budget - 1024..budget + 1024).contains(&size),
             "{window:?}: {size}"
@@ -507,7 +499,6 @@ fn only_the_newest_tool_calls_keep_long_output() {
             Some(&format!("call {call};")),
             Some(&format!("START{call};{body}END{call};")),
         );
-        // Messages between calls are not tool calls and use up no allowance.
         thread.says(&run, "ok");
     }
     thread.finish(&run, TerminalRunStatus::Completed);
@@ -520,7 +511,6 @@ fn only_the_newest_tool_calls_keep_long_output() {
     };
     for (call, cap) in [(0, 200), (1, 200), (2, 1200), (25, 1200)] {
         let kept = output(call).len();
-        // Both ends survive, joined by a five byte mark, within the cap.
         assert!((cap - 4..=cap + 8).contains(&kept), "call {call}: {kept}");
         let (head, tail) = output(call).split_once(" […] ").unwrap();
         assert!(tail.len() > head.len(), "the end gets the larger share");
@@ -632,7 +622,6 @@ fn each_message_names_its_own_files() {
 }
 
 impl Thread {
-    /// The history for an agent with a context window of `window` tokens.
     fn history_within(&mut self, window: u64) -> String {
         let next = self.send("next");
         self.apply(OrchestrationCommand::ProviderContextUsage {
@@ -653,7 +642,6 @@ impl Thread {
     }
 }
 
-/// What stands between the markers of a record.
 fn entries_of(history: &str) -> &str {
     let from = history.find("\n\n").unwrap() + 2;
     &history[from..history.rfind('\n').unwrap()]
@@ -702,7 +690,6 @@ fn requests_and_work_share_the_space() {
         thread.finish(&run, TerminalRunStatus::Completed);
     }
     let history = thread.history_after();
-    // The two pinned requests, and more within their half.
     assert!(
         history.matches("User: ").count() >= 3,
         "requests crowded out"
@@ -712,8 +699,6 @@ fn requests_and_work_share_the_space() {
 
 #[test]
 fn a_record_that_exactly_fits_is_complete() {
-    // "User: " is six bytes, so these five entries are exactly 20000, and
-    // each is within the request cap of that window.
     let history = |window| {
         let mut thread = Thread::new();
         for _ in 0..5 {
@@ -725,8 +710,6 @@ fn a_record_that_exactly_fits_is_complete() {
     assert!(!exact.contains("left out"), "{exact}");
     assert_eq!(entries_of(&exact).len(), 20_000 + 4 * 2);
 
-    // One byte less and an unpinned entry goes, marked in place. The first
-    // and latest requests stay.
     let short = history(19_999);
     let kept: Vec<&str> = entries_of(&short).split("\n\n").collect();
     assert_eq!(kept.len(), 5, "{}", short.len());
