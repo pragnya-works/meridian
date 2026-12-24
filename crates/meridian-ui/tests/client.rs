@@ -1,7 +1,7 @@
 use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{
     AssistantStreamTiming, InteractionMode, Message, MessageRole, ModelSelection, RunStatus,
-    RuntimeMode, ThreadState, TurnItemKind,
+    RuntimeMode, TurnItemKind,
 };
 use meridian_core::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::TerminalRunStatus;
@@ -22,6 +22,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
+
+#[path = "support/desktop.rs"]
+mod desktop;
+use desktop::{Desktop, final_reply};
 
 /// Drives the model the way the app does: apply each update, send follow-ups.
 struct Harness {
@@ -48,15 +52,6 @@ impl Harness {
             self.send(follow_ups);
         }
     }
-}
-
-fn final_reply(state: &ThreadState) -> Option<&str> {
-    state
-        .messages
-        .iter()
-        .rev()
-        .find(|message| message.role == MessageRole::Assistant)
-        .map(|message| message.text.as_str())
 }
 
 struct GatedProvider {
@@ -533,11 +528,6 @@ impl ProviderDriver for NavigationProvider {
     }
 }
 
-struct Desktop {
-    window: egui_kittest::Harness<'static, Shell>,
-    client: UiClient,
-}
-
 struct QuestionProvider(mpsc::UnboundedSender<Answers>);
 
 #[async_trait::async_trait]
@@ -948,104 +938,6 @@ fn desktop_answers_a_pending_form_across_websocket_and_keeps_the_reply_out_of_ev
     );
     drop(desktop);
     rt.block_on(server.shutdown()).unwrap();
-}
-
-impl Desktop {
-    fn draw(&mut self) {
-        self.window.run_steps(3);
-        for command in self.window.state_mut().take_commands() {
-            self.client.send(command);
-        }
-    }
-
-    fn wait(&mut self, reason: &str, until: impl Fn(&AppModel) -> bool) {
-        self.wait_until(reason, |desktop| until(&desktop.window.state().model));
-    }
-
-    /// Applies client updates until the drawn window satisfies `until`.
-    fn wait_until(&mut self, reason: &str, until: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !until(self) {
-            let update = self
-                .client
-                .updates
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|_| {
-                    panic!(
-                        "timed out waiting for {reason}; errors: {:?}; statuses: {:?}",
-                        self.window.state().model.errors,
-                        self.window.state().model.thread.as_ref().map(|state| state
-                            .runs
-                            .iter()
-                            .map(|run| run.status)
-                            .collect::<Vec<_>>())
-                    )
-                });
-            self.window.state_mut().apply(update);
-            self.draw();
-        }
-    }
-
-    fn open(&mut self, title: &str, thread: &ThreadId) {
-        self.window
-            .get_by_role_and_label(egui::accesskit::Role::Button, title)
-            .click();
-        self.draw();
-        self.wait(title, |model| {
-            model
-                .thread
-                .as_ref()
-                .and_then(|state| state.thread.as_ref())
-                .is_some_and(|loaded| &loaded.id == thread)
-        });
-    }
-
-    fn type_message(&mut self, text: &str) {
-        let editor = self
-            .window
-            .get_by_role(egui::accesskit::Role::MultilineTextInput);
-        editor.click();
-        editor.type_text(text);
-        self.draw();
-    }
-
-    fn click(&mut self, label: &str) {
-        self.window
-            .get_by_role_and_label(egui::accesskit::Role::Button, label)
-            .click();
-        self.draw();
-    }
-
-    /// Clicks a button and draws only the frame that handles the click.
-    fn click_once(&mut self, label: &str) {
-        self.window
-            .get_by_role_and_label(egui::accesskit::Role::Button, label)
-            .click();
-        self.frame();
-    }
-
-    /// Draws exactly one display frame and sends what it asked for.
-    fn frame(&mut self) {
-        self.window.step();
-        for command in self.window.state_mut().take_commands() {
-            self.client.send(command);
-        }
-    }
-
-    /// The next update from the server, within a bounded deadline.
-    fn next_update(&mut self, reason: &str) -> meridian_ui::client::ClientUpdate {
-        self.client
-            .updates
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap_or_else(|_| panic!("timed out waiting for {reason}"))
-    }
-
-    fn wait_for_text(&mut self, text: &str) {
-        self.wait(text, |model| {
-            model.thread.as_ref().and_then(final_reply) == Some(text)
-        });
-        self.window.get_by_label_contains(text);
-    }
 }
 
 struct LiveDesktop {
