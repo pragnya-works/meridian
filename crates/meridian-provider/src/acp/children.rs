@@ -1,6 +1,6 @@
-use super::TurnState;
 use super::opencode::Wake;
 use super::tool_calls::ToolCall;
+use super::turn::TurnState;
 use crate::ProviderError;
 use meridian_core::domain::TurnItemStatus;
 use meridian_core::ids::TurnItemId;

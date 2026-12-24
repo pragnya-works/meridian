@@ -1,0 +1,194 @@
+use super::app_server::{AppServer, HANDSHAKE_TIMEOUT};
+use super::subagents::Workers;
+use super::turn::Policy;
+use super::{CodexProvider, servers};
+use crate::ProviderError;
+use crate::continuity::{Holds, SessionMemory};
+use crate::driver::SteerDelivery;
+use crate::request::{ProviderTurnRequest, turn_cwd};
+use meridian_core::ids::RunId;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
+
+const RESUME_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub(super) struct CodexThread {
+    pub(super) codex_id: String,
+    pub(super) memory: SessionMemory,
+    pub(super) default_model: Option<String>,
+    pub(super) used_plan: std::sync::atomic::AtomicBool,
+    pub(super) server: Arc<AppServer>,
+    pub(super) turn_lock: Mutex<()>,
+    pub(super) active: std::sync::Mutex<Option<ActiveTurn>>,
+}
+
+impl CodexThread {
+    pub(super) async fn tell(
+        &self,
+        run_id: &RunId,
+        message_id: &str,
+        input: Vec<Value>,
+    ) -> Result<SteerDelivery, ProviderError> {
+        let Some((mut turn_id, resume)) = self
+            .active
+            .lock()
+            .expect("codex turn mutex poisoned")
+            .as_ref()
+            .filter(|active| active.run_id == *run_id && !*active.cancel.borrow())
+            .map(|active| {
+                let resume = active.answered.then(|| active.resume.clone());
+                (active.turn_id.subscribe(), resume)
+            })
+        else {
+            return Ok(SteerDelivery::Unavailable);
+        };
+        if let Some(resume) = resume {
+            let (reply, delivery) = oneshot::channel();
+            let message_id = message_id.to_owned();
+            let _ = resume.send(Resume {
+                message_id,
+                input,
+                reply,
+            });
+            return delivery.await.unwrap_or(Ok(SteerDelivery::Unavailable));
+        }
+        let expected = match tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            turn_id.wait_for(Option::is_some),
+        )
+        .await
+        {
+            Ok(Ok(id)) => id.clone().expect("turn id is present"),
+            _ => return Ok(SteerDelivery::Unavailable),
+        };
+        let turn = (self.codex_id.as_str(), expected.as_str());
+        self.server.steer(turn, message_id, input).await
+    }
+}
+
+pub(super) struct ActiveTurn {
+    pub(super) run_id: RunId,
+    pub(super) turn_id: watch::Sender<Option<String>>,
+    pub(super) cancel: watch::Sender<bool>,
+    pub(super) answered: bool,
+    pub(super) resume: mpsc::UnboundedSender<Resume>,
+    pub(super) sub_agents: Workers,
+}
+
+pub(super) struct Resume {
+    pub(super) message_id: String,
+    pub(super) input: Vec<Value>,
+    pub(super) reply: oneshot::Sender<Result<SteerDelivery, ProviderError>>,
+}
+
+impl ActiveTurn {
+    pub(super) fn cancel(&self) -> (Option<String>, Vec<(String, String)>) {
+        self.cancel.send_replace(true);
+        let own = self.turn_id.borrow().clone().filter(|_| !self.answered);
+        (own, self.sub_agents.running())
+    }
+}
+
+pub(super) struct TurnGuard(pub(super) Arc<CodexThread>);
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        self.0.server.router.close(&self.0.codex_id);
+        if let Ok(mut active) = self.0.active.lock() {
+            *active = None;
+        }
+    }
+}
+
+impl CodexProvider {
+    pub(super) async fn thread_for(
+        &self,
+        request: &ProviderTurnRequest,
+    ) -> Result<Arc<CodexThread>, ProviderError> {
+        let mut current = self.threads.open(&request.thread.id).await;
+        let previous = current.clone();
+        if let Some(thread) = &previous
+            && !thread.server.closed()
+        {
+            return Ok(thread.clone());
+        }
+        let server = self.server().await?;
+        let policy = Policy::for_mode(&request.thread.runtime_mode);
+        let cwd = turn_cwd(request);
+        let mut settings = json!({
+            "cwd": cwd,
+            "approvalPolicy": policy.approval,
+            "sandbox": policy.sandbox,
+        });
+        if let Some(model) = request.thread.model_selection.model.as_deref() {
+            settings["model"] = json!(model);
+        }
+        if !request.tool_servers.is_empty() {
+            settings["config"] = servers::overrides(&request.tool_servers);
+        }
+        let resume = match &previous {
+            Some(thread) => Some((thread.codex_id.clone(), thread.memory.reopened())),
+            None => request
+                .conversation
+                .session_id
+                .clone()
+                .map(|id| (id, Holds::Reopened)),
+        };
+        let resumed = match resume {
+            Some((codex_id, holds)) => {
+                let mut params = settings.clone();
+                params["threadId"] = json!(codex_id);
+                let reply = server.client.request("thread/resume", params);
+                match tokio::time::timeout(RESUME_TIMEOUT, reply).await {
+                    Ok(Ok(result)) => Some((codex_id, result, holds)),
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "codex thread/resume failed; starting a new thread");
+                        None
+                    }
+                    Err(_) => {
+                        tracing::warn!("codex thread/resume timed out; starting a new thread");
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        let (codex_id, response, holds) = match resumed {
+            Some(resumed) => resumed,
+            None => {
+                let result = server
+                    .client
+                    .request("thread/start", settings)
+                    .await
+                    .map_err(|error| server.failure("thread/start failed", error))?;
+                let id = result
+                    .pointer("/thread/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        server.failure("thread/start failed", "response missing thread.id")
+                    })?;
+                (id, result, Holds::Nothing)
+            }
+        };
+        let thread = Arc::new(CodexThread {
+            codex_id,
+            memory: SessionMemory::new(holds),
+            default_model: request
+                .thread
+                .model_selection
+                .model
+                .is_none()
+                .then(|| response["model"].as_str().map(str::to_owned))
+                .flatten(),
+            used_plan: Default::default(),
+            server,
+            turn_lock: Mutex::new(()),
+            active: std::sync::Mutex::new(None),
+        });
+        *current = Some(thread.clone());
+        Ok(thread)
+    }
+}

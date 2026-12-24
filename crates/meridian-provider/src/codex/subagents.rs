@@ -2,7 +2,7 @@ mod control;
 
 use super::router::codex_thread_id;
 use super::stream::ItemStream;
-use super::{CodexTurn, turn_outcome};
+use super::turn::{CodexTurn, turn_outcome};
 use crate::ProviderError;
 use meridian_core::domain::{TurnItemKind, TurnItemStatus};
 use meridian_core::ids::TurnItemId;

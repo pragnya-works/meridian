@@ -1,6 +1,7 @@
 use super::children::{Announced, Protocol};
 use super::tool_calls::ToolCall;
-use super::{STEER_METHOD, STEER_TIMEOUT, TurnState};
+use super::turn::TurnState;
+use super::{STEER_METHOD, STEER_TIMEOUT};
 use crate::ProviderError;
 use meridian_acp::{AcpClient, AcpError};
 use meridian_core::domain::{TurnItemKind, TurnItemStatus};

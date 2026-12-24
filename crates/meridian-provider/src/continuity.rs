@@ -1,4 +1,5 @@
-use crate::{ProviderError, ProviderEvent};
+use crate::ProviderError;
+use crate::event::ProviderEvent;
 use meridian_core::handoff::Conversation;
 use meridian_core::ids::{RunId, ThreadId};
 use std::sync::{Mutex, PoisonError};

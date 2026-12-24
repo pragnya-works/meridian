@@ -1,4 +1,4 @@
-use super::TurnState;
+use super::turn::TurnState;
 use super::wire::{invalid_params, io_error, normalize};
 use meridian_acp::JsonRpcError;
 use meridian_core::domain::RuntimeMode;

@@ -1,6 +1,7 @@
-use crate::{
-    PermissionHandler, PermissionRequest, ProviderError, ProviderEvent, ProviderTurnRequest,
-};
+use crate::ProviderError;
+use crate::event::ProviderEvent;
+use crate::permission::{PermissionHandler, PermissionRequest};
+use crate::request::ProviderTurnRequest;
 use meridian_acp::AcpClient;
 use meridian_core::domain::{PermissionDecision, ProviderRequestKind};
 use meridian_core::ids::{RunId, RuntimeRequestId, ThreadId, TurnItemId};

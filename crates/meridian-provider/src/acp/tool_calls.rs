@@ -1,4 +1,4 @@
-use super::TurnState;
+use super::turn::TurnState;
 use super::wire::{tool_status, tool_text};
 use crate::ProviderError;
 use meridian_core::domain::{TurnItemKind, TurnItemStatus};
