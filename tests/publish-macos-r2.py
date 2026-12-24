@@ -1,5 +1,3 @@
-"""Exercise the R2 publisher without Cloudflare, network access, or a real DMG."""
-
 import json
 import os
 from pathlib import Path
@@ -316,8 +314,6 @@ def check_older_build_never_replaces_latest():
         },
         41,
     )
-    # The pointer never moved, so the pre-existing manifest is byte-identical
-    # rather than rewritten.
     assert latest(state) == {"tag": tag_for(42), "build": 42}
     assert state[dmg_key(42)] == b"live dmg"
     assert dmg_key(41) not in state

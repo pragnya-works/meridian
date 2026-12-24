@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""Re-runs ci jobs that GitHub never gave a runner.
-
-GitHub sometimes assigns a macOS arm64 job a machine that never comes online.
-It requeues the job twice and, 15 minutes after queueing it, cancels it with no
-step run and the STARVED annotation. That outcome says nothing about the
-commit, so this re-runs the run's failed jobs and their dependents, waits for
-the new attempt and repeats up to MAX_ATTEMPTS. A job that ran and failed, a
-cancel for any other reason, a deleted branch or a newer ci run on the branch
-stops it. A push without a desktop release cannot replace a pending release.
-"""
 
 import json
 import os
@@ -75,7 +65,6 @@ def reports_dependency_failure(job):
 
 
 def blocker(repo, run):
-    """Returns why the run must not be re-run, or None to re-run it."""
     if run["conclusion"] == "success":
         return "the run passed"
     jobs = api(f"repos/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
@@ -104,8 +93,6 @@ def main():
         attempt = run["run_attempt"]
         print(f"Attempt {attempt} lost jobs to runner starvation; re-running them.", flush=True)
         api(f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs", method="POST")
-        # The run reports the finished attempt until GitHub registers the new
-        # one, so wait for a later attempt to complete; the job timeout bounds it.
         while run["run_attempt"] == attempt or run["status"] != "completed":
             time.sleep(poll)
             run = api(f"repos/{repo}/actions/runs/{run_id}")

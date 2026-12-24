@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Compare llvm-cov line coverage with the committed ratchet baseline."""
 
 from __future__ import annotations
 

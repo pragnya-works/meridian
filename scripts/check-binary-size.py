@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Compare a release binary slice with the committed size baseline."""
 
 from __future__ import annotations
 

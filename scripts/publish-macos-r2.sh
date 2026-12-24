@@ -1,6 +1,4 @@
 #!/bin/bash
-# Uploads a verified DMG to the R2 bucket the landing page serves downloads from,
-# then moves the latest pointer forward. Re-running a build is safe and never moves it back.
 set -euo pipefail
 
 if (( $# != 3 )); then
@@ -170,14 +168,8 @@ sweep_obsolete_objects() {
     fi
 }
 
-# Validate the existing control state before uploading a large artifact.
 read_latest
 
-# Every byte an install ever runs is authenticated against the public key
-# compiled into the app, so the manifest is only meaningful with a real
-# signature over the exact artifact being published. The signer is the
-# workspace's own update-sign binary; MERIDIAN_UPDATE_SIGNER overrides the
-# resolution for tests.
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 signer=${MERIDIAN_UPDATE_SIGNER:-}
 if [[ -z "$signer" ]]; then
@@ -198,8 +190,6 @@ digest=$(shasum -a 256 "$dmg_file" | cut -d ' ' -f 1)
 [[ "$(shasum -a 256 "$scratch/uploaded.dmg" | cut -d ' ' -f 1)" == "$digest" ]] ||
     { echo "The DMG in R2 does not match the verified build." >&2; exit 1; }
 
-# Read the pointer again after the upload so a rerun or manual backfill makes its
-# ordering decision against the newest state rather than the pre-upload state.
 read_latest
 published_tag=$current_tag
 if (( build <= current )); then

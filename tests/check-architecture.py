@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Regression checks for the executable architecture guard."""
 
 import importlib.util
 import json
@@ -102,7 +101,6 @@ def mark_origin_main(repo, revision):
 
 @contextmanager
 def force_pushed_clone(replacement_lines):
-    """A fresh clone after a force push, which lacks the replaced commit."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         remote = root / "remote.git"
@@ -121,7 +119,6 @@ def force_pushed_clone(replacement_lines):
         write_lines(work / "large.rs", replacement_lines)
         commit_all(work, "replacement")
         git(work, "push", "-q", "--force", "origin", "HEAD:refs/heads/main")
-        # A file:// URL transfers only reachable objects, as a CI checkout does.
         git(root, "clone", "-q", "-b", "main", remote.as_uri(), str(clone))
         yield clone, replaced
 

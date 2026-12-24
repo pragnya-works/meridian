@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Ratchet duplicate crate versions recorded in Cargo.lock."""
 
 from __future__ import annotations
 

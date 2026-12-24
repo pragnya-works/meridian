@@ -1,5 +1,3 @@
-"""Exercise the release script without GitHub writes, credentials, or a Rust build."""
-
 import hashlib
 import os
 from pathlib import Path

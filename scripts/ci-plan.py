@@ -1,4 +1,3 @@
-"""Select CI work from the exact trees being compared by Actions."""
 import json
 import os
 import re
@@ -45,7 +44,6 @@ def plan(paths, event, ref):
         not p.startswith(("web/", "docs/", "design/", ".github/readme/"))
         and not p.endswith(".md") for p in paths
     )
-    # Populate the read-only PR cache from trusted pushes when its inputs change.
     warm = event == "push" and (full or core or bool(paths & {"scripts/test-tools.env", "rust-toolchain.toml"}))
     return dict(workspace=rust, web=web, mutants=(pr and core) or warm, package=package,
                 publish=event == "push" and package)
@@ -67,7 +65,6 @@ def changed_paths(event, payload):
             raise ValueError("invalid PR base commit")
         base = subprocess.check_output(["git", "hash-object", "-t", "tree", "--stdin"],
                                        input=b"").decode().strip()
-    # Report both sides of moves. GitHub's path filters can truncate large diffs.
     raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z",
                                    base, "HEAD", "--"])
     return {os.fsdecode(path) for path in raw.split(b"\0") if path}

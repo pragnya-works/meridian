@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Compare a rust-doctor report with the committed monthly trend baseline."""
 
 from __future__ import annotations
 

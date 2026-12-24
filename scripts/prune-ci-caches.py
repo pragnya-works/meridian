@@ -1,24 +1,4 @@
 #!/usr/bin/env python3
-"""Deletes GitHub Actions caches that no later job will restore.
-
-Every cache key in this repository ends in content hashes: rust-cache appends
-a toolchain and environment hash and then a manifest hash, and the workflow's
-own keys end in an input hash or a commit. Stripping those hashes leaves the
-key's family. A job restores its exact key or the newest entry that shares its
-prefix, and the newest entry in a family comes from the latest job of that
-kind, so on one ref the older entries only help a commit that reverts to them.
-They still count toward the repository's 10 GB limit, and past it GitHub
-evicts caches that are in use.
-
-This keeps the newest entry per ref, family and cache version, and deletes
-everything on pull requests that are no longer open and on branches that no
-longer exist. If what remains still exceeds BUDGET, it deletes the least
-recently used caches until it fits, other refs before the default branch,
-whose caches every pull request falls back to. Only main pushes save caches,
-so the budget plus one run's new saves stays well under half the limit.
-It lists everything before deleting anything, so a failed lookup deletes
-nothing. Run it with --dry-run to see the plan without deleting.
-"""
 
 import json
 import os
@@ -31,9 +11,6 @@ HASH_SUFFIX = re.compile(r"(-[0-9a-f]{8,})+$")
 PULL_REF = re.compile(r"refs/pull/(\d+)/(?:merge|head)")
 BRANCH_REF = re.compile(r"refs/heads/(.+)")
 PAGE = 100
-# Even a run that changes every dependency saves under 2 GB before the next
-# prune, so pruning to 2.5 GB keeps the repository below 45% of GitHub's
-# 10 GB limit at its peak and near 20% between runs.
 BUDGET = 25 * 10**8
 
 
@@ -76,8 +53,6 @@ def branch_exists(repo, name):
 
 
 def plan(repo):
-    # Caches first: a pull request or branch that a listed cache belongs to
-    # already existed, so the lookups below cannot miss one created meanwhile.
     caches = pages(f"repos/{repo}/actions/caches?sort=created_at&direction=desc", "actions_caches")
     default = api(f"repos/{repo}")["default_branch"]
     open_pulls = {pull["number"] for pull in pages(f"repos/{repo}/pulls?state=open")}
@@ -130,7 +105,7 @@ def main():
             try:
                 api(f"repos/{repo}/actions/caches/{cache['id']}", method="DELETE")
             except NotFound:
-                pass  # Another prune or GitHub's eviction got there first.
+                pass
     kept = [cache for cache in caches if cache not in stale]
     print(f"Kept {len(kept)} caches ({gigabytes(kept)}); "
           f"{'would free' if dry_run else 'freed'} {gigabytes(stale)} from {len(stale)}.")

@@ -18,10 +18,6 @@ version=$(awk -F '"' '/^version = / {print $2; exit}' crates/meridian-cli/Cargo.
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 tag="v$version-preview.$build"
 
-# Check every credential before the first side effect so a misconfigured
-# workflow fails before anything is published.
-# The repository comes from Actions, never a fixed name: after a transfer or
-# rename the old name only redirects, and release writes through it fail.
 : "${GITHUB_REPOSITORY:?Missing the GitHub Actions repository}"
 [[ "$GITHUB_REPOSITORY" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] ||
     { echo "GITHUB_REPOSITORY is not owner/name." >&2; exit 1; }

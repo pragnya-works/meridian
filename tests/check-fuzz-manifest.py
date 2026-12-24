@@ -1,5 +1,3 @@
-"""Keep the update-manifest fuzz target runnable by cargo-fuzz."""
-
 from pathlib import Path
 import tomllib
 

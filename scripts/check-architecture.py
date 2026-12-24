@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Executable architecture and file-size guardrails for the Rust workspace."""
 
 from __future__ import annotations
 
@@ -52,7 +51,6 @@ def resolve_treeish(candidate: str) -> str | None:
 
 
 def fetch_revision(revision: str) -> None:
-    """Fetch a commit that no branch or tag reaches, such as one a force push replaced."""
     subprocess.run(["git", "fetch", "--quiet", "--no-tags", "origin", revision], cwd=ROOT)
 
 

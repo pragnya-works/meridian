@@ -1,5 +1,3 @@
-"""Drive the ci retry script against a fake GitHub API without network or sleeps."""
-
 import json
 import os
 from pathlib import Path
@@ -13,9 +11,6 @@ SHA = "c914fd5a8b0c1d2e3f405162738495a6b7c8d9e0"
 STARVED = "The job was not acquired by Runner of type hosted even after multiple attempts"
 SUPERSEDED = "Canceling since a higher priority waiting request for ci-dmg exists"
 
-# Serves one workflow run whose attempts come from state.json. After a re-run
-# request the run first still reports the finished attempt, then the new one in
-# progress, as GitHub does, before the new attempt completes.
 GITHUB = """\
 import json
 from pathlib import Path

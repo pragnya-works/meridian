@@ -1,4 +1,3 @@
-"""Run the Actions entry point on real commits and exercise the required result check."""
 import json
 import os
 from pathlib import Path

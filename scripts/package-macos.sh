@@ -18,7 +18,6 @@ for license in "${licenses[@]}"; do
     inputs+=("${license%%:*}")
 done
 
-# CI also needs missing paths so deleting a required input still selects packaging.
 if [[ $# -eq 1 && $1 == --list-inputs ]]; then
     printf '%s\0' "${inputs[@]}"
     exit 0
@@ -44,7 +43,6 @@ if [[ ! "$build" =~ ^(0|[1-9][0-9]{0,6})$ ]] || (( $# > 1 )); then
     exit 1
 fi
 check_inputs
-# Apple limits the second and third CFBundleVersion components to two digits each.
 bundle_version="$((1 + build / 10000)).$((build / 100 % 100)).$((build % 100))"
 package_id=$(cargo pkgid --locked -p meridian-cli)
 version=${package_id##*[@#]}

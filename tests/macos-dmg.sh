@@ -91,8 +91,6 @@ plutil -lint "$plist"
 [[ "$(plutil -extract LSMinimumSystemVersion raw "$plist")" == 13.0 ]]
 build=$(plutil -extract CFBundleVersion raw "$plist")
 [[ "$build" =~ ^[1-9][0-9]{0,3}\.[0-9]{1,2}\.[0-9]{1,2}$ ]]
-# The updater reads the plain-integer stamping, and it must agree with the
-# digit-packed CFBundleVersion exactly.
 stamped=$(plutil -extract MeridianBuildNumber raw "$plist")
 [[ "$stamped" =~ ^[0-9]+$ ]]
 IFS=. read -r major minor patch <<< "$build"
@@ -137,7 +135,6 @@ lipo "$binary" -verify_arch arm64 x86_64
 codesign --verify --strict --all-architectures --verbose=2 "$app"
 
 for cpu in "$@"; do
-    # A Finder launch does not inherit an interactive shell's PATH.
     run=(env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin arch "-$cpu" "$binary")
     [[ "$("${run[@]}" --version)" == "meridian $version" ]]
     "${run[@]}" doctor > "$tmp/doctor.txt"

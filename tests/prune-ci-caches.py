@@ -1,5 +1,3 @@
-"""Drive the cache prune script against a fake GitHub API without network."""
-
 import importlib.util
 import json
 import os
@@ -10,16 +8,12 @@ import tempfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/prune-ci-caches.py"
 REPO = "example/meridian"
-# Load BUDGET from the script without leaving a __pycache__ next to it.
 sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location("prune", SCRIPT)
 _prune = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_prune)
 BUDGET = _prune.BUDGET
 
-# Serves caches, pull requests and branches from state.json, pages lists the
-# way GitHub does, and records every DELETE. A cache id in "vanished" answers
-# its DELETE with 404, and a branch in "broken" fails its lookup with a 500.
 GITHUB = """\
 import json
 from pathlib import Path
@@ -109,19 +103,15 @@ def check(name, caches, expected, *args, **kwargs):
 
 if __name__ == "__main__":
     generations = [
-        # rust-cache: an older toolchain hash and two older manifest hashes.
         cache(1, "v0-rust-rust-Darwin-arm64-5711143c-b6f49e34", day=1),
         cache(2, "v0-rust-rust-Darwin-arm64-5653ffb7-0c2d48c4", day=2),
         cache(3, "v0-rust-rust-Darwin-arm64-5653ffb7-a57ce929", day=3),
         cache(4, "v0-rust-rust-Darwin-arm64-5653ffb7-eb0c8db0", day=4),
-        # Per-target families stay apart even though they share a prefix.
         cache(5, "macos-binary-v1-aarch64-apple-darwin-" + "a" * 64, day=2),
         cache(6, "macos-binary-v1-aarch64-apple-darwin-" + "b" * 64, day=3),
         cache(7, "macos-binary-v1-x86_64-apple-darwin-" + "a" * 64, day=2),
-        # Commit-keyed DMGs keep only the latest commit's.
         cache(8, "macos-dmg-v2-" + "1" * 40, day=2),
         cache(9, "macos-dmg-v2-" + "2" * 40, day=4),
-        # The same family saved with other paths is a different cache version.
         cache(10, "macos-dmg-v2-" + "3" * 40, day=1, version="other-paths"),
     ]
     check("superseded generations", generations, [1, 2, 3, 5, 8])
@@ -139,10 +129,6 @@ if __name__ == "__main__":
     ]
     check("deleted branch", branches, [30], branches=["feat/kept"])
 
-    # Every fake gh call starts a Python process, so this keeps the deletions
-    # to two: 250 caches in their own families, newest first, except that the
-    # entries at positions 150 and 249 are older saves of the first two
-    # families. Only reading pages two and three finds them.
     many = [cache(1000 - n, f"macos-dmg-v2-{n:040x}", version=f"v{n}", size=10**6) for n in range(250)]
     many[150]["version"], many[249]["version"] = "v0", "v1"
     check("pages past the first hundred", many, [1000 - 150, 1000 - 249])

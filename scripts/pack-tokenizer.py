@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""Pack the o200k_base vocabulary for the app.
-
-The published file is base64 text, 3.6 MB for 1.4 MB of tokens. This writes
-each token's length, one byte per rank, then the tokens themselves, deflated.
-
-    python3 scripts/pack-tokenizer.py <o200k_base.tiktoken>
-
-The file is in the tiktoken-rs crate's assets. `tokenizer.rs` reads the result
-and its tests compare it with that crate.
-"""
 
 from __future__ import annotations
 
@@ -37,7 +27,6 @@ def main() -> int:
             print(f"pack-tokenizer: rank {listed.decode()} is out of order", file=sys.stderr)
             return 1
         tokens.append(base64.b64decode(token, validate=True))
-    # `bytes` refuses a length over 255.
     packed = zlib.compress(bytes(map(len, tokens)) + b"".join(tokens), 9)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_bytes(packed)

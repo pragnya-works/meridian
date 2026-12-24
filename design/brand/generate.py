@@ -1,20 +1,3 @@
-"""Builds every Meridian logo file from one geometric definition.
-
-The mark is Seam: a disc split along a meridian, its accent half raised ahead of
-the other. Curves are computed, corners use Apple's continuous-corner curve, and
-the wordmark is Geist SemiBold shaped with HarfBuzz and outlined. Each file
-ships flat, closed fill paths with no masks or strokes.
-
-    python3 -m venv .venv && .venv/bin/pip install skia-pathops fonttools uharfbuzz
-    .venv/bin/python design/brand/generate.py
-
-Then rasterize the PNGs from the new SVGs: `crates/meridian-ui/assets/app-icon.png`
-at 1024 px with a transparent background, and the web touch icon and social card
-with `npm run build && npm run og` in `web/`. The desktop app paints the mark
-itself in `widgets::paint_logomark` and the site inlines it in
-`web/src/components/brand.tsx`; both use the proportions below.
-"""
-
 from math import cos, pi, sin, tan
 from pathlib import Path as FsPath
 
@@ -27,11 +10,10 @@ ROOT = FsPath(__file__).resolve().parent
 REPO = ROOT.parents[1]
 FONT = REPO / "crates/meridian-ui/assets/fonts/Geist-SemiBold.ttf"
 
-# Colors come from crates/meridian-ui/src/theme.rs and web/styles.css.
-INK = "#18191c"  # web --ink, theme SURFACE family
-PAPER = "#ededef"  # theme TEXT_STRONG / PRIMARY
-ACCENT_DARK = "#8d93f5"  # theme ACCENT, for dark surfaces
-ACCENT_LIGHT = "#5b60e6"  # web --accent, for light surfaces
+INK = "#18191c"
+PAPER = "#ededef"
+ACCENT_DARK = "#8d93f5"
+ACCENT_LIGHT = "#5b60e6"
 TILE_TOP, TILE_BOTTOM = "#2a2b30", "#131416"
 
 
@@ -40,11 +22,8 @@ def num(v):
     return "0" if s in ("-0", "") else s
 
 
-# ---------- Path construction ----------
-
 
 def ellipse_arc(a0, a1, A, B, C):
-    """Cubics for P(a) = C + cos(a)·A + sin(a)·B. Exact up to Bezier circle error."""
     n = max(1, int(abs(a1 - a0) / (pi / 2) - 1e-9) + 1)
     step = (a1 - a0) / n
     k = 4 / 3 * tan(step / 4)
@@ -108,7 +87,6 @@ def to_d(p):
 
 
 def squircle(x, y, w, h, r):
-    """Apple's continuous-corner rounded rectangle."""
     a, b, c, d, e, g, q, s = (1.52866483, 1.08849323, 0.86840689, 0.63149399,
                               0.07491139, 0.37282392, 0.16905899, 0.02582913)
     X, Y = x + w, y + h
@@ -134,15 +112,11 @@ def squircle(x, y, w, h, r):
     return p
 
 
-# ---------- Mark ----------
-# Offset and gap are fractions of the half-disc radius. At 32 px and below the
-# mark is redrawn with a wider seam and a larger step so both survive the grid.
 LARGE = (0.22, 0.095)
 SMALL = (0.26, 0.17)
 
 
 def seam(small=False):
-    """A 100 x 100 mark: two half-discs split along a meridian, the accent half raised."""
     offset, gap = SMALL if small else LARGE
     r = 100 / (2 + offset)
     o, g = r * offset, r * gap
@@ -151,8 +125,6 @@ def seam(small=False):
         "accent": half_disc(50 + g / 2, 50 - o / 2, r, 1),
     }
 
-
-# ---------- Wordmark ----------
 
 
 class _Pen(BasePen):
@@ -180,7 +152,6 @@ class _Pen(BasePen):
 
 
 def wordmark(text="Meridian", size=100.0, tracking=-0.018):
-    """Outlined, kerned wordmark. Returns (path, advance, cap height), baseline at y=0."""
     font = TTFont(FONT)
     blob = hb.Blob.from_file_path(str(FONT))
     hbfont = hb.Font(hb.Face(blob))
@@ -204,8 +175,6 @@ def wordmark(text="Meridian", size=100.0, tracking=-0.018):
     return path, x, font["OS/2"].sCapHeight * scale
 
 
-# ---------- Files ----------
-
 
 def svg(view, body, w=None, h=None, title=None):
     vx, vy, vw, vh = view
@@ -224,9 +193,8 @@ def mark_body(parts, primary, accent, scale=1.0, dx=0.0, dy=0.0):
 
 
 def app_icon(parts):
-    """macOS icon on Apple's grid: 824 px continuous-corner tile on a 1024 canvas."""
     tile = to_d(squircle(100, 100, 824, 824, 185.4))
-    glyph = 472  # 57% of the tile, the weight of Apple's first-party glyph icons
+    glyph = 472
     off = 512 - glyph / 2
     body = f"""  <defs>
     <linearGradient id="tile" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
@@ -250,7 +218,6 @@ def app_icon(parts):
 
 
 def touch_icon(parts):
-    """Full-bleed square for iOS and link unfurlers, which round the corners themselves."""
     glyph = 1024 * 472 / 824
     off = 512 - glyph / 2
     body = f"""  <defs>
@@ -265,13 +232,11 @@ def touch_icon(parts):
 
 
 def favicon_mark():
-    """The small mark hinted to a 32 px grid: flat edges and extremes on whole pixels."""
-    r = 13.25  # 30 px tall with the small mark's 0.26 step
+    r = 13.25
     return {"primary": half_disc(15, 31 - r, r, -1), "accent": half_disc(17, 1 + r, r, 1)}
 
 
 def favicon():
-    """The small mark, inked for the browser's light or dark tab strip."""
     mark = favicon_mark()
     body = f"""  <style>
     .p {{ fill: {INK}; }} .a {{ fill: {ACCENT_LIGHT}; }}
@@ -283,7 +248,6 @@ def favicon():
 
 
 def lockup(parts, primary, accent):
-    """Mark and wordmark. The mark is 1.42 cap heights tall, centered on the caps."""
     word, advance, cap = wordmark(size=100)
     mark = cap * 1.42
     gap = mark * 0.36
