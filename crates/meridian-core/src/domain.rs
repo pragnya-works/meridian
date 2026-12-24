@@ -2,6 +2,7 @@ use crate::ids::{
     CheckpointId, CommandId, MessageId, NodeId, ProjectId, ProviderSessionId, ProviderThreadId,
     ProviderTurnId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
 };
+use crate::revert::{FileRevert, RepositorySnapshot};
 use crate::user_input::{InputStatus, QuestionForm};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -390,11 +391,21 @@ pub struct Checkpoint {
     /// well, by absolute path. Their files are named the same way.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    /// Repositories besides the thread's folder that changed, inside it or
+    /// elsewhere, with what is needed to take the change back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<RepositorySnapshot>,
+    /// The folder the thread worked in, which can change between turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Set once the user took this turn's changes, and those since, back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revert: Option<FileRevert>,
     pub created_at: DateTime<Utc>,
 }
 
 /// What a snapshot found, before it is recorded as a [`Checkpoint`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CheckpointCapture {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<String>,
@@ -410,6 +421,13 @@ pub struct CheckpointCapture {
     /// well, by absolute path. Their files are named the same way.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    /// Repositories besides the thread's folder that changed, inside it or
+    /// elsewhere, with what is needed to take the change back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<RepositorySnapshot>,
+    /// The folder the thread worked in, which can change between turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 impl Checkpoint {
@@ -616,6 +634,9 @@ mod tests {
             error: None,
             created_at: now,
             folders: vec![],
+            repositories: vec![],
+            workspace: None,
+            revert: None,
         };
         assert_eq!(checkpoint.added_lines(), 5);
         assert_eq!(checkpoint.removed_lines(), 5);
@@ -739,6 +760,9 @@ mod tests {
                 error: None,
                 created_at: now,
                 folders: vec![],
+                repositories: vec![],
+                workspace: None,
+                revert: None,
             }],
             turn_items: vec![TurnItem {
                 id: TurnItemId::new(),

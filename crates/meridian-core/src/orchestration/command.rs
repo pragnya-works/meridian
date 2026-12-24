@@ -9,8 +9,10 @@ use crate::domain::{
 };
 use crate::git::{GitAction, GitOperationResult};
 use crate::ids::{
-    CommandId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
+    CheckpointId, CommandId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId,
+    ThreadId, TurnItemId,
 };
+use crate::revert::{KeptFile, RepositorySnapshot, RevertResult};
 use crate::user_input::{Answers, InputStatus};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -253,6 +255,35 @@ pub enum OrchestrationCommand {
         run_id: RunId,
         capture: CheckpointCapture,
     },
+    /// A user takes back what one turn and every later one did to files.
+    /// `plan` names the preview they confirmed.
+    CheckpointRevertRequest {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        checkpoint_id: CheckpointId,
+        plan: String,
+    },
+    CheckpointRevertUndo {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        checkpoint_id: CheckpointId,
+    },
+    /// The worker recorded the files as they are and is about to write them.
+    CheckpointRevertStarted {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        checkpoint_id: CheckpointId,
+        repositories: Vec<RepositorySnapshot>,
+        /// Files the plan already leaves alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kept: Vec<KeptFile>,
+    },
+    CheckpointRevertSettled {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        checkpoint_id: CheckpointId,
+        result: RevertResult,
+    },
     /// A user asks for a commit, push or pull request on the thread's
     /// checkout. `operation_id` is chosen by the client so a retried request
     /// cannot start the operation twice.
@@ -332,6 +363,10 @@ impl OrchestrationCommand {
             | Self::ProviderTurnFinished { command_id, .. }
             | Self::ProviderContextUsage { command_id, .. }
             | Self::CheckpointCaptured { command_id, .. }
+            | Self::CheckpointRevertRequest { command_id, .. }
+            | Self::CheckpointRevertUndo { command_id, .. }
+            | Self::CheckpointRevertStarted { command_id, .. }
+            | Self::CheckpointRevertSettled { command_id, .. }
             | Self::GitOperationRequest { command_id, .. }
             | Self::GitOperationStarted { command_id, .. }
             | Self::GitOperationSettled { command_id, .. } => command_id,
@@ -367,6 +402,10 @@ impl OrchestrationCommand {
             | Self::ProviderTurnFinished { thread_id, .. }
             | Self::ProviderContextUsage { thread_id, .. }
             | Self::CheckpointCaptured { thread_id, .. }
+            | Self::CheckpointRevertRequest { thread_id, .. }
+            | Self::CheckpointRevertUndo { thread_id, .. }
+            | Self::CheckpointRevertStarted { thread_id, .. }
+            | Self::CheckpointRevertSettled { thread_id, .. }
             | Self::GitOperationRequest { thread_id, .. }
             | Self::GitOperationStarted { thread_id, .. }
             | Self::GitOperationSettled { thread_id, .. } => thread_id,
@@ -405,6 +444,10 @@ impl OrchestrationCommand {
             Self::ProviderTurnFinished { .. } => "provider.turn-finished",
             Self::ProviderContextUsage { .. } => "provider.context-usage",
             Self::CheckpointCaptured { .. } => "checkpoint.captured",
+            Self::CheckpointRevertRequest { .. } => "checkpoint.revert",
+            Self::CheckpointRevertUndo { .. } => "checkpoint.undo-revert",
+            Self::CheckpointRevertStarted { .. } => "checkpoint.revert-started",
+            Self::CheckpointRevertSettled { .. } => "checkpoint.revert-settled",
             Self::GitOperationRequest { .. } => "git.request",
             Self::GitOperationStarted { .. } => "git.started",
             Self::GitOperationSettled { .. } => "git.settled",

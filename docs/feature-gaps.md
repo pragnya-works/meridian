@@ -8,7 +8,6 @@ Compared with [T3 Code](https://github.com/pingdotgg/t3code) at `8c08da1f`, 24 D
 |---|---|
 | Agent delegation | Give agents orchestration tools from the running server, with permission, depth and concurrency limits |
 | Sub-agent control | Stop or message one sub-agent from the Agents panel |
-| Revert to checkpoint | Restore files from the turn snapshots Meridian already takes |
 | Finding things | Thread search and a command palette |
 | Notifications | Alert when an agent finishes, fails or needs approval |
 | Composer menus | `@` for files, `/` for agent commands, skills |

@@ -9,6 +9,7 @@ use crate::domain::{
     Message, MessageRole, Run, RunStatus, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use crate::ids::{MessageId, RunId};
+use crate::revert;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -38,7 +39,8 @@ pub struct Conversation {
     /// Everything before this turn, for a session that holds none of it.
     pub history: Option<String>,
     /// Turns no agent answered since `session_id` last did, such as a request
-    /// that failed before reaching it. Even a running session lacks these.
+    /// that failed before reaching it, and file changes the user took back.
+    /// Even a running session lacks these.
     pub missed: Option<String>,
     /// What a reopened `session_id` may not have: `missed`, and also the last
     /// turn it answered when that one was cut off.
@@ -77,34 +79,47 @@ pub fn conversation(
             .unwrap_or(MAX_BUDGET)
             .clamp(MIN_BUDGET, MAX_BUDGET)
     });
+    // Reverts happen between turns, so those after the last answered turn
+    // began are the ones its session has not heard of.
+    let answered = session
+        .and_then(|session| state.runs.iter().find(|run| run.id == session.run_id))
+        .and_then(|run| run.started_at);
+    let tell = |record: Option<String>, since| {
+        let parts = [record, revert::notice(state, since)];
+        let parts = parts.into_iter().flatten().collect::<Vec<_>>();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    };
+    let history = transcript(state, run_id, Since::Start, budget, files).map(|body| {
+        wrap(
+            "Meridian is restoring this conversation from its own record because your session \
+             does not have it. These are the earlier turns, oldest first.",
+            &body,
+        )
+    });
     Conversation {
         session_id: session.map(|session| session.session_id.clone()),
-        history: transcript(state, run_id, Since::Start, budget, files).map(|body| {
-            wrap(
-                "Meridian is restoring this conversation from its own record because your \
-                 session does not have it. These are the earlier turns, oldest first.",
-                &body,
-            )
-        }),
+        history: tell(history, None),
         missed: session.and_then(|session| {
             let since = Since::LastAnswered(&session.run_id);
-            transcript(state, run_id, since, budget, files).map(|body| {
+            let missed = transcript(state, run_id, since, budget, files).map(|body| {
                 wrap(
                     "These turns of this conversation never reached you. This is Meridian's \
                      record of them.",
                     &body,
                 )
-            })
+            });
+            tell(missed, answered)
         }),
         catch_up: session.and_then(|session| {
             let since = Since::LastHeld(&session.run_id);
-            transcript(state, run_id, since, budget, files).map(|body| {
+            let cut_off = transcript(state, run_id, since, budget, files).map(|body| {
                 wrap(
                     "Your session may be missing the end of this conversation, which was cut \
                      off. This is Meridian's record of it.",
                     &body,
                 )
-            })
+            });
+            tell(cut_off, answered)
         }),
         files: files.values().flatten().cloned().collect(),
     }

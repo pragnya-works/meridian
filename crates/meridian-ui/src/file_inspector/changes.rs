@@ -634,6 +634,9 @@ mod tests {
             diff: Some(diff.to_owned()),
             error: None,
             folders: vec![],
+            repositories: vec![],
+            workspace: None,
+            revert: None,
             created_at: at(minute),
         }
     }

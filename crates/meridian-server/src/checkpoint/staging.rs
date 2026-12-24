@@ -165,6 +165,29 @@ pub(super) fn stand_in_text(reason: &str, size: u64, modified: Option<u128>) -> 
     text
 }
 
+/// Whether a snapshot's content is a [`stand_in_text`].
+pub(super) fn is_stand_in(content: &[u8]) -> bool {
+    /// Longer than any of them.
+    const LONGEST: usize = 256;
+    let Some(text) = (content.len() <= LONGEST)
+        .then(|| std::str::from_utf8(content).ok())
+        .flatten()
+    else {
+        return false;
+    };
+    let mut lines = text.lines();
+    lines
+        .next()
+        .is_some_and(|line| line.ends_with(": recorded by size and time, not content."))
+        && lines
+            .next()
+            .is_some_and(|line| line.starts_with("Size: ") && line.ends_with(" bytes"))
+        && lines
+            .next()
+            .is_none_or(|line| line.starts_with("Modified: "))
+        && lines.next().is_none()
+}
+
 /// A file recorded by size and time: over the limit, or unreadable.
 struct StandIn {
     path: Vec<u8>,

@@ -9,22 +9,24 @@ use super::{
 };
 use meridian_core::domain::CheckpointFile;
 use meridian_core::orchestration::CheckpointCapture;
+use meridian_core::revert::RepositorySnapshot;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// What the repositories inside a workspace add to its snapshot.
 #[derive(Default)]
-struct Nested {
+pub(super) struct Nested {
     files: Vec<CheckpointFile>,
     diffs: Vec<String>,
     /// One line per repository for the outer commit message.
     state: Vec<String>,
     changed: bool,
+    repositories: Vec<RepositorySnapshot>,
 }
 
 /// The commit that records a workspace as it is now.
-struct Snapshot {
-    commit: String,
+pub(super) struct Snapshot {
+    pub commit: String,
     parent: Option<String>,
     unchanged: bool,
 }
@@ -72,10 +74,7 @@ impl CheckpointStore {
             return Ok(CheckpointCapture {
                 commit_id: Some(snapshot.commit),
                 parent_commit_id: snapshot.parent,
-                files: vec![],
-                diff: None,
-                error: None,
-                folders: vec![],
+                ..CheckpointCapture::default()
             });
         }
         let (before, base) = match snapshot.parent.as_deref() {
@@ -114,6 +113,9 @@ impl CheckpointStore {
             let path = workspace.join(nested_path);
             let child = self.capture_level(checkout, &path, &child_key, depth + 1, inside)?;
             nested.changed |= child.commit_id != child.parent_commit_id;
+            nested
+                .repositories
+                .extend(changed_repositories(nested_relative, &child_key, &child));
             nested.state.push(format!(
                 "{} {} {}",
                 child_key,
@@ -132,7 +134,7 @@ impl CheckpointStore {
     }
 
     /// Stages the workspace and returns the tree it makes.
-    fn write_tree(
+    pub(super) fn write_tree(
         &self,
         base: &Base,
         nested: &[PathBuf],
@@ -204,14 +206,40 @@ impl CheckpointStore {
             parent_commit_id: snapshot.parent,
             files,
             diff: Some(fit_patch(&diff, self.limits.diff_bytes)),
-            error: None,
-            folders: vec![],
+            repositories: nested.repositories,
+            ..CheckpointCapture::default()
         })
     }
 }
 
+/// The repository captured under `key` and those inside it, named from
+/// `path`, where the capture changed them. One without an earlier snapshot is
+/// left out: nothing tells how it was before.
+pub(super) fn changed_repositories(
+    path: &str,
+    key: &str,
+    capture: &CheckpointCapture,
+) -> Vec<RepositorySnapshot> {
+    let own = capture
+        .parent_commit_id
+        .clone()
+        .zip(capture.commit_id.clone())
+        .filter(|(before, after)| before != after)
+        .map(|(before, after)| RepositorySnapshot {
+            path: path.to_owned(),
+            key: key.to_owned(),
+            before,
+            after,
+        });
+    let inside = capture.repositories.iter().map(|inner| RepositorySnapshot {
+        path: join_relative(path, &inner.path),
+        ..inner.clone()
+    });
+    own.into_iter().chain(inside).collect()
+}
+
 /// Creates the shadow repository if it is not there yet.
-fn open_shadow(repo: &Path) -> Result<(), String> {
+pub(super) fn open_shadow(repo: &Path) -> Result<(), String> {
     if let Some(parent) = repo.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -230,7 +258,7 @@ fn open_shadow(repo: &Path) -> Result<(), String> {
 }
 
 /// Commits `tree` onto the thread's ref, unless nothing changed.
-fn commit_snapshot(
+pub(super) fn commit_snapshot(
     base: &Base,
     checkout: &Checkout<'_>,
     tree: &str,
@@ -291,7 +319,7 @@ fn drop_unused_indexes(repo: &Path) {
     }
 }
 
-fn find_nested_repositories(workspace: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn find_nested_repositories(workspace: &Path) -> Result<Vec<PathBuf>, String> {
     let mut nested = Vec::new();
     scan_nested(workspace, workspace, 0, &mut nested)?;
     nested.sort();

@@ -7,7 +7,7 @@ use crate::database_lock::DatabaseLock;
 use crate::turn_events::{TurnOrigin, coalesce, provider_event_command};
 use crate::worktree::PreparedWorktree;
 use crate::{
-    PermissionBroker, RuntimeError, RuntimeRequest, RuntimeResult, WorkspaceEffects,
+    PermissionBroker, RuntimeError, RuntimeRequest, RuntimeResult, WorkspaceEffects, reverts,
     source_control, submit_command, turn_context, turn_snapshots, worktree,
 };
 use meridian_core::domain::RunStatus;
@@ -88,15 +88,15 @@ impl OutboxWorker {
             self.attachment_cache.clone(),
         )
         .await;
-        // A commit was accepted after this turn was claimed but before it
-        // left the queue. The turn goes back unrun, and the claim rules
-        // hold it until the commit settles; that effect's completion wakes
+        // A commit or a revert was accepted after this turn was claimed but
+        // before it left the queue. The turn goes back unrun, and the claim
+        // rules hold it until that settles; that effect's completion wakes
         // the worker again.
         if failed_turn.is_some()
             && matches!(
                 result,
                 Err(RuntimeError::CommandRejected(
-                    CommandRejection::GitOperationInFlight
+                    CommandRejection::GitOperationInFlight | CommandRejection::RevertInFlight
                 ))
             )
         {
@@ -305,6 +305,10 @@ async fn execute_effect(
         .await
         .map_err(|_| RuntimeError::WorkerStopped)?
         .map_err(RuntimeError::Worktree),
+        EffectIntent::RevertFiles {
+            thread_id,
+            checkpoint_id,
+        } => reverts::execute(thread_id, checkpoint_id, &store, tx, &workspace_effects).await,
         EffectIntent::RunGitOperation {
             thread_id,
             operation_id,

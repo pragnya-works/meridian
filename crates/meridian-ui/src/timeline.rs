@@ -3,6 +3,7 @@
 
 mod activity;
 mod agents;
+mod checkpoint;
 mod request;
 mod subagent;
 mod tool_label;
@@ -17,6 +18,7 @@ use crate::diff::{
 use crate::file_inspector::{FileSelection, tool_paths};
 use crate::plan_dock;
 use crate::preview::{Preview, PreviewJobs};
+use crate::revert::RevertDialog;
 use crate::selection;
 use crate::theme;
 use crate::widgets::{self, Icon, PixelLoader};
@@ -49,6 +51,8 @@ pub struct TimelineContext<'a> {
     pub file_selection: &'a mut Option<FileSelection>,
     /// The sub-agent shown beside the chat. A row that opens one sets it.
     pub agent: &'a mut Option<TurnItemId>,
+    /// The revert under review. A turn's card opens one.
+    pub revert: &'a mut Option<RevertDialog>,
     pub now: DateTime<Utc>,
     pub motion: theme::Motion,
 }
@@ -167,7 +171,7 @@ fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
     for checkpoint in &state.checkpoints {
         if checkpoint.status == CheckpointStatus::Completed
             && checkpoint.files.is_empty()
-            && checkpoint_diff(checkpoint).is_empty()
+            && checkpoint::diff_text(checkpoint).is_empty()
         {
             continue;
         }
@@ -306,7 +310,7 @@ fn show_rows(
                 None
             }
             Entry::Checkpoint(checkpoint) => {
-                show_checkpoint(ui, checkpoint, cx);
+                checkpoint::show(ui, state, checkpoint, cx);
                 None
             }
         };
@@ -1348,149 +1352,6 @@ fn plan(ui: &mut Ui, item: &TurnItem) {
                 };
                 selection::text(ui, Id::unique((&item.id, "step", index)), text);
             });
-        }
-    });
-}
-
-fn checkpoint_diff(checkpoint: &Checkpoint) -> &str {
-    checkpoint.diff.as_deref().unwrap_or_default().trim()
-}
-
-fn show_checkpoint(ui: &mut Ui, checkpoint: &Checkpoint, cx: &mut TimelineContext<'_>) {
-    let id = format!("checkpoint:{}", checkpoint.id);
-    let failed = checkpoint.status == CheckpointStatus::Failed;
-    let open = cx.is_open(&id, false);
-    let title = if failed {
-        "File changes unavailable".to_owned()
-    } else {
-        match checkpoint.files.len() {
-            0 => "File changes".to_owned(),
-            1 => "1 file changed".to_owned(),
-            count => format!("{count} files changed"),
-        }
-    };
-    diff_frame().fill(theme::surface()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
-        let hover = widgets::ease(ui, response.id.with("hover"), response.hovered());
-        ui.painter().rect_filled(
-            rect,
-            theme::RADIUS,
-            egui::Color32::TRANSPARENT.lerp_to_gamma(theme::raised(), hover),
-        );
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(rect.shrink2(vec2(12.0, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if failed {
-                    widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::warning());
-                } else {
-                    widgets::icon(ui, Icon::Pencil, widgets::ICON_INLINE, theme::text_muted());
-                }
-                ui.label(
-                    RichText::new(&title)
-                        .font(theme::medium(13.0))
-                        .color(theme::text_strong()),
-                );
-                if !failed {
-                    let added = checkpoint.added_lines();
-                    let removed = checkpoint.removed_lines();
-                    if added > 0 || removed > 0 {
-                        ui.label(
-                            RichText::new(format!("+{added}"))
-                                .font(theme::mono(12.0))
-                                .color(theme::diff_add()),
-                        );
-                        ui.label(
-                            RichText::new(format!("−{removed}"))
-                                .font(theme::mono(12.0))
-                                .color(theme::diff_del()),
-                        );
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::icon(
-                        ui,
-                        caret(open),
-                        widgets::ICON_INDICATOR,
-                        theme::text_faint(),
-                    );
-                });
-            },
-        );
-        if response.clicked() {
-            cx.toggle(&id);
-        }
-        if !open {
-            return;
-        }
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom() - 0.5,
-            Stroke::new(1.0, theme::border()),
-        );
-        if failed {
-            Frame::new()
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    selection::text(
-                        ui,
-                        Id::unique((&checkpoint.id, "error")),
-                        RichText::new(
-                            checkpoint.error.as_deref().unwrap_or(
-                                "Meridian could not capture file changes for this turn.",
-                            ),
-                        )
-                        .font(theme::body(13.0))
-                        .color(theme::danger()),
-                    );
-                });
-            return;
-        }
-        if !checkpoint.files.is_empty() {
-            ui.add_space(4.0);
-            for file in checkpoint.files.iter().take(12) {
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-                file_heading(
-                    ui,
-                    rect.shrink2(vec2(12.0, 0.0)),
-                    &file.path,
-                    file.added_lines as usize,
-                    file.removed_lines as usize,
-                );
-            }
-            if checkpoint.files.len() > 12 {
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0 + widgets::ICON_INLINE + 8.0);
-                    ui.label(
-                        RichText::new(format!("{} more files", checkpoint.files.len() - 12))
-                            .font(theme::body(12.0))
-                            .color(theme::text_faint()),
-                    );
-                });
-            }
-            ui.add_space(4.0);
-        }
-        let diff = checkpoint_diff(checkpoint);
-        if !diff.is_empty() {
-            let rule = ui.available_rect_before_wrap();
-            ui.painter().hline(
-                rule.x_range(),
-                rule.top() + 0.5,
-                Stroke::new(1.0, theme::border()),
-            );
-            // Every file in a Git diff yields at least a note line.
-            let key = Id::unique((&checkpoint.id, "diff"));
-            diff_lines(ui, key, &parse_unified(diff), MAX_DIFF_LINES, None);
         }
     });
 }

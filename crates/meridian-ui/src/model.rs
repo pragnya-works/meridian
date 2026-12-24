@@ -174,6 +174,8 @@ impl AppModel {
             | ClientUpdate::WorkspaceBranch { .. }
             | ClientUpdate::Folders { .. }
             | ClientUpdate::WorkspaceFile { .. }
+            | ClientUpdate::RevertPreview { .. }
+            | ClientUpdate::RevertRequested { .. }
             | ClientUpdate::Git { .. } => {}
             ClientUpdate::Projects(mut projects) => {
                 projects.retain(|project| !self.deleted_projects.contains(&project.id));

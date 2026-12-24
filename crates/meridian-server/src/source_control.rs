@@ -91,13 +91,14 @@ impl Runtime {
         status.hosting = status
             .remote
             .as_ref()
-            .and_then(|remote| self.hosting.for_remote(&remote.url))
+            .and_then(|remote| self.workspace_effects.hosting.for_remote(&remote.url))
             .map(|adapter| adapter.info());
         if let (Some(remote), Some(branch), Some(head)) =
             (&status.remote, &status.branch, &status.head)
             && !status.on_default_branch
         {
             status.host_branch = self
+                .workspace_effects
                 .hosting
                 .open_pull_request(&checkout.cwd, &remote.url, branch, head)
                 .await

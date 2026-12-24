@@ -17,11 +17,16 @@ use std::time::{Duration, SystemTime};
 
 mod elsewhere;
 pub mod evidence;
+mod files;
+pub mod revert;
 mod snapshot;
 mod staging;
+#[cfg(test)]
+mod testing;
 
-use elsewhere::{Inside, Repository, Start, Surroundings, origin};
+use elsewhere::{Inside, Repository, Start, Surroundings, origin, real};
 use evidence::Evidence;
+use snapshot::changed_repositories;
 use staging::{Base, LIMITS, Limits, fit_patch};
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -97,6 +102,7 @@ impl CheckpointStore {
             (Err(error), _) => failed(error),
         };
         self.add_elsewhere(turn, start.as_ref(), &inside, &mut capture);
+        capture.workspace = Some(turn.workspace_root.to_owned());
         capture
     }
 
@@ -107,6 +113,7 @@ impl CheckpointStore {
         let _guard = locked(&lock);
         let mut start = Start {
             at: SystemTime::now(),
+            root: real(Path::new(turn.workspace_root)),
             error: None,
             recorded: HashMap::new(),
             skipped: HashSet::new(),
@@ -204,6 +211,11 @@ impl CheckpointStore {
             }
             match self.capture_repository(turn, &repository, since, true) {
                 Ok(other) => {
+                    capture.repositories.extend(changed_repositories(
+                        &folder,
+                        &repository.key,
+                        &other,
+                    ));
                     capture
                         .files
                         .extend(other.files.into_iter().map(|mut file| {
@@ -386,12 +398,8 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn failed(error: String) -> CheckpointCapture {
     CheckpointCapture {
-        commit_id: None,
-        parent_commit_id: None,
-        files: vec![],
-        diff: None,
         error: Some(error),
-        folders: vec![],
+        ..CheckpointCapture::default()
     }
 }
 
@@ -516,6 +524,7 @@ fn display_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::snapshot::run;
+    use super::testing::write_file;
     use super::*;
     use meridian_core::ids::{ProjectId, RunId, ThreadId};
     use std::process::Command;
@@ -727,9 +736,7 @@ mod tests {
         }
 
         fn write(&self, path: &str, contents: impl AsRef<[u8]>) {
-            let path = self.workspace.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, contents).unwrap();
+            write_file(&self.workspace, path, contents);
         }
 
         fn baseline(&self) -> CheckpointCapture {

@@ -29,6 +29,8 @@ pub(super) struct Repository {
 /// What was recorded before a turn's agent could edit anything.
 pub(super) struct Start {
     pub at: SystemTime,
+    /// The thread's own folder.
+    pub root: PathBuf,
     /// Why the thread's own folder could not be recorded.
     pub error: Option<String>,
     /// Repositories elsewhere, each with its shadow repository's key and why

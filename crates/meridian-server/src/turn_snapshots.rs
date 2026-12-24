@@ -51,6 +51,14 @@ pub(super) async fn after_turn(
     .await
 }
 
+/// The folder the thread's agent works in.
+pub(super) fn thread_folder(project: &Project, thread: &Thread) -> String {
+    thread
+        .worktree_path
+        .clone()
+        .unwrap_or_else(|| project.workspace_root.clone())
+}
+
 async fn take(
     effects: &WorkspaceEffects,
     project: &Project,
@@ -61,10 +69,7 @@ async fn take(
     let Some(store) = effects.capture() else {
         return Ok(None);
     };
-    let workspace = thread
-        .worktree_path
-        .clone()
-        .unwrap_or_else(|| project.workspace_root.clone());
+    let workspace = thread_folder(project, thread);
     let managed = effects.worktrees.clone();
     let (project_id, thread_id) = (thread.project_id.clone(), thread.id.clone());
     let run_id = run_id.clone();

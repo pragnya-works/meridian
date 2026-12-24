@@ -45,6 +45,10 @@ pub(super) fn request_git_operation(
             {
                 return Err(CommandRejection::AgentWorking);
             }
+            // So would committing files that are half reverted.
+            if state.is_reverting() {
+                return Err(CommandRejection::RevertInFlight);
+            }
             let mut paths = paths.clone();
             paths.sort();
             paths.dedup();

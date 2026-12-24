@@ -142,6 +142,7 @@ impl Shell {
             preview_jobs: &self.preview_jobs,
             file_selection: &mut file_selection,
             agent: &mut self.view.agents.agent,
+            revert: &mut self.view.revert,
             now,
             motion: self.motion,
         };

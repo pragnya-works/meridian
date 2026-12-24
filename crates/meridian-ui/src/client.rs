@@ -9,7 +9,10 @@ use crate::attachments::SelectedAttachment;
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
 use meridian_core::git::PullRequestDraft;
-use meridian_core::ids::{GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
+use meridian_core::ids::{
+    CheckpointId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
+};
+use meridian_core::revert::RevertPreview;
 use meridian_provider::agents::{AgentDraft, AgentInventory, AgentProbe, AgentProbeInput};
 use meridian_provider::{ModelOption, ProviderDescriptor};
 use meridian_server::attachments::{AttachmentUpload, LIMITS, MAX_FILES, MAX_MESSAGE_BYTES};
@@ -20,8 +23,9 @@ use meridian_server::terminal::{
     TerminalSnapshot,
 };
 use meridian_server::transport::{
-    GitCommitInput, GitDiffInput, GitDraftCommitInput, GitPullRequestInput, GitPushInput,
-    ServerEnvelope, SteerMessageInput, UserInputResolveInput, WithAttachments,
+    CheckpointInput, GitCommitInput, GitDiffInput, GitDraftCommitInput, GitPullRequestInput,
+    GitPushInput, RevertInput, ServerEnvelope, SteerMessageInput, UserInputResolveInput,
+    WithAttachments,
 };
 use meridian_server::workspace_files::WorkspaceFile;
 use meridian_server::workspace_files::folders::{FolderListing, FolderQuery};
@@ -131,6 +135,16 @@ pub enum ClientUpdate {
     Git {
         thread_id: ThreadId,
         reply: GitReply,
+    },
+    /// What taking back a turn's file changes would do.
+    RevertPreview {
+        checkpoint_id: CheckpointId,
+        result: Result<Box<RevertPreview>, String>,
+    },
+    /// The server recorded the revert, or refused to.
+    RevertRequested {
+        checkpoint_id: CheckpointId,
+        result: Result<(), String>,
     },
     Events(Vec<StoredEvent>),
     TerminalOpened {
@@ -248,6 +262,20 @@ pub enum ClientCommand {
     Git {
         thread_id: ThreadId,
         request: GitRequest,
+    },
+    PreviewRevert {
+        thread_id: ThreadId,
+        checkpoint_id: CheckpointId,
+    },
+    RevertFiles {
+        thread_id: ThreadId,
+        checkpoint_id: CheckpointId,
+        /// From the preview the user confirmed.
+        plan: String,
+    },
+    UndoRevert {
+        thread_id: ThreadId,
+        checkpoint_id: CheckpointId,
     },
     LoadModels {
         provider_instance_id: String,
@@ -429,6 +457,8 @@ enum Pending {
     TerminalOpen(ThreadId),
     Ack(&'static str),
     Git(ThreadId, GitPending),
+    RevertPreview(CheckpointId),
+    RevertRequested(CheckpointId),
 }
 
 struct Connection<S> {
@@ -694,6 +724,50 @@ where
                 let (method, params, pending) = git_call(thread_id.clone(), request)?;
                 self.call(method, params, Pending::Git(thread_id, pending))
                     .await?;
+            }
+            ClientCommand::PreviewRevert {
+                thread_id,
+                checkpoint_id,
+            } => {
+                self.call(
+                    "checkpoint.preview-revert",
+                    encode(CheckpointInput {
+                        thread_id,
+                        checkpoint_id: checkpoint_id.clone(),
+                    })?,
+                    Pending::RevertPreview(checkpoint_id),
+                )
+                .await?;
+            }
+            ClientCommand::RevertFiles {
+                thread_id,
+                checkpoint_id,
+                plan,
+            } => {
+                self.call(
+                    "checkpoint.revert",
+                    encode(RevertInput {
+                        thread_id,
+                        checkpoint_id: checkpoint_id.clone(),
+                        plan,
+                    })?,
+                    Pending::RevertRequested(checkpoint_id),
+                )
+                .await?;
+            }
+            ClientCommand::UndoRevert {
+                thread_id,
+                checkpoint_id,
+            } => {
+                self.call(
+                    "checkpoint.undo-revert",
+                    encode(CheckpointInput {
+                        thread_id,
+                        checkpoint_id,
+                    })?,
+                    Pending::Ack("undo revert"),
+                )
+                .await?;
             }
             ClientCommand::LoadModels {
                 provider_instance_id,
@@ -1034,6 +1108,19 @@ where
                     notifier.send(ClientUpdate::Git { thread_id, reply });
                 });
             }
+            (Pending::RevertPreview(checkpoint_id), result) => {
+                let result = result.and_then(decode).map(Box::new);
+                notifier.send(ClientUpdate::RevertPreview {
+                    checkpoint_id,
+                    result,
+                });
+            }
+            (Pending::RevertRequested(checkpoint_id), result) => {
+                notifier.send(ClientUpdate::RevertRequested {
+                    checkpoint_id,
+                    result: result.map(drop),
+                });
+            }
             (pending, Err(message)) => {
                 notifier.send(ClientUpdate::Error(format!(
                     "{}: {message}",
@@ -1095,6 +1182,7 @@ impl Pending {
             Self::Folders(_) => "workspace.folders",
             Self::WorkspaceFile(..) => "workspace.file",
             Self::Git(..) => "git",
+            Self::RevertPreview(_) | Self::RevertRequested(_) => "revert files",
             Self::ProjectCreated(_) => "project.create",
             Self::ProjectDeleted(_) => "project.delete",
             Self::Submit(_) => "send message",

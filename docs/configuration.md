@@ -75,7 +75,15 @@ Meridian records the files every turn changes, whichever tool the agent changed 
 - Some changes outside the folder show only when the agent reports them: files that are not in a Git repository, an unrelated repository in the first turn the agent goes there, and a worktree it deletes before the turn ends. The Turns list names folders where the agent ran commands that no snapshot covered.
 - Threads that share a folder and run at the same time each see the other's changes. Use **Worktree** to keep them apart.
 
-Set `MERIDIAN_CHECKPOINTS=0` on the host to turn snapshots off.
+**Revert** on a turn's card takes back that turn's file changes and those of every later turn in the thread. A review lists each file first, and points out files that were also edited outside those turns.
+
+- Only files the turns changed are touched, each going back to how the first of those turns found it. Commits, branches, the Git index and the conversation stay as they are. The agent is told with your next message.
+- Files recorded by size only, files that are ignored now, and files in a repository the turn itself created are left alone and listed.
+- If the files change between the review and the click, nothing is written and Meridian asks you to review again. A revert that is cut off by a restart is finished on the next launch.
+- **Undo** puts back what the revert replaced, except files that changed after it.
+- A revert waits its turn: it is refused while an agent works in the same folder, and messages sent meanwhile start when the files are back.
+
+Set `MERIDIAN_CHECKPOINTS=0` on the host to turn snapshots off. New reverts are then unavailable; undoing an earlier one still works.
 
 Use **Worktree** in the composer with any agent to give a thread a separate Git checkout. It starts from committed `HEAD`; uncommitted changes in the original checkout are not copied. Once Meridian creates the worktree, the thread stays in it even if you switch agents. Start a new thread to return to the original checkout.
 

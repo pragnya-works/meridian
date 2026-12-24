@@ -23,6 +23,7 @@ mod command;
 mod delete;
 mod git_operations;
 mod provider_items;
+mod reverts;
 
 pub use command::OrchestrationCommand;
 use git_operations::{git_decision, git_operation, request_git_operation};
@@ -179,6 +180,11 @@ pub enum EffectIntent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachment_message_ids: Vec<MessageId>,
     },
+    /// Carries out the revert, or the undo, recorded on a checkpoint.
+    RevertFiles {
+        thread_id: ThreadId,
+        checkpoint_id: CheckpointId,
+    },
     /// Executes a commit, push or pull request recorded on the thread.
     RunGitOperation {
         thread_id: ThreadId,
@@ -238,8 +244,20 @@ pub enum CommandRejection {
     EmptyCommitMessage,
     #[error("pull request title is empty")]
     EmptyPullRequestTitle,
-    #[error("the agent is working; commit after the turn finishes")]
+    #[error("the agent is working; try again after the turn finishes")]
     AgentWorking,
+    #[error("the turn’s file snapshot does not exist")]
+    CheckpointMissing,
+    #[error("no file changes were recorded for this turn")]
+    NothingToRevert,
+    #[error("a revert already covers this turn; undo it first")]
+    AlreadyReverted,
+    #[error("files on this thread are still being reverted")]
+    RevertInFlight,
+    #[error("this revert is not running")]
+    RevertNotRunning,
+    #[error("there is no revert to undo")]
+    NothingToUndo,
 }
 
 impl ThreadState {
@@ -308,6 +326,12 @@ impl Orchestrator {
             state,
             thread_id,
             run_id,
+            now,
+        };
+        let revert_of = |thread_id, checkpoint_id| reverts::Target {
+            state,
+            thread_id,
+            checkpoint_id,
             now,
         };
         match command {
@@ -694,6 +718,9 @@ impl Orchestrator {
                 }) {
                     return Err(CommandRejection::GitOperationInFlight);
                 }
+                if state.is_reverting() {
+                    return Err(CommandRejection::RevertInFlight);
+                }
                 run.status = RunStatus::Preparing;
                 let mut events = vec![DomainEvent::new(
                     thread_id.clone(),
@@ -1079,6 +1106,9 @@ impl Orchestrator {
                     diff: capture.diff.clone(),
                     error: capture.error.clone(),
                     folders: capture.folders.clone(),
+                    repositories: capture.repositories.clone(),
+                    workspace: capture.workspace.clone(),
+                    revert: None,
                     created_at: now,
                 };
                 Ok(CommandDecision {
@@ -1091,6 +1121,30 @@ impl Orchestrator {
                     effects: vec![],
                 })
             }
+            OrchestrationCommand::CheckpointRevertRequest {
+                thread_id,
+                checkpoint_id,
+                plan,
+                ..
+            } => reverts::request(revert_of(thread_id, checkpoint_id), plan),
+            OrchestrationCommand::CheckpointRevertUndo {
+                thread_id,
+                checkpoint_id,
+                ..
+            } => reverts::undo(revert_of(thread_id, checkpoint_id)),
+            OrchestrationCommand::CheckpointRevertStarted {
+                thread_id,
+                checkpoint_id,
+                repositories,
+                kept,
+                ..
+            } => reverts::started(revert_of(thread_id, checkpoint_id), repositories, kept),
+            OrchestrationCommand::CheckpointRevertSettled {
+                thread_id,
+                checkpoint_id,
+                result,
+                ..
+            } => reverts::settled(revert_of(thread_id, checkpoint_id), result),
             OrchestrationCommand::GitOperationRequest {
                 thread_id,
                 operation_id,

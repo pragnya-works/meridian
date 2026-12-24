@@ -17,7 +17,9 @@ use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::PermissionDecision;
 use meridian_core::git::GitAction;
-use meridian_core::ids::{GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
+use meridian_core::ids::{
+    CheckpointId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
+};
 use meridian_core::user_input::Answers;
 use meridian_store::StoredEvent;
 use serde::{Deserialize, Serialize};
@@ -195,6 +197,20 @@ pub struct GitPullRequestInput {
     pub body: String,
     #[serde(default)]
     pub draft: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointInput {
+    pub thread_id: ThreadId,
+    pub checkpoint_id: CheckpointId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevertInput {
+    pub thread_id: ThreadId,
+    pub checkpoint_id: CheckpointId,
+    /// From the preview the user confirmed.
+    pub plan: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -770,6 +786,36 @@ async fn dispatch_request(
             to_value(
                 runtime
                     .request_git_operation(input.thread_id, input.operation_id, action, false)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "checkpoint.preview-revert" => {
+            let input: CheckpointInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .preview_revert(input.thread_id, input.checkpoint_id)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "checkpoint.revert" => {
+            let input: RevertInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .revert_files(input.thread_id, input.checkpoint_id, input.plan)
+                    .await
+                    .map_err(WireError::internal)?,
+            )
+        }
+        "checkpoint.undo-revert" => {
+            let input: CheckpointInput =
+                serde_json::from_value(params).map_err(WireError::invalid_params)?;
+            to_value(
+                runtime
+                    .undo_revert(input.thread_id, input.checkpoint_id)
                     .await
                     .map_err(WireError::internal)?,
             )

@@ -55,6 +55,9 @@ pub(super) fn project_thread(
     {
         return Err(CommandRejection::GitOperationInFlight);
     }
+    if state.is_reverting() {
+        return Err(CommandRejection::RevertInFlight);
+    }
     let close_session = thread
         .archived_at
         .is_none()

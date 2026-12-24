@@ -17,6 +17,7 @@ use crate::pickers;
 use crate::plan_dock;
 use crate::preview::{Preview, PreviewJobs};
 use crate::queue_edit::QueueEditor;
+use crate::revert::RevertDialog;
 use crate::settings::Settings;
 use crate::sidebar::{self, SidebarAction};
 use crate::terminal::{Terminal, TerminalAction};
@@ -89,6 +90,7 @@ pub struct ViewState {
     /// The archived thread waiting for delete confirmation.
     delete: Option<ThreadId>,
     delete_project: Option<ProjectDelete>,
+    revert: Option<RevertDialog>,
     focus_composer: bool,
     pub(crate) adds: ProjectAdds,
     custom_model: Option<CustomModelDialog>,
@@ -246,6 +248,11 @@ impl Shell {
             && dialog.apply(&update)
         {
             return;
+        }
+        if let Some(dialog) = &mut self.view.revert
+            && !dialog.apply(&update)
+        {
+            self.view.revert = None;
         }
         if let ClientUpdate::ProjectDeleted(project_id) = &update {
             self.forget_project_view(project_id);
@@ -608,6 +615,17 @@ impl Shell {
             && !deletion::confirm_project(&context, dialog, &self.model, &mut self.outbox)
         {
             self.view.delete_project = None;
+        }
+        let connected = self.model.connection == ConnectionState::Connected;
+        if let Some(dialog) = &mut self.view.revert
+            && !dialog.show(
+                &context,
+                self.model.thread.as_ref(),
+                connected,
+                &mut self.outbox,
+            )
+        {
+            self.view.revert = None;
         }
         self.toasts(&context);
         if let Some(pick) = self.view.adds.show(&context, &self.model, &mut self.outbox) {
@@ -1269,6 +1287,7 @@ impl Shell {
                                 preview_jobs: &self.preview_jobs,
                                 file_selection: &mut file_selection,
                                 agent: &mut agent,
+                                revert: &mut self.view.revert,
                                 now,
                                 motion: self.motion,
                             };

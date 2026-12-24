@@ -11,6 +11,7 @@ mod outbox;
 mod project_delete;
 mod projects;
 mod retention;
+mod reverts;
 mod source_control;
 pub mod terminal;
 pub mod transport;
@@ -221,6 +222,9 @@ pub enum RuntimeError {
     WorkspaceFile(String),
     #[error("{}", .0.message)]
     Git(meridian_core::git::GitFailure),
+    /// Files could not be reverted.
+    #[error("{0}")]
+    Revert(String),
     #[error("{0}")]
     Terminal(terminal::TerminalError),
 }
@@ -529,7 +533,7 @@ pub struct Runtime {
     attachment_slots: Arc<Semaphore>,
     terminal: TerminalService,
     retention: RetentionSweep,
-    hosting: hosting::Hosting,
+    workspace_effects: WorkspaceEffects,
     _lifetime: watch::Sender<()>,
 }
 
@@ -628,7 +632,7 @@ impl Runtime {
             terminal: terminal.clone(),
         };
         tokio::spawn(retention.clone().run(shutdown.clone()));
-        let hosting = workspace_effects.hosting.clone();
+        let effects = workspace_effects.clone();
         let worker = OutboxWorker {
             store: store.clone(),
             providers: providers.clone(),
@@ -654,7 +658,7 @@ impl Runtime {
             attachment_slots: Arc::new(Semaphore::new(2)),
             terminal,
             retention,
-            hosting,
+            workspace_effects: effects,
             _lifetime: lifetime,
         })
     }

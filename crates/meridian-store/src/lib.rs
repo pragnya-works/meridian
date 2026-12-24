@@ -922,6 +922,7 @@ fn append_command_tx(
             EffectIntent::CloseProviderSession { .. } => (None, "close_provider_session"),
             EffectIntent::DeleteThreadFiles { .. } => (None, "delete_thread_files"),
             EffectIntent::RunGitOperation { .. } => (None, "run_git_operation"),
+            EffectIntent::RevertFiles { .. } => (None, "revert_files"),
             EffectIntent::DeliverUserInput { run_id, .. } => {
                 (Some(run_id.to_string()), "deliver_user_input")
             }
@@ -936,6 +937,7 @@ fn append_command_tx(
             | EffectIntent::CloseProviderSession { thread_id, .. }
             | EffectIntent::DeleteThreadFiles { thread_id, .. }
             | EffectIntent::DeliverUserInput { thread_id, .. }
+            | EffectIntent::RevertFiles { thread_id, .. }
             | EffectIntent::RunGitOperation { thread_id, .. } => thread_id.to_string(),
         };
         tx.execute(
@@ -1421,6 +1423,16 @@ fn claim_effects(connection: &mut Connection, limit: usize) -> StoreResult<Vec<O
                 AND (job.effect_type <> 'start_provider_turn' OR run.status <> '\"queued\"' OR NOT EXISTS (
                   SELECT 1 FROM projection_git_operations git WHERE git.thread_id=job.thread_id
                     AND git.action='commit' AND git.status IN ('\"pending\"','\"running\"')
+                ))
+                -- Turns wait for files being reverted, and a revert waits for
+                -- the last turn's snapshot.
+                AND (job.effect_type <> 'start_provider_turn' OR run.status <> '\"queued\"' OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects revert WHERE revert.thread_id=job.thread_id
+                    AND revert.effect_type='revert_files' AND revert.status IN ('pending','running')
+                ))
+                AND (job.effect_type <> 'revert_files' OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects capture WHERE capture.thread_id=job.thread_id
+                    AND capture.effect_type='capture_checkpoint' AND capture.status IN ('pending','running')
                 ))
                 AND (job.effect_type NOT IN ('start_provider_turn','capture_checkpoint') OR NOT EXISTS (
                   SELECT 1 FROM outbox_effects earlier JOIN projection_runs prior ON prior.run_id=earlier.run_id
