@@ -2572,12 +2572,15 @@ name = "meridian-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "meridian-core",
  "meridian-mcp",
  "meridian-provider",
  "meridian-server",
  "meridian-store",
  "meridian-ui",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2606,9 +2609,12 @@ dependencies = [
  "meridian-provider",
  "meridian-server",
  "meridian-store",
+ "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

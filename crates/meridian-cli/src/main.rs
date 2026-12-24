@@ -1,5 +1,11 @@
+#[cfg(unix)]
+mod mcp;
+#[cfg(not(unix))]
+#[path = "mcp_unshared.rs"]
+mod mcp;
+
 use clap::{Parser, Subcommand};
-use meridian_mcp::McpServer;
+use meridian_core::domain::RuntimeMode;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
 use meridian_provider::agents::LaunchAgent;
 use meridian_provider::catalog::{Catalog, ProvidersFile};
@@ -41,7 +47,20 @@ enum Command {
     Mcp {
         #[arg(long)]
         data_dir: Option<PathBuf>,
-        /// Register an ACP provider as instance=program,arg1,arg2.
+        /// Register an ACP provider as instance=program,arg1,arg2. This has no
+        /// effect while the desktop or `meridian serve` is running.
+        #[arg(long = "acp")]
+        acp_providers: Vec<String>,
+        /// The most access the client's threads may have: approval-required,
+        /// auto-accept-edits, auto or full-access.
+        #[arg(long, default_value = "approval-required", value_parser = parse_access)]
+        max_access: RuntimeMode,
+    },
+    /// Own the database for `meridian mcp` clients. They start it themselves.
+    #[command(hide = true)]
+    McpHost {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
         #[arg(long = "acp")]
         acp_providers: Vec<String>,
     },
@@ -89,7 +108,12 @@ fn main() {
         Command::Mcp {
             data_dir,
             acp_providers,
-        } => block_on(mcp_command(data_dir, acp_providers)),
+            max_access,
+        } => block_on(mcp::run(data_dir, acp_providers, max_access)),
+        Command::McpHost {
+            data_dir,
+            acp_providers,
+        } => block_on(mcp::host(data_dir, acp_providers)),
         Command::Ui {
             data_dir,
             acp_providers,
@@ -108,6 +132,7 @@ impl Cli {
         match self.command.as_ref() {
             Some(Command::Serve { data_dir, .. })
             | Some(Command::Mcp { data_dir, .. })
+            | Some(Command::McpHost { data_dir, .. })
             | Some(Command::Ui { data_dir, .. })
             | Some(Command::Doctor { data_dir }) => {
                 data_dir.clone().unwrap_or_else(default_data_dir)
@@ -179,10 +204,8 @@ fn ui_command(
     acp_providers: Vec<String>,
     connect: Option<String>,
 ) -> CliResult {
-    let appearance = data_dir
-        .clone()
-        .unwrap_or_else(default_data_dir)
-        .join("appearance.json");
+    let data_dir = data_dir.unwrap_or_else(default_data_dir);
+    let appearance = data_dir.join("appearance.json");
     if let Some(url) = connect {
         let auth_token = std::env::var("MERIDIAN_AUTH_TOKEN")
             .map_err(|_| "--connect needs MERIDIAN_AUTH_TOKEN set to the server's master token")?;
@@ -199,9 +222,10 @@ fn ui_command(
         .enable_all()
         .build()?;
     let auth_token = uuid::Uuid::new_v4().simple().to_string();
-    let transport = runtime.block_on(async {
-        let (orchestration, database) = build_runtime(data_dir, acp_providers).await?;
+    let (transport, sharing) = runtime.block_on(async {
+        let (orchestration, database) = mcp::claim_runtime(&data_dir, acp_providers).await?;
         tracing::info!(database = %database.display(), "embedded server ready");
+        let sharing = mcp::share(&data_dir, orchestration.clone()).await;
         let transport = serve(
             orchestration,
             TransportConfig {
@@ -210,7 +234,7 @@ fn ui_command(
             },
         )
         .await?;
-        CliResult::Ok(transport)
+        CliResult::Ok((transport, sharing))
     })?;
     let url = format!("http://{}", transport.local_addr());
 
@@ -219,6 +243,7 @@ fn ui_command(
         appearance,
     );
     runtime.block_on(async {
+        mcp::unshare(sharing).await;
         if tokio::time::timeout(Duration::from_secs(2), transport.shutdown())
             .await
             .is_err()
@@ -236,7 +261,9 @@ async fn serve_command(
     auth_token: Option<String>,
     acp_providers: Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (runtime, database) = build_runtime(data_dir, acp_providers).await?;
+    let data_dir = data_dir.unwrap_or_else(default_data_dir);
+    let (runtime, database) = mcp::claim_runtime(&data_dir, acp_providers).await?;
+    let sharing = mcp::share(&data_dir, runtime.clone()).await;
     let auth_token = auth_token.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
     let transport = serve(
         runtime,
@@ -252,21 +279,22 @@ async fn serve_command(
     println!("database: {}", database.display());
 
     tokio::signal::ctrl_c().await?;
+    mcp::unshare(sharing).await;
     transport.shutdown().await?;
     Ok(())
 }
 
 async fn build_runtime(
-    data_dir: Option<PathBuf>,
+    data_dir: &std::path::Path,
     acp_providers: Vec<String>,
 ) -> Result<(Runtime, PathBuf), Box<dyn std::error::Error>> {
-    let data_dir = data_dir.unwrap_or_else(default_data_dir);
     let database = data_dir.join("state.sqlite");
     let store = Store::open(&database).await?;
-    let (providers, launches) = build_providers(&data_dir, acp_providers)?;
+    let (providers, launches) = build_providers(data_dir, acp_providers)?;
     // Turn snapshots are how the Turns list sees edits no agent reported.
     let checkpoints = std::env::var("MERIDIAN_CHECKPOINTS").as_deref() != Ok("0");
-    let runtime = Runtime::with_workspace(store, providers, data_dir, checkpoints).await?;
+    let runtime =
+        Runtime::with_workspace(store, providers, data_dir.to_owned(), checkpoints).await?;
     runtime.protect_launch_agents(launches).await;
     Ok((runtime, database))
 }
@@ -304,18 +332,6 @@ fn build_providers(
     Ok((providers, launches))
 }
 
-async fn mcp_command(
-    data_dir: Option<PathBuf>,
-    acp_providers: Vec<String>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (runtime, _) = build_runtime(data_dir, acp_providers).await?;
-    let server = McpServer::new(runtime);
-    server
-        .serve(tokio::io::stdin(), tokio::io::stdout())
-        .await?;
-    Ok(())
-}
-
 fn doctor_command(data_dir: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = data_dir.unwrap_or_else(default_data_dir);
     let config_path = data_dir.join("providers.json");
@@ -348,6 +364,10 @@ fn default_data_dir() -> PathBuf {
         return PathBuf::from(home).join(".meridian");
     }
     PathBuf::from(".meridian")
+}
+
+fn parse_access(name: &str) -> Result<RuntimeMode, String> {
+    serde_json::from_value(name.into()).map_err(|_| "unknown access mode".to_owned())
 }
 
 fn parse_acp_provider(spec: &str) -> Result<AcpProviderConfig, Box<dyn std::error::Error>> {

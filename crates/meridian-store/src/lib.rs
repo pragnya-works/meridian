@@ -112,6 +112,9 @@ enum StoreRequest {
     RequeueRunningEffects {
         reply: oneshot::Sender<StoreResult<usize>>,
     },
+    HasRunningEffects {
+        reply: oneshot::Sender<StoreResult<bool>>,
+    },
     ClaimEffects {
         limit: usize,
         reply: oneshot::Sender<StoreResult<Vec<OutboxEffect>>>,
@@ -269,6 +272,9 @@ impl Store {
                 }
                 StoreRequest::RequeueRunningEffects { reply } => {
                     let _ = reply.send(requeue_running_effects(connection));
+                }
+                StoreRequest::HasRunningEffects { reply } => {
+                    let _ = reply.send(has_running_effects(connection));
                 }
                 StoreRequest::ClaimEffects { limit, reply } => {
                     let _ = reply.send(claim_effects(connection, limit));
@@ -460,6 +466,12 @@ impl Store {
 
     pub async fn requeue_running_effects(&self) -> StoreResult<usize> {
         self.send(|reply| StoreRequest::RequeueRunningEffects { reply })
+            .await
+    }
+
+    /// Whether any effect, such as an agent's turn, is under way.
+    pub async fn has_running_effects(&self) -> StoreResult<bool> {
+        self.send(|reply| StoreRequest::HasRunningEffects { reply })
             .await
     }
 
@@ -1461,6 +1473,14 @@ fn claim_effects(connection: &mut Connection, limit: usize) -> StoreResult<Vec<O
     }
     tx.commit()?;
     Ok(effects)
+}
+
+fn has_running_effects(connection: &Connection) -> StoreResult<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM outbox_effects WHERE status='running')",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 fn requeue_running_effects(connection: &mut Connection) -> StoreResult<usize> {

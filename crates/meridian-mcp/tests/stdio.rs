@@ -1,4 +1,4 @@
-use meridian_core::domain::{Message, RunStatus};
+use meridian_core::domain::{Message, RunStatus, RuntimeMode};
 use meridian_core::ids::{MessageId, RunId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, TerminalRunStatus};
 use meridian_mcp::McpServer;
@@ -56,7 +56,7 @@ async fn stdio_mcp_server_creates_threads_and_waits_for_replay_completion() {
     let mut providers = ProviderRegistry::default();
     providers.register(Arc::new(ReplayProvider::default()));
     let runtime = Runtime::new(store, providers).await.unwrap();
-    let server = McpServer::new(runtime);
+    let server = McpServer::new(runtime, RuntimeMode::ApprovalRequired);
 
     let (client_writer, server_reader) = duplex(128 * 1024);
     let (server_writer, client_reader) = duplex(128 * 1024);
@@ -150,7 +150,7 @@ async fn stdio_mcp_server_reports_tool_errors_without_crashing() {
     let runtime = Runtime::new(store, ProviderRegistry::default())
         .await
         .unwrap();
-    let server = McpServer::new(runtime);
+    let server = McpServer::new(runtime, RuntimeMode::ApprovalRequired);
     let (client_writer, server_reader) = duplex(64 * 1024);
     let (server_writer, client_reader) = duplex(64 * 1024);
     tokio::spawn(async move { server.serve(server_reader, server_writer).await });
@@ -298,7 +298,7 @@ async fn stdio_mcp_server_steers_the_running_turn_with_new_and_queued_messages()
     providers.register(Arc::new(SteerableProvider::default()));
     let runtime = Runtime::new(store, providers).await.unwrap();
     let mut events = runtime.subscribe_events();
-    let server = McpServer::new(runtime);
+    let server = McpServer::new(runtime, RuntimeMode::ApprovalRequired);
     let (client_writer, server_reader) = duplex(128 * 1024);
     let (server_writer, client_reader) = duplex(128 * 1024);
     let server_task = tokio::spawn(async move { server.serve(server_reader, server_writer).await });

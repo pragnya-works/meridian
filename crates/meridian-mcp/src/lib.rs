@@ -1,15 +1,20 @@
 //! Model Context Protocol server for orchestrating Meridian threads.
 
+mod lines;
+#[cfg(unix)]
+pub mod sharing;
+
+use lines::{Lines, failure, not_json, request_id, write_line};
+
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode};
 use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
 use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime};
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Duration, timeout};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
-const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
@@ -21,59 +26,92 @@ pub enum McpError {
 
 pub struct McpServer {
     runtime: Runtime,
+    max_access: RuntimeMode,
 }
 
 impl McpServer {
-    pub fn new(runtime: Runtime) -> Self {
-        Self { runtime }
+    /// Serves tools that work with threads up to `max_access`. The client is
+    /// usually an agent, which could otherwise get around its own limits by
+    /// having a freer thread do the work.
+    pub fn new(runtime: Runtime, max_access: RuntimeMode) -> Self {
+        Self {
+            runtime,
+            max_access,
+        }
     }
 
+    /// Refuses access above what this client was given.
+    fn check_access(&self, mode: &RuntimeMode) -> Result<(), String> {
+        if mode.exceeds(Some(&self.max_access)) {
+            return Err(format!(
+                "{} access is above this connection's limit of {}. The user sets the limit with `meridian mcp --max-access`.",
+                access_name(mode),
+                access_name(&self.max_access),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses to put a thread to work that has more access than this client.
+    async fn check_thread(&self, thread_id: &ThreadId) -> Result<(), String> {
+        let state = self
+            .runtime
+            .load_thread(thread_id.clone())
+            .await
+            .map_err(|error| error.to_string())?;
+        // The command itself reports a thread that does not exist.
+        state
+            .thread
+            .map_or(Ok(()), |thread| self.check_access(&thread.runtime_mode))
+    }
+
+    /// Whether a run has ended, and whether it waits for the user.
+    async fn run_state(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+    ) -> Result<(bool, bool), String> {
+        let state = self
+            .runtime
+            .load_thread(thread_id.clone())
+            .await
+            .map_err(|error| error.to_string())?;
+        let ended = state
+            .runs
+            .iter()
+            .any(|run| run.id == *run_id && run.status.is_terminal());
+        let asks = state.runtime_requests.iter().any(|request| {
+            request.run_id.as_ref() == Some(run_id) && request.resolved_at.is_none()
+        });
+        Ok((ended, asks))
+    }
+
+    /// Answers requests from `reader` until it ends.
     pub async fn serve<R, W>(&self, reader: R, mut writer: W) -> Result<(), McpError>
     where
         R: AsyncRead + Send + Unpin,
         W: AsyncWrite + Send + Unpin,
     {
-        let mut reader = reader;
-        let mut bytes = Vec::with_capacity(8192);
-        let mut chunk = [0_u8; 8192];
-        loop {
-            let count = reader.read(&mut chunk).await?;
-            if count == 0 {
-                if !bytes.is_empty() {
-                    self.process_line(&bytes, &mut writer).await?;
-                }
-                return Ok(());
-            }
-            bytes.extend_from_slice(&chunk[..count]);
-            if bytes.len() > MAX_MESSAGE_BYTES {
-                return Ok(());
-            }
-            while let Some(position) = bytes.iter().position(|byte| *byte == b'\n') {
-                let line = bytes.drain(..=position).collect::<Vec<_>>();
-                self.process_line(&line[..line.len() - 1], &mut writer)
-                    .await?;
-            }
+        let mut lines = Lines::new(reader);
+        while let Some(line) = lines.next().await? {
+            self.process_line(&line, &mut writer).await?;
         }
+        Ok(())
     }
 
     async fn process_line<W>(&self, line: &[u8], writer: &mut W) -> Result<(), McpError>
     where
         W: AsyncWrite + Send + Unpin,
     {
-        let line = String::from_utf8_lossy(line).trim().to_owned();
-        if line.is_empty() {
-            return Ok(());
-        }
-        let message: Value = serde_json::from_str(&line)?;
-        if message.get("method").is_none() {
-            return Ok(());
-        }
-        let method = message["method"].as_str().unwrap_or_default();
-        let id = message.get("id").cloned();
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
-        let Some(id) = id else {
+        let message: Value = match serde_json::from_slice(line) {
+            Ok(message) => message,
+            Err(_) => return write_line(writer, &not_json()).await,
+        };
+        let Some(id) = request_id(&message) else {
             return Ok(());
         };
+        let method = message["method"].as_str().unwrap_or_default();
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
         let response = match method {
             "initialize" => success(
                 id,
@@ -84,19 +122,11 @@ impl McpServer {
                 }),
             ),
             "ping" => success(id, json!({})),
-            "tools/list" => success(id, json!({ "tools": tool_definitions() })),
+            "tools/list" => success(id, json!({ "tools": tool_definitions(&self.max_access) })),
             "tools/call" => self.call_tool(id, params).await,
-            _ => json!({
-                "jsonrpc":"2.0",
-                "id":id,
-                "error":{"code":-32601,"message":format!("method not found: {method}")}
-            }),
+            _ => failure(id, -32601, &format!("method not found: {method}")),
         };
-        let mut output = serde_json::to_vec(&response)?;
-        output.push(b'\n');
-        writer.write_all(&output).await?;
-        writer.flush().await?;
-        Ok(())
+        write_line(writer, &response).await
     }
 
     async fn call_tool(&self, id: Value, params: Value) -> Value {
@@ -161,6 +191,12 @@ impl McpServer {
         let provider_instance_id = optional_string(&arguments, "providerInstanceId")
             .unwrap_or_else(|| "replay".to_owned());
         let model = optional_string(&arguments, "model");
+        let runtime_mode = match arguments.get("runtimeMode") {
+            None | Some(Value::Null) => self.max_access.clone(),
+            Some(mode) => serde_json::from_value(mode.clone())
+                .map_err(|_| format!("unknown runtimeMode: {mode}"))?,
+        };
+        self.check_access(&runtime_mode)?;
         let initial_message =
             optional_string(&arguments, "initialMessage").map(|text| MessageInput {
                 message_id: MessageId::new(),
@@ -169,6 +205,7 @@ impl McpServer {
                 output_schema: None,
             });
         let thread_id = ThreadId::new();
+        let access = runtime_mode.clone();
         self.runtime
             .create_thread(CreateThreadInput {
                 thread_id: thread_id.clone(),
@@ -179,7 +216,7 @@ impl McpServer {
                     model,
                     options: Default::default(),
                 },
-                runtime_mode: RuntimeMode::FullAccess,
+                runtime_mode,
                 interaction_mode: InteractionMode::Default,
                 branch: None,
                 worktree_path: None,
@@ -188,7 +225,7 @@ impl McpServer {
             })
             .await
             .map_err(|error| error.to_string())?;
-        Ok(json!({ "threadId": thread_id }))
+        Ok(json!({ "threadId": thread_id, "runtimeMode": access }))
     }
 
     async fn thread_list(&self) -> Result<Value, String> {
@@ -224,6 +261,7 @@ impl McpServer {
             .and_then(Value::as_u64)
             .unwrap_or(45_000)
             .min(45_000);
+        self.check_thread(&thread_id).await?;
         let message_id = MessageId::new();
         let mut events = self.runtime.subscribe_events();
         self.runtime
@@ -249,7 +287,7 @@ impl McpServer {
             .map(|run| run.id.clone())
             .ok_or_else(|| "dispatched run missing from projection".to_owned())?;
 
-        timeout(Duration::from_millis(timeout_ms), async {
+        let finished = timeout(Duration::from_millis(timeout_ms), async {
             loop {
                 match events.recv().await {
                     Ok(batch) => {
@@ -263,15 +301,28 @@ impl McpServer {
                             return Ok::<(), String>(());
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    // The run may have ended among the events that were missed.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if self.run_state(&thread_id, &run_id).await?.0 {
+                            return Ok(());
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         return Err("event stream closed".to_owned());
                     }
                 }
             }
         })
-        .await
-        .map_err(|_| "timed out waiting for run completion".to_owned())??;
+        .await;
+        let Ok(finished) = finished else {
+            return Err(if self.run_state(&thread_id, &run_id).await?.1 {
+                "timed out: the run is waiting for the user's approval or answer in Meridian"
+            } else {
+                "timed out waiting for run completion"
+            }
+            .to_owned());
+        };
+        finished?;
         let state = self
             .runtime
             .load_thread(thread_id.clone())
@@ -291,6 +342,7 @@ impl McpServer {
         let run_id = RunId::parse(required_string(&arguments, "runId")?)
             .map_err(|error| error.to_string())?;
         let text = required_string(&arguments, "text")?;
+        self.check_thread(&thread_id).await?;
         let message_id = MessageId::new();
         self.runtime
             .steer_message(
@@ -313,6 +365,7 @@ impl McpServer {
             .map_err(|error| error.to_string())?;
         let target_run_id = RunId::parse(required_string(&arguments, "targetRunId")?)
             .map_err(|error| error.to_string())?;
+        self.check_thread(&thread_id).await?;
         self.runtime
             .steer_queued_run(thread_id, run_id, target_run_id)
             .await
@@ -342,6 +395,7 @@ impl McpServer {
             .and_then(Value::as_str)
             .ok_or("missing required string argument `text`")?
             .to_owned();
+        self.check_thread(&thread_id).await?;
         self.runtime
             .edit_queued_run(thread_id, run_id, text)
             .await
@@ -352,6 +406,7 @@ impl McpServer {
     async fn queue_resume(&self, arguments: Value) -> Result<Value, String> {
         let thread_id = ThreadId::parse(required_string(&arguments, "threadId")?)
             .map_err(|error| error.to_string())?;
+        self.check_thread(&thread_id).await?;
         self.runtime
             .resume_queue(thread_id)
             .await
@@ -381,7 +436,24 @@ fn optional_string(arguments: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn tool_definitions() -> Value {
+const ACCESS: [RuntimeMode; 4] = [
+    RuntimeMode::ApprovalRequired,
+    RuntimeMode::AutoAcceptEdits,
+    RuntimeMode::Auto,
+    RuntimeMode::FullAccess,
+];
+
+/// How a mode is written in tool arguments and on the command line.
+pub fn access_name(mode: &RuntimeMode) -> String {
+    let name = serde_json::to_value(mode).unwrap_or_default();
+    name.as_str().unwrap_or_default().to_owned()
+}
+
+fn tool_definitions(max_access: &RuntimeMode) -> Value {
+    let allowed = ACCESS
+        .iter()
+        .filter(|mode| !mode.exceeds(Some(max_access)))
+        .collect::<Vec<_>>();
     json!([
         {
             "name": "meridian_project_create",
@@ -405,6 +477,11 @@ fn tool_definitions() -> Value {
                     "title": { "type": "string" },
                     "providerInstanceId": { "type": "string" },
                     "model": { "type": "string" },
+                    "runtimeMode": {
+                        "type": "string",
+                        "enum": allowed,
+                        "description": "What the agent may do without asking the user. Defaults to the most this connection allows."
+                    },
                     "initialMessage": { "type": "string" }
                 },
                 "required": ["projectId", "title"]

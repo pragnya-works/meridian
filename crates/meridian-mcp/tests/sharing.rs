@@ -1,0 +1,244 @@
+//! One runtime, shared over the socket in the data directory.
+#![cfg(unix)]
+
+use meridian_core::domain::RuntimeMode;
+use meridian_mcp::sharing::{self, Host, Link, SharingError, Tenure};
+use meridian_provider::{
+    ProviderCapabilities, ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent,
+    ProviderRegistry, ProviderTurnRequest,
+};
+use meridian_server::Runtime;
+use meridian_store::Store;
+use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, duplex};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{Notify, mpsc};
+use tokio::task::{JoinHandle, LocalSet, spawn_local};
+use tokio::time::timeout;
+
+const ACCESS: RuntimeMode = RuntimeMode::ApprovalRequired;
+const DEADLINE: Duration = Duration::from_secs(20);
+
+/// Works for as long as the test lets it.
+#[derive(Default)]
+struct HeldProvider {
+    started: Notify,
+}
+
+#[async_trait::async_trait]
+impl ProviderDriver for HeldProvider {
+    fn instance_id(&self) -> &str {
+        "held"
+    }
+
+    fn descriptor(&self) -> ProviderDescriptor {
+        ProviderDescriptor {
+            instance_id: "held".into(),
+            display_name: "Held".into(),
+            driver: "test".into(),
+            capabilities: ProviderCapabilities::default(),
+        }
+    }
+
+    async fn start_turn(
+        &self,
+        _request: ProviderTurnRequest,
+        _events: mpsc::Sender<ProviderEvent>,
+    ) -> Result<(), ProviderError> {
+        self.started.notify_one();
+        std::future::pending().await
+    }
+}
+
+async fn host(data_dir: &Path, provider: Arc<HeldProvider>) -> (Runtime, JoinHandle<()>) {
+    let mut providers = ProviderRegistry::default();
+    providers.register(provider);
+    let store = Store::open_in_memory().await.unwrap();
+    let runtime = Runtime::new(store, providers).await.unwrap();
+    let host = Host::bind(data_dir, runtime.clone(), Tenure::Interim)
+        .await
+        .unwrap();
+    let running = tokio::spawn(async move { host.run().await.unwrap() });
+    (runtime, running)
+}
+
+/// An MCP client whose messages are passed on to the owner of `data_dir`.
+struct Client {
+    writer: DuplexStream,
+    lines: Lines<BufReader<DuplexStream>>,
+}
+
+impl Client {
+    async fn connect(data_dir: &Path) -> Self {
+        let (writer, input) = duplex(64 * 1024);
+        let (output, reader) = duplex(64 * 1024);
+        let data_dir = data_dir.to_owned();
+        let link = open(&data_dir).await.unwrap();
+        spawn_local(async move {
+            let connect = async || open(&data_dir).await;
+            sharing::relay(input, output, link, connect).await.unwrap();
+        });
+        Self {
+            writer,
+            lines: BufReader::new(reader).lines(),
+        }
+    }
+
+    async fn ask(&mut self, method: &str, params: Value) -> Value {
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let line = format!("{message}\n");
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+        let answer = timeout(DEADLINE, self.lines.next_line()).await.unwrap();
+        serde_json::from_str(&answer.unwrap().unwrap()).unwrap()
+    }
+
+    async fn tool(&mut self, name: &str, arguments: Value) -> Value {
+        let params = json!({"name": name, "arguments": arguments});
+        let result = &self.ask("tools/call", params).await["result"];
+        assert_ne!(result["isError"], true, "{name} failed: {result}");
+        result["structuredContent"].clone()
+    }
+}
+
+async fn open(data_dir: &Path) -> Result<Link, String> {
+    let link = sharing::connect(data_dir, ACCESS).await;
+    link.map_err(|error| error.to_string())?
+        .ok_or_else(|| "nobody owns the database".to_owned())
+}
+
+#[tokio::test]
+async fn a_host_keeps_the_database_while_an_agent_works() {
+    LocalSet::new().run_until(async {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(HeldProvider::default());
+    let (_runtime, running) = host(dir.path(), provider.clone()).await;
+    let mut client = Client::connect(dir.path()).await;
+    let project = client
+        .tool(
+            "meridian_project_create",
+            json!({"title": "Held", "workspaceRoot": "/tmp/meridian-held"}),
+        )
+        .await;
+    let thread = client
+        .tool(
+            "meridian_thread_create",
+            json!({"projectId": project["projectId"], "title": "Held", "providerInstanceId": "held"}),
+        )
+        .await;
+    client
+        .tool(
+            "meridian_message_send",
+            json!({"threadId": thread["threadId"], "text": "Go"}),
+        )
+        .await;
+    timeout(DEADLINE, provider.started.notified())
+        .await
+        .unwrap();
+
+    let refused = sharing::take_over(dir.path()).await;
+    assert!(matches!(&refused, Err(SharingError::Refused(why)) if why.contains("still working")));
+    // Nothing changed for the client that uses it.
+    client
+        .tool(
+            "meridian_thread_read",
+            json!({"threadId": thread["threadId"]}),
+        )
+        .await;
+
+    assert!(!running.is_finished());
+    }).await;
+}
+
+#[tokio::test]
+async fn an_idle_host_gives_the_database_up_despite_its_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_runtime, running) = host(dir.path(), Arc::default()).await;
+    let _client = open(dir.path()).await.unwrap();
+    let taken = timeout(DEADLINE, sharing::take_over(dir.path())).await;
+    taken.unwrap().unwrap();
+    timeout(DEADLINE, running).await.unwrap().unwrap();
+    assert!(!dir.path().join("mcp.sock").exists());
+}
+
+#[tokio::test]
+async fn a_host_that_nobody_uses_quits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_runtime, running) = host(dir.path(), Arc::default()).await;
+    drop(open(dir.path()).await.unwrap());
+    timeout(DEADLINE, running).await.unwrap().unwrap();
+    assert!(matches!(
+        sharing::connect(dir.path(), ACCESS).await,
+        Ok(None)
+    ));
+    // With nobody there, the database is free to take.
+    sharing::take_over(dir.path()).await.unwrap();
+}
+
+#[tokio::test]
+async fn clients_that_want_something_else_are_turned_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_runtime, _running) = host(dir.path(), Arc::default()).await;
+    let socket = dir.path().join("mcp.sock");
+    let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    for hello in [
+        r#"{"want":"everything"}"#,
+        r#"{"want":"tools"}"#,
+        r#"{"want":"tools","maxAccess":"root"}"#,
+        "not json",
+    ] {
+        let mut stream = UnixStream::connect(&socket).await.unwrap();
+        let tools = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let said = format!("{hello}\n{tools}\n");
+        stream.write_all(said.as_bytes()).await.unwrap();
+        let mut lines = BufReader::new(stream).lines();
+        let reply = timeout(DEADLINE, lines.next_line()).await.unwrap();
+        let reply: Value = serde_json::from_str(&reply.unwrap().unwrap()).unwrap();
+        assert!(reply["error"].is_string(), "{hello} got {reply}");
+        // It is turned away before it can use a tool.
+        let more = timeout(DEADLINE, lines.next_line()).await.unwrap();
+        assert!(!matches!(more, Ok(Some(_))), "{hello} was let in");
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_the_owner_took_with_it_is_not_repeated() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = UnixListener::bind(dir.path().join("mcp.sock")).unwrap();
+            let owner = tokio::spawn(async move {
+                let mut received = Vec::new();
+                for answers in [false, true] {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let (reader, mut writer) = stream.into_split();
+                    let mut lines = BufReader::new(reader).lines();
+                    lines.next_line().await.unwrap().unwrap();
+                    writer.write_all(b"{}\n").await.unwrap();
+                    let request = lines.next_line().await.unwrap().unwrap();
+                    let request: Value = serde_json::from_str(&request).unwrap();
+                    received.push(request["method"].clone());
+                    if answers {
+                        let answer = json!({"jsonrpc": "2.0", "id": 1, "result": "here"});
+                        let line = format!("{answer}\n");
+                        writer.write_all(line.as_bytes()).await.unwrap();
+                    }
+                }
+                received
+            });
+
+            let mut client = Client::connect(dir.path()).await;
+            let lost = client.ask("first", json!({})).await;
+            let why = lost["error"]["message"].as_str().unwrap();
+            assert!(why.contains("may have taken effect"), "{why}");
+            // The next one goes to the owner that came after.
+            assert_eq!(client.ask("second", json!({})).await["result"], "here");
+            assert_eq!(owner.await.unwrap(), ["first", "second"]);
+        })
+        .await;
+}

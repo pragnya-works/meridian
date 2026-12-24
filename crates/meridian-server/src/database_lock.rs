@@ -13,7 +13,7 @@
 //!   channel closing, and then takes over. A runtime that is still alive is
 //!   refused at once, as is another process.
 
-use crate::{RuntimeError, RuntimeResult};
+use crate::{Runtime, RuntimeError, RuntimeResult};
 use meridian_store::Store;
 use std::collections::HashMap;
 use std::fs::File;
@@ -91,6 +91,24 @@ impl DatabaseLock {
                 return Err(already_running());
             }
         }
+    }
+}
+
+impl Runtime {
+    /// Whether giving the database up now would cut work short, such as an
+    /// agent's turn. What only waits to start is kept for the next owner.
+    pub async fn is_working(&self) -> RuntimeResult<bool> {
+        Ok(self.store.has_running_effects().await?)
+    }
+}
+
+impl RuntimeError {
+    /// Whether another runtime owns the database.
+    pub fn is_already_running(&self) -> bool {
+        matches!(
+            self,
+            Self::Store(meridian_store::StoreError::RuntimeAlreadyRunning)
+        )
     }
 }
 

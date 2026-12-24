@@ -2,19 +2,12 @@
 
 Compared with [T3 Code](https://github.com/pingdotgg/t3code) at `8c08da1f`, 24 December 2026. Priority order is a judgement call.
 
-## P0: broken or unsafe today
-
-| Gap | Impact |
-|---|---|
-| `meridian mcp` threads always get Full access | A restricted agent given these tools could start an unrestricted one |
-| `meridian mcp` cannot share the app's database | It will not start while the app is open |
-
 ## P1: core product
 
 | Missing | What to build |
 |---|---|
 | Agent delegation | Give agents orchestration tools from the running server, with permission, depth and concurrency limits |
-| Sub-agent UI | Parent and child threads, live status, stop, child approvals |
+| Sub-agent control | Stop or message one sub-agent from the Agents panel |
 | Revert to checkpoint | Restore files from the turn snapshots Meridian already takes |
 | Finding things | Thread search and a command palette |
 | Notifications | Alert when an agent finishes, fails or needs approval |

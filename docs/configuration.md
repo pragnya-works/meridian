@@ -1,12 +1,29 @@
 # Host configuration
 
-The desktop starts a private server by default. The data directory is `~/.meridian` unless you set `MERIDIAN_HOME` or pass `--data-dir`. Run only one runtime per database.
+The desktop starts a private server by default. The data directory is `~/.meridian` unless you set `MERIDIAN_HOME` or pass `--data-dir`. Only one runtime can use a data directory at a time. The desktop and `meridian serve` hold on to theirs until you quit them.
 
 ## Standalone server and MCP
 
 Run `meridian serve` to share a runtime or leave it running after closing the desktop. The server binds to `127.0.0.1:7373` by default and prints its master auth token. Set `MERIDIAN_AUTH_TOKEN` for the client, then run `meridian ui --connect ws://127.0.0.1:7373`. Use TLS if you connect from another machine.
 
 Run `meridian mcp` to expose project, thread, and message tools over stdio. When running from source, use `cargo run -p meridian-cli --` in place of `meridian`.
+
+MCP clients work while Meridian is open. They use the runtime of the desktop or `meridian serve`, so what they do shows up there right away, and you approve requests there. With neither running, `meridian mcp` starts a runtime in the background. It quits shortly after its last client and makes way when you open the desktop, unless an agent is still working. `--acp` only applies to a runtime that `meridian mcp` starts.
+
+A client's threads ask for approval by default. To allow more, pass `--max-access` with `auto-accept-edits`, `auto`, or `full-access`. This is the most any thread can have that the client creates or sends messages to. The client can ask for less with `runtimeMode` when it creates a thread. Only you can raise the limit, because it is part of the command that starts the server:
+
+```json
+{
+  "mcpServers": {
+    "meridian": {
+      "command": "meridian",
+      "args": ["mcp", "--max-access", "auto-accept-edits"]
+    }
+  }
+}
+```
+
+The connection goes through `mcp.sock` in the data directory, which only your user account can open.
 
 ## Archived threads
 
