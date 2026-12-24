@@ -1,4 +1,5 @@
-use crate::{Runtime, RuntimeError, RuntimeResult};
+use crate::Runtime;
+use crate::error::{RuntimeError, RuntimeResult};
 use base64::Engine;
 use file_format::FileFormat;
 use meridian_core::domain::ThreadState;

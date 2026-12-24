@@ -1,4 +1,5 @@
-use crate::{Runtime, RuntimeError, RuntimeResult};
+use crate::Runtime;
+use crate::error::{RuntimeError, RuntimeResult};
 use meridian_store::Store;
 use std::collections::HashMap;
 use std::fs::File;

@@ -1,4 +1,5 @@
-use super::{RuntimeError, RuntimeResult, WorkspaceEffects};
+use super::actor::WorkspaceEffects;
+use super::error::{RuntimeError, RuntimeResult};
 use crate::checkpoint::evidence::Evidence;
 use crate::checkpoint::{CheckpointStore, Turn};
 use meridian_core::domain::{Project, Thread, TurnItem};

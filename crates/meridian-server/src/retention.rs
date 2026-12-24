@@ -1,7 +1,7 @@
+use crate::actor::{RuntimeRequest, WorkspaceEffects, submit_accepted};
+use crate::error::{RuntimeError, RuntimeResult};
 use crate::terminal::TerminalService;
-use crate::{
-    RuntimeError, RuntimeRequest, RuntimeResult, WorkspaceEffects, submit_accepted, worktree,
-};
+use crate::worktree;
 use chrono::{DateTime, Utc};
 use meridian_core::domain::Thread;
 use meridian_core::ids::CommandId;

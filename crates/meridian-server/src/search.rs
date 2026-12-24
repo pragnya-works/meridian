@@ -1,4 +1,5 @@
-use crate::{Runtime, RuntimeResult};
+use crate::Runtime;
+use crate::error::RuntimeResult;
 use meridian_core::search::SearchQuery;
 use meridian_store::MessageMatches;
 

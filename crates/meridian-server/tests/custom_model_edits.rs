@@ -1,158 +1,30 @@
 #![cfg(unix)]
 
-use axum::extract::{OriginalUri, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing::post};
-use futures_util::{SinkExt, StreamExt};
-use meridian_provider::ProviderRegistry;
+#[path = "custom_model_edits/endpoint.rs"]
+mod endpoint;
+
+use axum::Router;
+use axum::routing::post;
+use endpoint::{
+    Probe, Probes, listen, open, probe_each_api, recording_endpoint, request, strict_endpoint,
+};
 use meridian_server::Runtime;
 use meridian_server::custom_models::{
     ApiKey, CustomModelEdit, CustomModelInput, CustomModelSettings, CustomReasoning, ModelProtocol,
     SavedCustomModel,
 };
-use meridian_server::transport::{ServerEnvelope, TransportConfig, serve};
-use meridian_store::Store;
+use meridian_server::transport::{TransportConfig, serve};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use uuid::Uuid;
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-async fn listen(app: Router) -> (SocketAddr, JoinHandle<std::io::Result<()>>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let upstream = tokio::spawn(axum::serve(listener, app).into_future());
-    (address, upstream)
-}
-
-async fn open(data: &tempfile::TempDir) -> Runtime {
-    Runtime::with_workspace(
-        Store::open_in_memory().await.unwrap(),
-        ProviderRegistry::default(),
-        data.path().into(),
-        false,
-    )
-    .await
-    .unwrap()
-}
-
-async fn strict_endpoint(
-    State(key): State<String>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    let openai = uri.path() == "/v1/chat/completions";
-    let authorized = if openai {
-        headers.get("authorization").and_then(|v| v.to_str().ok()) == Some(&format!("Bearer {key}"))
-    } else {
-        assert_eq!(uri.path(), "/v1/messages");
-        assert_eq!(headers["anthropic-version"], "2023-06-01");
-        headers.get("x-api-key").and_then(|v| v.to_str().ok()) == Some(&key)
-    };
-    assert_eq!(
-        body["messages"],
-        json!([{"role": "user", "content": "Reply with OK."}])
-    );
-    assert_eq!(body["stream"], false);
-    if !authorized {
-        return (StatusCode::UNAUTHORIZED, key).into_response();
-    }
-    match body["model"].as_str().unwrap() {
-        "missing" => return StatusCode::NOT_FOUND.into_response(),
-        "malformed" => return Json(json!({"ready": true})).into_response(),
-        "vendor/model" => {}
-        _ => panic!("unexpected model for test"),
-    }
-    if openai && body.get("max_completion_tokens").is_some() {
-        assert_eq!(body["max_completion_tokens"], 64);
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": {"param": "max_completion_tokens"}})),
-        )
-            .into_response();
-    }
-    assert_eq!(body["max_tokens"], 64);
-    Json(if openai {
-        json!({"choices": [{"message": {"role": "assistant", "content": "OK"}}]})
-    } else {
-        json!({"type": "message", "role": "assistant", "content": [{"type": "text", "text": "OK"}]})
-    })
-    .into_response()
-}
-
-async fn request(socket: &mut Socket, method: &str, params: Value) -> Result<Value, String> {
-    let request = json!({"id": "request", "method": method, "params": params});
-    socket
-        .send(Message::Text(request.to_string().into()))
-        .await
-        .unwrap();
-    loop {
-        let message = socket
-            .next()
-            .await
-            .expect("socket closed")
-            .expect("socket error");
-        let Message::Text(text) = message else {
-            continue;
-        };
-        let ServerEnvelope::Response { result, error, .. } =
-            serde_json::from_str(&text).expect("invalid server envelope")
-        else {
-            panic!("expected a response to {method}");
-        };
-        return match error {
-            Some(error) => {
-                assert!(result.is_none());
-                Err(error.message)
-            }
-            None => Ok(result.expect("a response has a result or an error")),
-        };
-    }
-}
-
-async fn probe_each_api(socket: &mut Socket, endpoint: &str, key: &str) {
-    for protocol in [ModelProtocol::OpenAi, ModelProtocol::Anthropic] {
-        for (model, use_key, expected_error) in [
-            ("vendor/model", true, None),
-            ("vendor/model", false, Some("rejected the API key")),
-            ("missing", true, Some("was not found")),
-            ("malformed", true, Some("selected API format")),
-        ] {
-            let input = CustomModelEdit {
-                settings: CustomModelSettings {
-                    model: model.into(),
-                    protocol,
-                    endpoint: endpoint.to_owned(),
-                    ..CustomModelSettings::default()
-                },
-                api_key: if use_key {
-                    ApiKey::Entered(key.to_owned())
-                } else {
-                    ApiKey::Keyless
-                },
-                ..CustomModelEdit::default()
-            };
-            let reply = request(socket, "provider.testCustomModel", json!(input)).await;
-            match expected_error {
-                Some(expected) => {
-                    let message = reply.unwrap_err();
-                    assert!(!message.contains(key));
-                    assert!(message.contains(expected), "{message}");
-                }
-                None => assert_eq!(reply, Ok(json!(true))),
-            }
-        }
-    }
-}
 
 async fn refuse_edits(socket: &mut Socket, endpoint: &str, key: &str) {
     let unsaved = CustomModelEdit {
@@ -231,31 +103,6 @@ async fn custom_model_probe_validates_both_apis_without_saving() {
     })
     .await
     .expect("connection probe did not settle");
-}
-
-#[derive(Debug, PartialEq)]
-struct Probe {
-    path: String,
-    authorization: Option<String>,
-    model: String,
-}
-
-type Probes = Arc<Mutex<Vec<Probe>>>;
-
-async fn recording_endpoint(
-    State(probes): State<Probes>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Json<Value> {
-    probes.lock().unwrap().push(Probe {
-        path: uri.path().to_owned(),
-        authorization: headers
-            .get(header::AUTHORIZATION)
-            .map(|value| value.to_str().unwrap().to_owned()),
-        model: body["model"].as_str().unwrap().to_owned(),
-    });
-    Json(json!({"choices": [{"message": {"role": "assistant", "content": "OK"}}]}))
 }
 
 struct Saved {

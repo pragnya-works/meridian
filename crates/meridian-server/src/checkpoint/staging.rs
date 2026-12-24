@@ -1,5 +1,14 @@
-use std::borrow::Cow;
-use std::io::{BufRead, BufReader, Read, Write};
+mod patch;
+mod paths;
+mod stand_ins;
+
+pub(super) use patch::fit_patch;
+use patch::{MAX_PATCH_READ, Patch};
+use paths::path_bytes;
+pub(super) use paths::{is_file_at, path_from_bytes, records};
+use stand_ins::StandIn;
+pub(super) use stand_ins::{is_stand_in, stand_in_text};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -25,84 +34,6 @@ pub(super) const UNTRACKED_FOLDERS: [&str; 7] = [
     ".venv",
 ];
 
-const MAX_PATCH_READ: u64 = 64 * 1024 * 1024;
-
-struct Patch {
-    limit: usize,
-    kept: Vec<u8>,
-    file: Vec<u8>,
-    over: bool,
-    spare: Vec<u8>,
-}
-
-impl Patch {
-    fn new(limit: usize) -> Self {
-        Self {
-            limit,
-            kept: Vec::new(),
-            file: Vec::new(),
-            over: false,
-            spare: Vec::new(),
-        }
-    }
-
-    fn read(&mut self, mut source: impl BufRead) -> std::io::Result<u64> {
-        let longest = self.limit as u64 + 1;
-        let mut line = Vec::new();
-        let mut total = 0;
-        let mut inside_line = false;
-        loop {
-            line.clear();
-            let read = source.by_ref().take(longest).read_until(b'\n', &mut line)?;
-            if read == 0 {
-                return Ok(total);
-            }
-            total += read as u64;
-            if !inside_line {
-                self.line(&line);
-            }
-            inside_line = !line.ends_with(b"\n");
-        }
-    }
-
-    fn line(&mut self, line: &[u8]) {
-        if line.starts_with(b"diff --git ") {
-            self.end_file();
-        }
-        self.over |= self.file.len() + line.len() > self.limit;
-        if !self.over {
-            self.file.extend_from_slice(line);
-        }
-    }
-
-    fn end_file(&mut self) {
-        if !self.over && self.kept.len() + self.file.len() <= self.limit {
-            self.kept.append(&mut self.file);
-        } else if self.spare.is_empty() {
-            self.spare = std::mem::take(&mut self.file);
-        }
-        self.file.clear();
-        self.over = false;
-    }
-
-    fn finish(mut self) -> String {
-        self.end_file();
-        let room = (self.limit - self.kept.len()).min(self.spare.len());
-        if let Some(end) = self.spare[..room].iter().rposition(|byte| *byte == b'\n') {
-            self.kept.extend_from_slice(&self.spare[..=end]);
-        }
-        String::from_utf8_lossy(&self.kept).into_owned()
-    }
-}
-
-pub(super) fn fit_patch(patch: &str, limit: usize) -> String {
-    let mut fitted = Patch::new(limit);
-    for line in patch.split_inclusive('\n') {
-        fitted.line(line.as_bytes());
-    }
-    fitted.finish()
-}
-
 const ATTRIBUTES: &str = "* -text -ident -filter !working-tree-encoding\n";
 
 #[derive(Debug)]
@@ -123,42 +54,6 @@ impl From<Unstaged> for String {
             Unstaged::Refused(error) | Unstaged::Git(error) => error,
         }
     }
-}
-
-pub(super) fn stand_in_text(reason: &str, size: u64, modified: Option<u128>) -> String {
-    let mut text =
-        format!("{reason}: recorded by size and time, not content.\nSize: {size} bytes\n");
-    if let Some(modified) = modified {
-        text.push_str(&format!("Modified: {modified}\n"));
-    }
-    text
-}
-
-pub(super) fn is_stand_in(content: &[u8]) -> bool {
-    const LONGEST: usize = 256;
-    let Some(text) = (content.len() <= LONGEST)
-        .then(|| std::str::from_utf8(content).ok())
-        .flatten()
-    else {
-        return false;
-    };
-    let mut lines = text.lines();
-    lines
-        .next()
-        .is_some_and(|line| line.ends_with(": recorded by size and time, not content."))
-        && lines
-            .next()
-            .is_some_and(|line| line.starts_with("Size: ") && line.ends_with(" bytes"))
-        && lines
-            .next()
-            .is_none_or(|line| line.starts_with("Modified: "))
-        && lines.next().is_none()
-}
-
-struct StandIn {
-    path: Vec<u8>,
-    metadata: std::fs::Metadata,
-    reason: String,
 }
 
 pub(super) struct Base {
@@ -403,42 +298,6 @@ impl Base {
         self.git_with_pathspecs(&["add", "-A"], &pathspecs)
     }
 
-    fn add_stand_ins(&self, files: &[StandIn]) -> Result<(), String> {
-        if files.is_empty() {
-            return Ok(());
-        }
-        let mut entries = Vec::new();
-        for file in files {
-            let modified = file
-                .metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |time| time.as_nanos());
-            let text = stand_in_text(&file.reason, file.metadata.len(), Some(modified));
-            let blob = self.git_bytes(
-                &["hash-object", "-w", "--stdin"],
-                Some(text.as_bytes()),
-                false,
-            )?;
-            let mode = if is_executable(&file.metadata) {
-                "100755"
-            } else {
-                "100644"
-            };
-            let blob = String::from_utf8_lossy(&blob);
-            entries.extend_from_slice(format!("{mode} {}\t", blob.trim()).as_bytes());
-            entries.extend_from_slice(&file.path);
-            entries.push(0);
-        }
-        self.git_bytes(
-            &["update-index", "-z", "--index-info"],
-            Some(&entries),
-            true,
-        )
-        .map(drop)
-    }
-
     fn ignored<'a>(&self, nested: &'a [PathBuf]) -> Result<Vec<&'a PathBuf>, String> {
         let mut ignored = Vec::new();
         for path in nested {
@@ -586,50 +445,4 @@ impl Base {
             Ok(None)
         }
     }
-}
-
-pub(super) fn is_file_at(workspace: &Path, path: &[u8]) -> bool {
-    match std::fs::symlink_metadata(workspace.join(path_from_bytes(path))) {
-        Ok(metadata) => !metadata.is_dir(),
-        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
-    }
-}
-
-pub(super) fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {
-    output
-        .split(|byte| *byte == 0)
-        .filter(|record| !record.is_empty())
-}
-
-#[cfg(unix)]
-fn path_bytes(path: &Path) -> Cow<'_, [u8]> {
-    use std::os::unix::ffi::OsStrExt;
-    Cow::Borrowed(path.as_os_str().as_bytes())
-}
-
-#[cfg(not(unix))]
-fn path_bytes(path: &Path) -> Cow<'_, [u8]> {
-    Cow::Owned(path.to_string_lossy().replace('\\', "/").into_bytes())
-}
-
-#[cfg(unix)]
-pub(super) fn path_from_bytes(path: &[u8]) -> Cow<'_, Path> {
-    use std::os::unix::ffi::OsStrExt;
-    Cow::Borrowed(Path::new(std::ffi::OsStr::from_bytes(path)))
-}
-
-#[cfg(not(unix))]
-pub(super) fn path_from_bytes(path: &[u8]) -> Cow<'_, Path> {
-    Cow::Owned(PathBuf::from(String::from_utf8_lossy(path).into_owned()))
-}
-
-#[cfg(unix)]
-fn is_executable(metadata: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    metadata.permissions().mode() & 0o111 != 0
-}
-
-#[cfg(not(unix))]
-fn is_executable(_: &std::fs::Metadata) -> bool {
-    false
 }

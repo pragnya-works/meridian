@@ -1,8 +1,9 @@
 use super::elsewhere::{Inside, Origin, origin, real};
+use super::patches::{display_path, join_patches, prefix_diff};
 use super::staging::{Base, UNTRACKED_FOLDERS, Unstaged, fit_patch};
 use super::{
-    Checkout, CheckpointStore, EMPTY_TREE, GC, UNUSED_INDEX, display_path, index_path,
-    join_patches, join_relative, prefix_diff, private_folder,
+    Checkout, CheckpointStore, EMPTY_TREE, GC, UNUSED_INDEX, index_path, join_relative,
+    private_folder,
 };
 use meridian_core::domain::CheckpointFile;
 use meridian_core::orchestration::CheckpointCapture;
