@@ -29,9 +29,11 @@ fn launched_threads(item: &Value) -> Vec<&str> {
         item["tool"].as_str(),
         item["kind"].as_str(),
     ) {
-        (Some("collabAgentToolCall"), Some("spawnAgent" | "resumeAgent" | "sendInput"), _) => {
-            item["receiverThreadIds"].as_array().map(Vec::as_slice)
-        }
+        (
+            Some("collabAgentToolCall"),
+            Some("spawnAgent" | "resumeAgent" | "sendInput" | "followupTask"),
+            _,
+        ) => item["receiverThreadIds"].as_array().map(Vec::as_slice),
         (Some("subAgentActivity"), _, Some("started" | "interacted")) => {
             item.get("agentThreadId").map(std::slice::from_ref)
         }
@@ -122,7 +124,12 @@ impl CodexTurn {
         let (Some(turn_id), Some(agent)) = (turn_id, self.sub_agents.get_mut(thread)) else {
             return Ok(());
         };
-        if agent.turn_id.as_deref() == Some(turn_id) {
+        // The turn lasts until its sub-agents are done, so one that is done
+        // must not count as working again.
+        if [&agent.turn_id, &agent.ended]
+            .into_iter()
+            .any(|known| known.as_deref() == Some(turn_id))
+        {
             return Ok(());
         }
         agent.turn_id = Some(turn_id.to_owned());
@@ -176,7 +183,7 @@ impl CodexTurn {
         received_at: Instant,
     ) -> Result<(), ProviderError> {
         if method == "serverRequest/resolved" {
-            return self.input.withdraw(&params["requestId"]).await;
+            return self.withdraw(&params["requestId"]).await;
         }
         let ended = |agent: &SubAgent| {
             agent.ended.is_some() && agent.ended.as_deref() == params["turnId"].as_str()
@@ -187,6 +194,20 @@ impl CodexTurn {
         match method {
             "turn/started" => self.begin(thread, &params).await,
             "turn/completed" => self.end(thread, &params["turn"]).await,
+            // A closed thread reports nothing more, the end of its turn included.
+            "thread/closed" => {
+                let turn = self
+                    .sub_agents
+                    .get(thread)
+                    .and_then(|agent| agent.turn_id.clone());
+                match turn {
+                    Some(id) => {
+                        self.end(thread, &json!({ "id": id, "status": "interrupted" }))
+                            .await
+                    }
+                    None => Ok(()),
+                }
+            }
             "error" => {
                 if params["willRetry"].as_bool() != Some(true)
                     && let Some(message) = params.pointer("/error/message").and_then(Value::as_str)
@@ -259,6 +280,13 @@ impl CodexTurn {
             active.sub_agents.remove(thread);
         }
         self.show_launch(launch, item_status(status)).await
+    }
+
+    /// Whether a sub-agent is at work.
+    pub(super) fn sub_agents_work(&self) -> bool {
+        self.sub_agents
+            .values()
+            .any(|agent| agent.turn_id.is_some())
     }
 
     /// Closes what sub-agents still have open when the turn ends.

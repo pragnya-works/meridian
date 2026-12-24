@@ -2,9 +2,11 @@
 
 pub mod acp;
 pub mod agents;
+mod approvals;
 pub mod catalog;
 pub mod codex;
 mod continuity;
+mod inbox;
 mod user_input;
 
 use async_trait::async_trait;
@@ -227,6 +229,11 @@ pub enum ProviderEvent {
         kind: ProviderRequestKind,
         prompt: String,
         payload: Option<serde_json::Value>,
+    },
+    /// The agent no longer waits for an approval it asked for.
+    PermissionWithdrawn {
+        thread_id: ThreadId,
+        request_id: RuntimeRequestId,
     },
     UserInputClosed {
         thread_id: ThreadId,

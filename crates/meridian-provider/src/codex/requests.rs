@@ -1,11 +1,11 @@
 //! Requests Codex makes of the user, and how each one is answered.
 
 use super::CodexTurn;
+use crate::approvals::Approval;
 use crate::user_input::{Reply as InputReply, codex_form};
-use crate::{PermissionRequest, ProviderError, ProviderEvent, auto_approves};
+use crate::{ProviderError, auto_approves};
 use meridian_acp::JsonRpcError;
 use meridian_core::domain::{PermissionDecision, ProviderRequestKind};
-use meridian_core::ids::RuntimeRequestId;
 use serde_json::{Map, Value, json};
 
 impl CodexTurn {
@@ -131,43 +131,24 @@ impl CodexTurn {
         ) {
             fields.insert("changes".to_owned(), changes);
         }
-        let request_id = RuntimeRequestId::new();
-        self.emit(ProviderEvent::PermissionRequested {
-            thread_id: self.thread_id.clone(),
-            run_id: self.run_id.clone(),
-            request_id: request_id.clone(),
+        let approval = Approval {
             parent_item_id,
-            kind: kind.clone(),
-            prompt: prompt.clone(),
-            payload: Some(payload.clone()),
-        })
-        .await?;
-
-        // Approval can take minutes; answer it off the event loop so other
-        // turn activity keeps streaming meanwhile.
-        let handler = self.permission_handler.clone();
-        let client = self.thread.server.client.clone();
-        let mut cancel = self.cancel.clone();
-        let permission = PermissionRequest {
-            request_id,
-            thread_id: self.thread_id.clone(),
-            run_id: self.run_id.clone(),
             kind,
             prompt,
-            payload: Some(payload),
+            payload,
         };
-        tokio::spawn(async move {
-            let decision = tokio::select! {
-                decision = handler.request_permission(permission) => {
-                    decision.unwrap_or(PermissionDecision::Cancel)
-                }
-                _ = cancel.wait_for(|cancelled| *cancelled) => PermissionDecision::Cancel,
-            };
-            if let Err(error) = client.respond(id, reply.response(&decision, &params)).await {
-                tracing::warn!(%error, "failed to answer codex approval request");
-            }
-        });
-        Ok(())
+        self.approvals
+            .ask(&self.thread.server.client, id, approval, move |decision| {
+                reply.response(decision, &params)
+            })
+            .await
+    }
+
+    /// Closes a request that Codex settled without the user, such as one of a
+    /// sub-agent that was closed.
+    pub(super) async fn withdraw(&mut self, id: &Value) -> Result<(), ProviderError> {
+        self.approvals.withdraw(id).await?;
+        self.input.withdraw(id).await
     }
 
     async fn respond(&self, id: Value, result: Value) -> Result<(), ProviderError> {

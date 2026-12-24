@@ -16,7 +16,7 @@ use std::fmt::Display;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::process::Child;
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 mod items;
 mod requests;
@@ -24,11 +24,13 @@ mod router;
 mod stream;
 mod subagents;
 
+use crate::approvals::Approvals;
 use crate::continuity::{Binding, Holds, SessionMemory, with_preamble};
+use crate::inbox::Inbox;
 use crate::user_input::InputRequests;
 use crate::{
-    IsolatedPrompt, ModelOption, PermissionHandler, ProviderCapabilities, ProviderDescriptor,
-    ProviderDriver, ProviderError, ProviderEvent, ProviderTurnRequest, SteerDelivery, turn_cwd,
+    IsolatedPrompt, ModelOption, ProviderCapabilities, ProviderDescriptor, ProviderDriver,
+    ProviderError, ProviderEvent, ProviderTurnRequest, SteerDelivery, turn_cwd,
 };
 use router::{Router, spawn_pump};
 use stream::ItemStream;
@@ -109,16 +111,28 @@ struct ActiveTurn {
     run_id: RunId,
     turn_id: watch::Sender<Option<String>>,
     cancel: watch::Sender<bool>,
+    /// The agent itself is done; only its sub-agents still work.
+    answered: bool,
+    /// Takes messages for the agent once it is done.
+    resume: mpsc::UnboundedSender<Resume>,
     /// The sub-agent turns running now, as Codex thread id and turn id.
     /// Codex does not stop them with the turn that launched them.
     sub_agents: HashMap<String, String>,
+}
+
+/// A message for an agent that is done while its sub-agents still work. It
+/// starts another Codex turn in the same run.
+struct Resume {
+    input: Vec<Value>,
+    reply: oneshot::Sender<Result<SteerDelivery, ProviderError>>,
 }
 
 impl ActiveTurn {
     /// Marks the turn as stopped and names the Codex turns still running.
     fn cancel(&self) -> (Option<String>, HashMap<String, String>) {
         self.cancel.send_replace(true);
-        (self.turn_id.borrow().clone(), self.sub_agents.clone())
+        let own = self.turn_id.borrow().clone().filter(|_| !self.answered);
+        (own, self.sub_agents.clone())
     }
 }
 
@@ -497,12 +511,18 @@ impl ProviderDriver for CodexProvider {
     ) -> Result<(), ProviderError> {
         let thread = self.thread_for(&request).await?;
         let _turn_lock = thread.turn_lock.lock().await;
-        let mut inbox = thread.server.router.open_conversation(&thread.codex_id);
+        let mut inbox = Inbox::new(
+            thread.server.router.open_conversation(&thread.codex_id),
+            thread.server.client.clone(),
+        );
         let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (resume, mut resumes) = mpsc::unbounded_channel();
         *thread.active.lock().expect("codex turn mutex poisoned") = Some(ActiveTurn {
             run_id: request.run.id.clone(),
             turn_id: watch::Sender::new(None),
             cancel: cancel_tx,
+            answered: false,
+            resume,
             sub_agents: HashMap::new(),
         });
         let _guard = TurnGuard(thread.clone());
@@ -519,7 +539,7 @@ impl ProviderDriver for CodexProvider {
             thread_id: request.thread.id.clone(),
             run_id: request.run.id.clone(),
             runtime_mode: request.thread.runtime_mode.clone(),
-            permission_handler: request.permission_handler.clone(),
+            approvals: Approvals::new(&request, events.clone(), cancel_rx.clone()),
             cancel: cancel_rx,
             turn_id: None,
             stream: ItemStream::new(
@@ -530,6 +550,7 @@ impl ProviderDriver for CodexProvider {
             events,
             sub_agents: HashMap::new(),
             last_error: None,
+            outcome: None,
         };
         turn.emit(ProviderEvent::TurnStarted {
             thread_id: turn.thread_id.clone(),
@@ -606,18 +627,14 @@ impl ProviderDriver for CodexProvider {
             }
         }
 
-        let start = thread.server.client.request("turn/start", params);
+        let start = thread.server.client.request("turn/start", params.clone());
         tokio::pin!(start);
         let mut start_answered = false;
         let (status, error) = loop {
             tokio::select! {
                 biased;
                 event = inbox.recv() => match event {
-                    Some(event) => {
-                        if let Some(outcome) = turn.handle(event).await? {
-                            break outcome;
-                        }
-                    }
+                    Some(event) => turn.handle(event).await?,
                     None => return Err(thread.server.failure("turn route closed", "app-server stopped")),
                 },
                 result = &mut start, if !start_answered => {
@@ -638,6 +655,17 @@ impl ProviderDriver for CodexProvider {
                     }
                 }
                 answer = turn.input.next() => turn.input.finish(&thread.server.client, answer).await?,
+                () = stopped(&mut turn.cancel), if turn.outcome.is_some() => {
+                    break match turn.outcome.take() {
+                        Some((TerminalRunStatus::Completed, _)) | None => {
+                            (TerminalRunStatus::Interrupted, None)
+                        }
+                        Some(outcome) => outcome,
+                    };
+                }
+                Some(resume) = resumes.recv(), if turn.outcome.is_some() => {
+                    turn.resume(resume, &params).await;
+                }
             }
             // Codex records the input in its thread once it starts the turn.
             turn.binding
@@ -648,6 +676,14 @@ impl ProviderDriver for CodexProvider {
                     &turn.events,
                 )
                 .await?;
+            // What sub-agents report and ask reaches the user only while the
+            // turn lasts, so it lasts until the last of them is done.
+            if inbox.is_empty()
+                && !turn.sub_agents_work()
+                && let Some(outcome) = turn.outcome.take()
+            {
+                break outcome;
+            }
         };
         turn.binding
             .report(
@@ -871,16 +907,26 @@ impl ProviderDriver for CodexProvider {
         let Some(thread) = self.threads.lock().await.get(thread_id).cloned() else {
             return Ok(SteerDelivery::Unavailable);
         };
-        let Some(mut turn_id) = thread
+        let Some((mut turn_id, resume)) = thread
             .active
             .lock()
             .expect("codex turn mutex poisoned")
             .as_ref()
             .filter(|active| active.run_id == *run_id && !*active.cancel.borrow())
-            .map(|active| active.turn_id.subscribe())
+            .map(|active| {
+                let resume = active.answered.then(|| active.resume.clone());
+                (active.turn_id.subscribe(), resume)
+            })
         else {
             return Ok(SteerDelivery::Unavailable);
         };
+        if let Some(resume) = resume {
+            let (reply, delivery) = oneshot::channel();
+            let input = turn_input(message, attachments);
+            let _ = resume.send(Resume { input, reply });
+            // A run that ends before it takes the message drops it unanswered.
+            return delivery.await.unwrap_or(Ok(SteerDelivery::Unavailable));
+        }
         let expected = match tokio::time::timeout(
             HANDSHAKE_TIMEOUT,
             turn_id.wait_for(Option::is_some),
@@ -981,6 +1027,11 @@ impl ProviderDriver for CodexProvider {
 
 type Outcome = (TerminalRunStatus, Option<String>);
 
+/// Waits until the user stops the turn.
+async fn stopped(cancel: &mut watch::Receiver<bool>) {
+    let _ = cancel.wait_for(|stopped| *stopped).await;
+}
+
 struct CodexTurn {
     binding: Binding,
     thread: Arc<CodexThread>,
@@ -989,12 +1040,14 @@ struct CodexTurn {
     thread_id: ThreadId,
     run_id: RunId,
     runtime_mode: RuntimeMode,
-    permission_handler: Arc<dyn PermissionHandler>,
+    approvals: Approvals,
     cancel: watch::Receiver<bool>,
     turn_id: Option<String>,
     stream: ItemStream,
     sub_agents: HashMap<String, SubAgent>,
     last_error: Option<String>,
+    /// How the agent itself ended, once it has.
+    outcome: Option<Outcome>,
 }
 
 impl CodexTurn {
@@ -1030,7 +1083,54 @@ impl CodexTurn {
         }
     }
 
-    async fn handle(&mut self, event: AcpClientEvent) -> Result<Option<Outcome>, ProviderError> {
+    /// Gives the agent another message after it was done.
+    async fn resume(&mut self, resume: Resume, params: &Value) {
+        let mut params = params.clone();
+        params["input"] = json!(resume.input);
+        let start = self.thread.server.client.request("turn/start", params);
+        let delivery = match tokio::time::timeout(HANDSHAKE_TIMEOUT, start).await {
+            Ok(Ok(started)) => {
+                self.outcome = None;
+                self.last_error = None;
+                self.turn_id = None;
+                let mut active = self
+                    .thread
+                    .active
+                    .lock()
+                    .expect("codex turn mutex poisoned");
+                if let Some(active) = active.as_mut() {
+                    active.answered = false;
+                    active.turn_id.send_replace(None);
+                }
+                drop(active);
+                if let Some(turn_id) = started.pointer("/turn/id").and_then(Value::as_str) {
+                    self.adopt_turn_id(turn_id);
+                }
+                Ok(SteerDelivery::Accepted)
+            }
+            Ok(Err(AcpError::JsonRpc(..))) => Ok(SteerDelivery::Unavailable),
+            _ => Err(ProviderError::Runtime(
+                "Codex did not confirm whether it received the message.".into(),
+            )),
+        };
+        let _ = resume.reply.send(delivery);
+    }
+
+    /// Records how the agent itself ended.
+    fn answered(&mut self, outcome: Outcome) {
+        self.outcome = Some(outcome);
+        if let Some(active) = self
+            .thread
+            .active
+            .lock()
+            .expect("codex turn mutex poisoned")
+            .as_mut()
+        {
+            active.answered = true;
+        }
+    }
+
+    async fn handle(&mut self, event: AcpClientEvent) -> Result<(), ProviderError> {
         match event {
             AcpClientEvent::Notification {
                 method,
@@ -1039,14 +1139,13 @@ impl CodexTurn {
                 ..
             } => self.on_notification(&method, params, received_at).await,
             AcpClientEvent::Request { id, method, params } => {
-                self.on_request(id, &method, params).await?;
-                Ok(None)
+                self.on_request(id, &method, params).await
             }
             AcpClientEvent::Closed { reason } => Err(self
                 .thread
                 .server
                 .failure("app-server exited during turn", reason)),
-            AcpClientEvent::Malformed { .. } => Ok(None),
+            AcpClientEvent::Malformed { .. } => Ok(()),
         }
     }
 
@@ -1055,21 +1154,21 @@ impl CodexTurn {
         method: &str,
         params: Value,
         received_at: Instant,
-    ) -> Result<Option<Outcome>, ProviderError> {
+    ) -> Result<(), ProviderError> {
         if let Some(thread) = self.sub_agent_thread(&params) {
-            self.on_sub_agent_notification(&thread, method, params, received_at)
-                .await?;
-            return Ok(None);
+            return self
+                .on_sub_agent_notification(&thread, method, params, received_at)
+                .await;
         }
         if let (Some(theirs), Some(ours)) = (
             params.get("turnId").and_then(Value::as_str),
             self.turn_id.as_deref(),
         ) && theirs != ours
         {
-            return Ok(None);
+            return Ok(());
         }
         match method {
-            "serverRequest/resolved" => self.input.withdraw(&params["requestId"]).await?,
+            "serverRequest/resolved" => self.withdraw(&params["requestId"]).await?,
             "turn/started" => {
                 if let Some(turn_id) = params.pointer("/turn/id").and_then(Value::as_str) {
                     self.adopt_turn_id(turn_id);
@@ -1098,13 +1197,14 @@ impl CodexTurn {
                 if let (Some(id), Some(ours)) = (id, self.turn_id.as_deref())
                     && id != ours
                 {
-                    return Ok(None);
+                    return Ok(());
                 }
                 if let Some(id) = id {
                     self.turn_id.get_or_insert_with(|| id.to_owned());
                 }
                 let stopped = *self.cancel.borrow();
-                return Ok(Some(turn_outcome(turn, stopped, self.last_error.take())));
+                let outcome = turn_outcome(turn, stopped, self.last_error.take());
+                self.answered(outcome);
             }
             _ => {
                 self.stream
@@ -1113,7 +1213,7 @@ impl CodexTurn {
                 self.place_launched(None, &params["item"]);
             }
         }
-        Ok(None)
+        Ok(())
     }
 }
 

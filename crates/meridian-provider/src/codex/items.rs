@@ -22,7 +22,7 @@ impl ToolSummary {
             Some("inProgress") => TurnItemStatus::Streaming,
             Some("completed") => TurnItemStatus::Completed,
             Some("failed") => TurnItemStatus::Failed,
-            Some("declined") => TurnItemStatus::Cancelled,
+            Some("declined" | "interrupted") => TurnItemStatus::Cancelled,
             _ if completed => TurnItemStatus::Completed,
             _ => TurnItemStatus::Streaming,
         };
@@ -114,10 +114,13 @@ impl ToolSummary {
                     .map(|prompt| head(prompt, OUTPUT_TAIL_BYTES));
                 let mut details = pick(&["tool", "model", "receiverThreadIds"]);
                 let title = match str_field("tool") {
-                    "sendInput" => "Message agent",
+                    "sendInput" | "sendMessage" => "Message agent",
                     "resumeAgent" => "Resume agent",
                     "wait" => "Wait for agents",
                     "closeAgent" => "Close agent",
+                    "followupTask" => "Give agent another task",
+                    "interruptAgent" => "Interrupt agent",
+                    "listAgents" => "List agents",
                     _ => "Delegate to agent",
                 };
                 if prompt.is_some() {
@@ -244,6 +247,28 @@ mod tests {
         assert_eq!(call("sendInput", json!("Read it")), (brief, true, false));
         assert_eq!(call("spawnAgent", Value::Null), (None, false, true));
         assert_eq!(call("wait", Value::Null), (None, false, false));
+    }
+
+    #[test]
+    fn calls_to_agents_are_named_after_what_they_do() {
+        for (tool, title) in [
+            ("spawnAgent", "Delegate to agent"),
+            ("sendInput", "Message agent"),
+            ("sendMessage", "Message agent"),
+            ("followupTask", "Give agent another task"),
+            ("interruptAgent", "Interrupt agent"),
+            ("listAgents", "List agents"),
+        ] {
+            let item = json!({"type": "collabAgentToolCall", "tool": tool, "status": "completed"});
+            let call = ToolSummary::from_item("collabAgentToolCall", &item, true);
+            assert_eq!(
+                (call.title.as_str(), call.status),
+                (title, TurnItemStatus::Completed)
+            );
+        }
+        let item = json!({"tool": "wait", "status": "interrupted"});
+        let call = ToolSummary::from_item("collabAgentToolCall", &item, true);
+        assert_eq!(call.status, TurnItemStatus::Cancelled);
     }
 
     #[test]

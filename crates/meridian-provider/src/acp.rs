@@ -24,12 +24,11 @@ use meridian_core::domain::{
     ContextUsage, InteractionMode, Message, PermissionDecision, ProviderRequestKind, RuntimeMode,
     TurnItemKind, TurnItemStatus,
 };
-use meridian_core::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
+use meridian_core::ids::{MessageId, RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use subagents::{Subagents, launch_tag};
@@ -41,12 +40,14 @@ use wire::{
     plan_text, stop_status, tool_status,
 };
 
+use crate::approvals::{Approval, Approvals};
 use crate::continuity::{Binding, Holds, SessionMemory, with_preamble};
+use crate::inbox::{Inbox, refuse};
 use crate::user_input::{InputAdmission, InputRequests, Reply as InputReply, acp_form};
 use crate::{
-    AssistantStream, IsolatedPrompt, ModelOption, PermissionRequest, ProviderAttachment,
-    ProviderCapabilities, ProviderChanges, ProviderDescriptor, ProviderDriver, ProviderError,
-    ProviderEvent, ProviderTurnRequest, SteerDelivery, auto_approves, turn_cwd,
+    AssistantStream, IsolatedPrompt, ModelOption, ProviderAttachment, ProviderCapabilities,
+    ProviderChanges, ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent,
+    ProviderTurnRequest, SteerDelivery, auto_approves, turn_cwd,
 };
 
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
@@ -885,17 +886,8 @@ fn spawn_pump(client: AcpClient, mut events: AcpEvents, sink: TurnSink, live: Ar
                     None => Some(event),
                 }
             };
-            if let Some(AcpClientEvent::Request { id, method, .. }) = unrouted {
-                let _ = client
-                    .respond_error(
-                        id,
-                        JsonRpcError {
-                            code: -32603,
-                            message: format!("no active turn to handle {method}"),
-                            data: None,
-                        },
-                    )
-                    .await;
+            if let Some(event) = unrouted {
+                refuse(&client, event).await;
             }
         }
     });
@@ -968,7 +960,8 @@ impl ProviderDriver for AcpProvider {
         let session = self.session_for(&request).await?;
         let _turn_lock = session.turn_lock.lock().await;
         session.profile.apply_settings(&session, &request).await?;
-        let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
+        let (turn_tx, turn_rx) = mpsc::unbounded_channel();
+        let mut inbox = Inbox::new(turn_rx, session.client.clone());
         *session.sink.lock().expect("ACP sink mutex poisoned") = Some(turn_tx);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (steer_tx, mut steer_rx) = mpsc::unbounded_channel();
@@ -998,7 +991,7 @@ impl ProviderDriver for AcpProvider {
                 .chain(&request.conversation.files)
                 .cloned()
                 .collect(),
-            permission_handler: request.permission_handler.clone(),
+            approvals: Approvals::new(&request, events.clone(), cancel_rx.clone()),
             cancel: cancel_rx,
             message: None,
             reasoning: None,
@@ -1006,7 +999,6 @@ impl ProviderDriver for AcpProvider {
             tools: HashMap::new(),
             subagents: Subagents::default(),
             question_tools: Default::default(),
-            open_permissions: Arc::default(),
             resend: None,
             cancelled_for_steer: false,
         };
@@ -1041,7 +1033,7 @@ impl ProviderDriver for AcpProvider {
                 .map_or_else(tokio::time::Instant::now, |(_, deadline)| *deadline);
             let result = tokio::select! {
                 biased;
-                Some(event) = turn_rx.recv() => {
+                Some(event) = inbox.recv() => {
                     turn.handle(event).await?;
                     continue;
                 }
@@ -1064,7 +1056,7 @@ impl ProviderDriver for AcpProvider {
                 }
             };
             // The pump has forwarded every update that preceded the response.
-            while let Ok(event) = turn_rx.try_recv() {
+            while let Some(event) = inbox.try_recv() {
                 turn.handle(event).await?;
             }
             let Some((steer, _)) = turn.resend.take() else {
@@ -1415,7 +1407,6 @@ struct TurnState {
     runtime_mode: RuntimeMode,
     workspace_root: PathBuf,
     attachment_paths: Vec<PathBuf>,
-    permission_handler: Arc<dyn crate::PermissionHandler>,
     cancel: watch::Receiver<bool>,
     /// Assistant text after a tool call or thought starts a new message so
     /// the timeline keeps text and activity interleaved as the agent sent it.
@@ -1425,8 +1416,7 @@ struct TurnState {
     tools: HashMap<String, ToolCall>,
     subagents: Subagents,
     question_tools: std::collections::HashSet<String>,
-    /// Permission requests still waiting for the user.
-    open_permissions: Arc<AtomicUsize>,
+    approvals: Approvals,
     /// A steer waiting for the cancelled prompt to end, and its deadline.
     resend: Option<(Steer, tokio::time::Instant)>,
     /// This turn's prompt was cancelled for a steer that never resumed it.
@@ -1477,7 +1467,7 @@ impl TurnState {
             return Ok(());
         }
         // Cancelling would also cancel what the user is answering.
-        if !self.input.is_empty() || self.open_permissions.load(Ordering::SeqCst) != 0 {
+        if !self.input.is_empty() || !self.approvals.is_empty() {
             let _ = steer.reply.send(Ok(SteerDelivery::Unavailable));
             return Ok(());
         }
@@ -1566,6 +1556,7 @@ impl TurnState {
                 self.on_request(id, &method, params).await
             }
             AcpClientEvent::Notification { method, params, .. } if method == "$/cancel_request" => {
+                self.approvals.withdraw(&params["requestId"]).await?;
                 self.input.withdraw(&params["requestId"]).await
             }
             AcpClientEvent::Closed { reason } => {
@@ -1779,53 +1770,23 @@ impl TurnState {
                 .map_err(|error| self.session.failure("failed to answer permission", error));
         }
 
-        let request_id = RuntimeRequestId::new();
         let prompt = params
             .pointer("/toolCall/title")
             .or_else(|| params.get("title"))
             .and_then(Value::as_str)
             .unwrap_or("The agent requested permission")
             .to_owned();
-        self.emit(ProviderEvent::PermissionRequested {
-            thread_id: self.thread_id.clone(),
-            run_id: self.run_id.clone(),
-            request_id: request_id.clone(),
+        let approval = Approval {
             parent_item_id,
-            kind: kind.clone(),
-            prompt: prompt.clone(),
-            payload: Some(params.clone()),
-        })
-        .await?;
-
-        // Approval can take minutes; answer it off the event loop so updates
-        // from parallel tool calls keep streaming meanwhile.
-        let handler = self.permission_handler.clone();
-        let client = self.session.client.clone();
-        let mut cancel = self.cancel.clone();
-        let open = self.open_permissions.clone();
-        open.fetch_add(1, Ordering::SeqCst);
-        let permission = PermissionRequest {
-            request_id,
-            thread_id: self.thread_id.clone(),
-            run_id: self.run_id.clone(),
             kind,
             prompt,
-            payload: Some(params.clone()),
+            payload: params.clone(),
         };
-        tokio::spawn(async move {
-            let decision = tokio::select! {
-                decision = handler.request_permission(permission) => {
-                    decision.unwrap_or(PermissionDecision::Cancel)
-                }
-                _ = cancel.wait_for(|cancelled| *cancelled) => PermissionDecision::Cancel,
-            };
-            let response = permission_response(&decision, &params);
-            if let Err(error) = client.respond(id, response).await {
-                tracing::warn!(%error, "failed to answer ACP permission request");
-            }
-            open.fetch_sub(1, Ordering::SeqCst);
-        });
-        Ok(())
+        self.approvals
+            .ask(&self.session.client, id, approval, move |decision| {
+                permission_response(decision, &params)
+            })
+            .await
     }
 
     fn resolve_path(&self, params: &Value) -> Result<PathBuf, JsonRpcError> {

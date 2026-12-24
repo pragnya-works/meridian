@@ -201,6 +201,8 @@ struct Report {
     items: Vec<Item>,
     replies: Vec<(MessageId, String)>,
     asked: Vec<(Option<TurnItemId>, ProviderRequestKind, String)>,
+    /// How many approvals the agent took back.
+    withdrawn: usize,
     usage_reports: usize,
     outcome: Option<TerminalRunStatus>,
 }
@@ -263,6 +265,7 @@ impl Report {
             } => {
                 self.asked.push((parent_item_id, kind, prompt));
             }
+            ProviderEvent::PermissionWithdrawn { .. } => self.withdrawn += 1,
             ProviderEvent::ContextUsage { .. } => self.usage_reports += 1,
             ProviderEvent::TurnFinished { status, .. } => self.outcome = Some(status),
             _ => {}
@@ -599,6 +602,7 @@ async fn an_approval_left_open_when_the_turn_ends_is_cancelled() {
                 cx::spawned("$ROOT", "$TURN", "child", "helper"),
                 cx::started("child", "ct"),
                 cx::asks("child", "ct", "cmd"),
+                cx::ended("child", "ct", "completed"),
                 cx::ended("$ROOT", "$TURN", "completed"),
             ]),
             json!([{"await": 1}, cx::said("$ROOT", "$TURN", "m", "$RECEIVED"),
@@ -991,7 +995,6 @@ async fn a_codex_sub_agent_continues_in_a_later_turn() {
         .play(json!([
             cx::collab(true, "s1", "spawnAgent", &["t1"]),
             cx::collab(true, "s2", "spawnAgent", &["t2"]),
-            cx::started("t2", "u2"),
             cx::ended("$ROOT", "$TURN", "completed"),
         ]))
         .await;
@@ -1003,8 +1006,9 @@ async fn a_codex_sub_agent_continues_in_a_later_turn() {
             cx::started("t1", "u3"),
             cx::said("t1", "u3", "m", "Continued."),
             cx::ended("t1", "u3", "completed"),
-            // Never stopped: no call in this turn accounts for it.
+            // Only starts now: no call in this turn accounts for it.
             cx::said("t2", "u2", "m", "Still going."),
+            cx::ended("t2", "u2", "completed"),
             cx::ended("$ROOT", "$TURN", "completed"),
         ]))
         .await;
@@ -1022,7 +1026,6 @@ async fn a_codex_sub_agent_continues_in_a_later_turn() {
 
 #[tokio::test]
 async fn stopping_a_codex_turn_stops_its_sub_agents() {
-    let working = |event: &ProviderEvent| matches!(event, ProviderEvent::TurnItemUpdate { title: Some(title), .. } if title == "run make");
     let report = Session::new(codex())
         .stop(
             json!([
@@ -1041,7 +1044,7 @@ async fn stopping_a_codex_turn_stops_its_sub_agents() {
                 cx::ended("busy", "bt", "interrupted"),
                 cx::ended("$ROOT", "$TURN", "interrupted"),
             ]),
-            working,
+            works,
         )
         .await;
     let received = report.said().concat();
@@ -1078,4 +1081,194 @@ async fn a_thread_codex_never_introduced_is_still_refused() {
         .await;
     assert!(report.asked.is_empty() && report.items.is_empty());
     assert!(report.said().concat().contains("no active Meridian turn"));
+}
+
+#[tokio::test]
+async fn a_codex_turn_lasts_until_its_sub_agents_are_done() {
+    let report = Session::new(codex())
+        .play(json!([
+            cx::spawned("$ROOT", "$TURN", "child", "helper"),
+            cx::started("child", "ct"),
+            cx::said("$ROOT", "$TURN", "m", "Launched."),
+            cx::ended("$ROOT", "$TURN", "completed"),
+            cx::command("child", "ct", "make", "inProgress"),
+            cx::asks("child", "ct", "make"),
+            {"await": 1},
+            cx::command("child", "ct", "make", "completed"),
+            cx::said("child", "ct", "m", "$RECEIVED"),
+            cx::ended("child", "ct", "completed"),
+        ]))
+        .await;
+    assert_eq!(report.askers(), [Some("Delegate to helper")]);
+    let outline = report.outline();
+    assert_eq!(
+        outline[..2],
+        [
+            "tool Delegate to helper (completed)",
+            "  tool run make (completed)"
+        ]
+    );
+    assert!(
+        outline[2].contains(r#""decision":"accept""#),
+        "{}",
+        outline[2]
+    );
+    assert_eq!(report.said(), ["Launched."]);
+    assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
+}
+
+/// The first report of the command `run make`.
+fn works(event: &ProviderEvent) -> bool {
+    matches!(event, ProviderEvent::TurnItemUpdate { title: Some(title), .. } if title == "run make")
+}
+
+#[tokio::test]
+async fn stopping_after_the_reply_stops_only_the_sub_agents() {
+    let session = Session::new(codex());
+    let report = session
+        .stop(
+            json!([
+                cx::spawned("$ROOT", "$TURN", "child", "helper"),
+                cx::started("child", "ct"),
+                cx::said("$ROOT", "$TURN", "m", "Launched."),
+                cx::ended("$ROOT", "$TURN", "completed"),
+                cx::command("child", "ct", "make", "inProgress"),
+            ]),
+            works,
+        )
+        .await;
+    assert_eq!(report.outcome, Some(TerminalRunStatus::Interrupted));
+    assert_eq!(
+        report.outline(),
+        [
+            "tool Delegate to helper (cancelled)",
+            "  tool run make (cancelled)"
+        ]
+    );
+    let received = session
+        .play(json!([
+            {"await": 1},
+            cx::said("$ROOT", "$TURN", "m", "$RECEIVED"),
+            cx::ended("$ROOT", "$TURN", "completed"),
+        ]))
+        .await
+        .said()
+        .concat();
+    assert_eq!(received, r#"[{"interrupt":"child"}]"#);
+}
+
+#[tokio::test]
+async fn a_message_after_the_reply_reaches_codex_while_sub_agents_work() {
+    let session = Session::new(codex());
+    let script = json!([
+        cx::spawned("$ROOT", "$TURN", "child", "helper"),
+        cx::started("child", "ct"),
+        cx::said("$ROOT", "$TURN", "m", "Launched."),
+        cx::ended("$ROOT", "$TURN", "completed"),
+        cx::command("child", "ct", "make", "inProgress"),
+    ]);
+    let mut message = session.request(String::new()).prompt;
+    message.text = format!(
+        "script:{}",
+        json!([
+            cx::said("$ROOT", "$TURN", "m2", "Noted."),
+            cx::command("child", "ct", "make", "completed"),
+            cx::ended("child", "ct", "completed"),
+            cx::ended("$ROOT", "$TURN", "completed"),
+        ])
+    );
+    let (sent, delivery) = tokio::sync::oneshot::channel();
+    let mut sent = Some(sent);
+    let report = session
+        .play_with(script, |event, run_id| {
+            if let Some(sent) = sent.take_if(|_| works(event)) {
+                let (provider, thread_id, run_id, message) = (
+                    session.provider.clone(),
+                    session.thread_id.clone(),
+                    run_id.clone(),
+                    message.clone(),
+                );
+                tokio::spawn(async move {
+                    let delivery = provider
+                        .steer_turn(&thread_id, &run_id, &message, &[])
+                        .await;
+                    let _ = sent.send(delivery);
+                });
+            }
+        })
+        .await;
+    assert_eq!(delivery.await.unwrap().unwrap(), SteerDelivery::Accepted);
+    assert_eq!(report.said(), ["Launched.", "Noted."]);
+    assert_eq!(
+        report.outline(),
+        [
+            "tool Delegate to helper (completed)",
+            "  tool run make (completed)"
+        ]
+    );
+    assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
+}
+
+#[tokio::test]
+async fn a_closed_codex_sub_agent_does_not_hold_the_turn() {
+    let report = Session::new(codex())
+        .play(json!([
+            cx::spawned("$ROOT", "$TURN", "child", "helper"),
+            cx::started("child", "ct"),
+            cx::ended("$ROOT", "$TURN", "completed"),
+            {"method": "thread/closed", "params": {"threadId": "child"}},
+        ]))
+        .await;
+    assert_eq!(report.outline(), ["tool Delegate to helper (cancelled)"]);
+    assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
+}
+
+#[tokio::test]
+async fn an_approval_the_agent_takes_back_is_closed_during_the_turn() {
+    for (provider, script) in [
+        (
+            claude(),
+            json!([
+                acp::asks(None, "make", "execute"),
+                {"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": 77}},
+                acp::ends("end_turn"),
+            ]),
+        ),
+        (
+            codex(),
+            json!([
+                cx::spawned("$ROOT", "$TURN", "child", "helper"),
+                cx::started("child", "ct"),
+                cx::asks("child", "ct", "make"),
+                cx::ended("child", "ct", "interrupted"),
+                cx::notify(
+                    "child",
+                    "ct",
+                    "serverRequest/resolved",
+                    json!({"requestId": 40})
+                ),
+                cx::ended("$ROOT", "$TURN", "completed"),
+            ]),
+        ),
+    ] {
+        let mut session = Session::new(provider);
+        session.decision = None;
+        let report = session.play(script).await;
+        assert_eq!((report.asked.len(), report.withdrawn), (1, 1));
+        assert_eq!(report.outcome, Some(TerminalRunStatus::Completed));
+    }
+}
+
+#[tokio::test]
+async fn an_answered_approval_is_not_taken_back() {
+    let report = Session::new(codex())
+        .play(json!([
+            cx::asks("$ROOT", "$TURN", "make"),
+            {"await": 1},
+            // Codex reports every request it is done with.
+            cx::notify("$ROOT", "$TURN", "serverRequest/resolved", json!({"requestId": 40})),
+            cx::ended("$ROOT", "$TURN", "completed"),
+        ]))
+        .await;
+    assert_eq!((report.asked.len(), report.withdrawn), (1, 0));
 }

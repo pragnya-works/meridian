@@ -1,6 +1,6 @@
 //! Turns what a provider reports during a turn into orchestration commands.
 
-use meridian_core::domain::AgentSession;
+use meridian_core::domain::{AgentSession, PermissionDecision};
 use meridian_core::ids::CommandId;
 use meridian_core::orchestration::{OrchestrationCommand, TerminalRunStatus};
 use meridian_provider::ProviderEvent;
@@ -182,6 +182,16 @@ pub(crate) fn provider_event_command(
             kind,
             prompt,
             payload,
+        }),
+        // Refused if the user answered in the meantime.
+        ProviderEvent::PermissionWithdrawn {
+            thread_id,
+            request_id,
+        } => Some(OrchestrationCommand::PermissionResolve {
+            command_id: CommandId::new(),
+            thread_id,
+            request_id,
+            decision: PermissionDecision::Cancel,
         }),
         ProviderEvent::UserInputClosed {
             thread_id,

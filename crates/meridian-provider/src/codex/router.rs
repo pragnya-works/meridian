@@ -5,7 +5,8 @@
 //! not announce sub-agent threads on their own; the items of the thread that
 //! launched them name them.
 
-use meridian_acp::{AcpClient, AcpClientEvent, AcpEvents, JsonRpcError};
+use crate::inbox::refuse;
+use meridian_acp::{AcpClient, AcpClientEvent, AcpEvents};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -127,17 +128,8 @@ impl Router {
 pub(super) fn spawn_pump(client: AcpClient, mut events: AcpEvents, router: Router) {
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
-            if let Some(AcpClientEvent::Request { id, method, .. }) = router.deliver(event) {
-                let _ = client
-                    .respond_error(
-                        id,
-                        JsonRpcError {
-                            code: -32603,
-                            message: format!("no active Meridian turn to handle {method}"),
-                            data: None,
-                        },
-                    )
-                    .await;
+            if let Some(event) = router.deliver(event) {
+                refuse(&client, event).await;
             }
         }
     });
