@@ -1,7 +1,10 @@
+#[path = "isolation/cores.rs"]
+mod cores;
 #[path = "isolation/scene.rs"]
 mod scene;
 
 use super::*;
+use cores::on_every_core;
 use meridian_server::terminal::TerminalSnapshot;
 use meridian_ui::client::ClientUpdate;
 use scene::{SHORT, Scene};
@@ -118,7 +121,7 @@ fn every_control_does_the_same_with_text_selected() {
             "{expected} is missing: {names:?}"
         );
     }
-    for (role, label, rect) in &found {
+    on_every_core(&found, |(role, label, rect)| {
         let run = |selected| {
             let mut view = scene.open(height, selected);
             to(&mut view, rect.center());
@@ -136,14 +139,14 @@ fn every_control_does_the_same_with_text_selected() {
             seen
         };
         assert_same(&run(false), &run(true), &format!("{role:?} {label:?}"));
-    }
+    });
 }
 
 #[test]
 fn every_key_does_the_same_with_text_selected() {
     let scene = Scene::new();
     let command = Modifiers::COMMAND;
-    for (pressed, modifiers) in [
+    let keys = [
         (Key::ArrowUp, Modifiers::NONE),
         (Key::ArrowDown, Modifiers::NONE),
         (Key::ArrowLeft, Modifiers::NONE),
@@ -165,7 +168,8 @@ fn every_key_does_the_same_with_text_selected() {
         (Key::Comma, command),
         (Key::Enter, command),
         (Key::Z, command),
-    ] {
+    ];
+    on_every_core(&keys, |&(pressed, modifiers)| {
         let run = |selected| {
             let mut view = scene.open(SHORT, selected);
             key(&mut view, pressed, modifiers);
@@ -176,7 +180,7 @@ fn every_key_does_the_same_with_text_selected() {
             &run(true),
             &format!("{modifiers:?} {pressed:?}"),
         );
-    }
+    });
 }
 
 #[test]

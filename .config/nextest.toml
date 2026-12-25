@@ -1,3 +1,8 @@
 [profile.ci]
 retries = 1
 flaky-result = "fail"
+
+[[profile.default.overrides]]
+filter = 'binary_id(meridian-ui::selection) & test(/^isolation::every_/)'
+threads-required = "num-cpus"
+priority = 100
