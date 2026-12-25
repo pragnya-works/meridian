@@ -96,6 +96,7 @@ struct Session {
 struct Agent {
     output: Mutex<tokio::io::Stdout>,
     asked: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
+    helpers: Mutex<HashMap<String, oneshot::Sender<()>>>,
     next: AtomicU64,
 }
 
@@ -120,10 +121,33 @@ impl Agent {
     }
 
     async fn say(&self, text: String) {
-        let update = json!({
+        self.update(json!({
             "sessionUpdate": "agent_message_chunk",
             "content": {"type": "text", "text": text},
-        });
+        }))
+        .await;
+    }
+
+    async fn run_helper(&self, name: &str) {
+        let (cancel, cancelled) = oneshot::channel();
+        self.helpers.lock().await.insert(name.to_owned(), cancel);
+        for update in [
+            json!({"sessionUpdate": "tool_call", "toolCallId": "launch",
+                   "title": name, "status": "completed"}),
+            json!({"sessionUpdate": "subagent_update", "sessionId": name,
+                   "capabilities": {"cancel": {}}, "state": {"state": "running"}}),
+            json!({"sessionUpdate": "session_message", "messageId": "launch",
+                   "senderSessionId": "s1", "recipientSessionId": name}),
+        ] {
+            self.update(update).await;
+        }
+        cancelled.await.unwrap();
+        let idle = json!({"state": "idle", "stopReason": "cancelled"});
+        self.update(json!({"sessionUpdate": "subagent_update", "sessionId": name, "state": idle}))
+            .await;
+    }
+
+    async fn update(&self, update: Value) {
         let params = json!({"sessionId": "s1", "update": update});
         self.send(json!({"jsonrpc": "2.0", "method": "session/update", "params": params}))
             .await;
@@ -194,6 +218,8 @@ async fn step(
         agent.say(text.to_owned()).await;
     } else if let Some(name) = step["gate"].as_str() {
         gate(name).await;
+    } else if let Some(name) = step["helper"].as_str() {
+        agent.run_helper(name).await;
     } else if let Some(name) = step["tool"].as_str() {
         let mut mcp = session.mcp.lock().await;
         if mcp.is_none() {
@@ -279,6 +305,7 @@ async fn serve() {
     let agent = Arc::new(Agent {
         output: Mutex::new(tokio::io::stdout()),
         asked: Mutex::default(),
+        helpers: Mutex::default(),
         next: AtomicU64::new(1000),
     });
     let steers = std::env::var_os(STEERS_VAR).is_some();
@@ -323,7 +350,10 @@ async fn serve() {
                 tokio::spawn(run);
             }
             "session/cancel" => {
-                if let Some(running) = session.running.lock().await.as_ref() {
+                let session_id = params["sessionId"].as_str().unwrap();
+                if let Some(cancel) = agent.helpers.lock().await.remove(session_id) {
+                    cancel.send(()).unwrap();
+                } else if let Some(running) = session.running.lock().await.as_ref() {
                     running.cancel.send_replace(true);
                 }
             }

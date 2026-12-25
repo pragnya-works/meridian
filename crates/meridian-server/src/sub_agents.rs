@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use crate::Runtime;
 use crate::actor::{RuntimeRequest, submit_command};
 use crate::error::{RuntimeError, RuntimeResult};

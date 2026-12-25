@@ -12,6 +12,8 @@ pub mod hosting;
 mod input;
 mod outbox;
 mod permissions;
+#[cfg(test)]
+mod played;
 mod project_delete;
 mod projects;
 mod retention;

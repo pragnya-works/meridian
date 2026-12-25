@@ -4,6 +4,7 @@ use crate::delegating::{
 };
 use crate::{Test, scenario};
 use meridian_core::domain::{RunStatus, ThreadState, TurnItemStatus};
+use meridian_core::ids::TurnItemId;
 use serde_json::{Value, json};
 
 pub const TESTS: &[Test] = &[
@@ -15,6 +16,9 @@ pub const TESTS: &[Test] = &[
     }),
     ("stopping_a_sub_agent_stops_those_it_started", || {
         scenario(tree())
+    }),
+    ("a_sub_agents_own_helper_is_stopped_on_its_own", || {
+        scenario(helper())
     }),
     ("an_agent_can_stop_its_own_sub_agent", || {
         scenario(by_agent())
@@ -122,6 +126,28 @@ async fn tree() {
     assert_eq!(status(&state, "Grandchild"), TurnItemStatus::Cancelled);
     assert_eq!(status(&state, "Sibling"), TurnItemStatus::Completed);
     assert!(!row(&state, "Child").unwrap().stop_requested());
+}
+
+async fn helper() {
+    let stage = Stage::new(Setup::default()).await;
+    let work = json!([{"helper": "digger"}, {"say": "went on"}]);
+    stage.turn(json!([delegate("Child", work)])).await;
+    let shown = |state: &ThreadState| row(state, "digger").is_some_and(|row| row.stoppable());
+    let state = stage.app.wait(shown).await;
+    let digger = row(&state, "digger").unwrap();
+    let child = row(&state, "Child").unwrap().id.clone();
+    assert_eq!(digger.parent_item_id.as_ref(), Some(&child));
+    let told = stage
+        .app
+        .tell(&digger.id, &TurnItemId::new(), "hi")
+        .await
+        .unwrap_err();
+    assert!(told.contains("does not take messages"), "{told}");
+    stage.app.stop(&digger.id).await.unwrap();
+    let state = stage.completed().await;
+    assert_eq!(status(&state, "digger"), TurnItemStatus::Cancelled);
+    assert_eq!(status(&state, "Child"), TurnItemStatus::Completed);
+    assert_eq!(said(&state, &child), "went on");
 }
 
 async fn by_agent() {

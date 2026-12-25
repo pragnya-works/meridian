@@ -4,6 +4,8 @@ mod driver;
 mod events;
 mod host;
 mod relay;
+#[cfg(test)]
+mod tests;
 mod turn;
 
 pub use relay::{ADDRESS_VAR, TOKEN_VAR, relay};
