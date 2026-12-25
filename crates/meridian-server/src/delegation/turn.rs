@@ -412,11 +412,7 @@ fn report(task: &Task) -> String {
     let mut text = outcome.answer.trim();
     let mut cut = "";
     if text.len() > RESULT_BYTES {
-        let mut end = RESULT_BYTES;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text = &text[..end];
+        text = &text[..text.floor_char_boundary(RESULT_BYTES)];
         cut = "\n[The rest of the result was too long to include.]";
     }
     let error = outcome.error.as_deref().unwrap_or_default();

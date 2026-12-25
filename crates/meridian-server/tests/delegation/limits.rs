@@ -18,6 +18,10 @@ pub const TESTS: &[Test] = &[
     ("an_agent_that_dies_takes_its_sub_agents_with_it", || {
         scenario(parent_fails(json!({"crash": true})))
     }),
+    (
+        "a_sub_agent_that_fails_takes_those_it_started_with_it",
+        || scenario(sub_agent_fails()),
+    ),
     ("one_turn_starts_only_so_many_sub_agents", || {
         scenario(many())
     }),
@@ -80,6 +84,26 @@ async fn parent_fails(end: Value) {
     for title in ["Child", "Deeper"] {
         let status = row(&state, title).unwrap().status.clone();
         assert_eq!(status, TurnItemStatus::Cancelled, "{title}");
+    }
+}
+
+async fn sub_agent_fails() {
+    let stage = Stage::new(Setup::default()).await;
+    let nested = json!([
+        delegate("Deeper", json!([{"gate": "deeper"}])),
+        {"gate": "child"},
+        {"fail": "gave up"},
+    ]);
+    stage.turn(json!([delegate("Child", nested)])).await;
+    stage.gates.arrived("deeper").await;
+    stage.gates.open("child").await;
+    stage.gates.abandoned("deeper").await;
+    let state = stage.completed().await;
+    for (title, ended) in [
+        ("Child", TurnItemStatus::Failed),
+        ("Deeper", TurnItemStatus::Cancelled),
+    ] {
+        assert_eq!(row(&state, title).unwrap().status, ended, "{title}");
     }
 }
 

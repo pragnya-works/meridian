@@ -102,17 +102,17 @@ impl Running {
             id: &TurnItemId::new(),
             text: "use blue",
         };
-        self.driver
-            .message_sub_agent(&self.thread_id, &self.run_id, launch, message)
-            .await
-            .unwrap()
+        let told = self
+            .driver
+            .message_sub_agent(&self.thread_id, &self.run_id, launch, message);
+        timeout(LIMIT, told).await.unwrap().unwrap()
     }
 
     pub(super) async fn stopped(&self, launch: &TurnItemId) -> SteerDelivery {
-        self.driver
-            .stop_sub_agent(&self.thread_id, &self.run_id, launch)
-            .await
-            .unwrap()
+        let stopped = self
+            .driver
+            .stop_sub_agent(&self.thread_id, &self.run_id, launch);
+        timeout(LIMIT, stopped).await.unwrap().unwrap()
     }
 
     pub(super) async fn ended(&mut self) -> Result<(), ProviderError> {
