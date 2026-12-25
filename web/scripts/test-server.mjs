@@ -200,7 +200,6 @@ await writeFile(new URL('../.wrangler/fake-linear.json', import.meta.url), JSON.
 const envFile = new URL('../.wrangler/test.env', import.meta.url);
 await writeFile(envFile, [
   'LINEAR_API_KEY=test-linear-key',
-  `LINEAR_API_URL=http://127.0.0.1:${linearPort}/graphql`,
   `CHANGELOG_ADMIN_TOKEN=${adminToken}`,
   '',
 ].join('\n'));
@@ -211,6 +210,7 @@ const wrangler = spawn('pnpm', [
   '--port', String(workerPort),
   '--inspector-port', '0',
   '--env-file', fileURLToPath(envFile),
+  '--var', `LINEAR_API_URL:http://127.0.0.1:${linearPort}/graphql`,
   '--log-level', 'error',
 ], { stdio: ['ignore', 'inherit', 'inherit'] });
 

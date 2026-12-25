@@ -12,6 +12,9 @@
     "CHANGELOG_CACHE_SECONDS": "20",
     "CHANGELOG_SNAPSHOT_KEY": "changelog/public.json"
   },
+  "secrets": {
+    "required": ["LINEAR_API_KEY", "CHANGELOG_ADMIN_TOKEN"]
+  },
   "triggers": {
     "crons": ["*/15 * * * *"]
   },
