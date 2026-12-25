@@ -16,7 +16,7 @@ pub const TESTS: &[Test] = &[
         scenario(working(false))
     }),
     (
-        "a_message_to_a_waiting_sub_agent_goes_with_its_task",
+        "a_message_to_a_waiting_sub_agent_is_heard_once_it_works",
         || scenario(queued()),
     ),
     ("a_sub_agent_that_waits_for_its_own_takes_a_message", || {
@@ -101,9 +101,11 @@ async fn queued() {
     let mut steps: Vec<Value> = (0..6)
         .map(|n| delegate(&format!("Task {n}"), json!([{"gate": "place"}])))
         .collect();
+    steps.push(json!({"gate": "parent"}));
     steps.push(delegate("Late", json!([{"prompt": true}])));
     stage.turn(json!(steps)).await;
-    rows_in(&stage, TurnItemStatus::Pending, 1).await;
+    stage.gates.held("place", 6).await;
+    stage.gates.open("parent").await;
     let late = stage.row("Late").await;
     assert!(item(&stage.app.load().await, &late).is_queued());
     let id = TurnItemId::new();
@@ -114,10 +116,7 @@ async fn queued() {
     delivered(&stage, &id).await;
     let state = stage.completed().await;
     let heard = said(&state, &late);
-    assert!(
-        heard.ends_with("states the result.)\n\nbe brief"),
-        "{heard}"
-    );
+    assert_eq!(heard.matches("be brief").count(), 1, "{heard}");
 }
 
 async fn waiting() {

@@ -80,12 +80,12 @@ async fn a_sub_agent_in_its_own_session_is_stopped() {
         json!({"jsonrpc": "2.0", "id": "$PROMPT", "result": {"stopReason": "end_turn"}}),
         json!({"await": 1}),
         idle("one", "cancelled"),
-        idle("fixed", "end_turn"),
         update(
             "$SESSION",
             json!({"sessionUpdate": "agent_message_chunk",
                    "content": {"type": "text", "text": "$RECEIVED"}}),
         ),
+        idle("fixed", "end_turn"),
     ]);
     app.play(Value::from(script)).await;
     let one = app.call_shown("launch one").await;
