@@ -16,6 +16,7 @@ dmg_file=$1 tag=$2 build=$3
 bucket=meridian-downloads
 dmg=Meridian-macOS-universal.dmg
 wrangler=(npx --yes wrangler@4.171.0)
+site=${MERIDIAN_SITE_URL:-https://getmeridian-app.com}
 endpoint="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$bucket/objects"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
@@ -168,6 +169,49 @@ sweep_obsolete_objects() {
     fi
 }
 
+site_request() {
+    local url=$1
+    shift
+    if ! site_status=$(curl --silent --show-error --retry 3 --retry-max-time 30 --connect-timeout 10 --max-time 60 \
+        --write-out '%{http_code}' "$@" "$url"); then
+        echo "The public site could not be read at $url." >&2
+        return 1
+    fi
+}
+
+verify_site() {
+    local expected_tag=$1 expected_build=$2 expected_bytes=$3 length served
+    local pointer="$site/download/macos/latest.json" download="$site/download/macos/$expected_tag/$dmg"
+    site_request "$pointer" --output "$scratch/site.json" || return 1
+    if [[ "$site_status" != 200 ]]; then
+        echo "$pointer answered HTTP $site_status, not 200." >&2
+        return 1
+    fi
+    if ! jq -es 'length == 1 and (.[0] | (.tag | type) == "string" and (.build | type) == "number")' \
+        "$scratch/site.json" >/dev/null 2>&1; then
+        echo "$pointer did not serve a valid latest.json." >&2
+        return 1
+    fi
+    if ! jq -e --arg tag "$expected_tag" --argjson build "$expected_build" \
+        '.tag == $tag and .build == $build' "$scratch/site.json" >/dev/null; then
+        served=$(jq -c '{tag, build}' "$scratch/site.json")
+        echo "$pointer serves $served, not $expected_tag build $expected_build." >&2
+        return 1
+    fi
+    site_request "$download" --head --output "$scratch/site-headers" || return 1
+    if [[ "$site_status" != 200 ]]; then
+        echo "HEAD $download answered HTTP $site_status, not 200." >&2
+        return 1
+    fi
+    [[ -n "$expected_bytes" ]] || return 0
+    length=$(awk '{sub(/\r$/, "")} tolower($1) == "content-length:" {found = $2} END {print found}' \
+        "$scratch/site-headers")
+    if [[ "$length" != "$expected_bytes" ]]; then
+        echo "HEAD $download answered Content-Length ${length:-none}, not $expected_bytes." >&2
+        return 1
+    fi
+}
+
 read_latest
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
@@ -192,6 +236,7 @@ digest=$(shasum -a 256 "$dmg_file" | cut -d ' ' -f 1)
 
 read_latest
 published_tag=$current_tag
+published_build=$current
 if (( build <= current )); then
     echo "R2 already serves build $current; leaving the latest pointer alone."
 else
@@ -199,8 +244,20 @@ else
     "${wrangler[@]}" r2 object put "$bucket/macos/latest.json" --remote --file "$scratch/next.json" \
         --content-type application/json --cache-control no-store
     published_tag=$tag
-    echo "Landing page downloads now serve $tag."
+    published_build=$build
+    echo "The R2 latest pointer now names $tag."
 fi
+
+published_bytes=
+if [[ "$published_tag" == "$tag" ]]; then
+    published_bytes=$bytes
+fi
+if ! verify_site "$published_tag" "$published_build" "$published_bytes"; then
+    echo "R2 should serve $published_tag, but $site does not. Check the site's Worker deployment and routes, not R2." >&2
+    echo "No old R2 objects were deleted. Fix the site, then re-run this publisher; that is safe." >&2
+    exit 1
+fi
+echo "$site serves $published_tag."
 
 if ! sweep_obsolete_objects "$published_tag"; then
     echo "R2 cleanup failed. Re-running this publisher is safe and will retry cleanup." >&2
