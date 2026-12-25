@@ -20,27 +20,36 @@ PACKAGE = package_inputs() | {
     "scripts/publish-macos-preview.sh", "scripts/publish-macos-r2.sh",
 }
 ROUTING = {".github/workflows/ci.yml", "scripts/ci-plan.py"}
+MAIN = "refs/heads/main"
+RELEASE_TAGS = "v*-preview.*"
 
 
-def plan(paths, event, ref):
+def changes_packaging(paths):
+    return bool(paths & PACKAGE) or any(
+        p.startswith(("scripts/macos-dmg/", "rust-toolchain", ".cargo/"))
+        or (p.startswith("crates/") and p.endswith(("/Cargo.toml", "/build.rs")))
+        for p in paths
+    )
+
+
+def changes_app(paths):
+    return changes_packaging(paths) or any(
+        p.startswith("crates/") and not re.match(r"crates/[^/]+/(tests|benches)/", p)
+        for p in paths
+    )
+
+
+def plan(paths, event, ref, unreleased=frozenset()):
     manual = event == "workflow_dispatch"
     pr = event == "pull_request"
     full = manual or bool(paths & ROUTING)
     web = full or any(p.startswith("web/") for p in paths)
     core = any(p.startswith("crates/meridian-core/src/") for p in paths)
-    packaging = bool(paths & PACKAGE) or any(
-        p.startswith(("scripts/macos-dmg/", "rust-toolchain", ".cargo/"))
-        or (p.startswith("crates/") and p.endswith(("/Cargo.toml", "/build.rs")))
-        for p in paths
-    )
-    release = packaging or any(
-        p.startswith("crates/") and not re.match(r"crates/[^/]+/(tests|benches)/", p)
-        for p in paths
-    )
-    package = (pr and (full or packaging or "tests/macos-dmg.sh" in paths))
-    if ref == "refs/heads/main" and not pr:
-        package = manual or release
-    rust = full or release or any(
+    release = changes_app(paths)
+    package = (pr and (full or changes_packaging(paths) or "tests/macos-dmg.sh" in paths))
+    if ref == MAIN and not pr:
+        package = manual or release or changes_app(unreleased)
+    rust = full or release or package or any(
         not p.startswith(("web/", "docs/", "design/", ".github/readme/"))
         and not p.endswith(".md") for p in paths
     )
@@ -65,13 +74,26 @@ def changed_paths(event, payload):
             raise ValueError("invalid PR base commit")
         base = subprocess.check_output(["git", "hash-object", "-t", "tree", "--stdin"],
                                        input=b"").decode().strip()
+    return paths_since(base)
+
+
+def paths_since(base):
     raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z",
                                    base, "HEAD", "--"])
     return {os.fsdecode(path) for path in raw.split(b"\0") if path}
 
 
+def unreleased_paths(event, ref):
+    if event != "push" or ref != MAIN:
+        return set()
+    tags = subprocess.check_output(["git", "tag", "--list", RELEASE_TAGS, "--merged", "HEAD",
+                                    "--sort=-version:refname"], text=True).split()
+    return paths_since(tags[0]) if tags else set()
+
+
 if __name__ == "__main__":
     event = os.environ["GITHUB_EVENT_NAME"]
+    ref = os.environ["GITHUB_REF"]
     paths = changed_paths(event, json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()))
-    for key, enabled in plan(paths, event, os.environ["GITHUB_REF"]).items():
+    for key, enabled in plan(paths, event, ref, unreleased_paths(event, ref)).items():
         print(f"{key}={json.dumps(enabled)}")

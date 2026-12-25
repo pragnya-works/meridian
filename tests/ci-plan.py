@@ -82,6 +82,56 @@ class Routing(unittest.TestCase):
         self.assertFalse(plan(set(), "workflow_dispatch", MAIN)["publish"])
         self.assertFalse(plan({"Cargo.lock"}, "push", "refs/heads/topic")["publish"])
 
+    def test_unreleased_app_changes_ship_with_the_next_push(self):
+        app = {"crates/meridian-ui/src/theme.rs"}
+        for unreleased in [app, {"Cargo.lock"}]:
+            result = plan({"README.md"}, "push", MAIN, unreleased)
+            self.assertTrue(result["package"] and result["publish"] and result["workspace"])
+        for unreleased in [set(), {"web/index.html", "crates/meridian-server/tests/git.rs"}]:
+            self.assertFalse(plan({"README.md"}, "push", MAIN, unreleased)["package"])
+        for event, ref in [("pull_request", PR), ("push", "refs/heads/topic")]:
+            self.assertFalse(plan({"README.md"}, event, ref, app)["package"])
+
+    def test_the_last_published_tag_bounds_what_is_unreleased(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=tmp, text=True).strip()
+
+            def commit(path):
+                file = Path(tmp, path)
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(path)
+                git("add", "-A")
+                git("commit", "-qm", path)
+                return git("rev-parse", "HEAD")
+
+            def publishes(before):
+                event = Path(tmp, "event.json")
+                event.write_text(json.dumps({"before": before}))
+                result = subprocess.run([sys.executable, SCRIPT], cwd=tmp, capture_output=True, text=True,
+                                        env=dict(os.environ, GITHUB_EVENT_NAME="push",
+                                                 GITHUB_EVENT_PATH=str(event), GITHUB_REF=MAIN))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return "publish=true" in result.stdout.splitlines()
+
+            git("init", "-q")
+            git("config", "user.name", "CI")
+            git("config", "user.email", "ci@example.invalid")
+            commit("crates/meridian-ui/src/first.rs")
+            git("tag", "v0.1.0-preview.9")
+            commit("crates/meridian-ui/src/second.rs")
+            git("tag", "v0.1.0-preview.10")
+            shipped = git("rev-parse", "HEAD")
+            notes = commit("notes.md")
+            self.assertFalse(publishes(shipped), "the newest tag is chosen by number, not by text")
+            lost = commit("crates/meridian-ui/src/lost.rs")
+            later = commit("later.md")
+            self.assertTrue(publishes(lost), "an unpublished app change ships with a later push")
+            git("tag", "v0.1.0-preview.11", later)
+            self.assertFalse(publishes(lost))
+            git("tag", "-d", "v0.1.0-preview.9", "v0.1.0-preview.10", "v0.1.0-preview.11")
+            self.assertFalse(publishes(lost), "without a release only the push counts")
+
     def test_git_diff(self):
         with tempfile.TemporaryDirectory() as tmp:
             def git(*args):
