@@ -1,8 +1,8 @@
 use super::super::control::during;
 use super::super::*;
 use super::{
-    ROOT, after, answered, child_of, command, launched, launches, says, script, started, status,
-    steering,
+    ROOT, after, answered, child_of, command, launched, launches, says, script, session_update,
+    started, status, steering,
 };
 use meridian_core::orchestration::TerminalRunStatus;
 use meridian_provider::SteerDelivery;
@@ -78,6 +78,36 @@ async fn work_waits_for_its_launch_to_return_when_two_could_have_started_it() {
             "  tool work of a (completed)",
             "tool twin (completed)",
             "  tool work of b (completed)",
+        ]
+    );
+}
+
+fn build(status: &str) -> Value {
+    session_update(json!({"sessionUpdate": "tool_call", "toolCallId": "build",
+                          "title": "build", "status": status}))
+}
+
+#[tokio::test]
+async fn work_no_launch_can_claim_shows_before_what_follows_it() {
+    let report = steering(&[])
+        .play(json!([
+            build("in_progress"),
+            turns("alpha", "alpha", "running"),
+            work("alpha", "alpha", "work of alpha"),
+            launches("call-late", "late"),
+            launched("call-late", "late"),
+            build("completed"),
+            turns("alpha", "alpha", "completed"),
+            answered(),
+        ]))
+        .await;
+    assert_eq!(
+        report.outline(),
+        [
+            "tool build (completed)",
+            "tool alpha (completed)",
+            "  tool work of alpha (completed)",
+            "tool subagent (completed)",
         ]
     );
 }
