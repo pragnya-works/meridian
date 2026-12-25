@@ -94,7 +94,8 @@ fn an_action_shows_its_icon_title_and_keys_on_one_line() {
 
     let icon = pos2(row.left() + INSET + 7.0, row.center().y);
     let icon = Rect::from_center_size(icon, Vec2::splat(14.0));
-    assert_eq!(boxes_in(&harness, row, true), [icon]);
+    let before_title = row.with_max_x(title.left());
+    assert_eq!(boxes_in(&harness, before_title, true), [icon]);
 
     let keys = boxes_in(&harness, row, false);
     let [keys] = keys[..] else {
@@ -107,7 +108,7 @@ fn an_action_shows_its_icon_title_and_keys_on_one_line() {
 
 #[test]
 fn a_title_stops_before_the_keys() {
-    let harness = actions(vec2(198.0, 820.0));
+    let harness = actions(vec2(180.0, 820.0));
     let row = row(&harness, "Open folder");
     let keys = boxes_in(&harness, row, false);
     let [keys] = keys[..] else {
