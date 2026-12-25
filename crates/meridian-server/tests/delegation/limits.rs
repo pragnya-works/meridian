@@ -1,10 +1,8 @@
 use crate::delegating::{Setup, Stage, delegate, replies, row, script};
+use crate::line::{Access, Line};
 use crate::{Test, scenario};
 use meridian_core::domain::{RunStatus, TurnItemKind, TurnItemStatus};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
-use tokio::time::{Duration, timeout};
 
 pub const TESTS: &[Test] = &[
     ("a_sub_agent_that_fails_is_reported_as_failed", || {
@@ -28,6 +26,9 @@ pub const TESTS: &[Test] = &[
     }),
     ("the_tool_server_refuses_what_it_should", || {
         scenario(refusals())
+    }),
+    ("a_request_is_read_up_to_its_longest_and_no_further", || {
+        scenario(longest_request())
     }),
 ];
 
@@ -114,40 +115,6 @@ async fn afterwards() {
     assert_eq!(after.turn_items.len(), state.turn_items.len());
 }
 
-struct Line(BufReader<TcpStream>);
-
-impl Line {
-    async fn connect(address: &str, token: &str) -> Self {
-        let mut line = Self(BufReader::new(TcpStream::connect(address).await.unwrap()));
-        line.send(token).await;
-        line
-    }
-
-    async fn send(&mut self, text: &str) {
-        let text = format!("{text}\n");
-        let _ = self.0.get_mut().write_all(text.as_bytes()).await;
-    }
-
-    async fn next(&mut self) -> Option<Value> {
-        let mut text = String::new();
-        let read = timeout(Duration::from_secs(20), self.0.read_line(&mut text));
-        match read.await.expect("no answer and no hang up") {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(serde_json::from_str(&text).unwrap()),
-        }
-    }
-
-    async fn call(&mut self, name: &str, arguments: Value) -> (bool, String) {
-        let request = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-                             "params": {"name": name, "arguments": arguments}});
-        self.send(&request.to_string()).await;
-        let response = self.next().await.unwrap();
-        let result = &response["result"];
-        let text = result["content"][0]["text"].as_str().unwrap();
-        (result["isError"] == true, text.to_owned())
-    }
-}
-
 async fn refusals() {
     let stage = Stage::new(Setup::default()).await;
     stage
@@ -155,14 +122,7 @@ async fn refusals() {
         .await;
     stage.gates.arrived("parent").await;
     let state = stage.app.wait(|state| !replies(state).is_empty()).await;
-    let servers: Value = serde_json::from_str(&replies(&state)).unwrap();
-    let variable = |name: &str| {
-        let env = servers[0]["env"].as_array().unwrap();
-        let pair = env.iter().find(|pair| pair["name"] == name).unwrap();
-        pair["value"].as_str().unwrap().to_owned()
-    };
-    let address = variable(meridian_server::ADDRESS_VAR);
-    let token = variable(meridian_server::TOKEN_VAR);
+    let Access { address, token } = Access::read(&replies(&state));
     assert!(address.starts_with("127.0.0.1:"), "{address}");
     assert_eq!(token.len(), 64);
 
@@ -197,13 +157,26 @@ async fn refusals() {
     let (failed, reason) = line.call("delegate_task", arguments).await;
     assert!(!failed, "{reason}");
 
-    let mut flood = Line::connect(&address, &token).await;
-    flood.send(&"y".repeat(300 * 1024)).await;
-    assert_eq!(flood.next().await, None, "an endless request was read");
-
     stage.gates.open("parent").await;
     let state = stage.completed().await;
     let long = state.turn_items.iter().find(|item| item.launches_agent());
     let title = long.unwrap().title.clone().unwrap();
     assert_eq!(title.chars().count(), 80);
+}
+
+async fn longest_request() {
+    let stage = Stage::new(Setup::default()).await;
+    stage.turn(json!([{"server": true}])).await;
+    let access = Access::read(&replies(&stage.completed().await));
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    for (length, read) in [
+        (256 * 1024 - 1, true),
+        (256 * 1024, true),
+        (256 * 1024 + 1, false),
+    ] {
+        let mut line = Line::connect(&access.address, &access.token).await;
+        line.send(&(ping.to_owned() + &" ".repeat(length - ping.len())))
+            .await;
+        assert_eq!(line.next().await.is_some(), read, "{length}");
+    }
 }

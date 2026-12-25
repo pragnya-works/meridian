@@ -30,6 +30,21 @@ pub struct RelayCommand {
     pub args: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Holder {
+    pub thread_id: ThreadId,
+    pub agent: String,
+}
+
+impl Holder {
+    fn of(thread_id: &ThreadId, driver: &dyn ProviderDriver) -> Self {
+        Self {
+            thread_id: thread_id.clone(),
+            agent: driver.instance_id().to_owned(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Caller {
     turn: Weak<Turn>,
@@ -38,8 +53,8 @@ struct Caller {
 
 #[derive(Default)]
 struct Access {
-    tokens: HashMap<ThreadId, String>,
-    callers: HashMap<ThreadId, Caller>,
+    tokens: HashMap<Holder, String>,
+    callers: HashMap<Holder, Caller>,
 }
 
 struct Shared {
@@ -77,10 +92,10 @@ impl Delegation {
         Arc::new(driver::DelegatingDriver::new(driver, self.clone()))
     }
 
-    pub(crate) fn revoke(&self, thread_id: &ThreadId) {
+    pub(crate) fn revoke(&self, holder: &Holder) {
         let mut access = self.access();
-        access.tokens.remove(thread_id);
-        access.callers.remove(thread_id);
+        access.tokens.remove(holder);
+        access.callers.remove(holder);
     }
 
     fn agents(&self) -> Vec<String> {
@@ -95,11 +110,11 @@ impl Delegation {
         (driver.descriptor().driver != "replay").then_some(driver)
     }
 
-    fn tool_server(&self, thread_id: &ThreadId) -> Value {
+    fn tool_server(&self, holder: &Holder) -> Value {
         let token = self
             .access()
             .tokens
-            .entry(thread_id.clone())
+            .entry(holder.clone())
             .or_insert_with(|| {
                 let random = uuid::Uuid::new_v4().simple().to_string();
                 format!("{random}{}", uuid::Uuid::new_v4().simple())
@@ -116,28 +131,28 @@ impl Delegation {
         })
     }
 
-    fn admit(&self, thread_id: &ThreadId, turn: &Arc<Turn>, node: Option<TurnItemId>) {
+    fn admit(&self, holder: &Holder, turn: &Arc<Turn>, node: Option<TurnItemId>) {
         let caller = Caller {
             turn: Arc::downgrade(turn),
             node,
         };
-        self.access().callers.insert(thread_id.clone(), caller);
+        self.access().callers.insert(holder.clone(), caller);
     }
 
-    fn dismiss(&self, thread_id: &ThreadId) {
-        self.access().callers.remove(thread_id);
+    fn dismiss(&self, holder: &Holder) {
+        self.access().callers.remove(holder);
     }
 
-    fn holder(&self, token: &str) -> Option<ThreadId> {
+    fn holder(&self, token: &str) -> Option<Holder> {
         let access = self.access();
         let mut tokens = access.tokens.iter();
         tokens
             .find(|(_, held)| held.as_str() == token)
-            .map(|(thread_id, _)| thread_id.clone())
+            .map(|(holder, _)| holder.clone())
     }
 
-    fn caller(&self, thread_id: &ThreadId) -> Option<(Arc<Turn>, Option<TurnItemId>)> {
-        let caller = self.access().callers.get(thread_id).cloned()?;
+    fn caller(&self, holder: &Holder) -> Option<(Arc<Turn>, Option<TurnItemId>)> {
+        let caller = self.access().callers.get(holder).cloned()?;
         Some((caller.turn.upgrade()?, caller.node))
     }
 

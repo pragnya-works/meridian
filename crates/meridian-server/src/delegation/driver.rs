@@ -1,6 +1,6 @@
-use super::Delegation;
 use super::drive::{self, Agent, Sink};
 use super::turn::{Post, Target, Turn};
+use super::{Delegation, Holder};
 use async_trait::async_trait;
 use meridian_core::domain::Message;
 use meridian_core::ids::{RunId, ThreadId, TurnItemId};
@@ -58,8 +58,10 @@ impl ProviderDriver for DelegatingDriver {
         mut request: ProviderTurnRequest,
         events: mpsc::Sender<ProviderEvent>,
     ) -> Result<(), ProviderError> {
-        let server = self.delegation.tool_server(&request.thread.id);
-        request.tool_servers.push(server);
+        let holder = Holder::of(&request.thread.id, self.inner.as_ref());
+        request
+            .tool_servers
+            .push(self.delegation.tool_server(&holder));
         let turn = Arc::new(Turn::new(
             request.clone(),
             self.inner.clone(),
@@ -198,7 +200,6 @@ impl ProviderDriver for DelegatingDriver {
     }
 
     async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
-        self.delegation.revoke(&thread_id);
         self.inner.close_thread(thread_id).await
     }
 }

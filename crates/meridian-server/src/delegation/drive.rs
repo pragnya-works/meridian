@@ -1,6 +1,6 @@
 use super::events::{Outcome, Report, row};
 use super::turn::{Next, Post, Turn};
-use super::{Delegation, raised};
+use super::{Delegation, Holder, raised};
 use chrono::Utc;
 use meridian_core::domain::{Message, MessageRole, MessageStatus, TurnItemStatus};
 use meridian_core::ids::{MessageId, TurnItemId};
@@ -66,7 +66,7 @@ pub(super) async fn drive(
     sink: &mut Sink,
 ) -> Result<Outcome, ProviderError> {
     let node = agent.node.clone();
-    let thread_id = agent.request.thread.id.clone();
+    let holder = Holder::of(&agent.request.thread.id, agent.driver.as_ref());
     let stopped = || Outcome {
         status: match node {
             Some(_) => TerminalRunStatus::Cancelled,
@@ -94,9 +94,9 @@ pub(super) async fn drive(
                 turn.emit(working).await;
             }
         }
-        delegation.admit(&thread_id, turn, node.clone());
+        delegation.admit(&holder, turn, node.clone());
         let ended = prompt(turn, &mut agent, &mut stop, sink, &mut taken).await;
-        delegation.dismiss(&thread_id);
+        delegation.dismiss(&holder);
         drop(place);
         let outcome = ended?;
         if outcome.status != TerminalRunStatus::Completed {
@@ -252,7 +252,7 @@ async fn run_task(delegation: Delegation, turn: Arc<Turn>, launch: TurnItemId) {
         return;
     };
     let driver = agent.driver.clone();
-    let thread_id = agent.request.thread.id.clone();
+    let holder = Holder::of(&agent.request.thread.id, driver.as_ref());
     let mut sink = Sink::below(launch.clone());
     let mut outcome = match drive(&delegation, &turn, agent, stop, &mut sink).await {
         Ok(outcome) => outcome,
@@ -265,10 +265,10 @@ async fn run_task(delegation: Delegation, turn: Arc<Turn>, launch: TurnItemId) {
         turn.stop_task(&launch);
     }
     turn.settled(Some(&launch)).await;
-    if let Err(error) = driver.close_thread(thread_id.clone()).await {
+    if let Err(error) = driver.close_thread(holder.thread_id.clone()).await {
         tracing::warn!(%error, "could not close a sub-agent's session");
     }
-    delegation.revoke(&thread_id);
+    delegation.revoke(&holder);
     if let Some(report) = &mut sink.report {
         for event in report.settle(&turn, &outcome) {
             turn.emit(event).await;

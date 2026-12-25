@@ -1,5 +1,4 @@
-use super::{Delegation, SERVER_NAME, Shared, calls};
-use meridian_core::ids::ThreadId;
+use super::{Delegation, Holder, SERVER_NAME, Shared, calls};
 use serde_json::{Value, json};
 use std::sync::Weak;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -51,7 +50,7 @@ async fn serve(stream: TcpStream, shared: Weak<Shared>) {
         return;
     };
     let token = String::from_utf8_lossy(&token).into_owned();
-    let Some(thread_id) = shared
+    let Some(holder) = shared
         .upgrade()
         .and_then(|shared| Delegation(shared).holder(&token))
     else {
@@ -65,7 +64,7 @@ async fn serve(stream: TcpStream, shared: Weak<Shared>) {
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        let Some(response) = answer(&Delegation(shared), &thread_id, &request).await else {
+        let Some(response) = answer(&Delegation(shared), &holder, &request).await else {
             continue;
         };
         let mut response = response.to_string();
@@ -76,7 +75,7 @@ async fn serve(stream: TcpStream, shared: Weak<Shared>) {
     }
 }
 
-async fn answer(delegation: &Delegation, thread_id: &ThreadId, request: &[u8]) -> Option<Value> {
+async fn answer(delegation: &Delegation, holder: &Holder, request: &[u8]) -> Option<Value> {
     let Ok(request) = serde_json::from_slice::<Value>(request) else {
         return Some(error(Value::Null, -32700, "Parse error"));
     };
@@ -92,7 +91,7 @@ async fn answer(delegation: &Delegation, thread_id: &ThreadId, request: &[u8]) -
         "tools/list" => json!({ "tools": calls::tools(&delegation.agents()) }),
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
-            let called = calls::call(delegation, thread_id, name, &params["arguments"]).await;
+            let called = calls::call(delegation, holder, name, &params["arguments"]).await;
             let failed = called.is_err();
             let text = called.unwrap_or_else(|reason| reason);
             json!({ "content": [{"type": "text", "text": text}], "isError": failed })

@@ -1,13 +1,13 @@
 use super::drive::{self, Agent};
 use super::events::row;
 use super::turn::{NewTask, Turn};
-use super::{Delegation, MAX_DEPTH};
+use super::{Delegation, Holder, MAX_DEPTH};
 use chrono::Utc;
 use meridian_core::domain::{
     Message, MessageRole, MessageStatus, ModelSelection, Run, RunStatus, TurnItemStatus,
 };
 use meridian_core::handoff::Conversation;
-use meridian_core::ids::{MessageId, ThreadId, TurnItemId};
+use meridian_core::ids::{MessageId, TurnItemId};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -57,12 +57,12 @@ pub(super) fn tools(agents: &[String]) -> Value {
 
 pub(super) async fn call(
     delegation: &Delegation,
-    thread_id: &ThreadId,
+    holder: &Holder,
     name: &str,
     arguments: &Value,
 ) -> Result<String, String> {
     let (turn, node) = delegation
-        .caller(thread_id)
+        .caller(holder)
         .ok_or("Sub-agents can only be used while Meridian is running your turn.")?;
     match name {
         "delegate_task" => delegate(delegation, turn, node, arguments).await,
@@ -194,7 +194,8 @@ pub(super) fn sub_agent(
         };
         request.attachments = vec![];
         request.tool_servers = if task.depth < MAX_DEPTH {
-            vec![delegation.tool_server(&task.thread_id)]
+            let holder = Holder::of(&task.thread_id, task.driver.as_ref());
+            vec![delegation.tool_server(&holder)]
         } else {
             vec![]
         };

@@ -8,7 +8,7 @@ mod turns;
 use crate::actor::{RuntimeRequest, WorkspaceEffects, submit_command};
 use crate::attachments::AttachmentCache;
 use crate::database_lock::DatabaseLock;
-use crate::delegation::Delegation;
+use crate::delegation::{Delegation, Holder};
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::permissions::PermissionBroker;
 use crate::{reverts, source_control, sub_agents, turn_snapshots};
@@ -355,7 +355,17 @@ impl OutboxWorker {
         thread_id: ThreadId,
         provider_instance_id: String,
     ) -> RuntimeResult<()> {
-        let OutboxWorker { providers, .. } = self;
+        let OutboxWorker {
+            providers,
+            delegation,
+            ..
+        } = self;
+        if let Some(delegation) = delegation.get() {
+            delegation.revoke(&Holder {
+                thread_id: thread_id.clone(),
+                agent: provider_instance_id.clone(),
+            });
+        }
         let mut drivers = match providers.get(&provider_instance_id) {
             Ok(provider) => vec![provider],
             Err(meridian_provider::ProviderError::NotRegistered(_)) => Vec::new(),

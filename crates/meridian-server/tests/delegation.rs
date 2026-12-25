@@ -6,10 +6,14 @@ mod delegating;
 mod flows;
 #[path = "delegation/limits.rs"]
 mod limits;
+#[path = "delegation/line.rs"]
+mod line;
 #[path = "delegation/messages.rs"]
 mod messages;
 #[path = "delegation/stops.rs"]
 mod stops;
+#[path = "delegation/tokens.rs"]
+mod tokens;
 #[path = "support/tool_agent.rs"]
 mod tool_agent;
 
@@ -28,7 +32,14 @@ fn main() {
         tool_agent::main();
         return;
     }
-    let tests = [flows::TESTS, limits::TESTS, messages::TESTS, stops::TESTS].concat();
+    let tests = [
+        flows::TESTS,
+        limits::TESTS,
+        messages::TESTS,
+        stops::TESTS,
+        tokens::TESTS,
+    ]
+    .concat();
     run(&tests);
 }
 
