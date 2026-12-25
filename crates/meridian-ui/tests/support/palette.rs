@@ -4,8 +4,9 @@ use egui::epaint::Shape;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use meridian_core::domain::Thread;
-use meridian_core::domain::ThreadState;
+use meridian_core::domain::{MessageRole, Thread, ThreadState};
+use meridian_core::ids::MessageId;
+use meridian_store::{MessageMatch, MessageMatches};
 use meridian_ui::client::ClientCommand;
 use meridian_ui::client::ClientUpdate;
 use meridian_ui::shell::Shell;
@@ -110,5 +111,30 @@ pub fn load(harness: &mut Harness<'_, Shell>, state: ThreadState) {
         load_id,
         state: Box::new(state),
     });
+    harness.run();
+}
+
+pub fn hit(thread: &Thread, role: MessageRole, excerpt: &str) -> MessageMatch {
+    MessageMatch {
+        thread_id: thread.id.clone(),
+        message_id: MessageId::new(),
+        role,
+        excerpt: excerpt.to_owned(),
+    }
+}
+
+pub fn answer(harness: &mut Harness<'_, Shell>, query: &str, matches: Vec<MessageMatch>) {
+    let more = false;
+    settle(harness, query, Ok(MessageMatches { matches, more }));
+}
+
+pub fn settle(
+    harness: &mut Harness<'_, Shell>,
+    query: &str,
+    result: Result<MessageMatches, String>,
+) {
+    let query = query.to_owned();
+    let update = ClientUpdate::MessagesFound { query, result };
+    harness.state_mut().apply(update);
     harness.run();
 }

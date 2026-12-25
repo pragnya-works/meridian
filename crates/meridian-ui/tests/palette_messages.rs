@@ -4,7 +4,7 @@ use meridian_core::domain::{
     MessageRole, Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, ThreadId, TurnItemId};
-use meridian_store::{MessageMatch, MessageMatches};
+use meridian_store::MessageMatch;
 use meridian_ui::client::ClientUpdate;
 use meridian_ui::shell::Shell;
 use serde_json::json;
@@ -13,28 +13,8 @@ mod support;
 
 #[path = "support/palette.rs"]
 mod driver;
-use driver::{load, open, painted, press, rows, searches, type_text, window};
+use driver::{answer, hit, load, open, painted, press, rows, searches, type_text, window};
 use support::now;
-
-fn hit(thread: &Thread, excerpt: &str) -> MessageMatch {
-    MessageMatch {
-        thread_id: thread.id.clone(),
-        message_id: MessageId::new(),
-        role: MessageRole::User,
-        excerpt: excerpt.to_owned(),
-    }
-}
-
-fn answer(harness: &mut Harness<'_, Shell>, query: &str, matches: Vec<MessageMatch>) {
-    harness.state_mut().apply(ClientUpdate::MessagesFound {
-        query: query.to_owned(),
-        result: Ok(MessageMatches {
-            matches,
-            more: false,
-        }),
-    });
-    harness.run();
-}
 
 fn transcript(thread: &Thread, count: u32) -> (ThreadState, Vec<MessageId>) {
     let mut state = ThreadState {
@@ -72,7 +52,7 @@ fn jump(harness: &mut Harness<'_, Shell>, thread: &Thread, message: &MessageId) 
     type_text(harness, "remark");
     let found = MessageMatch {
         message_id: message.clone(),
-        ..hit(thread, "remark")
+        ..hit(thread, MessageRole::User, "remark")
     };
     answer(harness, "remark", vec![found]);
     press(harness, Key::ArrowUp);
@@ -91,14 +71,18 @@ fn messages_are_searched_one_query_at_a_time_and_the_newest_follows() {
     assert_eq!(searches(&mut harness), Vec::<String>::new());
     assert!(painted(&harness, "Searching messages…"));
 
-    let matching = hit(&threads[1], "a needle in here");
-    let other = hit(&threads[2], "we need more");
+    let matching = hit(&threads[1], MessageRole::User, "a needle in here");
+    let other = hit(&threads[2], MessageRole::User, "we need more");
     answer(&mut harness, "need", vec![matching, other]);
     assert_eq!(searches(&mut harness), ["needle"]);
     assert_eq!(rows(&harness, "Alpha: You: a needle in here"), 1);
     assert_eq!(rows(&harness, "Beta: You: we need more"), 0);
 
-    answer(&mut harness, "needle", vec![hit(&threads[2], "the needle")]);
+    answer(
+        &mut harness,
+        "needle",
+        vec![hit(&threads[2], MessageRole::User, "the needle")],
+    );
     assert_eq!(rows(&harness, "Alpha: You: a needle in here"), 0);
     assert_eq!(rows(&harness, "Beta: You: the needle"), 1);
     assert!(!painted(&harness, "Searching messages…"));
@@ -111,13 +95,21 @@ fn an_answer_to_nothing_asked_and_hits_in_unknown_threads_are_not_listed() {
     let (mut harness, threads) = window(&["Alpha"]);
     open(&mut harness);
     type_text(&mut harness, "needle");
-    answer(&mut harness, "haystack", vec![hit(&threads[1], "needle")]);
+    answer(
+        &mut harness,
+        "haystack",
+        vec![hit(&threads[1], MessageRole::User, "needle")],
+    );
     assert_eq!(rows(&harness, "Alpha: You: needle"), 0);
     assert!(painted(&harness, "Searching messages…"));
 
     let mut gone = threads[1].clone();
     gone.id = ThreadId::new();
-    answer(&mut harness, "needle", vec![hit(&gone, "needle")]);
+    answer(
+        &mut harness,
+        "needle",
+        vec![hit(&gone, MessageRole::User, "needle")],
+    );
     assert!(painted(&harness, "No matches"));
 }
 
@@ -129,7 +121,7 @@ fn a_thread_listed_for_its_title_is_not_listed_again_for_a_message() {
     answer(
         &mut harness,
         "needle",
-        vec![hit(&threads[1], "needle work")],
+        vec![hit(&threads[1], MessageRole::User, "needle work")],
     );
     assert_eq!(rows(&harness, "Needle work, Meridian"), 1);
     assert_eq!(rows(&harness, "Needle work: You: needle work"), 0);
@@ -152,7 +144,11 @@ fn a_lost_connection_is_said_and_the_search_sent_again_when_it_is_back() {
         .apply(ClientUpdate::Threads(threads.clone()));
     harness.run();
     assert_eq!(searches(&mut harness), ["needle"]);
-    answer(&mut harness, "needle", vec![hit(&threads[1], "needle")]);
+    answer(
+        &mut harness,
+        "needle",
+        vec![hit(&threads[1], MessageRole::User, "needle")],
+    );
     assert_eq!(rows(&harness, "Alpha: You: needle"), 1);
 }
 

@@ -16,6 +16,10 @@ use support::{now, project, shell_with_thread, thread};
 
 #[path = "support/palette.rs"]
 mod driver;
+#[path = "palette/finding.rs"]
+mod finding;
+#[path = "palette/layout.rs"]
+mod layout;
 use driver::{command, harness_of, load, open, painted, press, rows, searches, type_text, window};
 
 fn settings_are_open(harness: &egui_kittest::Harness<'_, Shell>) -> bool {
