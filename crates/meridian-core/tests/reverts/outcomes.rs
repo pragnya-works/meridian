@@ -145,3 +145,43 @@ fn a_snapshot_saved_before_reverts_existed_still_loads() {
     assert_eq!(loaded.snapshots().len(), 1);
     assert_eq!(loaded.revert, None);
 }
+
+#[test]
+fn a_file_counts_as_taken_back_unless_the_revert_left_it() {
+    let mut thread = Thread::new();
+    let turns = [
+        thread.turn(&["a.txt"]),
+        thread.turn(&["a.txt", "b.txt"]),
+        thread.turn(&["c.txt"]),
+    ];
+    let taken = |thread: &Thread| {
+        turns.each_ref().map(|turn| {
+            let files = thread.state.files_taken_back(thread.checkpoint(turn));
+            files.map(str::to_owned).collect::<Vec<_>>()
+        })
+    };
+    thread.apply(thread.request(&turns[1], "plan"));
+    thread.apply(thread.started(&turns[1]));
+    assert_eq!(taken(&thread), [vec![], vec![], vec![]] as [Vec<String>; 3]);
+
+    let left = KeptFile {
+        path: "b.txt".into(),
+        reason: KeptReason::ChangedSince,
+    };
+    let result = RevertResult::Finished {
+        files: vec!["a.txt".into(), "c.txt".into()],
+        kept: vec![left],
+    };
+    thread.apply(thread.settled(&turns[1], result));
+    let reverted = [vec![], vec!["a.txt".to_owned()], vec!["c.txt".to_owned()]];
+    assert_eq!(taken(&thread), reverted);
+
+    let later = thread.turn(&["a.txt"]);
+    let files = thread.state.files_taken_back(thread.checkpoint(&later));
+    assert_eq!(files.count(), 0, "a turn after the revert stands");
+
+    thread.apply(thread.undo(&turns[1]));
+    assert_eq!(taken(&thread), reverted, "until the undo is done");
+    thread.apply(thread.settled(&turns[1], finished(&["a.txt", "c.txt"])));
+    assert_eq!(taken(&thread), [vec![], vec![], vec![]] as [Vec<String>; 3]);
+}

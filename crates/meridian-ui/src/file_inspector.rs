@@ -276,7 +276,8 @@ impl Inspector {
                     {
                         revisions.extend(diff.revision(&file.path));
                     }
-                    view::diff(ui, file, &revisions);
+                    let taken_back = self.changes.taken_back.contains(&file.path);
+                    view::diff(ui, file, &revisions, taken_back);
                 }
                 Mode::File => {
                     if let Content::Image(image) = &mut file.content {

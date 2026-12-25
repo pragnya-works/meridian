@@ -10,8 +10,12 @@ use egui::{
     Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 
-pub(crate) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[&Revision]) {
+pub(crate) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[&Revision], taken_back: bool) {
     let Some(mut index) = revisions.len().checked_sub(1) else {
+        if taken_back {
+            reverted(ui, "This thread’s changes to this file were taken back.");
+            return;
+        }
         status(
             ui,
             Some(Icon::Branch),
@@ -54,6 +58,11 @@ pub(crate) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[&Revision]) {
     } else {
         code::patch(ui, &file.path, revision);
     }
+}
+
+fn reverted(ui: &mut Ui, what: &str) {
+    let undo = format!("{what} Undo on the turn’s card puts them back.");
+    status(ui, Some(Icon::Undo), "Changes reverted", &undo);
 }
 
 fn revision_picker(ui: &mut Ui, revisions: &[&Revision], index: &mut usize) {
@@ -111,6 +120,10 @@ fn revision_picker(ui: &mut Ui, revisions: &[&Revision], index: &mut usize) {
 pub(crate) fn changed_files(ui: &mut Ui, changes: &TurnChanges) -> Option<String> {
     if changes.files.is_empty() {
         gaps(ui, changes);
+        if !changes.taken_back.is_empty() {
+            reverted(ui, "This thread’s file changes were taken back.");
+            return None;
+        }
         status(
             ui,
             Some(Icon::Branch),

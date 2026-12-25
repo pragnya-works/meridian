@@ -5,6 +5,7 @@ use meridian_core::domain::{Checkpoint, CheckpointStatus, ThreadState, TurnItem,
 use meridian_core::ids::RunId;
 use meridian_server::checkpoint::evidence::{command_folders, same_spelling};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub(super) const TOOL_CALL: &str = "Tool call";
@@ -71,12 +72,34 @@ pub(crate) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
     for checkpoint in checkpoints {
         add_checkpoint(&mut turn, checkpoint, root);
     }
+    take_back(&mut turn, state, root);
     turn.totals = turn
         .files
         .iter()
         .map(|(path, revisions)| (path.clone(), session_tally(revisions, &turn.snapshotted)))
         .collect();
     turn
+}
+
+fn take_back(turn: &mut TurnChanges, state: &ThreadState, root: Option<&Path>) {
+    let taken: HashSet<(&RunId, String)> = state
+        .checkpoints
+        .iter()
+        .flat_map(|checkpoint| {
+            let paths = state.files_taken_back(checkpoint);
+            paths.map(|path| (&checkpoint.run_id, workspace_label(path, root)))
+        })
+        .collect();
+    for (run, path) in taken {
+        let Some(revisions) = turn.files.get_mut(&path) else {
+            continue;
+        };
+        revisions.retain(|revision| revision.run.as_ref() != Some(run));
+        if revisions.is_empty() {
+            turn.files.remove(&path);
+            turn.taken_back.insert(path);
+        }
+    }
 }
 
 fn unseen_folders(state: &ThreadState, root: Option<&Path>) -> Vec<String> {

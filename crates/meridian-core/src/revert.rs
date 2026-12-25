@@ -136,16 +136,35 @@ impl Checkpoint {
 
 impl ThreadState {
     pub fn reverted_by(&self, checkpoint: &Checkpoint) -> Option<&Checkpoint> {
-        self.checkpoints
-            .iter()
-            .filter(|start| {
-                start.revert_in_effect().is_some_and(|revert| {
-                    start.id == checkpoint.id
-                        || (start.ordinal < checkpoint.ordinal
-                            && revert.requested_at >= checkpoint.created_at)
-                })
-            })
+        self.reverts_over(checkpoint)
+            .map(|(start, _)| start)
             .min_by_key(|start| start.ordinal)
+    }
+
+    pub fn files_taken_back<'a>(
+        &'a self,
+        checkpoint: &'a Checkpoint,
+    ) -> impl Iterator<Item = &'a str> {
+        let paths = checkpoint.files.iter().map(|file| file.path.as_str());
+        paths.filter(move |path| {
+            self.reverts_over(checkpoint).any(|(_, revert)| {
+                revert.status != RevertStatus::Reverting
+                    && !revert.kept.iter().any(|kept| kept.path == *path)
+            })
+        })
+    }
+
+    fn reverts_over(
+        &self,
+        checkpoint: &Checkpoint,
+    ) -> impl Iterator<Item = (&Checkpoint, &FileRevert)> {
+        self.checkpoints.iter().filter_map(move |start| {
+            let revert = start.revert_in_effect()?;
+            let covers = start.id == checkpoint.id
+                || (start.ordinal < checkpoint.ordinal
+                    && revert.requested_at >= checkpoint.created_at);
+            covers.then_some((start, revert))
+        })
     }
 
     pub fn is_reverting(&self) -> bool {

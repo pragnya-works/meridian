@@ -9,7 +9,7 @@ use collect::{CHECKPOINT, TOOL_CALL};
 use meridian_core::ids::RunId;
 use meridian_server::checkpoint::evidence::same_spelling;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 pub struct FileSelection {
@@ -207,6 +207,7 @@ pub(super) struct TurnChanges {
     pub totals: BTreeMap<String, Tally>,
     pub outside: Vec<String>,
     pub failed: usize,
+    pub taken_back: BTreeSet<String>,
     snapshotted: HashSet<RunId>,
 }
 

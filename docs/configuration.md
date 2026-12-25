@@ -126,7 +126,7 @@ Meridian records the files every turn changes, whichever tool the agent changed 
 
 **Revert** on a turn's card takes back that turn's file changes and those of every later turn in the thread. A review lists each file first, and points out files that were also edited outside those turns.
 
-- Only files the turns changed are touched, each going back to how the first of those turns found it. Commits, branches, the Git index and the conversation stay as they are. The agent is told with your next message.
+- Only files the turns changed are touched, each going back to how the first of those turns found it. Commits, branches, the Git index and the conversation stay as they are. The agent is told with your next message. **Changed files** stops listing what was taken back until you undo the revert.
 - Files recorded by size only, files that are ignored now, and files in a repository the turn itself created are left alone and listed.
 - If the files change between the review and the click, nothing is written and Meridian asks you to review again. A revert that is cut off by a restart is finished on the next launch.
 - **Undo** puts back what the revert replaced, except files that changed after it. Once the thread has moved to a worktree, neither works for the turns before.
