@@ -1,12 +1,18 @@
+#[cfg(test)]
+mod tests;
+mod transfer;
+
 use super::{Notifier, UpdateConfig, verify_and_stage};
 use crate::identity::Identity;
 use crate::manifest;
 use crate::manifest::Release;
-use crate::state::{Stage, UpdateState};
+use crate::state::Stage;
+use futures_util::StreamExt;
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
+use transfer::Progress;
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -82,26 +88,9 @@ async fn download(
     scratch: &Path,
     notifier: &Notifier,
 ) -> Result<PathBuf, (Stage, String)> {
-    let response = client
-        .get(config.artifact_url(&release.tag))
-        .send()
-        .await
-        .map_err(|error| {
-            (
-                Stage::Download,
-                format!("the download could not start: {error}"),
-            )
-        })?;
-    if response.status() != reqwest::StatusCode::OK {
-        return Err((
-            Stage::Download,
-            format!("the download server answered {}", response.status()),
-        ));
-    }
-    notifier.send(UpdateState::Downloading {
-        release: release.clone(),
-        received: 0,
-    });
+    let progress = Progress::new(release, notifier);
+    let mut pieces = transfer::pieces(client, config.artifact_url(&release.tag), &progress).await?;
+    progress.report(0);
     let partial = scratch.join("download.partial");
     let dmg = scratch.join(DMG_NAME);
     let write = async {
@@ -113,16 +102,8 @@ async fn download(
         })?;
         let mut hasher = sha2::Sha256::new();
         let mut received = 0u64;
-        let mut reported = 0u64;
-        use futures_util::StreamExt;
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| {
-                (
-                    Stage::Download,
-                    format!("the download broke midway: {error}"),
-                )
-            })?;
+        while let Some(piece) = pieces.next().await {
+            let chunk = piece?;
             if received + chunk.len() as u64 > release.bytes {
                 return Err((
                     Stage::Download,
@@ -137,13 +118,6 @@ async fn download(
             })?;
             hasher.update(&chunk);
             received += chunk.len() as u64;
-            if received - reported >= PROGRESS_STEP {
-                reported = received;
-                notifier.send(UpdateState::Downloading {
-                    release: release.clone(),
-                    received,
-                });
-            }
         }
         file.flush().await.map_err(|error| {
             (

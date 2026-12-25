@@ -95,6 +95,16 @@ struct Active {
     release: Release,
 }
 
+fn http_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .http1_only()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(600))
+        .user_agent(concat!("meridian-update/", env!("CARGO_PKG_VERSION")))
+        .build()
+}
+
 async fn worker(
     identity: Identity,
     config: UpdateConfig,
@@ -107,13 +117,7 @@ async fn worker(
         .map(Path::to_path_buf)
         .unwrap_or_default();
     install::clean_stale(&config.cache_root, &install_parent);
-    let client = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(600))
-        .user_agent(concat!("meridian-update/", env!("CARGO_PKG_VERSION")))
-        .build()
-    {
+    let client = match http_client() {
         Ok(client) => client,
         Err(error) => {
             tracing::warn!(%error, "updater could not build its HTTP client");
