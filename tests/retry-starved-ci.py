@@ -9,7 +9,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/retry-starved-ci.py"
 REPO = "example/meridian"
 SHA = "c914fd5a8b0c1d2e3f405162738495a6b7c8d9e0"
 STARVED = "The job was not acquired by Runner of type hosted even after multiple attempts"
-SUPERSEDED = "Canceling since a higher priority waiting request for ci-dmg exists"
+SUPERSEDED = "Canceling since a higher priority waiting request for ci-macos-package exists"
 
 GITHUB = """\
 import json
@@ -64,7 +64,7 @@ if path == f"repos/{repo}/actions/workflows/3/runs?branch=main&event=push&per_pa
     newest = state["newest"]
     reply({"workflow_runs": [{"id": newest, "run_number": 40 + (newest != 7)}]})
 if path == f"repos/{repo}/actions/runs/8/jobs?per_page=100":
-    reply({"jobs": [{"name": "macos-binary (arm64)", "conclusion": state["binary"]}]})
+    reply({"jobs": [{"name": "macos-package", "conclusion": state["package"]}]})
 if path == f"repos/{repo}/git/ref/heads/main":
     if state["tip"] is None:
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
@@ -82,9 +82,9 @@ def job(identifier, name, conclusion, ran=True, annotation=""):
 def starved_attempt(base):
     return {"conclusion": "failure", "jobs": [
         job(base + 1, "rust", "success"),
-        job(base + 2, "macos-binary (aarch64-apple-darwin, arm64)", "success"),
-        job(base + 3, "macos-binary (x86_64-apple-darwin, x86_64)", "cancelled", False, STARVED),
-        job(base + 4, "dmg", "skipped", False),
+        job(base + 2, "workspace", "success"),
+        job(base + 3, "macos-package", "cancelled", False, STARVED),
+        job(base + 4, "web", "skipped", False),
         job(base + 5, "publish", "skipped", False),
     ]}
 
@@ -92,10 +92,10 @@ def starved_attempt(base):
 PASSED = {"conclusion": "success", "jobs": [job(900, "rust", "success")]}
 
 
-def check(name, attempts, expected_reruns, reason, tip=SHA, newest=7, binary="success"):
+def check(name, attempts, expected_reruns, reason, tip=SHA, newest=7, package="success"):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        state = {"binary": binary, "attempts": attempts, "current": 1, "lag": 0, "reruns": 0, "sha": SHA, "tip": tip, "newest": newest}
+        state = {"package": package, "attempts": attempts, "current": 1, "lag": 0, "reruns": 0, "sha": SHA, "tip": tip, "newest": newest}
         (root / "state.json").write_text(json.dumps(state))
         stub = root / "gh"
         stub.write_text(f"#!{sys.executable}\n" + GITHUB)
@@ -112,7 +112,7 @@ def check(name, attempts, expected_reruns, reason, tip=SHA, newest=7, binary="su
 
 if __name__ == "__main__":
     check("passed run", [PASSED], 0, "the run passed")
-    check("starved slice recovers", [starved_attempt(0), PASSED], 1, "the run passed")
+    check("starved package recovers", [starved_attempt(0), PASSED], 1, "the run passed")
     check("starved twice then recovers", [starved_attempt(0), starved_attempt(10), PASSED], 2, "the run passed")
     check("starvation persists", [starved_attempt(10 * n) for n in range(4)], 3, "no runner for 4 attempts")
     reported = starved_attempt(0)
@@ -120,7 +120,7 @@ if __name__ == "__main__":
     reported["jobs"][0]["steps"].append({"name": "Verify required CI results", "conclusion": "failure"})
     check("summary reports runner starvation", [reported, PASSED], 1, "the run passed")
     check("newer web push leaves release eligible", [reported, PASSED], 1, "the run passed",
-          newest=8, binary="skipped")
+          newest=8, package="skipped")
     reported["jobs"][1] = job(2, "workspace", "failure")
     check("summary cannot hide a test failure", [reported, PASSED], 0, "ended otherwise: workspace")
     real = starved_attempt(0)
@@ -130,8 +130,8 @@ if __name__ == "__main__":
     late["jobs"][0] = job(1, "rust", "failure", annotation=STARVED)
     check("requeued job that ran stays red", [late, PASSED], 0, "ended otherwise: rust")
     superseded = starved_attempt(0)
-    superseded["jobs"][3] = job(4, "dmg", "cancelled", False, SUPERSEDED)
-    check("other cancel stays red", [superseded, PASSED], 0, "ended otherwise: dmg")
+    superseded["jobs"][2] = job(3, "macos-package", "cancelled", False, SUPERSEDED)
+    check("other cancel stays red", [superseded, PASSED], 0, "ended otherwise: macos-package")
     check("newer ci run supersedes", [starved_attempt(0), PASSED], 0, "a newer ci run on main supersedes c914fd5",
           tip="f" * 40, newest=8)
     check("newer commit without a ci run still retries", [starved_attempt(0), PASSED], 1, "the run passed", tip="f" * 40)

@@ -199,94 +199,13 @@ jobs:
       - run: .cargo-tools/bin/cargo-machete
       - run: python3 scripts/check-duplicate-dependencies.py
 
-  macos-binary:
+  macos-package:
     needs: changes
     if: needs.changes.outputs.package == 'true'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     concurrency:
-      group: ci-macos-binary-${{ matrix.target }}-${{ github.event_name }}-${{ github.ref }}
-      cancel-in-progress: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            arch: arm64
-          - target: x86_64-apple-darwin
-            arch: x86_64
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Hash the binary inputs
-        id: inputs
-        run: echo "hash=$(python3 scripts/macos-binary-hash.py)" >> "$GITHUB_OUTPUT"
-      - name: Restore the compiled binary
-        id: binary-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: target/${{ matrix.target }}/release/meridian
-          key: macos-binary-v1-${{ matrix.target }}-${{ steps.inputs.outputs.hash }}
-      - name: Restore pinned release tools
-        if: steps.binary-cache.outputs.cache-hit != 'true'
-        id: release-tools-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .release-tools
-          key: release-build-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
-      - name: Install the pinned Rust toolchain
-        if: steps.binary-cache.outputs.cache-hit != 'true'
-        run: |
-          rustup toolchain install
-          rustup target add "${{ matrix.target }}"
-      - name: Install pinned release tools
-        if: steps.binary-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
-        run: |
-          source scripts/release-tools.env
-          cargo install cargo-auditable --version "$CARGO_AUDITABLE_VERSION" --locked --root .release-tools
-      - name: Save pinned release tools
-        if: github.ref == 'refs/heads/main' && matrix.target == 'aarch64-apple-darwin' && steps.binary-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .release-tools
-          key: release-build-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        if: steps.binary-cache.outputs.cache-hit != 'true'
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: '${{ matrix.target }}'
-      - name: Build the architecture binary
-        if: steps.binary-cache.outputs.cache-hit != 'true'
-        run: |
-          export PATH="$PWD/.release-tools/bin:$PATH"
-          bash scripts/build-macos-binary.sh "${{ matrix.target }}"
-      - name: Verify the cached or built architecture
-        run: |
-          binary="target/${{ matrix.target }}/release/meridian"
-          chmod +x "$binary"
-          lipo "$binary" -verify_arch "${{ matrix.arch }}"
-          mkdir -p artifacts/macos-binary
-          cp "$binary" artifacts/macos-binary/meridian
-          python3 scripts/check-binary-size.py "$binary" "${{ matrix.target }}"
-      - name: Save the compiled binary
-        if: github.ref == 'refs/heads/main' && steps.binary-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: target/${{ matrix.target }}/release/meridian
-          key: macos-binary-v1-${{ matrix.target }}-${{ steps.inputs.outputs.hash }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: macos-binary-${{ matrix.target }}
-          path: artifacts/macos-binary/meridian
-          retention-days: 2
-
-  dmg:
-    needs: macos-binary
-    runs-on: macos-15
-    timeout-minutes: 20
-    concurrency:
-      group: ci-dmg-${{ github.event_name }}-${{ github.ref }}
+      group: ci-macos-package-${{ github.event_name }}-${{ github.ref }}
       cancel-in-progress: true
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
@@ -304,16 +223,19 @@ jobs:
             target/macos/Meridian-macOS-universal.dmg
             target/macos/Meridian-macOS-universal.dmg.sha256
           key: macos-dmg-v2-${{ github.sha }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - name: Hash the binary inputs
         if: steps.dmg-cache.outputs.cache-hit != 'true'
-        with:
-          name: macos-binary-aarch64-apple-darwin
-          path: target/aarch64-apple-darwin/release
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        id: inputs
+        run: echo "hash=$(python3 scripts/macos-binary-hash.py)" >> "$GITHUB_OUTPUT"
+      - name: Restore the compiled binaries
         if: steps.dmg-cache.outputs.cache-hit != 'true'
+        id: binary-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          name: macos-binary-x86_64-apple-darwin
-          path: target/x86_64-apple-darwin/release
+          path: |
+            target/aarch64-apple-darwin/release/meridian
+            target/x86_64-apple-darwin/release/meridian
+          key: macos-binaries-v1-${{ steps.inputs.outputs.hash }}
       - name: Read the Python version
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         id: python
@@ -324,21 +246,53 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .release-tools
-          key: release-package-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
-      - name: Install the pinned Rust toolchain and release tools
+          key: release-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
+      - name: Install the pinned Rust toolchain
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         run: |
           rustup toolchain install
-          if [[ "${{ steps.release-tools-cache.outputs.cache-hit }}" != true ]]; then
-            source scripts/release-tools.env
-            cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli --root .release-tools
-          fi
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Install pinned release tools
+        if: steps.dmg-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
+        run: |
+          source scripts/release-tools.env
+          cargo install cargo-auditable --version "$CARGO_AUDITABLE_VERSION" --locked --root .release-tools
+          cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli --root .release-tools
       - name: Save pinned release tools
         if: github.ref == 'refs/heads/main' && steps.dmg-cache.outputs.cache-hit != 'true' && steps.release-tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .release-tools
-          key: release-package-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
+          key: release-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.env', 'rust-toolchain.toml') }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        if: steps.dmg-cache.outputs.cache-hit != 'true' && steps.binary-cache.outputs.cache-hit != 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build both architecture binaries
+        if: steps.dmg-cache.outputs.cache-hit != 'true' && steps.binary-cache.outputs.cache-hit != 'true'
+        run: |
+          export PATH="$PWD/.release-tools/bin:$PATH"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            bash scripts/build-macos-binary.sh "$target"
+          done
+      - name: Verify the cached or built architectures
+        if: steps.dmg-cache.outputs.cache-hit != 'true'
+        run: |
+          for slice in aarch64-apple-darwin:arm64 x86_64-apple-darwin:x86_64; do
+            target=${slice%:*}
+            binary="target/$target/release/meridian"
+            chmod +x "$binary"
+            lipo "$binary" -verify_arch "${slice#*:}"
+            python3 scripts/check-binary-size.py "$binary" "$target"
+          done
+      - name: Save the compiled binaries
+        if: github.ref == 'refs/heads/main' && steps.dmg-cache.outputs.cache-hit != 'true' && steps.binary-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            target/aarch64-apple-darwin/release/meridian
+            target/x86_64-apple-darwin/release/meridian
+          key: macos-binaries-v1-${{ steps.inputs.outputs.hash }}
       - name: Restore the DMG build tools
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         id: tools-cache
@@ -361,9 +315,7 @@ jobs:
           key: macos-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.version }}-${{ hashFiles('scripts/macos-dmg/requirements.txt') }}
       - name: Package the DMG
         if: steps.dmg-cache.outputs.cache-hit != 'true'
-        run: |
-          chmod +x target/aarch64-apple-darwin/release/meridian target/x86_64-apple-darwin/release/meridian
-          bash scripts/package-macos.sh "$(git rev-list --count HEAD)"
+        run: bash scripts/package-macos.sh "$(git rev-list --count HEAD)"
       - name: Smoke-test the DMG
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         run: |
@@ -394,7 +346,7 @@ jobs:
 
   rust:
     if: always()
-    needs: [changes, quality, workspace, supply-chain, core-mutants, web, macos-binary, dmg]
+    needs: [changes, quality, workspace, supply-chain, core-mutants, web, macos-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -414,16 +366,15 @@ jobs:
             .["supply-chain"].result == expected($plan.workspace) and
             .["core-mutants"].result == expected($plan.mutants) and
             .web.result == expected($plan.web) and
-            .["macos-binary"].result == expected($plan.package) and
-            .dmg.result == expected($plan.package)
+            .["macos-package"].result == expected($plan.package)
           ' <<< "$RESULTS"
 
   publish:
-    needs: [changes, rust, supply-chain, dmg]
+    needs: [changes, rust, supply-chain, macos-package]
     if: >-
       !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.result == 'success' && needs.changes.outputs.publish == 'true' &&
-      needs.rust.result == 'success' && needs.supply-chain.result == 'success' && needs.dmg.result == 'success'
+      needs.rust.result == 'success' && needs.supply-chain.result == 'success' && needs.macos-package.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:

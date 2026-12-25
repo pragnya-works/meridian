@@ -49,7 +49,7 @@ def newer_run(repo, run):
             if run["event"] != "push":
                 return True
             jobs = api(f"repos/{repo}/actions/runs/{candidate['id']}/jobs?per_page=100")["jobs"]
-            if any(job["name"].startswith("macos-binary (") and job["conclusion"] != "skipped"
+            if any(job["name"] == "macos-package" and job["conclusion"] != "skipped"
                    for job in jobs):
                 return True
         if len(runs) < 100:

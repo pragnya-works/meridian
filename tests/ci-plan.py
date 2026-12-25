@@ -129,7 +129,7 @@ class Routing(unittest.TestCase):
             results = {"changes": {"result": "success", "outputs": outputs}}
             for name, key in [("workspace", "workspace"), ("quality", "workspace"),
                               ("supply-chain", "workspace"), ("core-mutants", "mutants"),
-                              ("web", "web"), ("macos-binary", "package"), ("dmg", "package")]:
+                              ("web", "web"), ("macos-package", "package")]:
                 results[name] = {"result": "success" if outputs[key] == "true" else "skipped"}
 
             def accepted(data):
