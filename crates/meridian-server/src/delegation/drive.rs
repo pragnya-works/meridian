@@ -198,12 +198,8 @@ async fn prompt(
                 if give_up.is_some() => break,
         }
     }
-    let answer = sink.report.as_ref().map(Report::answer).unwrap_or_default();
     if agent.node.is_some() && stopping {
-        return Ok(Outcome {
-            answer,
-            ..Outcome::stopped()
-        });
+        return Ok(Outcome::stopped());
     }
     result.unwrap_or(Ok(()))?;
     let (status, error) = finished.ok_or_else(|| {
@@ -212,7 +208,7 @@ async fn prompt(
     Ok(Outcome {
         status,
         error,
-        answer,
+        answer: String::new(),
     })
 }
 
