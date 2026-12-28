@@ -2,20 +2,21 @@ use super::actor::WorkspaceEffects;
 use super::error::{RuntimeError, RuntimeResult};
 use crate::checkpoint::evidence::Evidence;
 use crate::checkpoint::{CheckpointStore, Turn};
-use meridian_core::domain::{Project, Thread, TurnItem};
+use meridian_core::domain::{Project, Thread, ThreadState};
 use meridian_core::ids::RunId;
 use meridian_core::orchestration::CheckpointCapture;
 use std::path::Path;
+use std::sync::Arc;
 
 pub(super) async fn before_turn(
     effects: &WorkspaceEffects,
     project: &Project,
     thread: &Thread,
     run_id: &RunId,
-    items: Vec<TurnItem>,
+    state: Arc<ThreadState>,
 ) {
     let baseline = take(effects, project, thread, run_id, move |store, turn| {
-        let evidence = Evidence::of_thread(&items, Path::new(turn.workspace_root));
+        let evidence = Evidence::of_thread(state.own_items(), Path::new(turn.workspace_root));
         store.capture_baseline(&Turn {
             evidence: &evidence,
             ..turn
@@ -33,11 +34,11 @@ pub(super) async fn after_turn(
     project: &Project,
     thread: &Thread,
     run_id: &RunId,
-    items: Vec<TurnItem>,
+    state: ThreadState,
 ) -> RuntimeResult<Option<CheckpointCapture>> {
     let run = run_id.clone();
     take(effects, project, thread, run_id, move |store, turn| {
-        let evidence = Evidence::of_turn(&items, &run, Path::new(turn.workspace_root));
+        let evidence = Evidence::of_turn(state.own_items(), &run, Path::new(turn.workspace_root));
         store.capture(&Turn {
             evidence: &evidence,
             ..turn

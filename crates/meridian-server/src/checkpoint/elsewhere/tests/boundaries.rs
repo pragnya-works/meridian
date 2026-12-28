@@ -16,7 +16,7 @@ fn only_so_many_worktrees_are_recorded_and_the_threads_own_come_first() {
     let managed = real(&case.worktree("managed/other-thread"));
     let earlier = RunId::new();
     case.worked(&earlier, &used);
-    let evidence = Evidence::of_thread(&case.items, &case.app);
+    let evidence = Evidence::of_thread(case.items.iter(), &case.app);
     let inside = [Inside {
         key: String::new(),
         path: case.app.clone(),
@@ -62,7 +62,7 @@ fn the_snapshot_folder_is_private_even_when_only_another_repository_is_recorded(
     let fix = case.worktree("fix");
     let run = RunId::new();
     case.worked(&run, &fix);
-    let evidence = Evidence::of_thread(&case.items, &case.app);
+    let evidence = Evidence::of_thread(case.items.iter(), &case.app);
     let gone = case.home.join("gone");
     case.store.capture_baseline(&Turn {
         project_id: &case.project,

@@ -362,17 +362,17 @@ fn a_fork_knows_only_the_turns_it_kept_and_talks_to_its_own_session() {
         let point = ForkPoint::After {
             run_id: state.runs[0].id.clone(),
         };
+        let before = runtime.load_thread(original.clone()).await.unwrap();
         runtime
             .fork_thread(original.clone(), fork.clone(), point)
             .await
             .unwrap();
-        let before = runtime.load_thread(original.clone()).await.unwrap();
 
         let reply = say(&runtime, &fork, "Continue.").await;
         assert!(reply.contains("branched this conversation"), "{reply}");
+        assert!(reply.contains("your current working directory"), "{reply}");
         let folder = workspace.path().to_string_lossy().into_owned();
-        let told = format!("You now work in {folder:?}");
-        assert!(reply.contains(&told), "{reply}");
+        assert!(!reply.contains(&folder), "no path is told as fact: {reply}");
         assert!(reply.contains("User: the colour is teal"), "{reply}");
         assert!(!reply.contains("the shape is round"), "{reply}");
         let reply = say(&runtime, &fork, "and again").await;

@@ -1,5 +1,5 @@
 use super::{call, selection};
-use meridian_core::domain::{InteractionMode, RuntimeMode, ThreadState};
+use meridian_core::domain::{InteractionMode, RuntimeMode, Thread, ThreadState};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
 use meridian_provider::{ProviderRegistry, ReplayProvider};
@@ -94,7 +94,10 @@ async fn a_fork_is_announced_as_one_new_thread_and_loads_with_its_history() {
         assert!(again.await.is_err(), "a fork never replaces a thread");
         assert_eq!(runtime.load_thread(fork_id.clone()).await.unwrap(), fork);
 
-        call(&mut socket, &mut events, "3", "thread.list", json!({})).await;
+        let listed = call(&mut socket, &mut events, "3", "thread.list", json!({})).await;
+        let listed: Vec<Thread> = serde_json::from_value(listed).unwrap();
+        let listed = listed.into_iter().find(|thread| thread.id == fork_id);
+        assert_eq!(listed, fork.thread);
         let announced = events
             .iter()
             .filter(|stored| stored.event.thread_id == fork_id)

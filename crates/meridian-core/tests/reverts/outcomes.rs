@@ -147,6 +147,15 @@ fn a_snapshot_saved_before_reverts_existed_still_loads() {
 }
 
 #[test]
+fn a_file_that_already_was_as_before_counts_as_taken_back() {
+    let mut thread = Thread::new();
+    let turn = thread.turn(&["a.txt", "put-back-by-hand.txt"]);
+    thread.revert(&turn, &["a.txt"]);
+    let files = thread.state.files_taken_back(thread.checkpoint(&turn));
+    assert_eq!(files.collect::<Vec<_>>(), ["a.txt", "put-back-by-hand.txt"]);
+}
+
+#[test]
 fn a_file_counts_as_taken_back_unless_the_revert_left_it() {
     let mut thread = Thread::new();
     let turns = [

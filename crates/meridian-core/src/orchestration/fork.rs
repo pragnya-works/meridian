@@ -11,7 +11,7 @@ use crate::title::{completed_turns, legacy_title_is_automatic};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "at", rename_all = "kebab-case")]
@@ -89,15 +89,18 @@ fn history<'a>(
         }
         ForkPoint::Before { .. } => run.ordinal.saturating_sub(1),
     };
-    let reached = |run: &Run| run.ordinal <= end;
+    let reached = |run: &&Run| run.ordinal <= end;
+    let targets = state
+        .runs
+        .iter()
+        .filter(reached)
+        .map(|run| run.id.as_str())
+        .collect::<HashSet<_>>();
     let mut runs = state
         .runs
         .iter()
         .filter(|run| match run.steered_into() {
-            Some(target) => state
-                .runs
-                .iter()
-                .any(|run| run.id.as_str() == target && reached(run)),
+            Some(target) => targets.contains(target),
             None => reached(run),
         })
         .filter(|run| !never_sent(run))

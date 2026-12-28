@@ -71,21 +71,16 @@ pub fn conversation(
         .is_some_and(|thread| thread.forked_from.is_some())
         || state.runs.iter().any(Run::is_inherited);
     let restored = if forked {
-        let cwd = inert(&format!("{cwd:?}"));
-        format!(
-            "The user branched this conversation off another one, so your session does not have \
-             it. These are the earlier turns, oldest first. The files were not rewound with it \
-             and may hold changes made after these turns. You now work in {cwd}; a path in the \
-             record may point into the original conversation's folder, so use the matching file \
-             in yours."
-        )
+        "The user branched this conversation off another one, so your session does not have it. \
+         These are the earlier turns, oldest first. The files were not rewound with it and may \
+         hold changes made after these turns. A path in the record may point into the original \
+         conversation's folder; use the matching file in your current working directory instead."
     } else {
         "Meridian is restoring this conversation from its own record because your session does \
          not have it. These are the earlier turns, oldest first."
-            .to_owned()
     };
     let history =
-        transcript(state, run_id, Since::Start, budget, files).map(|body| wrap(&restored, &body));
+        transcript(state, run_id, Since::Start, budget, files).map(|body| wrap(restored, &body));
     Conversation {
         session_id: session.map(|session| session.session_id.clone()),
         history: tell(history, None),
