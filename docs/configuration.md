@@ -33,7 +33,7 @@ A branch is a new thread that starts with a copy of another thread's conversatio
 - The new agent session is given Meridian's record of the kept turns. A long history is shortened to fit, as it is when a session is restored.
 - **Files are not rewound.** A branch in the project folder sees the files as they are now. A branch of a thread with its own worktree gets a worktree with the original's commit and uncommitted files, including those of Git repositories inside it, but not ignored files. Meridian copies them as soon as the branch is made, so it keeps them even if the original is deleted before the branch is used, and the original's next turn waits until the copy is done. If the original is working at that moment, the files are copied as they are then. If they cannot be copied, the branch's first turn says why instead of starting from other files. A branch that has already run a turn is like any other thread: a worktree it gets after that starts from the last commit.
 - A branch shows the file changes it inherited, but only the original can revert them.
-- Attachments are copied into the branch and count toward the 1 GiB attachment limit.
+- A branch shares the attachments of the original. They take no extra room and stay until the last thread that uses them is deleted.
 
 ## Search and the command palette
 
