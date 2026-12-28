@@ -37,6 +37,7 @@ libc = "0.2"
 
 [dev-dependencies]
 meridian-testkit = { path = "../meridian-testkit" }
+rusqlite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [[test]]

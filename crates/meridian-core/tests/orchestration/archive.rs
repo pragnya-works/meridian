@@ -103,6 +103,7 @@ fn only_archived_idle_threads_can_be_deleted_and_deletion_clears_the_state() {
             project_id,
             worktree_path: Some("/data/worktrees/thread".to_owned()),
             attachment_message_ids: vec![photo],
+            attachment_hashes: ["abc".to_owned()].into(),
         }]
     );
     let wire = serde_json::to_string(&decision.events[0]).unwrap();

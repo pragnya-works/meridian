@@ -88,6 +88,10 @@ pub(super) enum StoreRequest {
         index: usize,
         reply: oneshot::Sender<StoreResult<Option<Vec<u8>>>>,
     },
+    AttachmentInUse {
+        sha256: String,
+        reply: oneshot::Sender<StoreResult<bool>>,
+    },
     UpgradeNextAttachment {
         reply: oneshot::Sender<StoreResult<AttachmentUpgrade>>,
     },
