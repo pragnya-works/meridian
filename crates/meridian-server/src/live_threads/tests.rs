@@ -114,11 +114,13 @@ fn only_threads_with_an_agent_at_work_stay_in_memory() {
 fn only_a_working_thread_is_measured() {
     let (_, mut idle) = thread(false);
     assert_eq!((idle.bytes_if_working(), idle.bytes), (None, None));
-    let (_, mut working) = thread(true);
+    let mut live = LiveThreads::default();
+    let (thread_id, working) = thread(true);
     let whole = whole(working.state());
     assert_eq!(working.bytes, None);
-    assert_eq!(working.bytes_if_working(), Some(whole));
-    assert_eq!(working.bytes, Some(whole));
+    live.keep(thread_id.clone(), working, Instant::now());
+    assert_eq!(live.kept[&thread_id].bytes, whole);
+    assert_eq!(live.take(&thread_id).unwrap().bytes, Some(whole));
 }
 
 #[test]

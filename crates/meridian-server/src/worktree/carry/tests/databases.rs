@@ -150,7 +150,7 @@ fn a_repository_that_borrows_objects_stands_on_its_own_in_a_branch() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_repository_may_borrow_from_a_folder_with_any_name() {
     use std::ffi::OsStr;
@@ -160,9 +160,7 @@ fn a_repository_may_borrow_from_a_folder_with_any_name() {
     let args = ["clone", "-q", "--shared", "../library", "vendor"];
     run(&stage.repo, &args);
     let odd = library.with_file_name(OsStr::from_bytes(b"caf\xe9"));
-    if fs::rename(&library, &odd).is_err() {
-        return;
-    }
+    fs::rename(&library, &odd).unwrap();
     let list = stage.repo.join("vendor/.git/objects/info/alternates");
     let mut borrowed = b"../../../../caf\xe9/.git/objects".to_vec();
     borrowed.push(b'\n');
