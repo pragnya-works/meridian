@@ -4,7 +4,7 @@ use crate::database_lock::DatabaseLock;
 use meridian_core::domain::{Attachment, InteractionMode, ModelSelection, RuntimeMode};
 use meridian_core::ids::{CommandId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
-    EffectIntent, MessageInput, OrchestrationCommand, Orchestrator,
+    EffectIntent, ForkPoint, MessageInput, OrchestrationCommand, Orchestrator, TerminalRunStatus,
 };
 use std::future::Future;
 use std::pin::pin;
@@ -159,6 +159,61 @@ async fn threads_share_a_file_until_the_last_one_goes() {
     assert_eq!(fs::read(&markdown).unwrap(), b"same");
     desk.forget(&second).await;
     assert_eq!(desk.files(), 0);
+}
+
+#[tokio::test]
+async fn branches_read_the_same_file_as_the_original() {
+    let desk = Desk::new().await;
+    let original = desk.send("a.txt", b"same").await;
+    let thread_id = original.thread_id.clone();
+    let run_id = original.run_id.clone().unwrap();
+    let finish = OrchestrationCommand::ProviderTurnFinished {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        run_id: run_id.clone(),
+        status: TerminalRunStatus::Completed,
+        error: None,
+    };
+    desk.submit(finish, vec![]).await;
+    let mut branches = vec![];
+    for _ in 0..2 {
+        let fork_id = ThreadId::new();
+        let fork = OrchestrationCommand::ThreadFork {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            fork_id: fork_id.clone(),
+            point: ForkPoint::After {
+                run_id: run_id.clone(),
+            },
+        };
+        desk.submit(fork, vec![]).await;
+        let state = desk.store.load_thread(fork_id).await.unwrap();
+        branches.push(state.messages[0].clone());
+    }
+    let path = desk.given(&original).await;
+    for branch in &branches {
+        assert_eq!(desk.given(branch).await, path);
+    }
+    assert_eq!(desk.files(), 1);
+    for (message, left) in [(&original, 1), (&branches[0], 1), (&branches[1], 0)] {
+        let thread_id = message.thread_id.clone();
+        for command in [
+            OrchestrationCommand::ThreadArchive {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                archived: true,
+            },
+            OrchestrationCommand::ThreadDelete {
+                command_id: CommandId::new(),
+                thread_id,
+                archived_before: None,
+            },
+        ] {
+            desk.submit(command, vec![]).await;
+        }
+        desk.cache.forget(&desk.store, &[]).await.unwrap();
+        assert_eq!(desk.files(), left);
+    }
 }
 
 #[cfg(unix)]

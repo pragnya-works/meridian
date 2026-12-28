@@ -7,7 +7,8 @@ use meridian_core::ids::{CommandId, MessageId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::{
     ForkPoint, OrchestrationCommand, Orchestrator, TerminalRunStatus,
 };
-use meridian_store::{AppendOutcome, Store, StoreError};
+use meridian_store::{AppendOutcome, AttachmentUpgrade, Store, StoreError};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 struct Forked {
@@ -31,13 +32,13 @@ impl Forked {
         else {
             panic!("the thread starts with a message");
         };
-        let file = |name: &str| Attachment {
-            name: name.into(),
+        let file = |bytes: &[u8]| Attachment {
+            name: "a.txt".into(),
             media_type: "text/plain".into(),
-            size: 3,
-            sha256: name.into(),
+            size: bytes.len(),
+            sha256: hex::encode(Sha256::digest(bytes)),
         };
-        message.attachments = vec![file("a"), file("b")];
+        message.attachments = vec![file(b"abc"), file(b"def")];
         let this = Self {
             _directory: directory,
             database,
@@ -74,17 +75,43 @@ impl Forked {
     }
 
     async fn fork(&self) -> Result<ThreadId, StoreError> {
+        self.fork_of(&self.original).await
+    }
+
+    async fn fork_of(&self, source: &ThreadId) -> Result<ThreadId, StoreError> {
         let fork_id = ThreadId::new();
         let command = OrchestrationCommand::ThreadFork {
             command_id: CommandId::new(),
-            thread_id: self.original.clone(),
+            thread_id: source.clone(),
             fork_id: fork_id.clone(),
             point: ForkPoint::After {
-                run_id: self.load(&self.original).await.runs[0].id.clone(),
+                run_id: self.load(source).await.runs[0].id.clone(),
             },
         };
         self.append(command, vec![]).await?;
         Ok(fork_id)
+    }
+
+    async fn delete(&self, thread_id: &ThreadId) {
+        for command in [
+            OrchestrationCommand::ThreadArchive {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                archived: true,
+            },
+            OrchestrationCommand::ThreadDelete {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                archived_before: None,
+            },
+        ] {
+            self.append(command, vec![]).await.unwrap();
+        }
+    }
+
+    fn count(&self, query: &str) -> i64 {
+        let connection = rusqlite::Connection::open(&self.database).unwrap();
+        connection.query_row(query, [], |row| row.get(0)).unwrap()
     }
 
     async fn files(&self, thread: &ThreadId) -> Vec<Option<Vec<u8>>> {
@@ -236,45 +263,105 @@ async fn a_fork_is_one_event_and_reads_back_as_decided_however_long_it_is() {
     }
 }
 
-#[tokio::test]
-async fn a_fork_and_its_files_outlive_the_original() {
-    let forked = Forked::new().await;
-    let fork = forked.fork().await.unwrap();
-    let loaded = forked.load(&fork).await;
-    let expected = [Some(b"abc".to_vec()), Some(b"def".to_vec()), None];
-    assert_eq!(forked.files(&fork).await, expected);
+const BLOBS: &str = "SELECT COUNT(*) FROM attachment_blobs";
+const REFS: &str = "SELECT COUNT(*) FROM attachment_refs";
 
-    let thread_id = forked.original.clone();
-    for command in [
-        OrchestrationCommand::ThreadArchive {
-            command_id: CommandId::new(),
-            thread_id: thread_id.clone(),
-            archived: true,
-        },
-        OrchestrationCommand::ThreadDelete {
-            command_id: CommandId::new(),
-            thread_id,
-            archived_before: None,
-        },
-    ] {
-        forked.append(command, vec![]).await.unwrap();
-    }
-    assert_eq!(forked.load(&forked.original).await, ThreadState::default());
-    assert_eq!(forked.load(&fork).await, loaded);
-    assert_eq!(forked.files(&fork).await, expected);
+fn both() -> [Option<Vec<u8>>; 3] {
+    [Some(b"abc".to_vec()), Some(b"def".to_vec()), None]
 }
 
 #[tokio::test]
-async fn a_fork_that_does_not_fit_leaves_nothing_behind() {
+async fn forks_share_their_files_until_the_last_of_them_goes() {
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+        let forked = Forked::new().await;
+        let child = forked.fork().await.unwrap();
+        let grandchild = forked.fork_of(&child).await.unwrap();
+        let threads = [&forked.original, &child, &grandchild];
+        assert_eq!((forked.count(BLOBS), forked.count(REFS)), (2, 6));
+        let mut left = vec![];
+        for thread in threads {
+            assert_eq!(forked.files(thread).await, both());
+            left.push((thread, forked.load(thread).await));
+        }
+        for index in order {
+            let gone = threads[index];
+            forked.delete(gone).await;
+            assert_eq!(forked.load(gone).await, ThreadState::default());
+            left.retain(|(thread, _)| *thread != gone);
+            for (thread, state) in &left {
+                assert_eq!(forked.load(thread).await, *state);
+                assert_eq!(forked.files(thread).await, both());
+            }
+        }
+        assert_eq!((forked.count(BLOBS), forked.count(REFS)), (0, 0));
+    }
+}
+
+#[tokio::test]
+async fn a_full_store_still_has_room_for_a_fork_but_not_for_one_more_byte() {
     let forked = Forked::new().await;
     let connection = rusqlite::Connection::open(&forked.database).unwrap();
-    let count = |query: &str| -> i64 { connection.query_row(query, [], |row| row.get(0)).unwrap() };
     connection
-        .execute(
-            "UPDATE message_attachments SET size=?1 WHERE ordinal=0",
-            [600 * 1024 * 1024],
+        .execute_batch(
+            "PRAGMA ignore_check_constraints=ON;
+             UPDATE attachment_blobs SET size=1073741821 WHERE content=CAST('abc' AS BLOB);",
         )
         .unwrap();
+    let fork = forked.fork().await.unwrap();
+    assert_eq!(forked.count(BLOBS), 2);
+    assert_eq!(forked.files(&fork).await, both());
+    let byte = Attachment {
+        name: "one".into(),
+        media_type: "text/plain".into(),
+        size: 1,
+        sha256: hex::encode(Sha256::digest(b"x")),
+    };
+    let send = OrchestrationCommand::MessageDispatch {
+        command_id: CommandId::new(),
+        thread_id: fork,
+        message_id: MessageId::new(),
+        text: "one more".into(),
+        attachments: vec![byte],
+        output_schema: None,
+    };
+    let refused = forked.append(send, vec![b"x".to_vec()]).await.unwrap_err();
+    assert!(matches!(refused, StoreError::AttachmentQuota));
+    assert_eq!(forked.count(BLOBS), 2);
+}
+
+#[tokio::test]
+async fn files_still_waiting_to_be_moved_are_shared_with_a_fork_too() {
+    let forked = Forked::new().await;
+    let connection = rusqlite::Connection::open(&forked.database).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE message_attachments (
+               message_id TEXT NOT NULL REFERENCES projection_messages(message_id) ON DELETE CASCADE,
+               ordinal INTEGER NOT NULL, size INTEGER NOT NULL, content BLOB NOT NULL,
+               PRIMARY KEY (message_id, ordinal));
+             INSERT INTO message_attachments SELECT message_id,ordinal,size,content
+               FROM attachment_refs JOIN attachment_blobs USING(sha256);
+             DELETE FROM attachment_refs WHERE ordinal=1;
+             DELETE FROM message_attachments WHERE ordinal=0;",
+        )
+        .unwrap();
+    assert_eq!(forked.files(&forked.original).await, both());
+    let fork = forked.fork().await.unwrap();
+    assert_eq!(forked.files(&fork).await, both());
+    assert_eq!((forked.count(BLOBS), forked.count(REFS)), (2, 4));
+    let step = forked.store.upgrade_next_attachment().await.unwrap();
+    assert_eq!(step, AttachmentUpgrade::Finished { unplaced: 0 });
+    forked.delete(&forked.original).await;
+    assert_eq!(forked.files(&fork).await, both());
+}
+
+#[tokio::test]
+async fn a_fork_that_fails_halfway_leaves_nothing_behind() {
+    let forked = Forked::new().await;
+    let connection = rusqlite::Connection::open(&forked.database).unwrap();
+    let broken = "CREATE TRIGGER broken BEFORE INSERT ON attachment_refs WHEN NEW.ordinal=1
+        BEGIN SELECT RAISE(ABORT,'broken'); END;";
+    connection.execute_batch(broken).unwrap();
     let tables = [
         "SELECT COUNT(*) FROM events",
         "SELECT COUNT(*) FROM projection_threads",
@@ -282,10 +369,10 @@ async fn a_fork_that_does_not_fit_leaves_nothing_behind() {
         "SELECT COUNT(*) FROM projection_messages",
         "SELECT COUNT(*) FROM projection_turn_items",
         "SELECT COUNT(*) FROM message_origins",
-        "SELECT COUNT(*) FROM message_attachments",
+        REFS,
     ];
-    let before = tables.map(count);
+    let before = tables.map(|table| forked.count(table));
     let refused = forked.fork().await.unwrap_err();
-    assert!(matches!(refused, StoreError::AttachmentQuota));
-    assert_eq!(tables.map(count), before);
+    assert!(refused.to_string().contains("broken"));
+    assert_eq!(tables.map(|table| forked.count(table)), before);
 }

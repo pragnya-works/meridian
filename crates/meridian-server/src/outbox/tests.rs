@@ -343,13 +343,24 @@ fn deleting_a_thread_drops_the_copy_it_never_used() {
         thread_id: ThreadId::new(),
         folder: None,
     };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let store = runtime.block_on(Store::open_in_memory()).unwrap();
     let fork = ThreadId::new();
     worktree::pin(&repo, roots, &source, &fork).unwrap();
     let kept = || git(&repo, &["for-each-ref", "refs/meridian/carry"]);
     assert!(kept().contains(fork.as_str()));
 
     for _ in 0..2 {
-        delete_thread_files(&effects, &cache, &fork, &ProjectId::new(), None, &[]).unwrap();
+        let deleted = DeletedThread {
+            thread_id: fork.clone(),
+            project_id: ProjectId::new(),
+            worktree_path: None,
+            attachment_message_ids: vec![],
+        };
+        let deletion = delete_thread_files(effects.clone(), &store, &cache, deleted);
+        runtime.block_on(deletion).unwrap();
         assert_eq!(kept(), "");
         assert_eq!(std::fs::read_dir(roots).unwrap().count(), 0);
     }
