@@ -147,6 +147,8 @@ fn file_changes_are_shown_but_only_the_original_can_revert_them() {
         Orchestrator::decide(state, &command, at(chat.minute))
     };
     let fork = chat.after(&second);
+    assert_eq!(fork.own_items().count(), 0);
+    assert_eq!(chat.state.own_items().count(), chat.state.turn_items.len());
     assert_eq!(fork.checkpoints.len(), 2);
     assert_eq!(fork.checkpoints[0].files, chat.state.checkpoints[0].files);
     assert_eq!(fork.checkpoints[0].diff.as_deref(), Some("the diff"));

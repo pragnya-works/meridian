@@ -115,7 +115,7 @@ impl OutboxWorker {
             thread.branch = Some(branch);
             thread.worktree_path = Some(path);
         }
-        let items = state.turn_items.clone();
+        let items = state.own_items().cloned().collect();
         turn_snapshots::before_turn(&workspace_effects, &project, &thread, &run_id, items).await;
         let stopping = store
             .load_thread(thread_id.clone())

@@ -330,14 +330,14 @@ impl OutboxWorker {
             ..
         } = self;
         let state = store.load_thread(thread_id).await?;
-        let Some(thread) = state.thread else {
+        let Some(thread) = state.thread.clone() else {
             return Ok(());
         };
         let project = store
             .get_project(thread.project_id.clone())
             .await?
             .ok_or(RuntimeError::ProjectMissing)?;
-        let items = state.turn_items;
+        let items = state.own_items().cloned().collect();
         let Some(capture) =
             turn_snapshots::after_turn(&workspace_effects, &project, &thread, &run_id, items)
                 .await?

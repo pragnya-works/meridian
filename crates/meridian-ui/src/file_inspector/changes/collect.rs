@@ -61,7 +61,7 @@ pub(crate) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
         ..TurnChanges::default()
     };
     let mut checkpoints = state.checkpoints.iter().peekable();
-    for item in &state.turn_items {
+    for item in state.own_items() {
         while let Some(checkpoint) =
             checkpoints.next_if(|checkpoint| checkpoint.created_at <= item.created_at)
         {
@@ -82,6 +82,16 @@ pub(crate) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
 }
 
 fn take_back(turn: &mut TurnChanges, state: &ThreadState, root: Option<&Path>) {
+    let mut reverted = state
+        .checkpoints
+        .iter()
+        .filter(|checkpoint| {
+            let revert = checkpoint.revert.as_ref();
+            revert.is_some_and(|revert| revert.status.is_in_effect())
+        })
+        .peekable();
+    turn.reverted_elsewhere = reverted.peek().is_some()
+        && reverted.all(|checkpoint| state.is_inherited(&checkpoint.run_id));
     let taken: HashSet<(&RunId, String)> = state
         .checkpoints
         .iter()
@@ -107,7 +117,7 @@ fn unseen_folders(state: &ThreadState, root: Option<&Path>) -> Vec<String> {
         return Vec::new();
     };
     let mut unseen: Vec<PathBuf> = Vec::new();
-    for item in &state.turn_items {
+    for item in state.own_items() {
         if item.status == TurnItemStatus::Cancelled {
             continue;
         }

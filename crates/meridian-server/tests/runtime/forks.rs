@@ -1,21 +1,78 @@
 use super::agents::FileWritingProvider;
 use meridian_core::domain::{
-    InteractionMode, ModelSelection, RunStatus, RuntimeMode, Thread, ThreadState,
+    InteractionMode, ModelSelection, RunStatus, RuntimeMode, Thread, ThreadState, TurnItemKind,
+    TurnItemStatus,
 };
-use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
-use meridian_core::orchestration::{ForkPoint, MessageInput};
+use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId, TurnItemId};
+use meridian_core::orchestration::{ForkPoint, MessageInput, TerminalRunStatus};
 use meridian_core::revert::RevertStatus;
-use meridian_provider::ProviderRegistry;
+use meridian_provider::{
+    ProviderDriver, ProviderError, ProviderEvent, ProviderRegistry, ProviderTurnRequest,
+};
 use meridian_server::{
     CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime, UpdateThreadInput,
 };
 use meridian_store::Store;
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
 const WRITTEN: &str = "nested-repo/src/lib.rs";
+
+struct ShellProvider;
+
+#[async_trait::async_trait]
+impl ProviderDriver for ShellProvider {
+    fn instance_id(&self) -> &str {
+        "shell"
+    }
+
+    async fn start_turn(
+        &self,
+        request: ProviderTurnRequest,
+        events: mpsc::Sender<ProviderEvent>,
+    ) -> Result<(), ProviderError> {
+        let (thread_id, run_id) = (request.thread.id, request.run.id);
+        let send = async |event| {
+            let sent = events.send(event).await;
+            sent.map_err(|_| ProviderError::EventConsumerStopped)
+        };
+        send(ProviderEvent::TurnStarted {
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+        })
+        .await?;
+        for command in request.prompt.text.lines() {
+            if let Some(file) = command.strip_prefix("meanwhile ") {
+                std::fs::write(file, "written by someone else").unwrap();
+                continue;
+            }
+            send(ProviderEvent::TurnItemUpdate {
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+                item_id: TurnItemId::new(),
+                parent_item_id: None,
+                kind: TurnItemKind::ToolCall,
+                status: TurnItemStatus::Completed,
+                title: Some(command.into()),
+                text: None,
+                payload: Some(json!({"kind": "execute", "rawInput": {"command": command}})),
+                append_text: false,
+            })
+            .await?;
+        }
+        send(ProviderEvent::TurnFinished {
+            thread_id,
+            run_id,
+            status: TerminalRunStatus::Completed,
+            error: None,
+        })
+        .await
+    }
+}
 
 struct Stage {
     directory: tempfile::TempDir,
@@ -39,6 +96,7 @@ async fn open(directory: &Path) -> Runtime {
     let store = Store::open(directory.join("state.sqlite")).await.unwrap();
     let mut providers = ProviderRegistry::default();
     providers.register(Arc::new(FileWritingProvider("writer")));
+    providers.register(Arc::new(ShellProvider));
     Runtime::with_workspace(store, providers, directory.join("data"), true)
         .await
         .unwrap()
@@ -77,6 +135,10 @@ impl Stage {
     }
 
     async fn thread(&self, text: &str, isolated: bool) -> ThreadId {
+        self.thread_with("writer", text, isolated).await
+    }
+
+    async fn thread_with(&self, agent: &str, text: &str, isolated: bool) -> ThreadId {
         let thread_id = ThreadId::new();
         self.runtime
             .create_thread(CreateThreadInput {
@@ -84,7 +146,7 @@ impl Stage {
                 project_id: self.project_id.clone(),
                 title: "Original".into(),
                 model_selection: ModelSelection {
-                    provider_instance_id: "writer".into(),
+                    provider_instance_id: agent.into(),
                     model: None,
                     options: Default::default(),
                 },
@@ -331,4 +393,22 @@ async fn deleting_a_project_takes_its_forks_with_it() {
     deleted.await.unwrap();
     assert!(stage.runtime.list_threads().await.unwrap().is_empty());
     assert_eq!(stage.state(&fork).await, ThreadState::default());
+}
+
+#[tokio::test]
+async fn a_fork_does_not_record_the_originals_folder_as_one_it_worked_in() {
+    let stage = Stage::new().await;
+    let original = stage.thread_with("shell", "true", true).await;
+    let source = stage.folder(&original).await;
+    let visit = format!("cd {}", source.display());
+    stage.say(&original, &visit).await;
+    let last = stage.state(&original).await.runs[1].id.clone();
+    let fork = stage.fork_after(&original, last).await;
+    let meanwhile = format!("ls\nmeanwhile {}", source.join("theirs.txt").display());
+    stage.say(&fork, &meanwhile).await;
+    let state = stage.state(&fork).await;
+    let own = state.checkpoints.last().unwrap();
+    assert_eq!(own.files, [], "{own:?}");
+    assert_eq!(own.repositories, []);
+    assert!(own.folders.is_empty(), "{:?}", own.folders);
 }
