@@ -1,5 +1,5 @@
 use super::snapshot::files;
-use super::{Stage, commit_all, objects, read, refuse, repository, run};
+use super::{Stage, commit_all, objects, read, refuse, release, repository, run};
 use meridian_core::ids::ThreadId;
 use std::fs;
 use std::path::Path;
@@ -198,4 +198,19 @@ fn only_what_waits_is_private_and_not_the_folder_worktrees_live_in() {
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o077;
     assert_eq!(mode(&stage.roots.join(format!("{fork}.carry"))), 0);
     assert_eq!(mode(&stage.roots), mode(&stage.repo));
+}
+
+#[test]
+fn a_copy_is_not_forgotten_while_its_repository_is_unknown() {
+    let stage = Stage::new();
+    let fork = ThreadId::new();
+    stage.pin(&ThreadId::new(), None, &fork).unwrap();
+    let note = stage.roots.join(format!("{fork}.carry/repository"));
+    let known = fs::read(&note).unwrap();
+    fs::write(&note, b"\xff").unwrap();
+    assert!(release(&stage.roots, &fork).is_err());
+    assert!(note.exists(), "the next sweep can try again");
+    fs::write(&note, known).unwrap();
+    release(&stage.roots, &fork).unwrap();
+    stage.assert_no_records();
 }

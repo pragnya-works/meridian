@@ -10,6 +10,7 @@ use super::{git, git_with, managed_branch, managed_path};
 use files::{folder_over, private_folder, restore};
 use meridian_core::ids::ThreadId;
 use snapshot::Snapshot;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use within::Within;
 
@@ -103,21 +104,28 @@ pub(super) fn finish(worktree: &Path, worktrees: &Path, thread: &ThreadId) -> Re
 pub fn release(worktrees: &Path, thread: &ThreadId) -> Result<(), String> {
     let store = store(worktrees, thread);
     match std::fs::remove_file(store.join(SNAPSHOT)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.to_string()),
         _ => {}
     }
-    if let Ok(repository) = std::fs::read_to_string(store.join(REPOSITORY)) {
-        let repository = Path::new(&repository);
-        let reference = reference(thread);
-        let is_held = || repository.is_dir() && resolve(repository, &reference).is_some();
-        if is_held()
-            && let Err(error) = git(repository, &["update-ref", "-d", &reference])
-            && is_held()
-        {
-            return Err(error);
+    match std::fs::read_to_string(store.join(REPOSITORY)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        repository => {
+            let repository = repository.map_err(|error| error.to_string())?;
+            let_go(Path::new(&repository), &reference(thread))?;
         }
     }
     remove(&store)
+}
+
+fn let_go(repository: &Path, reference: &str) -> Result<(), String> {
+    let is_held = || repository.is_dir() && resolve(repository, reference).is_some();
+    if !is_held() {
+        return Ok(());
+    }
+    match git(repository, &["update-ref", "-d", reference]) {
+        Err(error) if is_held() => Err(error),
+        _ => Ok(()),
+    }
 }
 
 pub fn kept(worktrees: &Path) -> Vec<ThreadId> {
@@ -284,7 +292,7 @@ fn copy_record(
 fn copy_index(index: &Path, copy: &Path) -> std::io::Result<()> {
     let written = match std::fs::metadata(index) {
         Ok(metadata) => metadata.modified()?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
     std::fs::copy(index, copy)?;
@@ -329,7 +337,7 @@ fn refusal(worktrees: &Path, thread: &ThreadId) -> Option<String> {
 
 fn remove(store: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(store) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error.to_string()),
         _ => Ok(()),
     }
 }
