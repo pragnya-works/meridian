@@ -101,8 +101,10 @@ pub(super) fn unused_attachments(
         return Ok(hashes);
     }
     let mut waiting = connection.prepare(
-        "SELECT json_extract(message.payload_json,'$.attachments['||old.ordinal||'].sha256')
-           FROM message_attachments old JOIN projection_messages message USING(message_id)",
+        "SELECT json_extract(file.value,'$.sha256')
+           FROM message_attachments old JOIN projection_messages message USING(message_id)
+           JOIN json_each(CASE WHEN json_valid(message.payload_json) THEN message.payload_json
+                               ELSE '{}' END,'$.attachments') file ON file.key=old.ordinal",
     )?;
     let mut rows = waiting.query([])?;
     while let Some(row) = rows.next()? {

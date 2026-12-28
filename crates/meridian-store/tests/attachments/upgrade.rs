@@ -1,4 +1,4 @@
-use super::{LIMIT, Saved, pretend_size};
+use super::{LIMIT, Saved, described, pretend_size};
 use meridian_core::ids::MessageId;
 use meridian_store::{AttachmentUpgrade, StoreError};
 
@@ -227,4 +227,25 @@ async fn the_app_works_as_usual_while_files_wait_to_be_moved() {
     assert_eq!(saved.upgrade().await, (1, 0));
     saved.send(&[b"x"]).await;
     assert_reads(&saved, &[(&kept, 0, b"kept"), (&new, 1, b"kept")]).await;
+}
+
+#[tokio::test]
+async fn damaged_old_rows_do_not_stop_a_cleanup() {
+    let saved = Saved::new().await;
+    saved.send(&[b"waiting"]).await;
+    let (_, unreadable) = saved.send(&[b"unreadable"]).await;
+    saved.as_an_older_build_left_it();
+    let saved = saved.reopen().await;
+    let sql = saved.sql();
+    sql.execute_batch(
+        "INSERT INTO message_attachments SELECT message_id,-1,size,content
+           FROM message_attachments WHERE content=CAST('waiting' AS BLOB);",
+    )
+    .unwrap();
+    let damage = "UPDATE projection_messages SET payload_json='{broken' WHERE message_id=?1";
+    sql.execute(damage, [unreadable.as_str()]).unwrap();
+    let hash = |bytes: &[u8]| described("", bytes).sha256;
+    let asked = [hash(b"waiting"), hash(b"gone")].into();
+    let unused = saved.store.unused_attachments(asked).await.unwrap();
+    assert_eq!(unused, [hash(b"gone")].into());
 }
