@@ -218,12 +218,14 @@ impl Theatre {
         self.sees_run(&run_id, RunStatus::Completed).await;
     }
 
-    fn sql(&self, script: &str) {
+    fn connect(&self) -> rusqlite::Connection {
         let connection = rusqlite::Connection::open(&self.database).unwrap();
+        connection.busy_timeout(Duration::from_secs(5)).unwrap();
         connection
-            .busy_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        connection.execute_batch(script).unwrap();
+    }
+
+    fn sql(&self, script: &str) {
+        self.connect().execute_batch(script).unwrap();
     }
 
     async fn load(&self, thread_id: &ThreadId) -> ThreadState {
@@ -373,7 +375,10 @@ async fn a_reply_cut_short_by_a_crash_is_still_there_and_the_thread_goes_on() {
     let partial = turn.message_id.clone();
 
     let copy = theatre._directory.path().join("after-crash.sqlite");
-    theatre.sql(&format!("VACUUM INTO '{}'", copy.display()));
+    theatre
+        .connect()
+        .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+        .unwrap();
     drop(turn);
     let (runtime, turns) = open(&copy).await;
     theatre.events = runtime.subscribe_events();

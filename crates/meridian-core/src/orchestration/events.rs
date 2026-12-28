@@ -1,6 +1,6 @@
+use super::records::put;
 use crate::domain::{
     Checkpoint, Message, Run, RunStatus, RuntimeRequest, Thread, ThreadState, TurnItem,
-    TurnItemKind,
 };
 use crate::git::GitOperation;
 use crate::ids::{
@@ -178,42 +178,19 @@ impl ThreadState {
             | DomainEventKind::ThreadUpdated { thread } => {
                 self.thread = Some(thread.clone());
             }
-            DomainEventKind::MessageUpdated { message } => {
-                upsert_by(&mut self.messages, message, |item| &item.id);
-            }
-            DomainEventKind::RunUpdated { run } => upsert_by(&mut self.runs, run, |item| &item.id),
-            DomainEventKind::TurnItemUpdated { item } => {
-                let moved = item.kind == TurnItemKind::UserMessage
-                    && self
-                        .turn_items
-                        .iter()
-                        .any(|old| old.id == item.id && old.ordinal != item.ordinal);
-                upsert_by(&mut self.turn_items, item, |item| &item.id);
-                if moved {
-                    self.turn_items.sort_by_key(|item| item.ordinal);
-                }
-            }
+            DomainEventKind::MessageUpdated { message } => put(&mut self.messages, message),
+            DomainEventKind::RunUpdated { run } => put(&mut self.runs, run),
+            DomainEventKind::TurnItemUpdated { item } => put(&mut self.turn_items, item),
             DomainEventKind::RuntimeRequestUpdated { request } => {
-                upsert_by(&mut self.runtime_requests, request, |item| &item.id);
+                put(&mut self.runtime_requests, request);
             }
             DomainEventKind::CheckpointUpdated { checkpoint } => {
-                upsert_by(&mut self.checkpoints, checkpoint, |item| &item.id);
+                put(&mut self.checkpoints, checkpoint);
             }
             DomainEventKind::GitOperationUpdated { operation } => {
-                upsert_by(&mut self.git_operations, operation, |item| &item.id);
+                put(&mut self.git_operations, operation);
             }
             DomainEventKind::ThreadDeleted => *self = Self::default(),
         }
-    }
-}
-
-fn upsert_by<T: Clone, K: PartialEq>(items: &mut Vec<T>, item: &T, key: impl Fn(&T) -> &K) {
-    let known = items.iter_mut().rev();
-    match known
-        .into_iter()
-        .find(|existing| key(existing) == key(item))
-    {
-        Some(existing) => *existing = item.clone(),
-        None => items.push(item.clone()),
     }
 }

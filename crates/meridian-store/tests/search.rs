@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 use meridian_core::domain::{InteractionMode, MessageRole, ModelSelection, RuntimeMode};
 use meridian_core::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{

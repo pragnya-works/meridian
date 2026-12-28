@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 #[path = "attachments/upgrade.rs"]
 mod upgrade;
 

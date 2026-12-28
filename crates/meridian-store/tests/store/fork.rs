@@ -329,10 +329,7 @@ async fn a_full_store_still_has_room_for_a_fork_but_not_for_one_more_byte() {
     assert_eq!(forked.count(BLOBS), 2);
 }
 
-#[tokio::test]
-async fn files_still_waiting_to_be_moved_are_shared_with_a_fork_too() {
-    let forked = Forked::new().await;
-    let connection = rusqlite::Connection::open(&forked.database).unwrap();
+fn wait_to_be_moved(connection: &rusqlite::Connection) {
     connection
         .execute_batch(
             "CREATE TABLE message_attachments (
@@ -345,6 +342,13 @@ async fn files_still_waiting_to_be_moved_are_shared_with_a_fork_too() {
              DELETE FROM message_attachments WHERE ordinal=0;",
         )
         .unwrap();
+}
+
+#[tokio::test]
+async fn files_still_waiting_to_be_moved_are_shared_with_a_fork_too() {
+    let forked = Forked::new().await;
+    let connection = rusqlite::Connection::open(&forked.database).unwrap();
+    wait_to_be_moved(&connection);
     assert_eq!(forked.files(&forked.original).await, both());
     let fork = forked.fork().await.unwrap();
     assert_eq!(forked.files(&fork).await, both());
@@ -353,6 +357,34 @@ async fn files_still_waiting_to_be_moved_are_shared_with_a_fork_too() {
     assert_eq!(step, AttachmentUpgrade::Finished { unplaced: 0 });
     forked.delete(&forked.original).await;
     assert_eq!(forked.files(&fork).await, both());
+}
+
+#[tokio::test]
+async fn a_fork_that_moves_a_file_its_message_does_not_describe_says_so() {
+    let forked = Forked::new().await;
+    let connection = rusqlite::Connection::open(&forked.database).unwrap();
+    wait_to_be_moved(&connection);
+    connection
+        .execute_batch("UPDATE message_attachments SET content=CAST('odd' AS BLOB),size=3")
+        .unwrap();
+    let state = forked.store.load_thread(forked.original.clone()).await;
+    let state = state.unwrap();
+    let attached = state
+        .messages
+        .iter()
+        .find(|message| !message.attachments.is_empty());
+    let command = OrchestrationCommand::ThreadFork {
+        command_id: CommandId::new(),
+        thread_id: forked.original.clone(),
+        fork_id: ThreadId::new(),
+        point: ForkPoint::After {
+            run_id: state.runs[0].id.clone(),
+        },
+    };
+    let saved = forked.append(command, vec![]).await.unwrap();
+    assert_eq!(saved.mislabeled, [attached.unwrap().id.clone()]);
+    let fork = forked.fork().await.unwrap();
+    assert_eq!(forked.files(&fork).await[1].as_deref(), Some(&b"odd"[..]));
 }
 
 #[tokio::test]

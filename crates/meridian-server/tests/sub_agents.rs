@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 #[path = "support/app.rs"]
 mod app;
 #[path = "../../meridian-provider/src/bin/codex_mock_server.rs"]

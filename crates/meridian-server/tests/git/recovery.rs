@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 use super::fixture::{git, repository};
 use super::host::WritingAgent;
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode};

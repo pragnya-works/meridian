@@ -42,23 +42,18 @@ pub enum StoreError {
 
 pub(super) type StoreResult<T> = Result<T, StoreError>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppendOutcome {
     pub duplicate: bool,
     pub first_sequence: i64,
     pub last_sequence: i64,
+    pub mislabeled: Vec<MessageId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredEvent {
     pub sequence: i64,
     pub event: DomainEvent,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LoadedThread {
-    pub state: ThreadState,
-    pub bytes: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,7 +74,7 @@ pub(super) enum StoreRequest {
     },
     LoadThread {
         thread_id: ThreadId,
-        reply: oneshot::Sender<StoreResult<LoadedThread>>,
+        reply: oneshot::Sender<StoreResult<ThreadState>>,
     },
     GetThread {
         thread_id: ThreadId,

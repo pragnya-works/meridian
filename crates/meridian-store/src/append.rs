@@ -8,6 +8,7 @@ use super::protocol::{AppendOutcome, StoreResult};
 use super::streamed::replace_last_snapshot;
 use super::{command_thread_id, rfc3339};
 use chrono::Utc;
+use meridian_core::ids::MessageId;
 use meridian_core::orchestration::{
     CommandDecision, DomainEvent, DomainEventKind, EffectIntent, Inherited, InheritedMessage,
     OrchestrationCommand,
@@ -33,6 +34,7 @@ pub(super) fn append_command_tx(
             duplicate: true,
             first_sequence: first,
             last_sequence: last,
+            ..AppendOutcome::default()
         });
     }
 
@@ -63,7 +65,7 @@ pub(super) fn append_command_tx(
         apply_projection(tx, event)?;
     }
 
-    store_inherited(tx, &decision.inherited)?;
+    let mislabeled = store_inherited(tx, &decision.inherited)?;
     save_attachments(tx, command, files)?;
 
     for effect in &decision.effects {
@@ -146,10 +148,15 @@ pub(super) fn append_command_tx(
         duplicate: false,
         first_sequence,
         last_sequence,
+        mislabeled,
     })
 }
 
-fn store_inherited(tx: &rusqlite::Transaction<'_>, inherited: &Inherited) -> StoreResult<()> {
+fn store_inherited(
+    tx: &rusqlite::Transaction<'_>,
+    inherited: &Inherited,
+) -> StoreResult<Vec<MessageId>> {
+    let mut mislabeled = Vec::new();
     for run in &inherited.runs {
         upsert_run_tx(tx, run)?;
     }
@@ -160,7 +167,7 @@ fn store_inherited(tx: &rusqlite::Transaction<'_>, inherited: &Inherited) -> Sto
              VALUES (?2,COALESCE((SELECT origin_id FROM message_origins WHERE message_id=?1),?1))",
             params![from.as_str(), message.id.as_str()],
         )?;
-        share_attachments(tx, from, &message.id)?;
+        mislabeled.extend(share_attachments(tx, from, &message.id)?);
     }
     for item in &inherited.turn_items {
         upsert_item_tx(tx, item)?;
@@ -171,7 +178,7 @@ fn store_inherited(tx: &rusqlite::Transaction<'_>, inherited: &Inherited) -> Sto
     for checkpoint in &inherited.checkpoints {
         upsert_checkpoint_tx(tx, checkpoint)?;
     }
-    Ok(())
+    Ok(mislabeled)
 }
 
 fn event_type(kind: &DomainEventKind) -> &'static str {
