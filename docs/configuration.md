@@ -39,7 +39,7 @@ The palette's sections and their order, `>` for actions only, and the recent thr
 
 ## Archived threads
 
-Archiving hides a thread and stops new turns. Thirty days after a thread is archived, the host deletes it, and you can also delete an archived thread from its menu. Deleting removes the thread's messages, attachments, and checkpoints from the data directory, along with the worktree Meridian created for it. The thread's `meridian/<id>` branch stays in your repository. A worktree you chose yourself is never removed. If a Meridian worktree has uncommitted changes, automatic deletion skips the thread, and deleting it from the menu discards those changes. Unarchiving a thread restarts its 30 days.
+Archiving hides a thread and stops new turns. Thirty days after a thread is archived, the host deletes it, and you can also delete an archived thread from its menu. Deleting removes the thread's messages, attachments, and checkpoints from the data directory, along with the worktree Meridian created for it. A file attached in several threads is stored once, counts once toward the 1 GiB limit on attachments, and stays until the last thread that uses it is deleted. The thread's `meridian/<id>` branch stays in your repository. A worktree you chose yourself is never removed. If a Meridian worktree has uncommitted changes, automatic deletion skips the thread, and deleting it from the menu discards those changes. Unarchiving a thread restarts its 30 days.
 
 Freed database pages are reused for new data, so the database file stops growing but does not shrink. Conversations the agent's own CLI saved outside Meridian are not affected.
 
