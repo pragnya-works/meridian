@@ -166,9 +166,14 @@ pub struct TurnItem {
 
 impl Run {
     pub const INHERITED: &str = "inherited";
+    pub const STEERED_INTO: &str = "steered_into";
 
     pub fn is_inherited(&self) -> bool {
         self.metadata.contains_key(Self::INHERITED)
+    }
+
+    pub fn steered_into(&self) -> Option<&str> {
+        self.metadata.get(Self::STEERED_INTO)?.as_str()
     }
 }
 

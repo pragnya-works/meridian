@@ -13,8 +13,6 @@ use crate::title::completed_user_turns;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-pub(super) const STEERED_INTO: &str = "steered_into";
-
 pub(super) fn find_run<'a>(
     state: &'a ThreadState,
     thread_id: &ThreadId,
@@ -70,8 +68,10 @@ fn settle_steer(
         SteerOutcome::Delivered => {
             find_run(state, &run.thread_id, target)?;
             run.status = RunStatus::Completed;
-            run.metadata
-                .insert(STEERED_INTO.to_owned(), Value::String(target.to_string()));
+            run.metadata.insert(
+                Run::STEERED_INTO.to_owned(),
+                Value::String(target.to_string()),
+            );
             (
                 MessageStatus::Completed,
                 TurnItemStatus::Completed,

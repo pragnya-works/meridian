@@ -1,7 +1,7 @@
 use super::decision::{CommandDecision, CommandRejection, MessageCopy};
 use super::events::{DomainEvent, DomainEventKind, EffectIntent};
 use super::existing_thread;
-use super::turns::{STEERED_INTO, find_run};
+use super::turns::find_run;
 use crate::domain::{
     Checkpoint, ForkOrigin, Message, MessageStatus, Run, RunStatus, RuntimeRequest, Thread,
     ThreadState, ThreadTitleOrigin, ThreadTitleState, TurnItem, TurnItemStatus,
@@ -40,7 +40,7 @@ pub(super) fn fork_thread(
         thread_id: thread_id.clone(),
         run_id: runs
             .iter()
-            .rfind(|run| steered_into(run).is_none())
+            .rfind(|run| run.steered_into().is_none())
             .map(|run| run.id.clone()),
         title: source.title.clone(),
         own_worktree: source.worktree_isolation,
@@ -94,7 +94,7 @@ fn history<'a>(
 ) -> Result<Vec<&'a Run>, CommandRejection> {
     let (ForkPoint::After { run_id } | ForkPoint::Before { run_id }) = point;
     let run = find_run(state, thread_id, run_id)?;
-    if steered_into(run).is_some() {
+    if run.steered_into().is_some() {
         return Err(CommandRejection::MessageSteered);
     }
     let end = match point {
@@ -110,7 +110,7 @@ fn history<'a>(
     let mut runs = state
         .runs
         .iter()
-        .filter(|run| match steered_into(run) {
+        .filter(|run| match run.steered_into() {
             Some(target) => state
                 .runs
                 .iter()
@@ -132,17 +132,13 @@ impl ThreadState {
             .runs
             .iter()
             .filter(|run| run.status.is_terminal() && !never_sent(run))
-            .filter(|run| steered_into(run).is_none());
+            .filter(|run| run.steered_into().is_none());
         sent.max_by_key(|run| run.ordinal)
     }
 }
 
 fn never_sent(run: &Run) -> bool {
     run.status == RunStatus::Cancelled && run.started_at.is_none()
-}
-
-fn steered_into(run: &Run) -> Option<&str> {
-    run.metadata.get(STEERED_INTO)?.as_str()
 }
 
 fn forked(
@@ -215,7 +211,7 @@ impl<'a> Copy<'a> {
         let mut items = HashMap::new();
         let mut kept_items = Vec::new();
         for item in &sorted[..last] {
-            let reached = item.run_id.is_none() || of_kept(item.run_id.as_ref());
+            let reached = of_kept(item.run_id.as_ref());
             let placed = item
                 .parent_item_id
                 .as_ref()
@@ -247,8 +243,9 @@ impl<'a> Copy<'a> {
             .map(|(run, ordinal)| {
                 let mut metadata = run.metadata.clone();
                 metadata.insert(Run::INHERITED.to_owned(), Value::Bool(true));
-                if let Some(target) = metadata.get_mut(STEERED_INTO)
-                    && let Some(copied) = steered_into(run)
+                if let Some(target) = metadata.get_mut(Run::STEERED_INTO)
+                    && let Some(copied) = run
+                        .steered_into()
                         .and_then(|target| RunId::parse(target).ok())
                         .and_then(|target| self.run(Some(&target)))
                 {
