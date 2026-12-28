@@ -136,17 +136,18 @@ async fn a_fork_reads_back_as_it_was_decided_and_outlives_the_original() {
 async fn a_fork_that_does_not_fit_leaves_nothing_behind() {
     let forked = Forked::new().await;
     let connection = rusqlite::Connection::open(&forked.database).unwrap();
-    let count = |table: &str| -> i64 {
-        let query = format!("SELECT COUNT(*) FROM {table}");
-        connection.query_row(&query, [], |row| row.get(0)).unwrap()
-    };
+    let count = |query: &str| -> i64 { connection.query_row(query, [], |row| row.get(0)).unwrap() };
     connection
         .execute(
             "UPDATE message_attachments SET size=?1 WHERE ordinal=0",
             [600 * 1024 * 1024],
         )
         .unwrap();
-    let tables = ["events", "projection_threads", "message_attachments"];
+    let tables = [
+        "SELECT COUNT(*) FROM events",
+        "SELECT COUNT(*) FROM projection_threads",
+        "SELECT COUNT(*) FROM message_attachments",
+    ];
     let before = tables.map(count);
     let refused = forked.fork().await.unwrap_err();
     assert!(matches!(refused, StoreError::AttachmentQuota));

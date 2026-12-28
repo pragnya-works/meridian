@@ -11,8 +11,12 @@ use tokio::time::{Duration, timeout};
 async fn unsaved_original(stage: &Stage) -> (ThreadId, PathBuf) {
     let original = stage.thread("first", true).await;
     let source = stage.folder(&original).await;
-    std::fs::write(source.join("draft.txt"), "unsaved").unwrap();
-    std::fs::write(source.join("README.md"), "edited").unwrap();
+    tokio::fs::write(source.join("draft.txt"), "unsaved")
+        .await
+        .unwrap();
+    tokio::fs::write(source.join("README.md"), "edited")
+        .await
+        .unwrap();
     (original, source)
 }
 
@@ -145,7 +149,9 @@ async fn a_branch_that_worked_in_the_project_folder_leaves_its_first_copy_behind
     let fork = stage.fork(&original).await;
     isolate(&stage, &fork, false).await;
     stage.say(&fork, "in the project").await;
-    std::fs::write(stage.repo().join("project.txt"), "made since").unwrap();
+    tokio::fs::write(stage.repo().join("project.txt"), "made since")
+        .await
+        .unwrap();
     isolate(&stage, &fork, true).await;
 
     let onward = stage.fork(&fork).await;
@@ -169,10 +175,12 @@ async fn a_copy_left_behind_by_a_crash_is_dropped_on_the_next_turn() {
     stage.say(&fork, "started").await;
     let left = format!("data/worktrees/{fork}.carry");
     let left = stage.directory.path().join(left);
-    std::fs::create_dir_all(&left).unwrap();
+    tokio::fs::create_dir_all(&left).await.unwrap();
     let repository = stage.repo().canonicalize().unwrap();
     let repository = repository.to_str().unwrap();
-    std::fs::write(left.join("repository"), repository).unwrap();
+    tokio::fs::write(left.join("repository"), repository)
+        .await
+        .unwrap();
     let reference = format!("refs/meridian/carry/{fork}");
     git(&stage.repo(), &["update-ref", &reference, "HEAD"]);
     stage.say(&fork, "again").await;
@@ -194,7 +202,7 @@ async fn a_checkout_that_failed_once_still_gets_every_file() {
         let script = format!(
             "#!/bin/sh\n[ -e '{tripped}' ] && exit 0\ntouch '{tripped}'\n{leave}\nexit 1\n"
         );
-        std::fs::write(&hook, script).unwrap();
+        tokio::fs::write(&hook, script).await.unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let (status, error) = attempt(&stage, &fork).await;
@@ -215,7 +223,9 @@ async fn a_fork_gets_the_files_of_repositories_inside_the_original() {
     let library = source.join("library");
     std::fs::create_dir(&library).unwrap();
     git(&library, &["init", "-q"]);
-    std::fs::write(library.join("code.rs"), "not committed anywhere").unwrap();
+    tokio::fs::write(library.join("code.rs"), "not committed anywhere")
+        .await
+        .unwrap();
     let fork = stage.fork(&original).await;
     stage.delete(&original).await;
     stage.say(&fork, "build it").await;
@@ -253,7 +263,9 @@ async fn a_new_thread_with_the_originals_id_is_not_where_a_fork_finds_files() {
         })
         .await
         .unwrap();
-    std::fs::write(stage.repo().join("replacement.txt"), "theirs").unwrap();
+    tokio::fs::write(stage.repo().join("replacement.txt"), "theirs")
+        .await
+        .unwrap();
     stage.say(&fork, "mine").await;
     assert_given_files(&stage, &fork).await;
     assert!(!stage.folder(&fork).await.join("replacement.txt").exists());
