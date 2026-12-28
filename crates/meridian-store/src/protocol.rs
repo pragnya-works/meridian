@@ -26,6 +26,8 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("this database is already in use by another Meridian runtime")]
     RuntimeAlreadyRunning,
+    #[error("thread already exists")]
+    ThreadExists,
     #[error("message ID is already in use")]
     MessageIdConflict,
     #[error("attachment storage is full (1 GiB per Meridian database)")]

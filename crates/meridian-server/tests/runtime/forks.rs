@@ -3,8 +3,10 @@ use meridian_core::domain::{
     InteractionMode, ModelSelection, RunStatus, RuntimeMode, Thread, ThreadState, TurnItemKind,
     TurnItemStatus,
 };
-use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId, TurnItemId};
-use meridian_core::orchestration::{ForkPoint, MessageInput, TerminalRunStatus};
+use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId, TurnItemId};
+use meridian_core::orchestration::{
+    ForkPoint, MessageInput, OrchestrationCommand, TerminalRunStatus,
+};
 use meridian_core::revert::RevertStatus;
 use meridian_provider::{
     ProviderDriver, ProviderError, ProviderEvent, ProviderRegistry, ProviderTurnRequest,
@@ -81,13 +83,13 @@ struct Stage {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .unwrap();
+    let mut command = std::process::Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    let output = command.args(args).current_dir(cwd).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
     String::from_utf8(output.stdout).unwrap()
 }
@@ -411,4 +413,33 @@ async fn a_fork_does_not_record_the_originals_folder_as_one_it_worked_in() {
     assert_eq!(own.files, [], "{own:?}");
     assert_eq!(own.repositories, []);
     assert!(own.folders.is_empty(), "{:?}", own.folders);
+}
+
+#[tokio::test]
+async fn a_resent_branch_command_is_accepted_once_and_never_replaces_a_thread() {
+    let stage = Stage::new().await;
+    let original = stage.thread("first", false).await;
+    let fork = ThreadId::new();
+    let run_id = stage.state(&original).await.runs[0].id.clone();
+    let command = |command_id: &CommandId, fork_id: &ThreadId| OrchestrationCommand::ThreadFork {
+        command_id: command_id.clone(),
+        thread_id: original.clone(),
+        fork_id: fork_id.clone(),
+        point: ForkPoint::After {
+            run_id: run_id.clone(),
+        },
+    };
+    let first = CommandId::new();
+    let accepted = stage.runtime.submit(command(&first, &fork)).await.unwrap();
+    let resent = stage.runtime.submit(command(&first, &fork)).await.unwrap();
+    assert!(!accepted.duplicate && resent.duplicate);
+    assert_eq!(resent.first_sequence, accepted.first_sequence);
+
+    let kept = stage.state(&fork).await;
+    for taken in [&fork, &original] {
+        let again = stage.runtime.submit(command(&CommandId::new(), taken));
+        let refused = again.await.unwrap_err().to_string();
+        assert!(refused.contains("already exists"), "{refused}");
+    }
+    assert_eq!(stage.state(&fork).await, kept);
 }

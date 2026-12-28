@@ -9,7 +9,7 @@ use meridian_core::ids::{ProjectId, ThreadId};
 use meridian_core::orchestration::{
     CommandRejection, EffectIntent, OrchestrationCommand, Orchestrator,
 };
-use meridian_store::{Store, StoredEvent};
+use meridian_store::{Store, StoreError, StoredEvent};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
@@ -162,10 +162,7 @@ impl RuntimeActor {
         {
             return Err(RuntimeError::ProjectNotFound);
         }
-        let announced = if let OrchestrationCommand::ThreadFork { fork_id, .. } = &command {
-            if self.store.get_thread(fork_id.clone()).await?.is_some() {
-                return Err(CommandRejection::ThreadAlreadyExists.into());
-            }
+        let announced = if matches!(command, OrchestrationCommand::ThreadFork { .. }) {
             1
         } else {
             usize::MAX
@@ -207,7 +204,10 @@ impl RuntimeActor {
                 if let Some(id) = staged {
                     self.permissions.unstage_input(&id);
                 }
-                return Err(error.into());
+                return Err(match error {
+                    StoreError::ThreadExists => CommandRejection::ThreadAlreadyExists.into(),
+                    error => error.into(),
+                });
             }
         };
         let accepted = AcceptedCommand {

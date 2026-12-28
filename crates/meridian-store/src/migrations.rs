@@ -70,6 +70,11 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
             AND NOT EXISTS (SELECT 1 FROM attachment_refs WHERE sha256=OLD.sha256);
         END;
 
+        CREATE TABLE IF NOT EXISTS message_origins (
+          message_id TEXT PRIMARY KEY REFERENCES projection_messages(message_id) ON DELETE CASCADE,
+          origin_id TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS outbox_effects (
           effect_id TEXT PRIMARY KEY,
           command_id TEXT NOT NULL,
