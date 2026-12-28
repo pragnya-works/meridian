@@ -49,7 +49,8 @@ impl ProviderDriver for ShellProvider {
         .await?;
         for command in request.prompt.text.lines() {
             if let Some(file) = command.strip_prefix("meanwhile ") {
-                std::fs::write(file, "written by someone else").unwrap();
+                let theirs = tokio::fs::write(file, "written by someone else");
+                theirs.await.unwrap();
                 continue;
             }
             send(ProviderEvent::TurnItemUpdate {
@@ -94,6 +95,23 @@ pub(super) fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+fn seed(repo: &Path) {
+    std::fs::create_dir(repo).unwrap();
+    git(repo, &["init", "-q"]);
+    git(repo, &["config", "user.email", "test@example.com"]);
+    git(repo, &["config", "user.name", "Test"]);
+    std::fs::write(repo.join("README.md"), "base").unwrap();
+    git(repo, &["add", "--all"]);
+    git(repo, &["commit", "-qm", "base"]);
+}
+
+fn save_and_commit(worktree: &Path) {
+    git(worktree, &["add", "README.md"]);
+    std::fs::write(worktree.join("saved.txt"), "committed").unwrap();
+    git(worktree, &["add", "saved.txt"]);
+    git(worktree, &["commit", "-qm", "work"]);
+}
+
 pub(super) async fn open(directory: &Path) -> Runtime {
     let store = Store::open(directory.join("state.sqlite")).await.unwrap();
     let mut providers = ProviderRegistry::default();
@@ -108,13 +126,9 @@ impl Stage {
     pub(super) async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let repo = directory.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q"]);
-        git(&repo, &["config", "user.email", "test@example.com"]);
-        git(&repo, &["config", "user.name", "Test"]);
-        std::fs::write(repo.join("README.md"), "base").unwrap();
-        git(&repo, &["add", "--all"]);
-        git(&repo, &["commit", "-qm", "base"]);
+        let seeded = repo.clone();
+        let seeding = tokio::task::spawn_blocking(move || seed(&seeded));
+        seeding.await.unwrap();
         let runtime = open(directory.path()).await;
         let project_id = ProjectId::new();
         runtime
@@ -256,7 +270,9 @@ async fn an_isolated_fork_works_on_its_own_copy_and_outlives_the_original() {
     let stage = Stage::new().await;
     let original = stage.thread("first", true).await;
     let source = stage.folder(&original).await;
-    std::fs::write(source.join("draft.txt"), "unsaved").unwrap();
+    tokio::fs::write(source.join("draft.txt"), "unsaved")
+        .await
+        .unwrap();
     let fork = stage.fork(&original).await;
     let waiting = stage.summary(&fork).await;
     assert!(waiting.worktree_isolation && waiting.worktree_path.is_none());
@@ -327,7 +343,9 @@ async fn a_fork_can_move_from_the_project_folder_into_a_worktree() {
         worktree_isolation: Some(true),
     });
     isolate.await.unwrap();
-    std::fs::write(stage.repo().join("README.md"), "edited").unwrap();
+    tokio::fs::write(stage.repo().join("README.md"), "edited")
+        .await
+        .unwrap();
     stage.say(&fork, "in the fork").await;
     let folder = stage.folder(&fork).await;
     assert_eq!(read(folder.join("README.md")), "edited");
@@ -339,10 +357,9 @@ async fn a_fork_waits_through_a_restart_and_a_deleted_original() {
     let mut stage = Stage::new().await;
     let original = stage.thread("first", true).await;
     let source = stage.folder(&original).await;
-    git(&source, &["add", "README.md"]);
-    std::fs::write(source.join("saved.txt"), "committed").unwrap();
-    git(&source, &["add", "saved.txt"]);
-    git(&source, &["commit", "-qm", "work"]);
+    let worked = source.clone();
+    let committing = tokio::task::spawn_blocking(move || save_and_commit(&worked));
+    committing.await.unwrap();
     let fork = stage.fork(&original).await;
     let before = stage.state(&fork).await;
     stage.delete(&original).await;
@@ -382,11 +399,12 @@ async fn many_forks_at_once_stay_complete_and_apart() {
             texts.collect::<Vec<_>>(),
             ["first", &format!("fork {index}")]
         );
-        let written = read(stage.folder(fork).await.join(WRITTEN));
+        let written = tokio::fs::read_to_string(stage.folder(fork).await.join(WRITTEN));
+        let written = written.await.unwrap();
         assert_eq!(written, format!("fork {index}"));
     }
-    let written = read(stage.folder(&original).await.join(WRITTEN));
-    assert_eq!(written, "second");
+    let written = tokio::fs::read_to_string(stage.folder(&original).await.join(WRITTEN));
+    assert_eq!(written.await.unwrap(), "second");
 }
 
 #[tokio::test]
