@@ -36,7 +36,7 @@ fn rows_for_thread(database: &std::path::Path, thread_id: &ThreadId) -> Vec<(Str
 fn attachment_rows(database: &std::path::Path) -> i64 {
     rusqlite::Connection::open(database)
         .unwrap()
-        .query_row("SELECT COUNT(*) FROM message_attachments", [], |row| {
+        .query_row("SELECT COUNT(*) FROM attachment_blobs", [], |row| {
             row.get(0)
         })
         .unwrap()
@@ -70,7 +70,7 @@ async fn deleting_a_thread_purges_its_rows_and_cleans_files_after_earlier_effect
             name: "shot.png".into(),
             media_type: "image/png".into(),
             size: 3,
-            sha256: "abc".into(),
+            sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81".into(),
         }];
     }
     append(create, vec![vec![1, 2, 3]]).await;

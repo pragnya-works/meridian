@@ -1,4 +1,4 @@
-use super::MessageMatches;
+use super::{AttachmentUpgrade, MessageMatches};
 use chrono::{DateTime, Utc};
 use meridian_core::domain::{Attachment, Project, Thread, ThreadState};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
@@ -31,6 +31,8 @@ pub enum StoreError {
     AttachmentQuota,
     #[error("attachment bytes do not match the message")]
     InvalidAttachments,
+    #[error("a saved attachment did not survive being moved, so it was left where it was")]
+    AttachmentNotMoved,
     #[error("project still has threads that were not deleted with it")]
     ProjectNotEmpty,
 }
@@ -85,6 +87,9 @@ pub(super) enum StoreRequest {
         message_id: MessageId,
         index: usize,
         reply: oneshot::Sender<StoreResult<Option<Vec<u8>>>>,
+    },
+    UpgradeNextAttachment {
+        reply: oneshot::Sender<StoreResult<AttachmentUpgrade>>,
     },
     ListThreads {
         reply: oneshot::Sender<StoreResult<Vec<Thread>>>,

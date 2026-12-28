@@ -1,4 +1,5 @@
 mod append;
+mod attachments;
 mod database_file;
 mod deletion;
 mod effects;
@@ -8,6 +9,8 @@ mod protocol;
 mod search;
 
 use append::append_command_tx;
+pub use attachments::AttachmentUpgrade;
+use attachments::{attachment_bytes, upgrade_next};
 use chrono::{DateTime, SecondsFormat, Utc};
 use database_file::{lock_setup, protect_database};
 use deletion::{delete_project, forget_finished_effects};
@@ -131,11 +134,10 @@ impl Store {
                     index,
                     reply,
                 } => {
-                    let _ = reply.send(connection.query_row(
-                        "SELECT content FROM message_attachments WHERE message_id=?1 AND ordinal=?2",
-                        params![message_id.as_str(), index as i64],
-                        |row| row.get(0),
-                    ).optional().map_err(Into::into));
+                    let _ = reply.send(attachment_bytes(connection, &message_id, index));
+                }
+                StoreRequest::UpgradeNextAttachment { reply } => {
+                    let _ = reply.send(upgrade_next(connection));
                 }
                 StoreRequest::ListThreads { reply } => {
                     let _ = reply.send(list_threads(connection));
@@ -285,29 +287,6 @@ impl Store {
             message_id,
             text,
             attachments,
-            reply,
-        })
-        .await
-    }
-
-    pub async fn attachment_bytes(
-        &self,
-        message_id: MessageId,
-        index: usize,
-    ) -> StoreResult<Vec<u8>> {
-        self.find_attachment_bytes(message_id, index)
-            .await?
-            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
-    }
-
-    pub async fn find_attachment_bytes(
-        &self,
-        message_id: MessageId,
-        index: usize,
-    ) -> StoreResult<Option<Vec<u8>>> {
-        self.send(|reply| StoreRequest::AttachmentBytes {
-            message_id,
-            index,
             reply,
         })
         .await

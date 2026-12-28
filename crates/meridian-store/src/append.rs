@@ -1,9 +1,10 @@
+use super::attachments::save_attachments;
 use super::deletion::delete_thread_tx;
 use super::projections::{
     upsert_checkpoint_tx, upsert_git_operation_tx, upsert_item_tx, upsert_message_tx,
     upsert_run_tx, upsert_runtime_request_tx, upsert_thread_tx,
 };
-use super::protocol::{AppendOutcome, StoreError, StoreResult};
+use super::protocol::{AppendOutcome, StoreResult};
 use super::{command_thread_id, rfc3339};
 use chrono::Utc;
 use meridian_core::orchestration::{
@@ -59,37 +60,7 @@ pub(super) fn append_command_tx(
         apply_projection(tx, event)?;
     }
 
-    let submitted = command
-        .submitted_message()
-        .filter(|(_, _, attachments)| !attachments.is_empty());
-    match (submitted, files.is_empty()) {
-        (Some((message_id, _, attachments)), false) => {
-            if attachments.len() != files.len()
-                || attachments
-                    .iter()
-                    .zip(files)
-                    .any(|(meta, file)| meta.size != file.len())
-            {
-                return Err(StoreError::InvalidAttachments);
-            }
-            let used: i64 = tx.query_row(
-                "SELECT COALESCE(SUM(size), 0) FROM message_attachments",
-                [],
-                |row| row.get(0),
-            )?;
-            if used + files.iter().map(|file| file.len() as i64).sum::<i64>() > 1024 * 1024 * 1024 {
-                return Err(StoreError::AttachmentQuota);
-            }
-            for (index, file) in files.iter().enumerate() {
-                tx.execute(
-                    "INSERT INTO message_attachments(message_id,ordinal,size,content) VALUES (?1,?2,?3,?4)",
-                    params![message_id.as_str(), index as i64, file.len() as i64, file],
-                )?;
-            }
-        }
-        (None, true) => {}
-        _ => return Err(StoreError::InvalidAttachments),
-    }
+    save_attachments(tx, command, files)?;
 
     for effect in &decision.effects {
         let (run_id, effect_type) = match effect {
