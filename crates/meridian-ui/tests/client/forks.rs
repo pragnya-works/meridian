@@ -1,10 +1,12 @@
 use super::agents::ReplyStep;
-use super::{LiveDesktop, live_desktop, next_run};
+use super::{LiveDesktop, live_desktop, live_desktop_with_shell, next_run};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{RunStatus, ThreadState};
 use meridian_core::ids::ThreadId;
 use meridian_ui::model::AppModel;
+use meridian_ui::shell::Shell;
+use std::time::Duration;
 
 fn turns(model: &AppModel, status: RunStatus) -> usize {
     let runs = model.thread.iter().flat_map(|state| &state.runs);
@@ -96,6 +98,119 @@ fn a_reply_branches_into_a_thread_that_goes_on_and_leads_back() {
     live.desktop.wait("the branch opened again", |model| {
         model.selected_thread.as_ref() == Some(&fork) && model.thread.is_some()
     });
+    live.close();
+}
+
+#[test]
+fn a_message_is_edited_in_a_branch_with_its_attachments() {
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("notes.txt");
+    std::fs::write(&file, "the original notes").unwrap();
+    let picked = vec![file.clone()];
+    let shell = Shell::default().with_file_picker(Box::new(move || picked.clone()));
+    let (repaint, reopened) = std::sync::mpsc::sync_channel(1);
+    let mut live = live_desktop_with_shell(shell, move |context| {
+        context.set_repaint_observer(move |_| {
+            if std::thread::current().name() == Some("meridian-attachment-reopen") {
+                let _ = repaint.try_send(());
+            }
+        });
+    });
+    let alpha = live.alpha.clone();
+    live.desktop.open("Alpha thread", &alpha);
+    live.answer("start", "ready");
+    live.desktop.click("Attach files");
+    live.answer("read this", "read it");
+    std::fs::remove_file(&file).unwrap();
+    live.desktop.type_message("a draft of my own");
+    let original = live.saved(&alpha);
+
+    let edits = live.desktop.window.query_all_by_label("Edit in a branch");
+    edits.last().unwrap().click();
+    live.desktop.draw();
+    let fork = live.opened_fork(1);
+    assert_eq!(
+        live.desktop.window.state().composer_text(),
+        Some("read this")
+    );
+    reopened.recv_timeout(Duration::from_secs(5)).unwrap();
+    live.desktop.draw();
+    live.desktop.window.get_by_label("Remove notes.txt");
+    live.desktop.type_message(" more closely");
+    live.desktop.click("Send");
+    let turn = next_run(&live.runtime, &mut live.replies);
+    assert_eq!(
+        (&turn.thread_id, turn.prompt.as_str()),
+        (&fork, "read this more closely")
+    );
+    let sent = std::fs::read_to_string(&turn.attachments[0].path).unwrap();
+    assert_eq!(sent, "the original notes");
+    turn.steps.send(ReplyStep::Finish).unwrap();
+    live.desktop.wait("the edited turn finished", |model| {
+        turns(model, RunStatus::Completed) == 2
+    });
+    assert_eq!(live.saved(&alpha), original);
+
+    live.click_first("Branched from Alpha thread");
+    live.desktop.wait("the original opened", |model| {
+        model.selected_thread.as_ref() == Some(&alpha) && model.thread.is_some()
+    });
+    let kept = live.desktop.window.state().composer_text();
+    assert_eq!(kept, Some("a draft of my own"));
+    live.close();
+}
+
+#[test]
+fn a_thread_at_work_can_be_branched_from_what_is_finished() {
+    let mut live = live_desktop();
+    let alpha = live.alpha.clone();
+    live.desktop.open("Alpha thread", &alpha);
+    live.answer("first question", "first answer");
+    live.desktop.type_message("keep working");
+    live.desktop.click("Send");
+    let working = next_run(&live.runtime, &mut live.replies);
+    working
+        .steps
+        .send(ReplyStep::Text("working on it"))
+        .unwrap();
+    live.desktop.wait_for_text("working on it");
+    let offered = live
+        .desktop
+        .window
+        .query_all_by_label("Branch in new thread");
+    assert_eq!(
+        offered.count(),
+        1,
+        "a running turn has nothing to branch from"
+    );
+
+    let edits = live.desktop.window.query_all_by_label("Edit in a branch");
+    edits.last().unwrap().click();
+    live.desktop.draw();
+    let fork = live.opened_fork(1);
+    assert_eq!(
+        live.desktop.window.state().composer_text(),
+        Some("keep working")
+    );
+    live.desktop.click("Send");
+    live.finish("done elsewhere", 2);
+    assert_eq!(live.saved(&fork).runs.len(), 2);
+
+    let mut events = live.orchestration.subscribe_events();
+    working.steps.send(ReplyStep::Finish).unwrap();
+    live.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let state = async || live.orchestration.load_thread(alpha.clone()).await.unwrap();
+            while state().await.active_run().is_some() {
+                events.recv().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    });
+    let texts = live.saved(&alpha);
+    let reply = texts.messages.last().unwrap();
+    assert_eq!(reply.text, "working on it");
     live.close();
 }
 

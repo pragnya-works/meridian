@@ -137,6 +137,7 @@ fn one_branch_is_made_at_a_time_and_opens_once_it_exists() {
             .all(|button| button.accesskit_node().is_disabled())
     );
     stage.click_last("Branch in new thread");
+    stage.click_last("Edit in a branch");
     assert_eq!(stage.forks(), []);
     assert_eq!(stage.selected(), Some(stage.thread.id.clone()));
 
@@ -271,4 +272,58 @@ fn a_turn_lists_its_branches_but_not_archived_ones() {
     );
     stage.click_last("Open branch Another way");
     assert_eq!(stage.selected(), Some(two.id));
+}
+
+#[test]
+fn a_new_branch_without_turns_shows_where_it_came_from() {
+    let mut stage = Stage::new();
+    stage
+        .window
+        .query_all_by_label("Edit in a branch")
+        .next()
+        .unwrap()
+        .click();
+    steps(&mut stage.window, 5);
+    let (fork_id, point) = stage.forks().remove(0);
+    let before = ForkPoint::Before {
+        run_id: stage.runs[0].clone(),
+    };
+    assert_eq!(point, before);
+    let mut fork = thread(&stage.thread.project_id, "Original", "replay");
+    fork.id = fork_id.clone();
+    fork.forked_from = Some(ForkOrigin {
+        thread_id: stage.thread.id.clone(),
+        run_id: None,
+        title: "Original".into(),
+        turns: 0,
+    });
+    stage.apply(ClientUpdate::Threads(vec![
+        stage.thread.clone(),
+        fork.clone(),
+    ]));
+    stage.apply(ClientUpdate::ThreadForked {
+        fork_id: fork_id.clone(),
+        result: Ok(()),
+    });
+    let commands = stage.window.state_mut().take_commands();
+    let load_id = commands.iter().find_map(|command| match command {
+        ClientCommand::LoadThread { thread_id, load_id } if *thread_id == fork_id => Some(*load_id),
+        _ => None,
+    });
+    stage.apply(ClientUpdate::ThreadState {
+        thread_id: fork_id,
+        load_id: load_id.unwrap(),
+        state: Box::new(ThreadState {
+            thread: Some(fork),
+            ..ThreadState::default()
+        }),
+    });
+    assert_eq!(stage.window.state().composer_text(), Some("one"));
+    let origin = "Branched from Original";
+    stage
+        .window
+        .get_by_role_and_label(Role::Link, origin)
+        .click();
+    steps(&mut stage.window, 5);
+    assert_eq!(stage.selected(), Some(stage.thread.id.clone()));
 }

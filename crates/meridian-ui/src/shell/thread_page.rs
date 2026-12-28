@@ -249,7 +249,7 @@ impl Shell {
                         timeline::fork_origin(ui, origin, &mut forks);
                     });
                     if let Some(action) = forks.action {
-                        self.act_on_fork(action);
+                        self.act_on_fork(action, ui.ctx());
                         ui.ctx().request_repaint();
                     }
                 }
@@ -338,7 +338,7 @@ impl Shell {
                 ui.ctx().request_repaint();
             }
             if let Some(action) = fork {
-                self.act_on_fork(action);
+                self.act_on_fork(action, ui.ctx());
                 ui.ctx().request_repaint();
             }
             if let Some(selection) = file_selection {

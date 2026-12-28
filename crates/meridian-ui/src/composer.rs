@@ -111,6 +111,7 @@ pub fn show(
     let id = ui.make_persistent_id(COMPOSER_ID);
     let focused = ui.memory(|memory| memory.has_focus(id));
     input.draft.finish_image();
+    input.draft.finish_reopening();
     if focused && input.accept_drop {
         let read_clipboard = ui.input_mut(|input| {
             input.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::V)
@@ -125,7 +126,7 @@ pub fn show(
     }
     let can_submit = input.can_submit
         && !input.sending
-        && input.draft.preparing_image.is_none()
+        && !input.draft.is_preparing()
         && input.draft.within_limits();
     let steer_key = focused
         && can_submit
@@ -135,7 +136,7 @@ pub fn show(
         focused && can_submit && !steer_key && ui.input_mut(widgets::consume_plain_enter);
 
     let focus = widgets::ease(ui, id.with("focus-ring"), focused);
-    let tray = !input.draft.files.is_empty() || input.draft.preparing_image.is_some();
+    let tray = !input.draft.files.is_empty() || input.draft.is_preparing();
     let frame = Frame::new()
         .fill(theme::surface())
         .stroke(Stroke::new(

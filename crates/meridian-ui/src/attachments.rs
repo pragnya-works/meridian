@@ -11,16 +11,16 @@ use std::sync::{
 #[derive(Clone)]
 pub enum SelectedAttachment {
     File { path: PathBuf, selection: u64 },
-    PastedImage { name: String, png: Arc<PastedImage> },
+    InMemory { name: String, file: Arc<HeldFile> },
 }
 
-pub struct PastedImage {
+pub struct HeldFile {
     selection: u64,
     bytes: Vec<u8>,
     retained: Arc<AtomicUsize>,
 }
 
-impl PastedImage {
+impl HeldFile {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -36,7 +36,7 @@ impl PastedImage {
                 (next <= MAX_RETAINED_BYTES).then_some(next)
             })
             .map_err(|_| {
-                "Too many pasted images in drafts. Send or remove some before pasting another."
+                "Too many files are held in drafts. Send or remove some before adding another."
                     .to_owned()
             })?;
         Ok(Self {
@@ -47,7 +47,7 @@ impl PastedImage {
     }
 }
 
-impl Drop for PastedImage {
+impl Drop for HeldFile {
     fn drop(&mut self) {
         self.retained
             .fetch_sub(self.bytes.capacity(), Ordering::Release);
@@ -74,7 +74,7 @@ impl SelectedAttachment {
     pub(crate) fn selection(&self) -> u64 {
         match self {
             Self::File { selection, .. } => *selection,
-            Self::PastedImage { png, .. } => png.selection,
+            Self::InMemory { file, .. } => file.selection,
         }
     }
 
@@ -84,21 +84,21 @@ impl SelectedAttachment {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("Attachment"),
-            Self::PastedImage { name, .. } => name,
+            Self::InMemory { name, .. } => name,
         }
     }
 
     pub(crate) fn known_size(&self) -> Option<usize> {
         match self {
             Self::File { .. } => None,
-            Self::PastedImage { png, .. } => Some(png.len()),
+            Self::InMemory { file, .. } => Some(file.len()),
         }
     }
 
     pub(crate) fn same_selection(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::File { path: left, .. }, Self::File { path: right, .. }) => left == right,
-            (Self::PastedImage { png: left, .. }, Self::PastedImage { png: right, .. }) => {
+            (Self::InMemory { file: left, .. }, Self::InMemory { file: right, .. }) => {
                 Arc::ptr_eq(left, right)
             }
             _ => false,
@@ -108,8 +108,8 @@ impl SelectedAttachment {
     pub(crate) fn upload(&self, remaining: usize) -> Result<(AttachmentUpload, usize), String> {
         match self {
             Self::File { path, .. } => AttachmentUpload::read(path, remaining),
-            Self::PastedImage { name, png } => {
-                AttachmentUpload::from_bytes(name, &png.bytes, remaining)
+            Self::InMemory { name, file } => {
+                AttachmentUpload::from_bytes(name, &file.bytes, remaining)
             }
         }
     }
@@ -171,9 +171,19 @@ pub struct ImageJobs {
     retained: Arc<AtomicUsize>,
 }
 
-pub(crate) type ImageResult = Result<Arc<PastedImage>, String>;
+pub(crate) type ImageResult = Result<Arc<HeldFile>, String>;
 
 impl ImageJobs {
+    pub(crate) fn hold(
+        &self,
+    ) -> impl Fn(String, Vec<u8>) -> Result<SelectedAttachment, String> + use<> {
+        let retained = self.retained.clone();
+        move |name, bytes| {
+            let file = Arc::new(HeldFile::new(bytes, retained.clone())?);
+            Ok(SelectedAttachment::InMemory { name, file })
+        }
+    }
+
     pub(crate) fn prepare(
         &self,
         source: ImageSource,
@@ -195,7 +205,7 @@ impl ImageJobs {
             .name("meridian-clipboard-image".into())
             .spawn(move || {
                 let result = encode(source)
-                    .and_then(|png| PastedImage::new(png, retained))
+                    .and_then(|png| HeldFile::new(png, retained))
                     .map(Arc::new);
                 drop(busy);
                 let _ = send.send(result);
@@ -335,12 +345,12 @@ mod tests {
     #[test]
     fn draft_budget_releases_memory_on_last_reference_only() {
         let retained = Arc::new(AtomicUsize::new(MAX_RETAINED_BYTES - 1));
-        let image = Arc::new(PastedImage::new(vec![0], retained.clone()).unwrap());
+        let image = Arc::new(HeldFile::new(vec![0], retained.clone()).unwrap());
         let retry = image.clone();
         drop(image);
-        assert!(PastedImage::new(vec![0], retained.clone()).is_err());
+        assert!(HeldFile::new(vec![0], retained.clone()).is_err());
         drop(retry);
-        assert!(PastedImage::new(vec![0], retained).is_ok());
+        assert!(HeldFile::new(vec![0], retained).is_ok());
     }
 
     #[test]

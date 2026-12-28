@@ -1,4 +1,5 @@
 use crate::attachments::{ImageJobs, ImageResult, ImageSource, SelectedAttachment};
+use crate::preview::ReopenedFiles;
 use egui::Ui;
 use meridian_server::attachments::{LIMITS, MAX_FILES, MAX_MESSAGE_BYTES, validate_name};
 use std::path::PathBuf;
@@ -10,11 +11,24 @@ pub struct Draft {
     pub files: Vec<SelectedAttachment>,
     pub(super) error: Option<String>,
     pub(super) preparing_image: Option<mpsc::Receiver<ImageResult>>,
+    pub(super) reopening: Option<mpsc::Receiver<ReopenedFiles>>,
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.files.is_empty() && self.preparing_image.is_none()
+        self.text.trim().is_empty() && self.files.is_empty() && !self.is_preparing()
+    }
+
+    pub(crate) fn is_preparing(&self) -> bool {
+        self.preparing_image.is_some() || self.reopening.is_some()
+    }
+
+    pub(crate) fn reopened(text: String, files: Option<mpsc::Receiver<ReopenedFiles>>) -> Self {
+        Self {
+            text,
+            reopening: files,
+            ..Self::default()
+        }
     }
 
     pub(crate) fn from_text(text: String) -> Self {
@@ -46,18 +60,18 @@ impl Draft {
         }
     }
 
-    fn pasted_bytes(&self) -> usize {
+    fn held_bytes(&self) -> usize {
         self.files
             .iter()
             .map(|file| match file {
                 SelectedAttachment::File { .. } => 0,
-                SelectedAttachment::PastedImage { png, .. } => png.len(),
+                SelectedAttachment::InMemory { file, .. } => file.len(),
             })
             .sum()
     }
 
     pub(super) fn within_limits(&self) -> bool {
-        self.files.len() <= MAX_FILES && self.pasted_bytes() <= MAX_MESSAGE_BYTES
+        self.files.len() <= MAX_FILES && self.held_bytes() <= MAX_MESSAGE_BYTES
     }
 
     pub(super) fn add_files(&mut self, paths: Vec<PathBuf>) {
@@ -90,7 +104,7 @@ impl Draft {
         jobs: &ImageJobs,
         context: &egui::Context,
     ) {
-        if self.files.len() >= MAX_FILES || self.pasted_bytes() >= MAX_MESSAGE_BYTES {
+        if self.files.len() >= MAX_FILES || self.held_bytes() >= MAX_MESSAGE_BYTES {
             self.error = Some(LIMITS.into());
         } else if self.preparing_image.is_some() {
             self.error = Some("An image is already being prepared.".into());
@@ -101,6 +115,30 @@ impl Draft {
                     self.error = None;
                 }
                 Err(error) => self.error = Some(error),
+            }
+        }
+    }
+
+    pub(super) fn finish_reopening(&mut self) {
+        let Some(receiver) = &self.reopening else {
+            return;
+        };
+        let reopened = match receiver.try_recv() {
+            Ok(reopened) => reopened,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(String::new()),
+        };
+        self.reopening = None;
+        match reopened {
+            Ok(files) => {
+                self.files.splice(0..0, files);
+                if !self.within_limits() {
+                    self.error = Some(LIMITS.into());
+                }
+            }
+            Err(_) => {
+                self.error =
+                    Some("Couldn’t bring the attachments along. Attach them again.".into());
             }
         }
     }
@@ -118,16 +156,15 @@ impl Draft {
         };
         self.preparing_image = None;
         match result {
-            Ok(png)
+            Ok(file)
                 if self.files.len() < MAX_FILES
-                    && self.pasted_bytes() + png.len() <= MAX_MESSAGE_BYTES =>
+                    && self.held_bytes() + file.len() <= MAX_MESSAGE_BYTES =>
             {
                 let name = std::iter::once("Pasted image.png".to_owned())
                     .chain((2..).map(|index| format!("Pasted image {index}.png")))
                     .find(|name| self.files.iter().all(|file| file.name() != name))
                     .expect("a pasted image name is available");
-                self.files
-                    .push(SelectedAttachment::PastedImage { name, png });
+                self.files.push(SelectedAttachment::InMemory { name, file });
             }
             Ok(_) => self.error = Some(LIMITS.into()),
             Err(error) => self.error = Some(error),

@@ -36,7 +36,9 @@ use meridian_core::domain::{
     ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, TurnItemId};
-use messages::{ReplyPlace, assistant_message, copy_message, reasoning, reveal, user_message};
+use messages::{
+    ReplyPlace, assistant_message, copy_message, message_actions, reasoning, user_message,
+};
 use rail::{CONTINUATION_GAP, bring_into_view, connect, entry_gap, gap};
 use status::{plan, show_outcome, show_working};
 use std::collections::HashSet;
@@ -310,6 +312,15 @@ fn show_rows(
     rail
 }
 
+fn opens_turn(state: &ThreadState, run_id: &RunId, item: &TurnItem) -> bool {
+    let first = state.turn_items.iter().find(|item| {
+        item.kind == TurnItemKind::UserMessage
+            && !item.is_sub_agent_message()
+            && item.run_id.as_ref() == Some(run_id)
+    });
+    first.is_some_and(|first| first.id == item.id)
+}
+
 fn shows(item: &TurnItem, message: &MessageId) -> bool {
     matches!(
         item.kind,
@@ -359,10 +370,13 @@ fn show_item(
                 if let Some(preview) = user_message(ui, item, text, message, cx.preview_jobs) {
                     *cx.preview = Some(preview);
                 }
-                if !text.is_empty() {
-                    let area = ui.min_rect().expand2(vec2(0.0, 28.0));
-                    reveal(ui, area, item, false);
-                    copy_message(ui, item, text, "Copy message");
+                let area = ui.min_rect().expand2(vec2(0.0, 28.0));
+                let turn = item
+                    .run_id
+                    .as_ref()
+                    .filter(|run| opens_turn(state, run, item));
+                if !text.is_empty() || turn.is_some() {
+                    message_actions(ui, area, item, text, turn, cx);
                 }
             });
         }

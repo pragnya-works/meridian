@@ -179,7 +179,7 @@ fn load(
 ) -> Option<ColorImage> {
     let bytes;
     let slice = match &source {
-        Source::Draft(SelectedAttachment::PastedImage { png, .. }) => png.as_bytes(),
+        Source::Draft(SelectedAttachment::InMemory { file, .. }) => file.as_bytes(),
         Source::Draft(SelectedAttachment::File { path, .. }) => {
             let native = native_image(name);
             let (_, data) = read_file_if(path, MAX_FILE_BYTES, &|header| {

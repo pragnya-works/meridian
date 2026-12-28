@@ -11,6 +11,7 @@ use meridian_core::orchestration::ForkPoint;
 
 pub enum ForkAction {
     Start(ForkPoint),
+    Edit(RunId),
     Open(ThreadId),
 }
 
@@ -84,6 +85,16 @@ pub(super) fn turn_button(
                 }
             });
     });
+}
+
+pub(super) fn edit_button(ui: &mut Ui, run_id: &RunId, forks: &mut ForkControl<'_>) -> Response {
+    let button = ui.add_enabled_ui(forks.ready, |ui| {
+        widgets::icon_button(ui, Icon::Pencil, BUTTON, "Edit in a branch")
+    });
+    if button.inner.clicked() {
+        forks.action = Some(ForkAction::Edit(run_id.clone()));
+    }
+    button.inner
 }
 
 fn menu_row(ui: &mut Ui, fork: &Thread, cx: &TimelineContext<'_>) -> Response {

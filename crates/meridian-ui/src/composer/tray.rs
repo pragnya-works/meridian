@@ -114,7 +114,7 @@ pub(super) fn show_draft_tray(
                                 remove = Some((index, keyed));
                             }
                         }
-                        if draft.preparing_image.is_some() {
+                        if draft.is_preparing() {
                             widgets::preparing_tile(ui, "Preparing pasted image…");
                         }
                     });
