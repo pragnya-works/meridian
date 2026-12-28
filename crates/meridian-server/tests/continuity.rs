@@ -5,7 +5,7 @@ use meridian_core::domain::{
     InteractionMode, MessageRole, ModelSelection, RunStatus, RuntimeMode, ThreadState,
 };
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
-use meridian_core::orchestration::MessageInput;
+use meridian_core::orchestration::{ForkPoint, MessageInput};
 use meridian_provider::ProviderRegistry;
 use meridian_provider::acp::{AcpProvider, AcpProviderConfig};
 use meridian_server::attachments::AttachmentUpload;
@@ -28,6 +28,7 @@ fn main() {
             an_agent_without_session_loading_gets_the_record_back();
             switching_agents_carries_the_conversation();
             an_earlier_attachment_can_be_read_by_a_new_session();
+            a_fork_knows_only_the_turns_it_kept_and_talks_to_its_own_session();
         },
     );
 }
@@ -346,5 +347,39 @@ fn an_earlier_attachment_can_be_read_by_a_new_session() {
         assert_eq!(std::fs::read_to_string(path).unwrap(), "the colour is teal");
         let reply = say(&runtime, &thread_id, &format!("read:{path}")).await;
         assert!(reply.contains("read: the colour is teal"), "{reply}");
+    });
+}
+
+fn a_fork_knows_only_the_turns_it_kept_and_talks_to_its_own_session() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    launch(data.path(), vec![agent("agent", None)], async |runtime| {
+        let original =
+            create_thread(&runtime, workspace.path(), "agent", "the colour is teal").await;
+        let state = wait_for(&runtime, &original, first_turn_done).await;
+        say(&runtime, &original, "the shape is round").await;
+        let fork = ThreadId::new();
+        let point = ForkPoint::After {
+            run_id: state.runs[0].id.clone(),
+        };
+        runtime
+            .fork_thread(original.clone(), fork.clone(), point)
+            .await
+            .unwrap();
+        let before = runtime.load_thread(original.clone()).await.unwrap();
+
+        let reply = say(&runtime, &fork, "Continue.").await;
+        assert!(reply.contains("branched this conversation"), "{reply}");
+        assert!(reply.contains("User: the colour is teal"), "{reply}");
+        assert!(!reply.contains("the shape is round"), "{reply}");
+        let reply = say(&runtime, &fork, "and again").await;
+        assert!(!reply.contains("<meridian-history>"), "{reply}");
+        let session = runtime.load_thread(fork.clone()).await.unwrap().thread;
+        assert!(session.unwrap().agent_session.is_some());
+
+        let after = runtime.load_thread(original.clone()).await.unwrap();
+        assert_eq!(after, before, "the original does not notice its fork");
+        let reply = say(&runtime, &original, "one more").await;
+        assert!(!reply.contains("<meridian-history>"), "{reply}");
     });
 }

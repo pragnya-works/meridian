@@ -65,13 +65,20 @@ pub fn conversation(
         let parts = parts.into_iter().flatten().collect::<Vec<_>>();
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     };
-    let history = transcript(state, run_id, Since::Start, budget, files).map(|body| {
-        wrap(
-            "Meridian is restoring this conversation from its own record because your session \
-             does not have it. These are the earlier turns, oldest first.",
-            &body,
-        )
-    });
+    let forked = state
+        .thread
+        .as_ref()
+        .is_some_and(|thread| thread.forked_from.is_some());
+    let restored = if forked {
+        "The user branched this conversation off another one, so your session does not have it. \
+         These are the earlier turns, oldest first. The files were not rewound with it and may \
+         hold changes made after these turns."
+    } else {
+        "Meridian is restoring this conversation from its own record because your session does \
+         not have it. These are the earlier turns, oldest first."
+    };
+    let history =
+        transcript(state, run_id, Since::Start, budget, files).map(|body| wrap(restored, &body));
     Conversation {
         session_id: session.map(|session| session.session_id.clone()),
         history: tell(history, None),
