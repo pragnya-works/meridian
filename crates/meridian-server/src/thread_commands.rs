@@ -5,7 +5,7 @@ use super::input::{AcceptedCommand, CreateThreadInput, DispatchMessageInput, Upd
 use chrono::{DateTime, Utc};
 use meridian_core::domain::PermissionDecision;
 use meridian_core::ids::{CommandId, RunId, RuntimeRequestId, ThreadId};
-use meridian_core::orchestration::OrchestrationCommand;
+use meridian_core::orchestration::{ForkPoint, OrchestrationCommand};
 use meridian_core::user_input::Answers;
 
 impl Runtime {
@@ -66,6 +66,21 @@ impl Runtime {
             command_id: CommandId::new(),
             thread_id,
             archived,
+        })
+        .await
+    }
+
+    pub async fn fork_thread(
+        &self,
+        thread_id: ThreadId,
+        fork_id: ThreadId,
+        point: ForkPoint,
+    ) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::ThreadFork {
+            command_id: CommandId::new(),
+            thread_id,
+            fork_id,
+            point,
         })
         .await
     }

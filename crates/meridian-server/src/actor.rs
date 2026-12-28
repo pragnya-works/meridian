@@ -162,6 +162,14 @@ impl RuntimeActor {
         {
             return Err(RuntimeError::ProjectNotFound);
         }
+        let announced = if let OrchestrationCommand::ThreadFork { fork_id, .. } = &command {
+            if self.store.get_thread(fork_id.clone()).await?.is_some() {
+                return Err(CommandRejection::ThreadAlreadyExists.into());
+            }
+            1
+        } else {
+            usize::MAX
+        };
         let state = self.store.load_thread(thread_id).await?;
         let mut decision = Orchestrator::decide(&state, &command, Utc::now())?;
         if !self.capture_checkpoints {
@@ -225,7 +233,7 @@ impl RuntimeActor {
             }
         }
 
-        let count = decision.events.len();
+        let count = decision.events.len().min(announced);
         if count > 0 {
             let committed = self
                 .store

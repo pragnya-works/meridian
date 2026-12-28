@@ -2,6 +2,8 @@
 mod attachment_upgrade;
 #[path = "transport/attachments.rs"]
 mod attachments;
+#[path = "transport/forks.rs"]
+mod forks;
 #[path = "transport/providers.rs"]
 mod providers;
 #[path = "transport/terminal.rs"]

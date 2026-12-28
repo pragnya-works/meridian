@@ -3,7 +3,7 @@ use crate::input::{CreateThreadInput, DispatchMessageInput, UpdateThreadInput};
 use crate::transport::dispatch::{answer, reply};
 use crate::transport::requests::{
     EventsAfterInput, MessageSearchInput, SteerMessageInput, SubAgentInput, SubAgentMessageInput,
-    ThreadGetInput, WithAttachments, decode, decode_submission,
+    ThreadForkInput, ThreadGetInput, WithAttachments, decode, decode_submission,
 };
 use crate::transport::wire::WireError;
 use meridian_core::search::MAX_QUERY_BYTES;
@@ -56,6 +56,12 @@ pub(super) async fn dispatch_conversation(
         "thread.archive" | "thread.unarchive" => {
             reply(decode(params), |input: ThreadGetInput| {
                 runtime.set_thread_archived(input.thread_id, method == "thread.archive")
+            })
+            .await
+        }
+        "thread.fork" => {
+            reply(decode(params), |input: ThreadForkInput| {
+                runtime.fork_thread(input.thread_id, input.fork_id, input.point)
             })
             .await
         }
