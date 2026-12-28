@@ -2,12 +2,15 @@ use super::OutboxWorker;
 use crate::actor::{RuntimeRequest, submit_command};
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::turn_events::{TurnOrigin, coalesce, provider_event_command};
-use crate::worktree::{self, PreparedWorktree};
+use crate::worktree::{self, Origin, PreparedWorktree};
 use crate::{turn_context, turn_snapshots};
-use meridian_core::domain::RunStatus;
+use meridian_core::domain::{Project, RunStatus, Thread};
 use meridian_core::ids::{CommandId, MessageId, RunId, ThreadId};
 use meridian_core::orchestration::{CommandRejection, OrchestrationCommand, TerminalRunStatus};
 use meridian_provider::ProviderTurnRequest;
+use meridian_store::Store;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
@@ -83,10 +86,11 @@ impl OutboxWorker {
                     "worktree isolation requires a configured data directory".to_owned(),
                 ));
             };
+            let origin = fork_origin(&store, &thread, &project).await?;
             let workspace = project.workspace_root.clone();
             let prepare_thread = thread_id.clone();
             let prepared = tokio::task::spawn_blocking(move || {
-                worktree::prepare(&workspace, &prepare_thread, &root)
+                worktree::prepare(&workspace, &prepare_thread, &root, origin.as_ref())
             })
             .await
             .map_err(|error| RuntimeError::Worktree(error.to_string()))?
@@ -258,4 +262,32 @@ impl OutboxWorker {
         drop(lease);
         turn_result
     }
+}
+
+async fn fork_origin(
+    store: &Store,
+    thread: &Thread,
+    project: &Project,
+) -> RuntimeResult<Option<Origin>> {
+    let mut seen = HashSet::new();
+    let mut origin = thread.forked_from.clone();
+    while let Some(from) = origin.take() {
+        let folder = match store.get_thread(from.thread_id.clone()).await? {
+            Some(source) => match source.worktree_path {
+                Some(path) => Some(PathBuf::from(path)),
+                None if !source.worktree_isolation => Some(project.workspace_root.clone().into()),
+                None if source.forked_from.is_some() && seen.insert(from.thread_id.clone()) => {
+                    origin = source.forked_from;
+                    continue;
+                }
+                None => None,
+            },
+            None => None,
+        };
+        return Ok(Some(Origin {
+            thread_id: from.thread_id,
+            folder,
+        }));
+    }
+    Ok(None)
 }
