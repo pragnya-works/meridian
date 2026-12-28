@@ -11,10 +11,12 @@ use meridian_core::ids::{ThreadId, TurnItemId};
 use meridian_ui::client::ClientUpdate;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc;
 use std::time::Duration;
 
 const BRANCH: &str = "Branch in new thread";
 const EDIT: &str = "Edit in a branch";
+const WAIT: Duration = Duration::from_secs(10);
 
 fn count(stage: &Stage, label: &str) -> usize {
     stage.window.query_all_by_label(label).count()
@@ -169,6 +171,61 @@ fn branch_of(original: &Thread, fork_id: &ThreadId, title: &str) -> Thread {
     fork
 }
 
+fn wait(stage: &mut Stage, seconds: f64) {
+    let time = stage.window.ctx.input(|input| input.time);
+    stage.window.input_mut().time = Some(time + seconds);
+    stage.window.step();
+    steps(&mut stage.window, 5);
+}
+
+#[test]
+fn a_branch_nobody_answers_for_does_not_block_the_next_one() {
+    let mut stage = Stage::new();
+    stage.click_last(EDIT);
+    let (lost, _) = stage.forks().remove(0);
+    let said = "did not answer while branching";
+    wait(&mut stage, 20.0);
+    assert!(stage.window.query_by_label_contains(said).is_none());
+    stage.click_last(BRANCH);
+    assert!(stage.forks().is_empty(), "it may still answer");
+    wait(&mut stage, 10.0);
+    stage.window.get_by_label_contains(said);
+
+    stage.apply(ClientUpdate::ThreadForked {
+        fork_id: lost.clone(),
+        result: Ok(()),
+    });
+    assert_eq!(stage.selected(), Some(stage.thread.id.clone()), "too late");
+    stage.click_last(BRANCH);
+    let (fork_id, _) = stage.forks().remove(0);
+    let fork = branch_of(&stage.thread, &fork_id, "Second try");
+    stage.open_new_branch(fork, fork_id.clone());
+    assert_eq!(stage.selected(), Some(fork_id));
+    assert_eq!(stage.window.state().composer_text(), Some(""));
+    let late = branch_of(&stage.thread, &lost, "Made after all");
+    stage.show(late);
+    assert_eq!(stage.window.state().composer_text(), Some("two"));
+}
+
+#[test]
+fn an_archived_branch_still_says_where_it_came_from() {
+    let (mut shell, _, original) = shell_with_thread("Original");
+    let mut fork = branch_of(&original, &ThreadId::new(), "The branch");
+    fork.archived_at = Some(super::support::now());
+    shell.apply(ClientUpdate::Threads(vec![original, fork]));
+    let mut window = super::harness(shell);
+    steps(&mut window, 5);
+    window.get_by_label("Show archived threads").click();
+    steps(&mut window, 5);
+    window
+        .get_by_role_and_label(Role::Button, "The branch")
+        .hover();
+    for _ in 0..3 {
+        window.run();
+    }
+    window.get_by_label_contains("Branched from Original\nDeleted automatically");
+}
+
 #[test]
 fn the_sidebar_names_the_original_as_it_is_called_now() {
     for (renamed, expected) in [
@@ -209,24 +266,7 @@ fn an_edited_message_whose_branch_answer_was_lost_waits_in_the_branch() {
         stage.thread.clone(),
         fork.clone(),
     ]));
-    let commands = stage
-        .window
-        .state_mut()
-        .model
-        .select_thread(fork_id.clone());
-    for command in commands {
-        let meridian_ui::client::ClientCommand::LoadThread { load_id, .. } = command else {
-            continue;
-        };
-        stage.apply(ClientUpdate::ThreadState {
-            thread_id: fork_id.clone(),
-            load_id,
-            state: Box::new(meridian_core::domain::ThreadState {
-                thread: Some(fork.clone()),
-                ..Default::default()
-            }),
-        });
-    }
+    stage.show(fork);
     assert_eq!(stage.window.state().composer_text(), Some("two"));
 }
 
@@ -247,10 +287,11 @@ fn with_attachment(url: &str) -> Stage {
 }
 
 fn silent_request(listener: &TcpListener) -> BufReader<TcpStream> {
-    let (stream, _) = listener.accept().unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+    let (arrived, stream) = mpsc::channel();
+    let listener = listener.try_clone().unwrap();
+    std::thread::spawn(move || arrived.send(listener.accept().unwrap().0));
+    let stream = stream.recv_timeout(WAIT).expect("nothing was fetched");
+    stream.set_read_timeout(Some(WAIT)).unwrap();
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     while reader.read_line(&mut line).unwrap() > 2 {

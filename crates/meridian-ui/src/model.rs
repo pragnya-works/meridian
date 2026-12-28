@@ -322,7 +322,7 @@ impl AppModel {
             && self
                 .thread
                 .as_ref()
-                .is_some_and(|state| state.last_finished_turn().is_some())
+                .is_some_and(|state| !state.is_reverting())
     }
 
     pub fn is_loading_thread(&self) -> bool {

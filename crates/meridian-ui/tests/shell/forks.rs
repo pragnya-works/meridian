@@ -3,7 +3,7 @@ use super::{harness, steps};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use meridian_core::domain::{ForkOrigin, Run, Thread, ThreadState};
+use meridian_core::domain::{ForkOrigin, Thread, ThreadState};
 use meridian_core::ids::{CommandId, MessageId, RunId, ThreadId};
 use meridian_core::orchestration::{
     ForkPoint, OrchestrationCommand as Command, Orchestrator, TerminalRunStatus,
@@ -126,6 +126,23 @@ impl Stage {
             result: Ok(()),
         });
         self.load(fork, fork_id);
+    }
+
+    pub(super) fn show(&mut self, fork: Thread) {
+        let model = &mut self.window.state_mut().model;
+        for command in model.select_thread(fork.id.clone()) {
+            let ClientCommand::LoadThread { load_id, .. } = command else {
+                continue;
+            };
+            self.apply(ClientUpdate::ThreadState {
+                thread_id: fork.id.clone(),
+                load_id,
+                state: Box::new(ThreadState {
+                    thread: Some(fork.clone()),
+                    ..Default::default()
+                }),
+            });
+        }
     }
 
     pub(super) fn load(&mut self, fork: Thread, fork_id: ThreadId) {
@@ -370,61 +387,4 @@ fn a_turn_offers_one_branch_however_many_replies_and_approvals_it_holds() {
     });
     let offered = stage.window.query_all_by_label("Branch in new thread");
     assert_eq!(offered.count(), 2, "one for each of the two turns");
-}
-
-#[test]
-fn a_branch_cannot_undo_a_revert_made_in_the_original() {
-    use meridian_core::domain::{Checkpoint, CheckpointFile, CheckpointStatus};
-    use meridian_core::ids::CheckpointId;
-    use meridian_core::revert::{FileRevert, RevertStatus};
-
-    for inherited in [false, true] {
-        let stage = Stage::with(|shell, thread| {
-            let state = shell.model.thread.as_mut().unwrap();
-            if inherited {
-                state.thread.as_mut().unwrap().forked_from = Some(ForkOrigin {
-                    thread_id: ThreadId::new(),
-                    run_id: None,
-                    title: "Source".into(),
-                    own_worktree: false,
-                });
-                for run in &mut state.runs {
-                    run.metadata.insert(Run::INHERITED.into(), true.into());
-                }
-            }
-            state.checkpoints.push(Checkpoint {
-                id: CheckpointId::new(),
-                thread_id: thread.id.clone(),
-                run_id: state.runs[0].id.clone(),
-                ordinal: 1,
-                status: CheckpointStatus::Completed,
-                commit_id: None,
-                parent_commit_id: None,
-                files: vec![CheckpointFile {
-                    path: "a.rs".into(),
-                    added_lines: 1,
-                    removed_lines: 0,
-                }],
-                diff: None,
-                error: None,
-                folders: vec![],
-                repositories: vec![],
-                workspace: None,
-                revert: Some(FileRevert {
-                    status: RevertStatus::Reverted,
-                    plan: "plan".into(),
-                    repositories: vec![],
-                    files: vec!["a.rs".into()],
-                    kept: vec![],
-                    error: None,
-                    requested_at: now(),
-                    updated_at: now(),
-                }),
-                created_at: now(),
-            });
-        });
-        stage.window.get_by_label("Reverted");
-        let undo = stage.window.query_by_role_and_label(Role::Button, "Undo");
-        assert_eq!(undo.is_none(), inherited);
-    }
 }

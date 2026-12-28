@@ -179,6 +179,7 @@ impl Shell {
         self.apply_theme(ui);
         let now = self.clock.unwrap_or_else(Utc::now);
         self.return_keyboard(&context);
+        self.give_up_on_a_lost_fork(&context);
         let presses = self.palette_keys(&context);
         if self.view.preview.is_none()
             && context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::N))

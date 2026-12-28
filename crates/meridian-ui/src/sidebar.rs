@@ -341,13 +341,15 @@ pub fn show(
                                     });
                                 });
                             });
-                        let notice = deletion_notice(thread, now).or_else(|| {
-                            let origin = thread.forked_from.as_ref()?;
-                            Some(format!("Branched from {}", model.origin_title(origin)))
-                        });
-                        let response = match notice {
-                            Some(notice) => response.on_hover_text(notice),
-                            None => response,
+                        let origin = thread.forked_from.as_ref();
+                        let origin = origin
+                            .map(|origin| format!("Branched from {}", model.origin_title(origin)));
+                        let notices = [origin, deletion_notice(thread, now)];
+                        let notices = notices.into_iter().flatten().collect::<Vec<_>>();
+                        let response = if notices.is_empty() {
+                            response
+                        } else {
+                            response.on_hover_text(notices.join("\n"))
                         };
                         if response.clicked() {
                             commands.extend(model.select_thread(thread.id.clone()));

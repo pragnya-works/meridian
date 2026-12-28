@@ -18,6 +18,8 @@ pub(crate) use files::byte_size;
 use files::show_document;
 use files::{file_details, fit_image, save_copy};
 pub use jobs::PreviewJobs;
+#[cfg(test)]
+pub(crate) use jobs::ReopenedFiles;
 use jobs::{Load, Payload, Source};
 pub(crate) use jobs::{Reopening, decode_image};
 use meridian_core::domain::Message;
