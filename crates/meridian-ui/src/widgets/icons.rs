@@ -52,6 +52,7 @@ icons! {
     Image => "../../assets/phosphor/image.svg",
     Download => "../../assets/phosphor/download-simple.svg",
     Branch => "../../assets/meridian/branch.svg",
+    Fork => "../../assets/meridian/fork.svg",
     Code => "../../assets/phosphor/code.svg",
     Brain => "../../assets/phosphor/brain.svg",
     LockOpen => "../../assets/meridian/lock-open.svg",

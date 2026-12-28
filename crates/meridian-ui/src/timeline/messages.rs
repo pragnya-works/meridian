@@ -1,4 +1,5 @@
 use super::TimelineContext;
+use super::forks;
 use super::rail::{
     COPY_INSET, RAIL_TEXT, caret, rail_caret, rail_details, rail_hover, rail_row, row_content,
 };
@@ -153,7 +154,7 @@ pub(super) fn assistant_message(
     ui: &mut Ui,
     item: &TurnItem,
     text: &str,
-    place: ReplyPlace,
+    (place, ends_turn): (ReplyPlace, bool),
     state: &ThreadState,
     cx: &mut TimelineContext<'_>,
 ) {
@@ -197,13 +198,24 @@ pub(super) fn assistant_message(
         let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
         let area = message.response.rect.union(slot);
         let slot = slot.translate(vec2(-COPY_INSET, 0.0));
+        let turn = item.run_id.as_ref().filter(|_| ends_turn);
+        let forks = turn.map(|run_id| cx.forks.of_turn(run_id));
+        let always = place == ReplyPlace::Newest || forks.as_ref().is_some_and(|f| !f.is_empty());
         row_content(ui, slot, Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             let copy = ui
                 .scope(|ui| {
-                    reveal(ui, area, item, place == ReplyPlace::Newest);
+                    reveal(ui, area, item, always);
                     copy_message(ui, item, text, "Copy response")
                 })
                 .inner;
+            if let Some((run_id, forks)) = turn.zip(forks) {
+                ui.scope(|ui| {
+                    reveal(ui, area, item, always);
+                    forks::turn_button(ui, run_id, &forks, cx);
+                });
+            }
+            ui.add_space(4.0);
             if !copy.has_focus() && !ui.rect_contains_pointer(area) {
                 ui.set_opacity(0.0);
             }

@@ -77,6 +77,7 @@ impl Shell {
     fn run(&mut self, target: Target) {
         match target {
             Target::NewThread => self.draft_in(self.model.selected_project.clone()),
+            Target::BranchThread => self.fork_latest_turn(),
             Target::OpenFolder => self.browse_for_project(),
             Target::CustomModels => self.handle_sidebar(SidebarAction::CustomModels),
             Target::Settings => self.open_settings(),
@@ -95,7 +96,7 @@ impl Shell {
         self.view.refocus = Some(Refocus::Composer);
     }
 
-    fn open_thread(&mut self, thread_id: ThreadId, message: Option<MessageId>) {
+    pub(super) fn open_thread(&mut self, thread_id: ThreadId, message: Option<MessageId>) {
         let project = self
             .model
             .threads

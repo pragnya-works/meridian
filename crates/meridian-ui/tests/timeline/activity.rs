@@ -126,6 +126,7 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
                         agent: &mut None,
                         control: AgentControl::none(&mut AgentDrafts::default()),
                         revert: &mut None,
+                        forks: Default::default(),
                         jump_to: None,
                         now,
                         motion: Motion::Full,

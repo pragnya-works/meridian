@@ -14,7 +14,7 @@ use meridian_server::terminal::{
     TerminalCloseInput, TerminalEvent, TerminalInput, TerminalOpenInput, TerminalResizeInput,
     TerminalSnapshot,
 };
-use meridian_server::transport::UserInputResolveInput;
+use meridian_server::transport::{ThreadForkInput, UserInputResolveInput};
 use meridian_server::workspace_files::folders::FolderListing;
 use meridian_server::{CreateThreadInput, UpdateThreadInput};
 use meridian_store::{MessageMatches, StoredEvent};
@@ -46,6 +46,10 @@ pub struct DecodedImage {
 pub enum ClientUpdate {
     Connected,
     Error(String),
+    ThreadForked {
+        fork_id: ThreadId,
+        result: Result<(), String>,
+    },
     MessageSent {
         message_id: MessageId,
         result: Result<(), String>,
@@ -213,6 +217,7 @@ pub enum ClientCommand {
     DeleteThread {
         thread_id: ThreadId,
     },
+    ForkThread(ThreadForkInput),
     LoadThread {
         thread_id: ThreadId,
         load_id: u64,

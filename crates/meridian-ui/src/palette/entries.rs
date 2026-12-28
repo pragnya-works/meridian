@@ -15,6 +15,7 @@ const ACTIONS_ONLY: char = '>';
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     NewThread,
+    BranchThread,
     OpenFolder,
     CustomModels,
     Settings,
@@ -254,6 +255,13 @@ fn actions(model: &AppModel) -> Vec<Entry> {
             Entry::action(Target::NewThread, Icon::Plus, "New thread"),
         );
     }
+    if model.can_branch() {
+        let at = usize::from(!model.projects.is_empty());
+        actions.insert(
+            at,
+            Entry::action(Target::BranchThread, Icon::Fork, "Branch thread"),
+        );
+    }
     actions
 }
 
@@ -264,7 +272,11 @@ fn thread_entry(model: &AppModel, thread: &Thread) -> Entry {
     let archived = thread.archived_at.is_some();
     Entry {
         target: Target::Thread(thread.id.clone()),
-        icon: if archived { Icon::Archive } else { Icon::Chat },
+        icon: match () {
+            () if archived => Icon::Archive,
+            () if thread.forked_from.is_some() => Icon::Fork,
+            () => Icon::Chat,
+        },
         title: thread.title.clone(),
         detail: if archived {
             format!("{project} · Archived")

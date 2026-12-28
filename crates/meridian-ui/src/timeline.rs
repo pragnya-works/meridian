@@ -2,6 +2,7 @@ mod activity;
 mod agents;
 mod checkpoint;
 mod diff_view;
+mod forks;
 mod messages;
 mod rail;
 mod request;
@@ -28,11 +29,13 @@ pub(crate) use agents::{at_work as agents_at_work, show as show_agents};
 use chrono::{DateTime, Utc};
 use egui::{Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Stroke, Ui, vec2};
 use egui_commonmark::CommonMarkCache;
+pub(crate) use forks::origin as fork_origin;
+pub use forks::{ForkAction, ForkControl};
 use meridian_core::domain::{
-    Checkpoint, CheckpointStatus, ProviderRequestKind, Run, RunStatus, RuntimeRequest, ThreadState,
-    TurnItem, TurnItemKind, TurnItemStatus,
+    Checkpoint, CheckpointStatus, ForkOrigin, ProviderRequestKind, Run, RunStatus, RuntimeRequest,
+    ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
-use meridian_core::ids::{MessageId, TurnItemId};
+use meridian_core::ids::{MessageId, RunId, TurnItemId};
 use messages::{ReplyPlace, assistant_message, copy_message, reasoning, reveal, user_message};
 use rail::{CONTINUATION_GAP, bring_into_view, connect, entry_gap, gap};
 use status::{plan, show_outcome, show_working};
@@ -53,6 +56,7 @@ pub struct TimelineContext<'a> {
     pub agent: &'a mut Option<TurnItemId>,
     pub control: AgentControl<'a>,
     pub revert: &'a mut Option<RevertDialog>,
+    pub forks: ForkControl<'a>,
     pub jump_to: Option<MessageId>,
     pub now: DateTime<Utc>,
     pub motion: theme::Motion,
@@ -75,15 +79,17 @@ enum Entry<'a> {
     Request(&'a RuntimeRequest),
     Outcome(&'a Run),
     Checkpoint(&'a Checkpoint),
+    Origin(&'a ForkOrigin),
 }
 
 impl Entry<'_> {
-    fn run_id(&self) -> Option<&meridian_core::ids::RunId> {
+    fn run_id(&self) -> Option<&RunId> {
         match self {
             Self::Item(item) => item.run_id.as_ref(),
             Self::Request(request) => request.run_id.as_ref(),
             Self::Outcome(run) => Some(&run.id),
             Self::Checkpoint(checkpoint) => Some(&checkpoint.run_id),
+            Self::Origin(_) => None,
         }
     }
 
@@ -179,6 +185,21 @@ fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
             .map_or(entries.len(), |index| index + 1);
         entries.insert(index, Entry::Checkpoint(checkpoint));
     }
+    if let Some(thread) = &state.thread
+        && let Some(origin) = &thread.forked_from
+    {
+        let inherited = state
+            .runs
+            .iter()
+            .filter(|run| thread.inherits(run))
+            .map(|run| &run.id)
+            .collect::<HashSet<_>>();
+        let index = entries
+            .iter()
+            .rposition(|entry| entry.run_id().is_some_and(|run| inherited.contains(run)))
+            .map_or(0, |index| index + 1);
+        entries.insert(index, Entry::Origin(origin));
+    }
     (entries, agents)
 }
 
@@ -257,7 +278,7 @@ fn show_rows(
         let top = ui.cursor().top();
         let node = match entry {
             Entry::Item(item) => {
-                let node = show_item(ui, item, entries.get(index), state, agents, cx);
+                let node = show_item(ui, item, &entries[index..], state, agents, cx);
                 if cx
                     .jump_to
                     .as_ref()
@@ -277,6 +298,10 @@ fn show_rows(
             }
             Entry::Checkpoint(checkpoint) => {
                 checkpoint::show(ui, state, checkpoint, cx);
+                None
+            }
+            Entry::Origin(origin) => {
+                forks::origin(ui, origin, &mut cx.forks);
                 None
             }
         };
@@ -300,7 +325,7 @@ fn shows(item: &TurnItem, message: &MessageId) -> bool {
 fn show_item(
     ui: &mut Ui,
     item: &TurnItem,
-    next: Option<&Entry<'_>>,
+    rest: &[Entry<'_>],
     state: &ThreadState,
     agents: &SubAgents<'_>,
     cx: &mut TimelineContext<'_>,
@@ -342,10 +367,17 @@ fn show_item(
             });
         }
         TurnItemKind::AssistantMessage => {
+            let next = rest.first();
             let narrates =
                 next.is_some_and(|row| row.on_rail() && row.run_id() == item.run_id.as_ref());
             let newest = item.parent_item_id.is_none()
-                && next.is_none_or(|entry| matches!(entry, Entry::Checkpoint(_)));
+                && rest
+                    .iter()
+                    .all(|entry| matches!(entry, Entry::Checkpoint(_) | Entry::Origin(_)));
+            let ends_turn = item.parent_item_id.is_none()
+                && next.is_none_or(|entry| {
+                    !matches!(entry, Entry::Item(_)) || entry.run_id() != item.run_id.as_ref()
+                });
             let place = if narrates {
                 ReplyPlace::Narration
             } else if newest {
@@ -353,7 +385,7 @@ fn show_item(
             } else {
                 ReplyPlace::Earlier
             };
-            assistant_message(ui, item, text, place, state, cx);
+            assistant_message(ui, item, text, (place, ends_turn), state, cx);
         }
         TurnItemKind::Plan => plan(ui, item),
         TurnItemKind::ProposedPlan => card(ui, theme::border(), |ui| {

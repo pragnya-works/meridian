@@ -166,6 +166,10 @@ where
                 )
                 .await?;
             }
+            ClientCommand::ForkThread(input) => {
+                let pending = Pending::Fork(input.fork_id.clone());
+                self.call("thread.fork", encode(input)?, pending).await?;
+            }
             ClientCommand::LoadThread { thread_id, load_id } => {
                 self.call(
                     "thread.get",

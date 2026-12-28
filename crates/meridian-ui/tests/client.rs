@@ -4,6 +4,8 @@ mod agents;
 mod attachments;
 #[path = "support/desktop_chat.rs"]
 mod desktop;
+#[path = "client/forks.rs"]
+mod forks;
 #[path = "client/inspector.rs"]
 mod inspector;
 #[path = "client/previews.rs"]

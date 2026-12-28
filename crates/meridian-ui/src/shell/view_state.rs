@@ -1,3 +1,4 @@
+use super::forking::Forking;
 use super::launcher;
 use super::side_panel::AgentsPanel;
 use crate::add_project::ProjectAdds;
@@ -53,6 +54,7 @@ pub struct ViewState {
     pub(super) delete_project: Option<ProjectDelete>,
     pub(super) revert: Option<RevertDialog>,
     pub(super) focus_composer: bool,
+    pub(super) forking: Option<Forking>,
     pub(crate) adds: ProjectAdds,
     pub(super) custom_model: Option<CustomModelDialog>,
     pub(super) settings: Option<Settings>,

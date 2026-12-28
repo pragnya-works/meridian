@@ -301,6 +301,17 @@ pub fn show(
                                         Icon::Archive,
                                         theme::text_faint(),
                                     ),
+                                    ThreadStatus::Idle if thread.forked_from.is_some() => {
+                                        widgets::paint_icon(
+                                            ui,
+                                            Rect::from_center_size(
+                                                slot.center(),
+                                                Vec2::splat(widgets::ICON_INDICATOR),
+                                            ),
+                                            Icon::Fork,
+                                            theme::text_faint(),
+                                        );
+                                    }
                                     ThreadStatus::Idle => {}
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -330,7 +341,11 @@ pub fn show(
                                     });
                                 });
                             });
-                        let response = match deletion_notice(thread, now) {
+                        let notice = deletion_notice(thread, now).or_else(|| {
+                            let origin = thread.forked_from.as_ref()?;
+                            Some(format!("Branched from {}", origin.title))
+                        });
+                        let response = match notice {
                             Some(notice) => response.on_hover_text(notice),
                             None => response,
                         };

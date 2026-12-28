@@ -1,0 +1,274 @@
+use super::support::{now, shell_with_thread, thread};
+use super::{harness, steps};
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use meridian_core::domain::{ForkOrigin, Thread, ThreadState};
+use meridian_core::ids::{CommandId, MessageId, RunId, ThreadId};
+use meridian_core::orchestration::{
+    ForkPoint, OrchestrationCommand as Command, Orchestrator, TerminalRunStatus,
+};
+use meridian_ui::client::{ClientCommand, ClientUpdate};
+use meridian_ui::shell::Shell;
+
+fn turn(state: &mut ThreadState, text: &str, reply: Option<&str>) -> RunId {
+    let thread_id = state.thread.as_ref().unwrap().id.clone();
+    let mut run = |command: Command| {
+        let decision = Orchestrator::decide(state, &command, now()).unwrap();
+        for event in &decision.events {
+            state.apply(event);
+        }
+        state.runs.last().unwrap().id.clone()
+    };
+    let run_id = run(Command::MessageDispatch {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        message_id: MessageId::new(),
+        text: text.into(),
+        attachments: vec![],
+        output_schema: None,
+    });
+    run(Command::ProviderTurnStarted {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        run_id: run_id.clone(),
+    });
+    let Some(reply) = reply else {
+        return run_id;
+    };
+    run(Command::ProviderAssistantMessage {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        run_id: run_id.clone(),
+        message_id: MessageId::new(),
+        text: reply.into(),
+        delta: false,
+        stream_timing: None,
+    });
+    run(Command::ProviderTurnFinished {
+        command_id: CommandId::new(),
+        thread_id,
+        run_id: run_id.clone(),
+        status: TerminalRunStatus::Completed,
+        error: None,
+    });
+    run_id
+}
+
+struct Stage {
+    window: Harness<'static, Shell>,
+    thread: Thread,
+    runs: Vec<RunId>,
+}
+
+impl Stage {
+    fn new() -> Self {
+        Self::with(|_, _| {})
+    }
+
+    fn with(change: impl FnOnce(&mut Shell, &Thread)) -> Self {
+        let (mut shell, _, thread) = shell_with_thread("Original");
+        let state = shell.model.thread.as_mut().unwrap();
+        let runs = vec![
+            turn(state, "one", Some("first answer")),
+            turn(state, "two", Some("second answer")),
+        ];
+        change(&mut shell, &thread);
+        let mut window = harness(shell);
+        steps(&mut window, 5);
+        window.state_mut().take_commands();
+        Self {
+            window,
+            thread,
+            runs,
+        }
+    }
+
+    fn apply(&mut self, update: ClientUpdate) {
+        self.window.state_mut().apply(update);
+        steps(&mut self.window, 5);
+    }
+
+    fn click_last(&mut self, label: &str) {
+        self.window
+            .query_all_by_label(label)
+            .last()
+            .unwrap()
+            .click();
+        steps(&mut self.window, 5);
+    }
+
+    fn forks(&mut self) -> Vec<(ThreadId, ForkPoint)> {
+        let commands = self.window.state_mut().take_commands();
+        let asked = commands.into_iter().filter_map(|command| match command {
+            ClientCommand::ForkThread(input) => {
+                assert_eq!(input.thread_id, self.thread.id);
+                Some((input.fork_id, input.point))
+            }
+            _ => None,
+        });
+        asked.collect()
+    }
+
+    fn after(&self, turn: usize) -> ForkPoint {
+        ForkPoint::After {
+            run_id: self.runs[turn].clone(),
+        }
+    }
+
+    fn selected(&self) -> Option<ThreadId> {
+        self.window.state().model.selected_thread.clone()
+    }
+}
+
+#[test]
+fn one_branch_is_made_at_a_time_and_opens_once_it_exists() {
+    let mut stage = Stage::new();
+    stage.click_last("Branch in new thread");
+    let asked = stage.forks();
+    let [(fork, point)] = &asked[..] else {
+        panic!("one branch was asked for: {asked:?}");
+    };
+    assert_eq!(*point, stage.after(1));
+    let buttons = stage.window.query_all_by_label("Branch in new thread");
+    assert!(
+        buttons
+            .into_iter()
+            .all(|button| button.accesskit_node().is_disabled())
+    );
+    stage.click_last("Branch in new thread");
+    assert_eq!(stage.forks(), []);
+    assert_eq!(stage.selected(), Some(stage.thread.id.clone()));
+
+    let made = |fork_id: &ThreadId| ClientUpdate::ThreadForked {
+        fork_id: fork_id.clone(),
+        result: Ok(()),
+    };
+    stage.apply(made(&ThreadId::new()));
+    assert_eq!(stage.selected(), Some(stage.thread.id.clone()));
+    stage.apply(made(fork));
+    assert_eq!(stage.selected().as_ref(), Some(fork));
+}
+
+#[test]
+fn a_refused_or_lost_branch_says_so_and_can_be_tried_again() {
+    let mut stage = Stage::new();
+    for lost in [false, true] {
+        stage.click_last("Branch in new thread");
+        let (fork_id, _) = stage.forks().remove(0);
+        if lost {
+            stage.apply(ClientUpdate::Disconnected);
+            stage
+                .window
+                .get_by_label_contains("connection was lost while branching");
+            let offered = stage.window.query_all_by_label("Branch in new thread");
+            assert!(
+                offered
+                    .into_iter()
+                    .all(|button| button.accesskit_node().is_disabled())
+            );
+            stage.apply(ClientUpdate::Connected);
+            stage.apply(ClientUpdate::ThreadForked {
+                fork_id,
+                result: Ok(()),
+            });
+        } else {
+            stage.apply(ClientUpdate::ThreadForked {
+                fork_id,
+                result: Err("attachment storage is full".into()),
+            });
+            stage
+                .window
+                .get_by_label_contains("Couldn’t branch the thread: attachment storage");
+        }
+        assert_eq!(stage.selected(), Some(stage.thread.id.clone()));
+    }
+    stage.click_last("Branch in new thread");
+    assert_eq!(stage.forks().len(), 1);
+}
+
+#[test]
+fn a_branch_does_not_pull_the_user_back_from_another_thread() {
+    let mut stage = Stage::new();
+    stage.click_last("Branch in new thread");
+    let (fork_id, _) = stage.forks().remove(0);
+    let other = thread(&stage.thread.project_id, "Elsewhere", "replay");
+    stage.apply(ClientUpdate::Threads(vec![
+        other.clone(),
+        stage.thread.clone(),
+    ]));
+    stage
+        .window
+        .get_by_role_and_label(Role::Button, "Elsewhere")
+        .click();
+    steps(&mut stage.window, 5);
+    stage.apply(ClientUpdate::ThreadForked {
+        fork_id,
+        result: Ok(()),
+    });
+    assert_eq!(stage.selected(), Some(other.id));
+}
+
+#[test]
+fn the_menu_and_the_palette_branch_from_the_last_finished_turn() {
+    let mut stage = Stage::with(|shell, _| {
+        turn(shell.model.thread.as_mut().unwrap(), "still going", None);
+    });
+    stage.click_last("Thread actions");
+    stage.click_last("Branch thread");
+    let (fork_id, point) = stage.forks().remove(0);
+    assert_eq!(point, stage.after(1));
+    let result = Err("no".into());
+    stage.apply(ClientUpdate::ThreadForked { fork_id, result });
+
+    stage
+        .window
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    steps(&mut stage.window, 5);
+    stage.click_last("Branch thread");
+    assert_eq!(stage.forks().remove(0).1, stage.after(1));
+}
+
+#[test]
+fn an_empty_thread_offers_no_branch() {
+    let (shell, ..) = shell_with_thread("Empty");
+    let mut window = harness(shell);
+    steps(&mut window, 5);
+    window.get_by_label("Thread actions").click();
+    steps(&mut window, 5);
+    window.get_by_label("Rename thread");
+    assert!(window.query_by_label("Branch thread").is_none());
+}
+
+#[test]
+fn a_turn_lists_its_branches_but_not_archived_ones() {
+    let mut stage = Stage::new();
+    let forked = |stage: &Stage, title: &str, turn: usize| {
+        let mut fork = thread(&stage.thread.project_id, title, "replay");
+        fork.forked_from = Some(ForkOrigin {
+            thread_id: stage.thread.id.clone(),
+            run_id: Some(stage.runs[turn].clone()),
+            title: "Original".into(),
+            turns: turn as u32 + 1,
+        });
+        fork
+    };
+    let mut archived = forked(&stage, "Put away", 0);
+    archived.archived_at = Some(now());
+    let (one, two) = (
+        forked(&stage, "One way", 0),
+        forked(&stage, "Another way", 0),
+    );
+    let threads = vec![stage.thread.clone(), archived, one, two.clone()];
+    stage.apply(ClientUpdate::Threads(threads));
+    stage.window.get_by_label("2 branches");
+    stage.click_last("2 branches");
+    assert!(
+        stage
+            .window
+            .query_by_label("Open branch Put away")
+            .is_none()
+    );
+    stage.click_last("Open branch Another way");
+    assert_eq!(stage.selected(), Some(two.id));
+}
