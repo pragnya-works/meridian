@@ -47,22 +47,16 @@ impl ThreadState {
     }
 
     pub fn is_inherited(&self, run_id: &RunId) -> bool {
-        let run = self.runs.iter().find(|run| run.id == *run_id);
-        self.thread
-            .as_ref()
-            .zip(run)
-            .is_some_and(|(thread, run)| thread.inherits(run))
+        self.runs
+            .iter()
+            .any(|run| run.id == *run_id && run.is_inherited())
     }
 
     pub fn own_items(&self) -> impl Iterator<Item = &TurnItem> {
         let inherited = self
             .runs
             .iter()
-            .filter(|run| {
-                self.thread
-                    .as_ref()
-                    .is_some_and(|thread| thread.inherits(run))
-            })
+            .filter(|run| run.is_inherited())
             .map(|run| &run.id)
             .collect::<HashSet<_>>();
         self.turn_items.iter().filter(move |item| {

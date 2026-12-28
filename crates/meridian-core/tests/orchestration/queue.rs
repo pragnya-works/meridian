@@ -164,3 +164,19 @@ fn queued_edits_respect_steering_cancellation_and_attachments() {
         Err(CommandRejection::RunAlreadyTerminal)
     );
 }
+
+#[test]
+fn resuming_a_paused_queue_says_so_once() {
+    let (mut state, thread_id, _) = started_thread();
+    state.thread.as_mut().unwrap().queue_paused = true;
+    let resume = OrchestrationCommand::QueueResume {
+        command_id: CommandId::new(),
+        thread_id,
+    };
+    let resumed = Orchestrator::decide(&state, &resume, now()).unwrap();
+    assert_eq!(resumed.events.len(), 1);
+    apply(&mut state, &resumed);
+    assert!(!state.thread.as_ref().unwrap().queue_paused);
+    let again = Orchestrator::decide(&state, &resume, now()).unwrap();
+    assert_eq!(again, CommandDecision::default());
+}

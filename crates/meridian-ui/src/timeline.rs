@@ -193,7 +193,7 @@ fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
         let inherited = state
             .runs
             .iter()
-            .filter(|run| thread.inherits(run))
+            .filter(|run| run.is_inherited())
             .map(|run| &run.id)
             .collect::<HashSet<_>>();
         let index = entries

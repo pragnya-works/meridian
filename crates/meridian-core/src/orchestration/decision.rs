@@ -9,11 +9,11 @@ pub struct CommandDecision {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<EffectIntent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<CopiedAttachments>,
+    pub copies: Vec<MessageCopy>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CopiedAttachments {
+pub struct MessageCopy {
     pub from: MessageId,
     pub to: MessageId,
 }
@@ -84,6 +84,8 @@ pub enum CommandRejection {
     NothingToUndo,
     #[error("wait for the turn to finish before branching from it")]
     TurnUnfinished,
+    #[error("this message was sent into a turn that was already running; branch that turn")]
+    MessageSteered,
     #[error("this turn happened in the original thread; revert it there")]
     TurnInherited,
 }

@@ -61,7 +61,7 @@ pub(super) fn append_command_tx(
     }
 
     save_attachments(tx, command, files)?;
-    for copied in &decision.attachments {
+    for copied in &decision.copies {
         share_attachments(tx, &copied.from, &copied.to)?;
     }
 

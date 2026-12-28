@@ -164,6 +164,14 @@ pub struct TurnItem {
     pub updated_at: DateTime<Utc>,
 }
 
+impl Run {
+    pub const INHERITED: &str = "inherited";
+
+    pub fn is_inherited(&self) -> bool {
+        self.metadata.contains_key(Self::INHERITED)
+    }
+}
+
 const STOP_REQUESTED: &str = "stopRequested";
 const STOPPABLE: &str = "stoppable";
 const MESSAGEABLE: &str = "messageable";

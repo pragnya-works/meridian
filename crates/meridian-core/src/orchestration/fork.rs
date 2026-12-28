@@ -1,4 +1,4 @@
-use super::decision::{CommandDecision, CommandRejection, CopiedAttachments};
+use super::decision::{CommandDecision, CommandRejection, MessageCopy};
 use super::events::{DomainEvent, DomainEventKind};
 use super::existing_thread;
 use super::turns::{STEERED_INTO, find_run};
@@ -43,7 +43,6 @@ pub(super) fn fork_thread(
             .rfind(|run| steered_into(run).is_none())
             .map(|run| run.id.clone()),
         title: source.title.clone(),
-        turns: runs.len() as u32,
     };
     let runs = copy.runs();
     let thread = forked(state, source, fork_id, origin, completed_turns(&runs), now);
@@ -52,7 +51,7 @@ pub(super) fn fork_thread(
         runs.into_iter()
             .map(|run| (Some(run.id.clone()), DomainEventKind::RunUpdated { run })),
     );
-    let (messages, attachments) = copy.messages();
+    let (messages, copies) = copy.messages();
     kinds.extend(messages.into_iter().map(|message| {
         let run = message.run_id.clone();
         (run, DomainEventKind::MessageUpdated { message })
@@ -74,7 +73,7 @@ pub(super) fn fork_thread(
             .into_iter()
             .map(|(run, kind)| DomainEvent::new(fork_id.clone(), run, now, kind))
             .collect(),
-        attachments,
+        copies,
         ..CommandDecision::default()
     })
 }
@@ -84,18 +83,19 @@ fn history<'a>(
     thread_id: &ThreadId,
     point: &ForkPoint,
 ) -> Result<Vec<&'a Run>, CommandRejection> {
+    let (ForkPoint::After { run_id } | ForkPoint::Before { run_id }) = point;
+    let run = find_run(state, thread_id, run_id)?;
+    if steered_into(run).is_some() {
+        return Err(CommandRejection::MessageSteered);
+    }
     let end = match point {
-        ForkPoint::After { run_id } => {
-            let run = find_run(state, thread_id, run_id)?;
+        ForkPoint::After { .. } => {
             if !run.status.is_terminal() || never_sent(run) {
                 return Err(CommandRejection::TurnUnfinished);
             }
             run.ordinal
         }
-        ForkPoint::Before { run_id } => {
-            let run = find_run(state, thread_id, run_id)?;
-            run.ordinal.saturating_sub(1)
-        }
+        ForkPoint::Before { .. } => run.ordinal.saturating_sub(1),
     };
     let reached = |run: &Run| run.ordinal <= end;
     let mut runs = state
@@ -237,6 +237,7 @@ impl<'a> Copy<'a> {
             .zip(1..)
             .map(|(run, ordinal)| {
                 let mut metadata = run.metadata.clone();
+                metadata.insert(Run::INHERITED.to_owned(), Value::Bool(true));
                 if let Some(target) = metadata.get_mut(STEERED_INTO)
                     && let Some(copied) = steered_into(run)
                         .and_then(|target| RunId::parse(target).ok())
@@ -260,20 +261,18 @@ impl<'a> Copy<'a> {
             .collect()
     }
 
-    fn messages(&self) -> (Vec<Message>, Vec<CopiedAttachments>) {
-        let mut attachments = Vec::new();
+    fn messages(&self) -> (Vec<Message>, Vec<MessageCopy>) {
+        let mut copies = Vec::new();
         let messages = self
             .state
             .messages
             .iter()
             .filter_map(|message| {
                 let id = self.messages.get(&message.id)?.clone();
-                if !message.attachments.is_empty() {
-                    attachments.push(CopiedAttachments {
-                        from: message.id.clone(),
-                        to: id.clone(),
-                    });
-                }
+                copies.push(MessageCopy {
+                    from: message.id.clone(),
+                    to: id.clone(),
+                });
                 Some(Message {
                     id,
                     thread_id: self.fork_id.clone(),
@@ -286,7 +285,7 @@ impl<'a> Copy<'a> {
                 })
             })
             .collect();
-        (messages, attachments)
+        (messages, copies)
     }
 
     fn items(&self) -> Vec<TurnItem> {

@@ -52,7 +52,7 @@ pub(super) fn schedule_title_generation(
 }
 
 fn inherited_turns(state: &ThreadState) -> u32 {
-    let inherited = state.runs.iter().filter(|run| state.is_inherited(&run.id));
+    let inherited = state.runs.iter().filter(|run| run.is_inherited());
     completed_turns(inherited)
 }
 

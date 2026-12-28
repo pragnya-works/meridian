@@ -3,7 +3,7 @@ use super::{harness, steps};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use meridian_core::domain::{ForkOrigin, Thread, ThreadState};
+use meridian_core::domain::{ForkOrigin, Run, Thread, ThreadState};
 use meridian_core::ids::{CommandId, MessageId, RunId, ThreadId};
 use meridian_core::orchestration::{
     ForkPoint, OrchestrationCommand as Command, Orchestrator, TerminalRunStatus,
@@ -250,7 +250,6 @@ fn a_turn_lists_its_branches_but_not_archived_ones() {
             thread_id: stage.thread.id.clone(),
             run_id: Some(stage.runs[turn].clone()),
             title: "Original".into(),
-            turns: turn as u32 + 1,
         });
         fork
     };
@@ -295,7 +294,6 @@ fn a_new_branch_without_turns_shows_where_it_came_from() {
         thread_id: stage.thread.id.clone(),
         run_id: None,
         title: "Original".into(),
-        turns: 0,
     });
     stage.apply(ClientUpdate::Threads(vec![
         stage.thread.clone(),
@@ -376,8 +374,10 @@ fn a_branch_cannot_undo_a_revert_made_in_the_original() {
                     thread_id: ThreadId::new(),
                     run_id: None,
                     title: "Source".into(),
-                    turns: 2,
                 });
+                for run in &mut state.runs {
+                    run.metadata.insert(Run::INHERITED.into(), true.into());
+                }
             }
             state.checkpoints.push(Checkpoint {
                 id: CheckpointId::new(),
