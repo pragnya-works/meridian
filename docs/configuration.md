@@ -25,6 +25,16 @@ A client's threads ask for approval by default. To allow more, pass `--max-acces
 
 The connection goes through `mcp.sock` in the data directory, which only your user account can open. Socket paths are limited to about 100 bytes. If the data directory's path is longer than that, `meridian mcp` runs only while Meridian is closed, and only one client at a time.
 
+## Branching a thread
+
+A branch is a new thread that starts with a copy of another thread's conversation up to one turn. Make one from the branch button under a finished reply, from **Edit in a branch** under an earlier message, or with **Branch thread** in the thread menu or the command palette, which branches from the last finished turn.
+
+- The original is not changed, and either thread can be archived or deleted without affecting the other.
+- The new agent session is given Meridian's record of the kept turns. A long history is shortened to fit, as it is when a session is restored.
+- **Files are not rewound.** A branch in the project folder sees the files as they are now. A branch of a thread with its own worktree gets a worktree that starts from the original's commit and uncommitted files, not including ignored files.
+- A branch shows the file changes it inherited, but only the original can revert them.
+- Attachments are copied into the branch and count toward the 1 GiB attachment limit.
+
 ## Search and the command palette
 
 Press ⌘K (Ctrl K off macOS), or click **Search** in the sidebar. Arrows move, Return picks and Esc closes. Off macOS, Ctrl K in a terminal that has the keyboard stays with the shell.
