@@ -6,8 +6,8 @@ mod points;
 use chrono::{DateTime, TimeZone, Utc};
 use meridian_core::domain::{
     AgentSession, Attachment, CheckpointCapture, CheckpointFile, ContextUsage, InteractionMode,
-    ModelSelection, PermissionDecision, ProviderRequestKind, RunStatus, RuntimeMode, Thread,
-    ThreadState, ThreadTitleOrigin, TurnItemKind, TurnItemStatus,
+    MessageStatus, ModelSelection, PermissionDecision, ProviderRequestKind, Run, RunStatus,
+    RuntimeMode, Thread, ThreadState, ThreadTitleOrigin, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{
     CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
@@ -218,6 +218,7 @@ impl Chat {
         let items = fork.turn_items.iter().map(|item| &item.id);
         let items = items.collect::<HashSet<_>>();
         assert!(fork.runs.iter().all(|run| run.thread_id == *fork_id));
+        assert!(fork.runs.iter().all(Run::is_inherited));
         for item in &fork.turn_items {
             assert!(item.run_id.as_ref().is_none_or(|run| runs.contains(run)));
             let parent = item.parent_item_id.as_ref();
