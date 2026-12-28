@@ -1,6 +1,7 @@
 use super::checkpoint::CheckpointStore;
 use super::error::{RuntimeError, RuntimeResult};
 use super::input::AcceptedCommand;
+use super::live_threads::{LiveThread, LiveThreads};
 use super::permissions::PermissionBroker;
 use super::{hosting, project_delete, worktree};
 use chrono::Utc;
@@ -12,6 +13,7 @@ use meridian_core::orchestration::{
 use meridian_store::{Store, StoreError, StoredEvent};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 
 pub(super) enum RuntimeRequest {
@@ -80,6 +82,7 @@ pub(super) struct RuntimeActor {
     pub(super) notifications: broadcast::Sender<Vec<StoredEvent>>,
     pub(super) permissions: PermissionBroker,
     pub(super) outbox_ready: Arc<Notify>,
+    pub(super) live: LiveThreads,
     pub(super) capture_checkpoints: bool,
 }
 
@@ -162,8 +165,17 @@ impl RuntimeActor {
         {
             return Err(RuntimeError::ProjectNotFound);
         }
-        let state = self.store.load_thread(thread_id).await?;
-        let mut decision = Orchestrator::decide(&state, &command, Utc::now())?;
+        let mut thread = match self.live.take(&thread_id) {
+            Some(thread) => thread,
+            None => LiveThread::from(self.store.open_thread(thread_id.clone()).await?),
+        };
+        let mut decision = match Orchestrator::decide(thread.state(), &command, Utc::now()) {
+            Ok(decision) => decision,
+            Err(rejection) => {
+                self.live.keep(thread_id, thread, Instant::now());
+                return Err(rejection.into());
+            }
+        };
         if !self.capture_checkpoints {
             decision
                 .effects
@@ -212,6 +224,7 @@ impl RuntimeActor {
         };
 
         if outcome.duplicate {
+            self.live.keep(thread_id, thread, Instant::now());
             return Ok(accepted);
         }
 
@@ -237,8 +250,10 @@ impl RuntimeActor {
                 .into_iter()
                 .filter(|event| event.sequence <= outcome.last_sequence)
                 .collect::<Vec<_>>();
+            thread.apply(&committed);
             let _ = self.notifications.send(committed);
         }
+        self.live.keep(thread_id, thread, Instant::now());
 
         Ok(accepted)
     }

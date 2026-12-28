@@ -208,7 +208,11 @@ impl ThreadState {
 }
 
 fn upsert_by<T: Clone, K: PartialEq>(items: &mut Vec<T>, item: &T, key: impl Fn(&T) -> &K) {
-    match items.iter_mut().find(|existing| key(existing) == key(item)) {
+    let known = items.iter_mut().rev();
+    match known
+        .into_iter()
+        .find(|existing| key(existing) == key(item))
+    {
         Some(existing) => *existing = item.clone(),
         None => items.push(item.clone()),
     }

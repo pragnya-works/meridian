@@ -62,6 +62,9 @@ impl RuntimeActor {
             .iter()
             .map(|(command, _)| command.thread_id().clone())
             .collect::<Vec<_>>();
+        for thread_id in &thread_ids {
+            self.live.take(thread_id);
+        }
         let outcome = self
             .store
             .delete_project(project_id.clone(), deletions)
