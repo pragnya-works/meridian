@@ -101,10 +101,14 @@ pub(super) async fn pin_fork_files(
     })
     .await
     .unwrap_or_else(|_| Err("Meridian ran into a problem while copying them".into()));
-    if let Err(reason) = &pinned
-        && let Err(error) = worktree::refuse_pin(&worktrees, &fork_id, reason)
-    {
-        tracing::warn!(%error, "failed to record why a branch has no files");
+    let Err(reason) = pinned else {
+        return Ok(());
+    };
+    let refused = reason.clone();
+    let recorded =
+        tokio::task::spawn_blocking(move || worktree::refuse_pin(&worktrees, &fork_id, &refused));
+    if !matches!(recorded.await, Ok(Ok(()))) {
+        tracing::warn!(%reason, "failed to record why a branch has no files");
     }
-    pinned.map_err(RuntimeError::Worktree)
+    Err(RuntimeError::Worktree(reason))
 }

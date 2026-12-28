@@ -109,9 +109,15 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
         "--exclude-standard",
     ];
     let mut folders = BTreeSet::from([PathBuf::new()]);
-    for entry in listed(from, &files, &[])? {
+    let entries = listed(from, &files, &[])?;
+    let mut vanished = false;
+    for entry in &entries {
+        let (source, target) = (from.join(entry), to.join(entry));
+        if std::fs::symlink_metadata(&source).is_err() {
+            vanished = true;
+            continue;
+        }
         folders.extend(entry.ancestors().skip(1).map(Path::to_path_buf));
-        let (source, target) = (from.join(&entry), to.join(&entry));
         if !is_folder(&source) {
             entry_over(&source, &target, Within::Files)?;
         } else if is_repository(&source) {
@@ -119,6 +125,9 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
         } else {
             restore(&source, &target)?;
         }
+    }
+    if vanished && listed(from, &files, &[])? != entries {
+        return Err(format!("{} changed while it was copied", from.display()));
     }
     folders
         .iter()

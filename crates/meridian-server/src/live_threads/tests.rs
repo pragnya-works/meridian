@@ -78,7 +78,7 @@ fn small_memory() -> LiveThreads {
 impl LiveThreads {
     fn admit(&mut self, bytes: usize, now: Instant) -> ThreadId {
         let (thread_id, mut thread) = thread(true);
-        thread.bytes = bytes;
+        thread.bytes = Some(bytes);
         self.keep(thread_id.clone(), thread, now);
         thread_id
     }
@@ -111,6 +111,18 @@ fn only_threads_with_an_agent_at_work_stay_in_memory() {
 }
 
 #[test]
+fn a_thread_that_is_not_kept_is_not_measured() {
+    let mut live = LiveThreads::default();
+    let (thread_id, idle) = thread(false);
+    assert_eq!(idle.bytes, None);
+    live.keep(thread_id, idle, Instant::now());
+    let (thread_id, working) = thread(true);
+    live.keep(thread_id.clone(), working, Instant::now());
+    let kept = live.take(&thread_id).unwrap();
+    assert_eq!(kept.bytes, Some(whole(kept.state())));
+}
+
+#[test]
 fn memory_is_bounded_and_busy_threads_are_not_pushed_out() {
     let mut live = small_memory();
     let start = Instant::now();
@@ -127,7 +139,7 @@ fn memory_is_bounded_and_busy_threads_are_not_pushed_out() {
     let fourth = live.admit(50, start + QUIET);
     assert!(live.holds(&fourth) && live.holds(&second));
     assert!(!live.holds(&first), "the quiet one makes room");
-    let held = live.kept.values().map(|kept| kept.thread.bytes);
+    let held = live.kept.values().map(|kept| kept.bytes);
     assert_eq!(held.sum::<usize>(), 90);
 }
 
@@ -230,7 +242,7 @@ async fn memory_equals_the_database_even_when_the_clock_stands_still_or_goes_bac
         live.apply(&committed.unwrap());
         let loaded = store.load_thread(thread_id.clone()).await.unwrap();
         assert_eq!(*live.state(), loaded);
-        assert_eq!(live.bytes, LiveThread::from(loaded).bytes);
+        assert_eq!(live.measure(), LiveThread::from(loaded).measure());
     }
     assert_eq!(live.state().messages.len(), 7);
 }
@@ -240,7 +252,7 @@ fn a_reply_that_is_replaced_by_a_longer_one_counts_once() {
     let (thread_id, mut live) = thread(true);
     let run_id = live.state().runs[0].id.clone();
     let message_id = MessageId::new();
-    let before = live.bytes;
+    let before = live.measure();
     let mut sequence = 0;
     let mut save = |live: &mut LiveThread, command: Command| {
         let decision = Orchestrator::decide(live.state(), &command, NOW).unwrap();
@@ -249,7 +261,7 @@ fn a_reply_that_is_replaced_by_a_longer_one_counts_once() {
             StoredEvent { sequence, event }
         });
         live.apply(&committed.collect::<Vec<_>>());
-        assert_eq!(live.bytes, whole(live.state()));
+        assert_eq!(live.bytes, Some(whole(live.state())));
     };
     for _ in 0..50 {
         let piece = Command::ProviderAssistantMessage {
@@ -263,7 +275,7 @@ fn a_reply_that_is_replaced_by_a_longer_one_counts_once() {
         };
         save(&mut live, piece);
     }
-    let grown = live.bytes - before;
+    let grown = live.measure() - before;
     assert!(
         (100_000..110_000).contains(&grown),
         "message and item: {grown}"

@@ -5,6 +5,9 @@ use meridian_server::attachments::{LIMITS, MAX_FILES, MAX_MESSAGE_BYTES, validat
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
+const STILL_REOPENING: &str =
+    "The message’s attachments are still coming back. Add more once they are here.";
+
 #[derive(Default)]
 pub struct Draft {
     pub text: String,
@@ -85,6 +88,10 @@ impl Draft {
     }
 
     pub(super) fn add_files(&mut self, paths: Vec<PathBuf>) {
+        if self.reopening.is_some() {
+            self.error = Some(STILL_REOPENING.into());
+            return;
+        }
         self.error = None;
         for path in paths {
             if self
@@ -114,7 +121,9 @@ impl Draft {
         jobs: &ImageJobs,
         context: &egui::Context,
     ) {
-        if self.files.len() >= MAX_FILES || self.held_bytes() >= MAX_MESSAGE_BYTES {
+        if self.reopening.is_some() {
+            self.error = Some(STILL_REOPENING.into());
+        } else if self.files.len() >= MAX_FILES || self.held_bytes() >= MAX_MESSAGE_BYTES {
             self.error = Some(LIMITS.into());
         } else if self.preparing_image.is_some() {
             self.error = Some("An image is already being prepared.".into());
@@ -141,16 +150,8 @@ impl Draft {
         self.reopening = None;
         match reopened {
             Ok(files) => {
-                let picked = std::mem::take(&mut self.files);
-                let is_picked = |file: &SelectedAttachment| match file {
-                    SelectedAttachment::InMemory { name, file } => {
-                        picked.iter().any(|picked| picked.is_copy_of(file, name))
-                    }
-                    SelectedAttachment::File { .. } => false,
-                };
-                self.files = files;
-                self.files.retain(|file| !is_picked(file));
-                self.files.extend(picked);
+                self.error = None;
+                self.files.splice(0..0, files);
                 if !self.within_limits() {
                     self.error = Some(LIMITS.into());
                 }

@@ -1,6 +1,7 @@
 use super::super::{Files, managed_path, prepare, remove};
 use super::{Source, git, pin, refuse, release};
 use meridian_core::ids::ThreadId;
+use snapshot::files;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +9,7 @@ mod databases;
 mod edges;
 mod random;
 mod snapshot;
+mod waiting;
 
 struct Stage {
     _directory: tempfile::TempDir,
@@ -88,6 +90,20 @@ fn repository(path: &Path) -> PathBuf {
     run(path, &["add", "--all"]);
     run(path, &["commit", "-qm", "base"]);
     path.to_owned()
+}
+
+fn read(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
+}
+
+fn objects(repository: &Path) -> String {
+    let args = ["cat-file", "--batch-all-objects", "--batch-check"];
+    run(repository, &args)
+}
+
+fn commit_all(repository: &Path, message: &str) {
+    run(repository, &["add", "--all"]);
+    run(repository, &["commit", "-qm", message]);
 }
 
 fn change(folder: &Path) {
@@ -282,6 +298,24 @@ fn a_copy_cut_short_is_finished_the_next_time() {
         assert_changed(&stage.start(&fork_id).unwrap());
     }
     stage.assert_no_records();
+}
+
+#[test]
+fn a_copy_finished_later_replaces_whatever_stands_in_its_place() {
+    let stage = Stage::new();
+    let inner = repository(&stage.repo.join("vendor"));
+    fs::create_dir(inner.join("folder")).unwrap();
+    fs::write(inner.join("folder/file"), "inside").unwrap();
+    let fork_id = ThreadId::new();
+    stage.pin(&ThreadId::new(), None, &fork_id).unwrap();
+    let path = managed_path(&stage.roots, &fork_id);
+    let branch = format!("meridian/{fork_id}");
+    let at = path.to_str().unwrap();
+    run(&stage.repo, &["worktree", "add", "-b", &branch, at, "HEAD"]);
+    fs::create_dir_all(path.join("vendor/edited.txt/in the way")).unwrap();
+    fs::write(path.join("vendor/folder"), "in the way").unwrap();
+    let fork = stage.start(&fork_id).unwrap();
+    assert_eq!(files(&fork), files(&stage.repo));
 }
 
 #[test]
