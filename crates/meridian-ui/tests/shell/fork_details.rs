@@ -4,19 +4,12 @@ use super::support::{shell_with_thread, thread};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
-use meridian_core::domain::{
-    Attachment, ForkOrigin, Run, RunStatus, Thread, TurnItem, TurnItemKind,
-};
+use meridian_core::domain::{ForkOrigin, Run, RunStatus, Thread, TurnItem, TurnItemKind};
 use meridian_core::ids::{ThreadId, TurnItemId};
 use meridian_ui::client::ClientUpdate;
-use std::io::{BufRead, BufReader, Read};
-use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc;
-use std::time::Duration;
 
 const BRANCH: &str = "Branch in new thread";
-const EDIT: &str = "Edit in a branch";
-const WAIT: Duration = Duration::from_secs(10);
+pub(super) const EDIT: &str = "Edit in a branch";
 
 fn count(stage: &Stage, label: &str) -> usize {
     stage.window.query_all_by_label(label).count()
@@ -159,7 +152,7 @@ fn the_palette_offers_no_second_branch_while_one_is_being_made() {
     assert!(offered(&mut stage));
 }
 
-fn branch_of(original: &Thread, fork_id: &ThreadId, title: &str) -> Thread {
+pub(super) fn branch_of(original: &Thread, fork_id: &ThreadId, title: &str) -> Thread {
     let mut fork = thread(&original.project_id, title, "replay");
     fork.id = fork_id.clone();
     fork.forked_from = Some(ForkOrigin {
@@ -268,66 +261,4 @@ fn an_edited_message_whose_branch_answer_was_lost_waits_in_the_branch() {
     ]));
     stage.show(fork);
     assert_eq!(stage.window.state().composer_text(), Some("two"));
-}
-
-fn with_attachment(url: &str) -> Stage {
-    Stage::with(|shell, _| {
-        let taken = std::mem::take(shell);
-        *shell = taken.with_attachment_server(url, "token".into());
-        let state = shell.model.thread.as_mut().unwrap();
-        for message in &mut state.messages {
-            message.attachments = vec![Attachment {
-                name: "a.txt".into(),
-                media_type: "text/plain".into(),
-                size: 3,
-                sha256: String::new(),
-            }];
-        }
-    })
-}
-
-fn silent_request(listener: &TcpListener) -> BufReader<TcpStream> {
-    let (arrived, stream) = mpsc::channel();
-    let listener = listener.try_clone().unwrap();
-    std::thread::spawn(move || arrived.send(listener.accept().unwrap().0));
-    let stream = stream.recv_timeout(WAIT).expect("nothing was fetched");
-    stream.set_read_timeout(Some(WAIT)).unwrap();
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    while reader.read_line(&mut line).unwrap() > 2 {
-        line.clear();
-    }
-    reader
-}
-
-fn assert_hung_up(mut request: BufReader<TcpStream>) {
-    let read = request.read(&mut [0; 1]);
-    assert!(matches!(read, Ok(0)), "still fetching: {read:?}");
-}
-
-#[test]
-fn an_abandoned_edit_stops_fetching_its_attachments() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let mut stage = with_attachment(&url);
-
-    stage.click_last(EDIT);
-    let (fork_id, _) = stage.forks().remove(0);
-    let request = silent_request(&listener);
-    stage.apply(ClientUpdate::ThreadForked {
-        fork_id,
-        result: Err("no".into()),
-    });
-    assert_hung_up(request);
-
-    stage.click_last(EDIT);
-    let (fork_id, _) = stage.forks().remove(0);
-    let request = silent_request(&listener);
-    let fork = branch_of(&stage.thread, &fork_id, "The branch");
-    stage.open_new_branch(fork, fork_id);
-    stage
-        .window
-        .get_by_role_and_label(Role::ProgressIndicator, "Preparing attachments…");
-    drop(stage);
-    assert_hung_up(request);
 }

@@ -107,8 +107,9 @@ pub(super) async fn pin_fork_files(
     let refused = reason.clone();
     let recorded =
         tokio::task::spawn_blocking(move || worktree::refuse_pin(&worktrees, &fork_id, &refused));
-    if !matches!(recorded.await, Ok(Ok(()))) {
-        tracing::warn!(%reason, "failed to record why a branch has no files");
+    let recorded = recorded.await;
+    if let Err(error) = recorded.unwrap_or_else(|error| Err(error.to_string())) {
+        tracing::warn!(%error, "failed to record why a branch has no files");
     }
     Err(RuntimeError::Worktree(reason))
 }

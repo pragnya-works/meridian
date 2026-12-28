@@ -1,5 +1,6 @@
-use super::files::{Within, as_private_as, create, entry_over, failure, names};
+use super::files::{as_private_as, create, entry_over, failure, names};
 use super::nested::is_repository;
+use super::within::{SHARED, Within};
 use crate::worktree::git;
 use std::path::{Path, PathBuf};
 
@@ -9,24 +10,6 @@ pub(super) struct Database {
 }
 
 impl Database {
-    const SHARED: [&str; 16] = [
-        "branches",
-        "common",
-        "config",
-        "hooks",
-        "info",
-        "lfs",
-        "logs",
-        "modules",
-        "objects",
-        "packed-refs",
-        "refs",
-        "reftable",
-        "remotes",
-        "rr-cache",
-        "shallow",
-        "svn",
-    ];
     const LINKS: [&str; 4] = ["commondir", "gitdir", "locked", "worktrees"];
 
     pub(super) fn of(repository: &Path) -> Option<Self> {
@@ -54,11 +37,12 @@ impl Database {
     pub(super) fn copy(&self, to: &Path) -> Result<(), String> {
         create(to)?;
         if let Some(shared) = &self.shared {
-            for name in Self::SHARED {
-                if !shared.join(name).exists() {
-                    continue;
+            for name in SHARED {
+                let part = shared.join(name);
+                let exists = part.try_exists().map_err(|error| failure(&part, &error))?;
+                if exists {
+                    entry_over(&part, &to.join(name), Within::Database)?;
                 }
-                entry_over(&shared.join(name), &to.join(name), Within::Database)?;
             }
         }
         for name in names(&self.own)? {
