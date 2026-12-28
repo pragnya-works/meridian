@@ -223,8 +223,8 @@ fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) 
         .into_iter()
         .filter(|entry| !matches!(entry, Entry::Item(item) if pinned.as_ref() == Some(&item.id)))
         .collect::<Vec<_>>();
-    let closing = forks::closing_replies(state);
-    let rail = show_rows(ui, &entries, &closing, state, &agents, cx);
+    let points = forks::branch_points(state);
+    let rail = show_rows(ui, &entries, &points, state, &agents, cx);
     if let Some(run) = state.active_run().filter(|run| {
         run.status != RunStatus::Queued
             || !state
@@ -254,7 +254,7 @@ fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) 
 fn show_rows(
     ui: &mut Ui,
     entries: &[Entry<'_>],
-    closing: &HashSet<&TurnItemId>,
+    points: &HashSet<&TurnItemId>,
     state: &ThreadState,
     agents: &SubAgents<'_>,
     cx: &mut TimelineContext<'_>,
@@ -288,8 +288,8 @@ fn show_rows(
         let node = match entry {
             Entry::Item(item) => {
                 let rest = &entries[index..];
-                let closes = closing.contains(&item.id);
-                let node = show_item(ui, item, (rest, closes), state, agents, cx);
+                let branches = points.contains(&item.id);
+                let node = show_item(ui, item, (rest, branches), state, agents, cx);
                 if cx
                     .jump_to
                     .as_ref()
@@ -354,7 +354,7 @@ fn reply_place(item: &TurnItem, rest: &[Entry<'_>], ends_turn: bool) -> ReplyPla
 fn show_item(
     ui: &mut Ui,
     item: &TurnItem,
-    (rest, ends_turn): (&[Entry<'_>], bool),
+    (rest, branches): (&[Entry<'_>], bool),
     state: &ThreadState,
     agents: &SubAgents<'_>,
     cx: &mut TimelineContext<'_>,
@@ -371,10 +371,10 @@ fn show_item(
         TurnItemKind::UserMessage if item.is_sub_agent_message() => {
             sub_agent_message::show(ui, item, state, cx);
         }
-        TurnItemKind::UserMessage => user_entry(ui, item, state, cx),
+        TurnItemKind::UserMessage => user_entry(ui, item, branches, state, cx),
         TurnItemKind::AssistantMessage => {
-            let place = reply_place(item, rest, ends_turn);
-            assistant_message(ui, item, text, (place, ends_turn), state, cx);
+            let place = reply_place(item, rest, branches);
+            assistant_message(ui, item, text, (place, branches), state, cx);
         }
         TurnItemKind::Plan => plan(ui, item),
         TurnItemKind::ProposedPlan => card(ui, theme::border(), |ui| {

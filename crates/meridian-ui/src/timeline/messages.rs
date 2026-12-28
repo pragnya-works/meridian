@@ -7,7 +7,7 @@ use crate::preview::{Preview, PreviewJobs};
 use crate::widgets::{self, Icon};
 use crate::{selection, theme, tokenizer};
 use egui::{Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Sense, Ui, pos2, vec2};
-use meridian_core::domain::{Message, Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus};
+use meridian_core::domain::{Message, Thread, ThreadState, TurnItem, TurnItemStatus};
 use meridian_core::ids::RunId;
 
 pub(super) fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect {
@@ -287,6 +287,7 @@ fn reply_footer(
 pub(super) fn user_entry(
     ui: &mut Ui,
     item: &TurnItem,
+    opens_turn: bool,
     state: &ThreadState,
     cx: &mut TimelineContext<'_>,
 ) {
@@ -308,30 +309,11 @@ pub(super) fn user_entry(
             *cx.preview = Some(preview);
         }
         let area = ui.min_rect().expand2(vec2(0.0, 28.0));
-        let turn = item
-            .run_id
-            .as_ref()
-            .filter(|run| opens_turn(state, run, item));
+        let turn = item.run_id.as_ref().filter(|_| opens_turn);
         if !text.is_empty() || turn.is_some() {
             message_actions(ui, area, item, text, turn, cx);
         }
     });
-}
-
-fn opens_turn(state: &ThreadState, run_id: &RunId, item: &TurnItem) -> bool {
-    if state
-        .runs
-        .iter()
-        .any(|run| run.id == *run_id && run.steered_into().is_some())
-    {
-        return false;
-    }
-    let first = state.turn_items.iter().find(|item| {
-        item.kind == TurnItemKind::UserMessage
-            && !item.is_sub_agent_message()
-            && item.run_id.as_ref() == Some(run_id)
-    });
-    first.is_some_and(|first| first.id == item.id)
 }
 
 fn message_actions(
