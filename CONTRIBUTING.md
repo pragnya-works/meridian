@@ -41,14 +41,26 @@ CI runs the full set, including coverage and binary-size checks.
 
 The committed baselines (`rustdoctor-baseline.json`, `coverage-baseline.json`, `binary-size-baseline.json`, `dependency-duplicates-baseline.json`), `scripts/check-architecture.py`, `deny.toml` and `clippy.toml` are hard floors. Do not lower a baseline, suppress a lint, weaken a test or add a retry to get a pull request green. If a gate fails, fix the cause. If you believe a gate itself is wrong, open an issue and explain why.
 
+### Security advisories
+
+The advisory database changes on its own, so each check asks one question and blocks only what the answer concerns. [`scripts/check-advisories.py`](scripts/check-advisories.py) runs all but the full daily scan.
+
+| Check | Question | What it blocks |
+|---|---|---|
+| `supply-chain` in `ci` | Does this change add an advisory, on any platform? | The change |
+| `release-advisories` in `ci` | Does the `meridian` binary we ship have an advisory? | The release |
+| `supply-chain`, daily | Is there an advisory on any platform, an unused ignore, or an exception past its review date? | Nothing; a failed run is the alert |
+
+`targets` in `about.toml` is the list of shipped platforms. Add a platform there when it starts to ship, or its advisories will not hold a release. If the database cannot be reached or there is no earlier commit to compare with, the check fails rather than passes.
+
 ### Reviewed exceptions
 
-Each exception is narrow, dated and reviewed. `deny.toml` records its own reasons; the other policy files have no field for one, so they are listed here.
+Each exception is narrow, dated and reviewed, and an ignored advisory needs a `Review by` date. `deny.toml` records its own reasons; the other policy files have no field for one, so they are listed here.
 
 | Exception | Where | Reason |
 |---|---|---|
 | `RUSTSEC-2026-0543` (chrono) | `.cargo/audit.toml`, `deny.toml` | Recorded 2026-12-09. Unmaintained, no known vulnerability in the API Meridian uses, and no fixed release. Moving to `jiff` is a deliberate future project. Review by 2027-03-09. |
-| `RUSTSEC-2026-0370`, `-0371`, `-0372` (zvariant, zbus_names) | `.cargo/audit.toml` | Recorded 2026-12-09. They enter only through the Linux clipboard portal used by `arboard` and `rfd`, are not in the macOS release, and have no fixed release. Review by 2027-03-09. |
+| `RUSTSEC-2026-0370`, `RUSTSEC-2026-0371`, `RUSTSEC-2026-0372` (zvariant, zbus_names) | `.cargo/audit.toml` | Recorded 2026-12-09. They enter only through the Linux clipboard portal used by `arboard` and `rfd`, are not in the macOS release, and have no fixed release. Review by 2027-03-09. |
 | Sort mutations in `ThreadState::apply` | `.cargo/mutants.toml` | Turn items are already sorted by ordinal, so the mutations only add a redundant sort. |
 | `+ 1` to `* 1` in `derive_title` | `.cargo/mutants.toml` | The result is identical. |
 

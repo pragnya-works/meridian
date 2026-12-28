@@ -2,7 +2,7 @@ name: supply-chain
 
 on:
   schedule:
-    - cron: '17 6 * * 1'
+    - cron: '17 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -34,5 +34,11 @@ jobs:
         with:
           path: .cargo-tools
           key: advisory-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
-      - run: .cargo-tools/bin/cargo-audit audit
-      - run: .cargo-tools/bin/cargo-deny --locked check advisories
+      - id: tools
+        run: test -x .cargo-tools/bin/cargo-audit && test -x .cargo-tools/bin/cargo-deny
+      - if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: .cargo-tools/bin/cargo-audit audit
+      - if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: .cargo-tools/bin/cargo-deny --locked check advisories
+      - if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: python3 scripts/check-advisories.py exceptions

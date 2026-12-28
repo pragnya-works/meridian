@@ -49,6 +49,7 @@ jobs:
       - run: python3 tests/check-coverage.py
       - run: python3 tests/check-rustdoctor-trend.py
       - run: python3 tests/check-duplicate-dependencies.py
+      - run: python3 tests/check-advisories.py
       - run: python3 tests/check-binary-size.py
 
   web:
@@ -175,6 +176,8 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - name: Restore pinned supply-chain tools
@@ -195,7 +198,11 @@ jobs:
         with:
           path: .cargo-tools
           key: supply-chain-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
-      - run: .cargo-tools/bin/cargo-deny --locked check -D unmatched-skip -D unnecessary-skip
+      - run: .cargo-tools/bin/cargo-deny --locked check bans licenses sources -D unmatched-skip -D unnecessary-skip
+      - name: Refuse advisories this change adds
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || format('origin/{0}', github.event.repository.default_branch) }}
+        run: python3 scripts/check-advisories.py introduced --base "$BASE"
       - run: .cargo-tools/bin/cargo-machete
       - run: python3 scripts/check-duplicate-dependencies.py
 
@@ -369,12 +376,36 @@ jobs:
             .["macos-package"].result == expected($plan.package)
           ' <<< "$RESULTS"
 
+  release-advisories:
+    needs: changes
+    if: needs.changes.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Restore pinned supply-chain tools
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .cargo-tools
+          key: supply-chain-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/supply-chain-tools.env', 'rust-toolchain.toml') }}
+      - name: Install pinned cargo-deny
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: |
+          source scripts/supply-chain-tools.env
+          cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked --root .cargo-tools
+      - name: Refuse to release a build with a known advisory
+        run: python3 scripts/check-advisories.py shipped
+
   publish:
-    needs: [changes, rust, supply-chain, macos-package]
+    needs: [changes, rust, supply-chain, release-advisories, macos-package]
     if: >-
       !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.result == 'success' && needs.changes.outputs.publish == 'true' &&
-      needs.rust.result == 'success' && needs.supply-chain.result == 'success' && needs.macos-package.result == 'success'
+      needs.rust.result == 'success' && needs.supply-chain.result == 'success' &&
+      needs.release-advisories.result == 'success' && needs.macos-package.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
