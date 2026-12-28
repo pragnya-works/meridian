@@ -447,9 +447,11 @@ async fn a_copy_whose_branch_is_gone_is_dropped_as_soon_as_it_can_be() {
     };
     let reference = |thread: &ThreadId| format!("refs/meridian/carry/{thread}");
     let gone = ThreadId::new();
-    std::fs::create_dir(folder(&gone)).unwrap();
+    tokio::fs::create_dir(folder(&gone)).await.unwrap();
     let repository = folder(&waiting).join("repository");
-    std::fs::copy(repository, folder(&gone).join("repository")).unwrap();
+    tokio::fs::copy(repository, folder(&gone).join("repository"))
+        .await
+        .unwrap();
     let hold = ["update-ref", &reference(&gone), &reference(&waiting)];
     git(&stage.repo(), &hold);
     let kept = |thread: &ThreadId| {
@@ -463,10 +465,10 @@ async fn a_copy_whose_branch_is_gone_is_dropped_as_soon_as_it_can_be() {
     };
     let lock = format!(".git/{}.lock", reference(&gone));
     let lock = stage.repo().join(lock);
-    std::fs::write(&lock, "").unwrap();
+    tokio::fs::write(&lock, "").await.unwrap();
     sweep().await;
     assert_eq!(kept(&gone), (true, true), "Git holds on to it");
-    std::fs::remove_file(lock).unwrap();
+    tokio::fs::remove_file(lock).await.unwrap();
     sweep().await;
     assert_eq!(kept(&gone), (false, false));
     assert_eq!(kept(&waiting), (true, true));

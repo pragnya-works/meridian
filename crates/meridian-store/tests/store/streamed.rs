@@ -9,6 +9,9 @@ use meridian_store::Store;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+const TRACKED: &str = "SELECT COUNT(*) FROM streamed_snapshots";
+const LOGGED_BYTES: &str = "SELECT SUM(length(payload_json)) FROM events";
+
 struct Turn {
     _directory: tempfile::TempDir,
     database: PathBuf,
@@ -122,15 +125,8 @@ impl Turn {
         state
     }
 
-    fn tracked(&self) -> i64 {
+    fn number(&self, query: &str) -> i64 {
         let sql = rusqlite::Connection::open(&self.database).unwrap();
-        let query = "SELECT COUNT(*) FROM streamed_snapshots";
-        sql.query_row(query, [], |row| row.get(0)).unwrap()
-    }
-
-    fn logged_bytes(&self) -> i64 {
-        let sql = rusqlite::Connection::open(&self.database).unwrap();
-        let query = "SELECT SUM(length(payload_json)) FROM events";
         sql.query_row(query, [], |row| row.get(0)).unwrap()
     }
 }
@@ -152,13 +148,17 @@ async fn a_streamed_reply_leaves_its_first_and_latest_text_in_the_log() {
         assert_eq!(turn.texts_of(output.as_str()).await, kept);
         assert_eq!(turn.replayed().await, turn.load().await);
     }
-    assert_eq!(turn.tracked(), 3, "a reply is a message and an item");
+    assert_eq!(turn.number(TRACKED), 3, "a reply is a message and an item");
     turn.output(&output, "!", TurnItemStatus::Completed).await;
     assert_eq!(turn.texts_of(output.as_str()).await, ["a", "abcd!"]);
     turn.finish().await;
     assert_eq!(turn.texts_of(reply.as_str()).await, ["a", "abcd"]);
     assert_eq!(turn.replayed().await, turn.load().await);
-    assert_eq!(turn.tracked(), 0, "nothing is tracked once it is done");
+    assert_eq!(
+        turn.number(TRACKED),
+        0,
+        "nothing is tracked once it is done"
+    );
 }
 
 #[tokio::test]
@@ -166,13 +166,13 @@ async fn the_log_grows_with_the_reply_and_not_with_its_pieces() {
     let mut grown = vec![];
     for pieces in [4, 200] {
         let turn = Turn::new().await;
-        let before = turn.logged_bytes();
+        let before = turn.number(LOGGED_BYTES);
         let reply = MessageId::new();
         for _ in 0..pieces {
             turn.say(&reply, &"x".repeat(20_000 / pieces)).await;
         }
         turn.finish().await;
-        grown.push(turn.logged_bytes() - before);
+        grown.push(turn.number(LOGGED_BYTES) - before);
     }
     assert!(grown[1] <= grown[0], "{grown:?}");
     assert!(grown[1] < 3 * 20_000, "{grown:?}");
@@ -257,5 +257,5 @@ async fn deleting_a_thread_forgets_what_it_was_streaming() {
     ] {
         turn.append(command).await;
     }
-    assert_eq!(turn.tracked(), 1, "only the other thread's is left");
+    assert_eq!(turn.number(TRACKED), 1, "only the other thread's is left");
 }
