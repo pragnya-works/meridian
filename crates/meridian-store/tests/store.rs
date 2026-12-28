@@ -290,3 +290,37 @@ async fn a_new_database_opened_by_several_at_once_opens_for_all() {
         }
     }
 }
+
+#[tokio::test]
+async fn the_text_of_an_item_is_kept_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("state.sqlite");
+    let store = Store::open(&database).await.unwrap();
+    let thread_id = ThreadId::new();
+    let command = create_command(thread_id.clone());
+    let decision = Orchestrator::decide(&ThreadState::default(), &command, now()).unwrap();
+    store.append_command(command, decision).await.unwrap();
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    let copies = || -> i64 {
+        let query = "SELECT COUNT(*) FROM projection_turn_items WHERE text IS NOT NULL";
+        connection.query_row(query, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(copies(), 0);
+    let written_by_an_older_build = "UPDATE projection_turn_items SET text='write durable state'";
+    connection.execute(written_by_an_older_build, []).unwrap();
+    assert_eq!(copies(), 1);
+
+    let state = store.load_thread(thread_id.clone()).await.unwrap();
+    let cancel = OrchestrationCommand::RunCancelQueued {
+        command_id: CommandId::new(),
+        thread_id: thread_id.clone(),
+        run_id: state.runs[0].id.clone(),
+    };
+    let decision = Orchestrator::decide(&state, &cancel, now()).unwrap();
+    store.append_command(cancel, decision).await.unwrap();
+    assert_eq!(copies(), 0, "saving the item again lets go of the old copy");
+    let text = store.load_thread(thread_id).await.unwrap().turn_items[0]
+        .text
+        .clone();
+    assert_eq!(text.as_deref(), Some("write durable state"));
+}
