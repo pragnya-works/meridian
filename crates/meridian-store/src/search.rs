@@ -3,9 +3,9 @@ use super::protocol::{StoreError, StoreRequest, StoreResult};
 use meridian_core::domain::{MessageRole, MessageStatus};
 use meridian_core::ids::{MessageId, ThreadId};
 use meridian_core::search::{SearchQuery, excerpt};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 const BUSY_WAIT: Duration = Duration::from_secs(5);
@@ -58,11 +58,19 @@ pub(super) fn search_messages(
     query: &SearchQuery,
     limit: usize,
 ) -> StoreResult<MessageMatches> {
-    let forks = forks_beside_their_source(connection)?;
-    let mut statement = connection.prepare(
-        "SELECT thread_id,message_id,role,text,status,created_at FROM projection_messages
+    let snapshot = connection.unchecked_transaction()?;
+    let mut statement = snapshot.prepare(
+        "SELECT thread_id,message_id,role,text,status FROM projection_messages
           ORDER BY rowid DESC",
     )?;
+    let mut origin_of =
+        snapshot.prepare("SELECT origin_id FROM message_origins WHERE message_id=?1")?;
+    let mut listed = snapshot.prepare(
+        "SELECT EXISTS(SELECT 1 FROM projection_messages message
+           JOIN projection_threads thread ON thread.thread_id=message.thread_id
+          WHERE message.message_id=?1 AND thread.archived_at IS NULL)",
+    )?;
+    let mut shown_copies = HashSet::new();
     let mut rows = statement.query([])?;
     let mut found = MessageMatches::default();
     let mut threads = HashSet::new();
@@ -70,11 +78,6 @@ pub(super) fn search_messages(
     while let Some(row) = rows.next()? {
         let thread = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
         if threads.contains(thread) {
-            continue;
-        }
-        if let Some(forked_at) = forks.get(thread)
-            && row.get_ref(5)?.as_str().map_err(rusqlite::Error::from)? < forked_at.as_str()
-        {
             continue;
         }
         let role: MessageRole = serde_json::from_str(&row.get::<_, String>(2)?)?;
@@ -88,6 +91,17 @@ pub(super) fn search_messages(
         if role == MessageRole::User
             && serde_json::from_str::<MessageStatus>(&row.get::<_, String>(4)?)?
                 == MessageStatus::Cancelled
+        {
+            continue;
+        }
+        let origin: Option<String> = origin_of
+            .query_row(
+                [row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(origin) = origin
+            && (listed.query_row([&origin], |row| row.get(0))? || !shown_copies.insert(origin))
         {
             continue;
         }
@@ -106,17 +120,6 @@ pub(super) fn search_messages(
         });
     }
     Ok(found)
-}
-
-fn forks_beside_their_source(connection: &Connection) -> StoreResult<HashMap<String, String>> {
-    let mut statement = connection.prepare(
-        "SELECT fork.thread_id,fork.created_at FROM projection_threads fork
-           JOIN projection_threads source
-             ON source.thread_id=fork.payload_json->>'$.forked_from.thread_id'
-          WHERE source.archived_at IS NULL",
-    )?;
-    let forks = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(forks.collect::<rusqlite::Result<_>>()?)
 }
 
 fn invalid(id: &str) -> StoreError {

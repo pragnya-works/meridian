@@ -62,6 +62,11 @@ pub(super) fn append_command_tx(
 
     save_attachments(tx, command, files)?;
     for copied in &decision.copies {
+        tx.execute(
+            "INSERT INTO message_origins(message_id,origin_id)
+             VALUES (?2,COALESCE((SELECT origin_id FROM message_origins WHERE message_id=?1),?1))",
+            params![copied.from.as_str(), copied.to.as_str()],
+        )?;
         share_attachments(tx, &copied.from, &copied.to)?;
     }
 
@@ -162,9 +167,18 @@ fn event_type(kind: &DomainEventKind) -> &'static str {
 
 fn apply_projection(tx: &rusqlite::Transaction<'_>, event: &DomainEvent) -> StoreResult<()> {
     match &event.kind {
-        DomainEventKind::ThreadCreated { thread } | DomainEventKind::ThreadUpdated { thread } => {
+        DomainEventKind::ThreadCreated { thread } => {
+            let taken: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projection_threads WHERE thread_id=?1)",
+                params![thread.id.as_str()],
+                |row| row.get(0),
+            )?;
+            if taken {
+                return Err(StoreError::ThreadExists);
+            }
             upsert_thread_tx(tx, thread)?;
         }
+        DomainEventKind::ThreadUpdated { thread } => upsert_thread_tx(tx, thread)?,
         DomainEventKind::MessageUpdated { message } => upsert_message_tx(tx, message)?,
         DomainEventKind::RunUpdated { run } => upsert_run_tx(tx, run)?,
         DomainEventKind::TurnItemUpdated { item } => upsert_item_tx(tx, item)?,

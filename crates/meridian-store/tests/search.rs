@@ -159,21 +159,45 @@ async fn a_queued_message_that_was_taken_back_is_not_found() {
     );
 }
 
-#[tokio::test]
-async fn a_message_a_fork_inherited_is_found_once_in_the_original() {
-    let store = Store::open_in_memory().await.unwrap();
-    let original = thread_with(&store, "a needle").await;
-    let state = store.load_thread(original.clone()).await.unwrap();
+async fn branch(store: &Store, source: &ThreadId) -> ThreadId {
+    let state = store.load_thread(source.clone()).await.unwrap();
     let fork = ThreadId::new();
     let command = OrchestrationCommand::ThreadFork {
         command_id: CommandId::new(),
-        thread_id: original.clone(),
+        thread_id: source.clone(),
         fork_id: fork.clone(),
         point: ForkPoint::After {
             run_id: state.runs[0].id.clone(),
         },
     };
-    run(&store, &original, command).await;
+    run(store, source, command).await;
+    fork
+}
+
+async fn archive(store: &Store, thread: &ThreadId) {
+    let command = OrchestrationCommand::ThreadArchive {
+        command_id: CommandId::new(),
+        thread_id: thread.clone(),
+        archived: true,
+    };
+    run(store, thread, command).await;
+}
+
+async fn delete(store: &Store, thread: &ThreadId) {
+    archive(store, thread).await;
+    let command = OrchestrationCommand::ThreadDelete {
+        command_id: CommandId::new(),
+        thread_id: thread.clone(),
+        archived_before: None,
+    };
+    run(store, thread, command).await;
+}
+
+#[tokio::test]
+async fn a_message_a_fork_inherited_is_found_once_in_the_original() {
+    let store = Store::open_in_memory().await.unwrap();
+    let original = thread_with(&store, "a needle").await;
+    let fork = branch(&store, &original).await;
     let found = search(&store, "needle", 10).await;
     assert_eq!(threads(&found), std::slice::from_ref(&original));
 
@@ -189,18 +213,30 @@ async fn a_message_a_fork_inherited_is_found_once_in_the_original() {
     let found = search(&store, "thimble", 10).await;
     assert_eq!(threads(&found), std::slice::from_ref(&fork));
 
-    let archive = OrchestrationCommand::ThreadArchive {
-        command_id: CommandId::new(),
-        thread_id: original.clone(),
-        archived: true,
-    };
-    run(&store, &original, archive).await;
+    archive(&store, &original).await;
     assert_eq!(search(&store, "needle", 10).await.matches.len(), 2);
-    let delete = OrchestrationCommand::ThreadDelete {
-        command_id: CommandId::new(),
-        thread_id: original.clone(),
-        archived_before: None,
-    };
-    run(&store, &original, delete).await;
+    delete(&store, &original).await;
     assert_eq!(threads(&search(&store, "needle", 10).await), [fork]);
+}
+
+#[tokio::test]
+async fn branches_of_branches_show_an_inherited_message_once() {
+    let store = Store::open_in_memory().await.unwrap();
+    let original = thread_with(&store, "a needle").await;
+    let child = branch(&store, &original).await;
+    let grandchild = branch(&store, &child).await;
+    let only = async || threads(&search(&store, "needle", 10).await);
+    assert_eq!(only().await, std::slice::from_ref(&original));
+
+    archive(&store, &child).await;
+    assert_eq!(only().await, std::slice::from_ref(&original));
+    delete(&store, &child).await;
+    assert_eq!(only().await, std::slice::from_ref(&original));
+
+    let sibling = branch(&store, &original).await;
+    assert_eq!(only().await, std::slice::from_ref(&original));
+    delete(&store, &original).await;
+    assert_eq!(only().await, std::slice::from_ref(&sibling));
+    delete(&store, &sibling).await;
+    assert_eq!(only().await, [grandchild]);
 }
