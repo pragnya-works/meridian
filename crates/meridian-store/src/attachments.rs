@@ -83,36 +83,26 @@ pub(super) fn attachment_bytes(
 
 pub(super) fn unused_attachments(
     connection: &Connection,
-    mut hashes: HashSet<String>,
+    hashes: HashSet<String>,
 ) -> StoreResult<HashSet<String>> {
-    let mut used = connection.prepare("SELECT 1 FROM attachment_refs WHERE sha256=?1")?;
-    let mut failed = None;
-    hashes.retain(|sha256| match used.exists(params![sha256]) {
-        Ok(used) => !used,
-        Err(error) => {
-            failed = Some(error);
-            false
-        }
-    });
-    if let Some(error) = failed {
-        return Err(error.into());
+    if awaits_upgrade(connection)?
+        && connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM message_attachments
+               JOIN projection_messages USING(message_id))",
+            [],
+            |row| row.get(0),
+        )?
+    {
+        return Ok(HashSet::new());
     }
-    if hashes.is_empty() || !awaits_upgrade(connection)? {
-        return Ok(hashes);
-    }
-    let mut waiting = connection.prepare(
-        "SELECT json_extract(file.value,'$.sha256')
-           FROM message_attachments old JOIN projection_messages message USING(message_id)
-           JOIN json_each(CASE WHEN json_valid(message.payload_json) THEN message.payload_json
-                               ELSE '{}' END,'$.attachments') file ON file.key=old.ordinal",
-    )?;
-    let mut rows = waiting.query([])?;
-    while let Some(row) = rows.next()? {
-        if let Some(sha256) = row.get::<_, Option<String>>(0)? {
-            hashes.remove(&sha256);
+    let mut uses = connection.prepare("SELECT 1 FROM attachment_refs WHERE sha256=?1")?;
+    let mut unused = HashSet::new();
+    for sha256 in hashes {
+        if !uses.exists(params![sha256])? {
+            unused.insert(sha256);
         }
     }
-    Ok(hashes)
+    Ok(unused)
 }
 
 pub(super) fn save_attachments(

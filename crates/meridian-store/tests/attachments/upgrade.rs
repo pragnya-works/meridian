@@ -230,22 +230,29 @@ async fn the_app_works_as_usual_while_files_wait_to_be_moved() {
 }
 
 #[tokio::test]
-async fn damaged_old_rows_do_not_stop_a_cleanup() {
+async fn nothing_counts_as_unused_until_every_file_is_moved() {
     let saved = Saved::new().await;
-    saved.send(&[b"waiting"]).await;
-    let (_, unreadable) = saved.send(&[b"unreadable"]).await;
+    let (_, unreadable) = saved.send(&[b"unreadable", b"mislabelled"]).await;
     saved.as_an_older_build_left_it();
     let saved = saved.reopen().await;
     let sql = saved.sql();
+    let damage = "UPDATE projection_messages SET payload_json='{broken'";
+    sql.execute(damage, []).unwrap();
     sql.execute_batch(
-        "INSERT INTO message_attachments SELECT message_id,-1,size,content
-           FROM message_attachments WHERE content=CAST('waiting' AS BLOB);",
+        "PRAGMA foreign_keys=OFF;
+         INSERT INTO message_attachments VALUES ('msg_gone',0,4,CAST('lost' AS BLOB));",
     )
     .unwrap();
-    let damage = "UPDATE projection_messages SET payload_json='{broken' WHERE message_id=?1";
-    sql.execute(damage, [unreadable.as_str()]).unwrap();
     let hash = |bytes: &[u8]| described("", bytes).sha256;
-    let asked = [hash(b"waiting"), hash(b"gone")].into();
-    let unused = saved.store.unused_attachments(asked).await.unwrap();
-    assert_eq!(unused, [hash(b"gone")].into());
+    let asked = || [b"unreadable".as_slice(), b"mislabelled", b"gone"].map(hash);
+    let mislabeled = Some(unreadable);
+    for _ in 0..2 {
+        let unused = saved.store.unused_attachments(asked().into()).await;
+        assert_eq!(unused.unwrap(), [].into());
+        let step = saved.store.upgrade_next_attachment().await.unwrap();
+        let mislabeled = mislabeled.clone();
+        assert_eq!(step, AttachmentUpgrade::Moved { mislabeled });
+    }
+    let unused = saved.store.unused_attachments(asked().into()).await;
+    assert_eq!(unused.unwrap(), [hash(b"gone")].into());
 }
