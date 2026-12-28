@@ -19,6 +19,7 @@ fn a_fork_holds_everything_up_to_the_turn_and_nothing_after_it() {
     assert_eq!(origin.thread_id, chat.id);
     assert_eq!(origin.title, "Fix the parser");
     assert_eq!(origin.run_id.as_ref(), Some(&second));
+    assert!(origin.own_worktree);
     assert!(fork.runs.iter().all(Run::is_inherited));
     for (copied, original) in fork.turn_items.iter().zip(&chat.state.turn_items) {
         assert_eq!(copied.created_at, original.created_at);
@@ -39,12 +40,14 @@ fn a_fork_keeps_the_settings_but_not_what_belongs_to_the_original() {
     state.context_usage = Some(ContextUsage::new(10, Some(100)));
     state.queue_paused = true;
     state.archived_at = Some(at(9));
+    state.runtime_mode = RuntimeMode::FullAccess;
+    state.interaction_mode = InteractionMode::Default;
     let fork = chat.after(&run);
     let (fork, source) = (thread(&fork), thread(&chat.state));
     assert_eq!(fork.project_id, source.project_id);
     assert_eq!(fork.model_selection, source.model_selection);
-    assert_eq!(fork.runtime_mode, RuntimeMode::ApprovalRequired);
-    assert_eq!(fork.interaction_mode, InteractionMode::Plan);
+    assert_eq!(fork.runtime_mode, RuntimeMode::FullAccess);
+    assert_eq!(fork.interaction_mode, InteractionMode::Default);
     assert!(
         fork.worktree_isolation,
         "the fork gets a worktree of its own"
@@ -285,4 +288,17 @@ fn a_fork_numbers_its_checkpoints_from_one_and_keeps_no_snapshot() {
     assert_eq!(checkpoint.commit_id, None);
     assert_eq!(checkpoint.parent_commit_id, None);
     assert_eq!(checkpoint.repositories, []);
+}
+
+#[test]
+fn a_fork_of_a_thread_in_the_project_folder_works_there_too() {
+    let mut chat = Chat::new();
+    let run = chat.turn("one");
+    let source = chat.state.thread.as_mut().unwrap();
+    source.worktree_isolation = false;
+    (source.branch, source.worktree_path) = (None, None);
+    let fork = chat.after(&run);
+    let fork = thread(&fork);
+    assert!(!fork.worktree_isolation);
+    assert!(!fork.forked_from.as_ref().unwrap().own_worktree);
 }

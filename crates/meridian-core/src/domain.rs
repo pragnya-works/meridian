@@ -58,7 +58,7 @@ impl ThreadState {
             .filter(|run| !run.is_inherited() && run.started_at.is_some())
     }
 
-    pub fn own_items(&self) -> impl Iterator<Item = &TurnItem> {
+    pub fn own_items(&self) -> impl Iterator<Item = &TurnItem> + Clone {
         let inherited = self
             .runs
             .iter()

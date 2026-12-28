@@ -351,9 +351,8 @@ impl OutboxWorker {
             .get_project(thread.project_id.clone())
             .await?
             .ok_or(RuntimeError::ProjectMissing)?;
-        let items = state.own_items().cloned().collect();
         let Some(capture) =
-            turn_snapshots::after_turn(&workspace_effects, &project, &thread, &run_id, items)
+            turn_snapshots::after_turn(&workspace_effects, &project, &thread, &run_id, state)
                 .await?
         else {
             return Ok(());

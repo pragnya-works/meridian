@@ -10,14 +10,14 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    pub fn of_thread(items: &[TurnItem], root: &Path) -> Self {
-        Self::collect(items.iter(), root)
-    }
-
-    pub fn of_turn(items: &[TurnItem], run: &RunId, root: &Path) -> Self {
+    pub fn of_turn<'a>(
+        items: impl Iterator<Item = &'a TurnItem> + Clone,
+        run: &RunId,
+        root: &Path,
+    ) -> Self {
         let turn = || {
             items
-                .iter()
+                .clone()
                 .filter(|item| item.run_id.as_ref() == Some(run))
         };
         let unstated = turn()
@@ -27,11 +27,11 @@ impl Evidence {
         if unstated {
             Self::of_thread(items, root)
         } else {
-            Self::collect(turn(), root)
+            Self::of_thread(turn(), root)
         }
     }
 
-    fn collect<'a>(items: impl Iterator<Item = &'a TurnItem>, root: &Path) -> Self {
+    pub fn of_thread<'a>(items: impl Iterator<Item = &'a TurnItem>, root: &Path) -> Self {
         let mut evidence = Self::default();
         for item in items {
             if item.status == TurnItemStatus::Cancelled {
@@ -356,7 +356,7 @@ mod tests {
             ),
         ];
         let root = Path::new(ROOT);
-        let evidence = Evidence::of_turn(&items, &run, root);
+        let evidence = Evidence::of_turn(items.iter(), &run, root);
         assert!(evidence.names(Path::new("/work/fix"), root));
         assert!(!evidence.names(Path::new("/work/fi"), root));
         assert!(evidence.worked_in(Path::new("/work/edited")));
@@ -384,14 +384,14 @@ mod tests {
                 json!({"kind": "execute", "cwd": ROOT}),
             ),
         ];
-        assert!(!Evidence::of_turn(&items, &second, root).worked_in(fix));
-        assert!(Evidence::of_thread(&items, root).worked_in(fix));
+        assert!(!Evidence::of_turn(items.iter(), &second, root).worked_in(fix));
+        assert!(Evidence::of_thread(items.iter(), root).worked_in(fix));
         items.push(item(
             &second,
             done,
             json!({"kind": "execute", "command": "make"}),
         ));
-        assert!(Evidence::of_turn(&items, &second, root).worked_in(fix));
+        assert!(Evidence::of_turn(items.iter(), &second, root).worked_in(fix));
     }
 
     #[test]
@@ -410,7 +410,7 @@ mod tests {
                 json!({"kind": "execute", "command": "make"}),
             ),
         ];
-        assert!(!Evidence::of_turn(&items, &second, root).worked_in(Path::new("/work/fix")));
+        assert!(!Evidence::of_turn(items.iter(), &second, root).worked_in(Path::new("/work/fix")));
     }
 
     #[test]

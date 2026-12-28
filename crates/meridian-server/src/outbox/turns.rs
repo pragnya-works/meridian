@@ -66,7 +66,7 @@ impl OutboxWorker {
             result => result?,
         }
         run.status = RunStatus::Preparing;
-        let state = store.load_thread(thread_id.clone()).await?;
+        let state = Arc::new(store.load_thread(thread_id.clone()).await?);
         let mut thread = state.thread.clone().ok_or(RuntimeError::ProjectMissing)?;
         let prompt = state
             .messages
@@ -119,8 +119,8 @@ impl OutboxWorker {
         {
             release_copy(root, thread_id.clone()).await;
         }
-        let items = state.own_items().cloned().collect();
-        turn_snapshots::before_turn(&workspace_effects, &project, &thread, &run_id, items).await;
+        let history = Arc::clone(&state);
+        turn_snapshots::before_turn(&workspace_effects, &project, &thread, &run_id, history).await;
         let stopping = store
             .load_thread(thread_id.clone())
             .await?

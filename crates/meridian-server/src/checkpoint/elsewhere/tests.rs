@@ -102,7 +102,7 @@ impl Case {
     }
 
     fn before(&self, run: &RunId) {
-        let evidence = Evidence::of_thread(&self.items, &self.app);
+        let evidence = Evidence::of_thread(self.items.iter(), &self.app);
         let baseline = self.take(&self.thread, run, &evidence, false);
         assert_eq!(baseline.error, None);
     }
@@ -132,7 +132,7 @@ impl Case {
     }
 
     fn after(&self, run: &RunId) -> CheckpointCapture {
-        let evidence = Evidence::of_turn(&self.items, run, &self.app);
+        let evidence = Evidence::of_turn(self.items.iter(), run, &self.app);
         self.take(&self.thread, run, &evidence, true)
     }
 

@@ -116,7 +116,7 @@ impl Case {
 
     fn turn(&mut self, work: impl FnOnce(&Self)) -> &Checkpoint {
         let run = RunId::new();
-        let evidence = Evidence::of_thread(&self.items, &self.app);
+        let evidence = Evidence::of_thread(self.items.iter(), &self.app);
         let turn = Turn {
             project_id: &self.project,
             workspace_root: self.app.to_str().unwrap(),
