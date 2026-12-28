@@ -27,7 +27,7 @@ use crate::widgets::{self, Icon};
 use crate::{plan_dock, selection, theme};
 pub(crate) use agents::{at_work as agents_at_work, show as show_agents};
 use chrono::{DateTime, Utc};
-use egui::{Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Stroke, Ui, vec2};
+use egui::{CornerRadius, Frame, Id, Margin, Rect, RichText, Stroke, Ui};
 use egui_commonmark::CommonMarkCache;
 pub(crate) use forks::origin as fork_origin;
 pub use forks::{ForkAction, ForkControl};
@@ -36,9 +36,7 @@ use meridian_core::domain::{
     ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, TurnItemId};
-use messages::{
-    ReplyPlace, assistant_message, copy_message, message_actions, reasoning, user_message,
-};
+use messages::{ReplyPlace, assistant_message, copy_message, reasoning, user_entry};
 use rail::{CONTINUATION_GAP, bring_into_view, connect, entry_gap, gap};
 use status::{plan, show_outcome, show_working};
 use std::collections::HashSet;
@@ -187,21 +185,7 @@ fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
             .map_or(entries.len(), |index| index + 1);
         entries.insert(index, Entry::Checkpoint(checkpoint));
     }
-    if let Some(thread) = &state.thread
-        && let Some(origin) = &thread.forked_from
-    {
-        let inherited = state
-            .runs
-            .iter()
-            .filter(|run| run.is_inherited())
-            .map(|run| &run.id)
-            .collect::<HashSet<_>>();
-        let index = entries
-            .iter()
-            .rposition(|entry| entry.run_id().is_some_and(|run| inherited.contains(run)))
-            .map_or(0, |index| index + 1);
-        entries.insert(index, Entry::Origin(origin));
-    }
+    place_origin(state, &mut entries);
     (entries, agents)
 }
 
@@ -209,6 +193,27 @@ pub fn show(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
     selection::area(ui, Id::unique("timeline-text"), |ui| {
         show_entries(ui, state, cx);
     });
+}
+
+fn place_origin<'a>(state: &'a ThreadState, entries: &mut Vec<Entry<'a>>) {
+    let Some(origin) = state
+        .thread
+        .as_ref()
+        .and_then(|thread| thread.forked_from.as_ref())
+    else {
+        return;
+    };
+    let inherited = state
+        .runs
+        .iter()
+        .filter(|run| run.is_inherited())
+        .map(|run| &run.id)
+        .collect::<HashSet<_>>();
+    let index = entries
+        .iter()
+        .rposition(|entry| entry.run_id().is_some_and(|run| inherited.contains(run)))
+        .map_or(0, |index| index + 1);
+    entries.insert(index, Entry::Origin(origin));
 }
 
 fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
@@ -316,22 +321,6 @@ fn show_rows(
     rail
 }
 
-fn opens_turn(state: &ThreadState, run_id: &RunId, item: &TurnItem) -> bool {
-    if state
-        .runs
-        .iter()
-        .any(|run| run.id == *run_id && run.steered_into().is_some())
-    {
-        return false;
-    }
-    let first = state.turn_items.iter().find(|item| {
-        item.kind == TurnItemKind::UserMessage
-            && !item.is_sub_agent_message()
-            && item.run_id.as_ref() == Some(run_id)
-    });
-    first.is_some_and(|first| first.id == item.id)
-}
-
 fn shows(item: &TurnItem, message: &MessageId) -> bool {
     matches!(
         item.kind,
@@ -342,6 +331,24 @@ fn shows(item: &TurnItem, message: &MessageId) -> bool {
         .and_then(|payload| payload.get("message_id"))
         .and_then(serde_json::Value::as_str)
         == Some(message.as_str())
+}
+
+fn reply_place(item: &TurnItem, rest: &[Entry<'_>], ends_turn: bool) -> ReplyPlace {
+    let narrates = rest
+        .first()
+        .is_some_and(|row| row.on_rail() && row.run_id() == item.run_id.as_ref());
+    let newest = item.parent_item_id.is_none()
+        && rest.iter().all(|entry| match entry {
+            Entry::Checkpoint(_) | Entry::Origin(_) => true,
+            _ => ends_turn && entry.run_id() == item.run_id.as_ref(),
+        });
+    if narrates {
+        ReplyPlace::Narration
+    } else if newest {
+        ReplyPlace::Newest
+    } else {
+        ReplyPlace::Earlier
+    }
 }
 
 fn show_item(
@@ -364,49 +371,9 @@ fn show_item(
         TurnItemKind::UserMessage if item.is_sub_agent_message() => {
             sub_agent_message::show(ui, item, state, cx);
         }
-        TurnItemKind::UserMessage => {
-            let message = item
-                .payload
-                .as_ref()
-                .and_then(|payload| payload.get("message_id"))
-                .and_then(serde_json::Value::as_str)
-                .and_then(|id| {
-                    state
-                        .messages
-                        .iter()
-                        .find(|message| message.id.as_str() == id)
-                });
-            ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                if let Some(preview) = user_message(ui, item, text, message, cx.preview_jobs) {
-                    *cx.preview = Some(preview);
-                }
-                let area = ui.min_rect().expand2(vec2(0.0, 28.0));
-                let turn = item
-                    .run_id
-                    .as_ref()
-                    .filter(|run| opens_turn(state, run, item));
-                if !text.is_empty() || turn.is_some() {
-                    message_actions(ui, area, item, text, turn, cx);
-                }
-            });
-        }
+        TurnItemKind::UserMessage => user_entry(ui, item, state, cx),
         TurnItemKind::AssistantMessage => {
-            let next = rest.first();
-            let narrates =
-                next.is_some_and(|row| row.on_rail() && row.run_id() == item.run_id.as_ref());
-            let newest = item.parent_item_id.is_none()
-                && rest.iter().all(|entry| match entry {
-                    Entry::Checkpoint(_) | Entry::Origin(_) => true,
-                    _ => ends_turn && entry.run_id() == item.run_id.as_ref(),
-                });
-            let place = if narrates {
-                ReplyPlace::Narration
-            } else if newest {
-                ReplyPlace::Newest
-            } else {
-                ReplyPlace::Earlier
-            };
+            let place = reply_place(item, rest, ends_turn);
             assistant_message(ui, item, text, (place, ends_turn), state, cx);
         }
         TurnItemKind::Plan => plan(ui, item),

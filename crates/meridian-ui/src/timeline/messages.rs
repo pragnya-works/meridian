@@ -7,7 +7,7 @@ use crate::preview::{Preview, PreviewJobs};
 use crate::widgets::{self, Icon};
 use crate::{selection, theme, tokenizer};
 use egui::{Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Sense, Ui, pos2, vec2};
-use meridian_core::domain::{Message, ThreadState, TurnItem, TurnItemStatus};
+use meridian_core::domain::{Message, Thread, ThreadState, TurnItem, TurnItemKind, TurnItemStatus};
 use meridian_core::ids::RunId;
 
 pub(super) fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect {
@@ -187,59 +187,154 @@ pub(super) fn assistant_message(
     {
         return;
     }
+    let actions = ReplyActions {
+        item,
+        text,
+        state,
+        turn: turn.zip(forks),
+    };
     if narrates {
         let slot = Rect::from_min_max(
             pos2(rect.right() - 24.0 - beside, rect.top() - 0.5),
             pos2(rect.right(), rect.top() + 23.5),
         );
-        let area = message.response.rect.union(slot);
-        row_content(ui, slot, Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.scope(|ui| {
-                reveal(ui, area, item, false);
-                let copy = copy_message(ui, item, text, "Copy response");
-                if item.status == TurnItemStatus::Completed {
-                    copy.on_hover_ui(|ui| show_response_rate(ui, state, item, text));
-                }
-            });
-            if let Some((run_id, forks)) = turn.zip(forks) {
-                ui.scope(|ui| {
-                    reveal(ui, area, item, !forks.is_empty());
-                    forks::turn_button(ui, run_id, &forks, cx);
-                });
-            }
-        });
+        narration_actions(ui, message.response.rect.union(slot), slot, actions, cx);
     } else {
-        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-        let area = message.response.rect.union(slot);
-        let slot = slot.translate(vec2(-COPY_INSET, 0.0));
-        let always = place == ReplyPlace::Newest || forks.as_ref().is_some_and(|f| !f.is_empty());
-        row_content(ui, slot, Layout::left_to_right(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let copy = ui
-                .scope(|ui| {
-                    reveal(ui, area, item, always);
-                    copy_message(ui, item, text, "Copy response")
-                })
-                .inner;
-            if let Some((run_id, forks)) = turn.zip(forks) {
-                ui.scope(|ui| {
-                    reveal(ui, area, item, always);
-                    forks::turn_button(ui, run_id, &forks, cx);
-                });
-            }
-            ui.add_space(4.0);
-            if !copy.has_focus() && !ui.rect_contains_pointer(area) {
-                ui.set_opacity(0.0);
-            }
-            if item.status == TurnItemStatus::Completed && ui.is_rect_visible(copy.rect) {
-                show_response_rate(ui, state, item, text);
-            }
-        });
+        let newest = place == ReplyPlace::Newest;
+        reply_footer(ui, message.response.rect, newest, actions, cx);
     }
 }
 
-pub(super) fn message_actions(
+struct ReplyActions<'a> {
+    item: &'a TurnItem,
+    text: &'a str,
+    state: &'a ThreadState,
+    turn: Option<(&'a RunId, Vec<&'a Thread>)>,
+}
+
+fn narration_actions(
+    ui: &mut Ui,
+    area: Rect,
+    slot: Rect,
+    reply: ReplyActions<'_>,
+    cx: &mut TimelineContext<'_>,
+) {
+    let ReplyActions {
+        item,
+        text,
+        state,
+        turn,
+    } = reply;
+    row_content(ui, slot, Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.scope(|ui| {
+            reveal(ui, area, item, false);
+            let copy = copy_message(ui, item, text, "Copy response");
+            if item.status == TurnItemStatus::Completed {
+                copy.on_hover_ui(|ui| show_response_rate(ui, state, item, text));
+            }
+        });
+        if let Some((run_id, forks)) = turn {
+            ui.scope(|ui| {
+                reveal(ui, area, item, !forks.is_empty());
+                forks::turn_button(ui, run_id, &forks, cx);
+            });
+        }
+    });
+}
+
+fn reply_footer(
+    ui: &mut Ui,
+    message: Rect,
+    newest: bool,
+    reply: ReplyActions<'_>,
+    cx: &mut TimelineContext<'_>,
+) {
+    let ReplyActions {
+        item,
+        text,
+        state,
+        turn,
+    } = reply;
+    let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let area = message.union(slot);
+    let slot = slot.translate(vec2(-COPY_INSET, 0.0));
+    let always = newest || turn.as_ref().is_some_and(|(_, forks)| !forks.is_empty());
+    row_content(ui, slot, Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let copy = ui
+            .scope(|ui| {
+                reveal(ui, area, item, always);
+                copy_message(ui, item, text, "Copy response")
+            })
+            .inner;
+        if let Some((run_id, forks)) = turn {
+            ui.scope(|ui| {
+                reveal(ui, area, item, always);
+                forks::turn_button(ui, run_id, &forks, cx);
+            });
+        }
+        ui.add_space(4.0);
+        if !copy.has_focus() && !ui.rect_contains_pointer(area) {
+            ui.set_opacity(0.0);
+        }
+        if item.status == TurnItemStatus::Completed && ui.is_rect_visible(copy.rect) {
+            show_response_rate(ui, state, item, text);
+        }
+    });
+}
+
+pub(super) fn user_entry(
+    ui: &mut Ui,
+    item: &TurnItem,
+    state: &ThreadState,
+    cx: &mut TimelineContext<'_>,
+) {
+    let text = item.text.as_deref().unwrap_or("");
+    let message = item
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("message_id"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| {
+            state
+                .messages
+                .iter()
+                .find(|message| message.id.as_str() == id)
+        });
+    ui.with_layout(Layout::top_down(Align::Max), |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        if let Some(preview) = user_message(ui, item, text, message, cx.preview_jobs) {
+            *cx.preview = Some(preview);
+        }
+        let area = ui.min_rect().expand2(vec2(0.0, 28.0));
+        let turn = item
+            .run_id
+            .as_ref()
+            .filter(|run| opens_turn(state, run, item));
+        if !text.is_empty() || turn.is_some() {
+            message_actions(ui, area, item, text, turn, cx);
+        }
+    });
+}
+
+fn opens_turn(state: &ThreadState, run_id: &RunId, item: &TurnItem) -> bool {
+    if state
+        .runs
+        .iter()
+        .any(|run| run.id == *run_id && run.steered_into().is_some())
+    {
+        return false;
+    }
+    let first = state.turn_items.iter().find(|item| {
+        item.kind == TurnItemKind::UserMessage
+            && !item.is_sub_agent_message()
+            && item.run_id.as_ref() == Some(run_id)
+    });
+    first.is_some_and(|first| first.id == item.id)
+}
+
+fn message_actions(
     ui: &mut Ui,
     area: Rect,
     item: &TurnItem,
@@ -332,7 +427,7 @@ fn turn_average(state: &ThreadState, item: &TurnItem, text: &str) -> Option<f64>
     (seconds > 0.0).then(|| tokenizer::count(text) as f64 / seconds)
 }
 
-pub(super) fn user_message(
+fn user_message(
     ui: &mut Ui,
     item: &TurnItem,
     text: &str,
