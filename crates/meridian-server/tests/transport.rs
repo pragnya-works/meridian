@@ -1,3 +1,5 @@
+#[path = "transport/attachment_upgrade.rs"]
+mod attachment_upgrade;
 #[path = "transport/attachments.rs"]
 mod attachments;
 #[path = "transport/providers.rs"]
