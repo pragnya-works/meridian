@@ -13,10 +13,11 @@ fn assert_copied_exactly(stage: &Stage) {
     stage.pin(&source, Some(&stage.repo), &waiting).unwrap();
     stage.pin(&waiting, None, &grandchild).unwrap();
     assert_eq!(index(), before.0, "the index of the original is untouched");
-    assert_eq!((status(), files(&stage.repo)), (before.1, before.2));
+    assert_eq!(status(), before.1);
+    assert_eq!(files(&stage.repo), before.2);
     for fork in [waiting, grandchild] {
         let folder = stage.start(&fork).unwrap();
-        assert_eq!(files(&folder), files(&stage.repo));
+        assert_eq!(files(&folder), before.2);
     }
     stage.assert_no_records();
 }
@@ -162,6 +163,95 @@ fn a_repository_that_replaced_a_tracked_file_is_copied_even_if_ignored() {
     write(&stage.repo, ".gitignore", "secret.env\nvendor\n");
     nested(&stage.repo, "vendor", true);
     assert_copied_exactly(&stage);
+}
+
+#[test]
+fn a_repository_that_took_the_place_of_a_tracked_folder_is_copied_whole() {
+    for committed in [true, false] {
+        for keeps_a_name in [true, false] {
+            let stage = Stage::new();
+            write(&stage.repo, "lib/inner/one", "one");
+            write(&stage.repo, "lib/two", "two");
+            write(&stage.repo, ".gitignore", "secret.env\n*.log\n");
+            run(&stage.repo, &["add", "lib", ".gitignore"]);
+            run(&stage.repo, &["commit", "-qm", "lib"]);
+            fs::remove_dir_all(stage.repo.join("lib")).unwrap();
+            nested(&stage.repo, "lib", committed);
+            write(
+                &stage.repo,
+                "lib/only.log",
+                "ignored by the outer project alone",
+            );
+            if keeps_a_name {
+                write(&stage.repo, "lib/two", "rewritten");
+            }
+            let (_, fork) = stage.branch(&ThreadId::new(), None);
+            assert_eq!(files(&fork), files(&stage.repo));
+            let history = ["-C", "lib", "log", "--all", "--format=%s"];
+            assert_eq!(run(&fork, &history), run(&stage.repo, &history));
+            let prefix = run(&fork.join("lib"), &["rev-parse", "--show-prefix"]);
+            assert_eq!(prefix.trim(), "", "the folder is its own repository");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_whose_folder_name_ends_in_a_space_can_be_branched() {
+    let stage = Stage::new();
+    let spaced = stage.repo.with_file_name("spaced ");
+    fs::rename(&stage.repo, &spaced).unwrap();
+    let stage = Stage {
+        repo: spaced,
+        ..stage
+    };
+    write(&stage.repo, "unsaved", "here");
+    let (_, fork) = stage.branch(&ThreadId::new(), Some(&stage.repo));
+    assert_eq!(files(&fork), files(&stage.repo));
+}
+
+#[test]
+fn a_committed_file_that_is_also_ignored_reaches_the_fork_as_it_is() {
+    let stage = Stage::new();
+    write(&stage.repo, "secret.env", "committed");
+    run(&stage.repo, &["add", "--force", "secret.env"]);
+    run(&stage.repo, &["commit", "-qm", "env"]);
+    write(&stage.repo, "secret.env", "edited");
+    assert_copied_exactly(&stage);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_for_a_moment_does_not_cost_a_branch_its_files() {
+    let stage = Stage::new();
+    let reads = stage.repo.parent().unwrap().join("reads");
+    let busy = |until: usize| {
+        format!(
+            "sh -c 'echo . >> {reads:?}; [ $(wc -l < {reads:?}) -gt {until} ] && cat'",
+            reads = reads
+        )
+    };
+    let filter = |clean: String| run(&stage.repo, &["config", "filter.busy.clean", &clean]);
+    run(&stage.repo, &["config", "filter.busy.required", "true"]);
+    run(&stage.repo, &["config", "filter.busy.smudge", "cat"]);
+    write(
+        &stage.repo,
+        ".git/info/attributes",
+        "edited.txt filter=busy\n",
+    );
+    write(&stage.repo, "edited.txt", "rewritten");
+
+    filter(busy(1));
+    let (_, fork) = stage.branch(&ThreadId::new(), Some(&stage.repo));
+    let text = fs::read_to_string(fork.join("edited.txt")).unwrap();
+    assert_eq!(text, "rewritten");
+
+    fs::remove_file(&reads).unwrap();
+    filter(busy(1000));
+    let refused = stage.pin(&ThreadId::new(), Some(&stage.repo), &ThreadId::new());
+    assert!(refused.is_err(), "a file that stays unreadable is reported");
+    let attempts = fs::read_to_string(&reads).unwrap().lines().count();
+    assert_eq!(attempts, 3, "and is not tried forever");
 }
 
 #[test]

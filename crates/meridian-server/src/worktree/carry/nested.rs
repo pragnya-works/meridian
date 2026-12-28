@@ -1,5 +1,6 @@
 use super::git;
 use crate::worktree::git_bytes;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -19,14 +20,21 @@ pub(super) fn replaced(top: &Path, envs: &[(&str, &OsStr)]) -> Result<Replaced, 
         "--diff-filter=DT",
     ];
     let mut found = Replaced::default();
+    let staged = listed(top, &["ls-files", "-z", "--stage"], envs)?;
+    for path in taken_over(top, &staged) {
+        found.forgotten.push(path.clone());
+        found.repositories.push(path);
+    }
     for path in listed(top, &changed, envs)? {
         if is_repository(&top.join(&path)) {
             found.forgotten.push(path.clone());
             found.repositories.push(path);
         }
     }
-    let staged = listed(top, &["ls-files", "-z", "--stage"], envs)?;
-    for path in staged.iter().filter_map(|entry| gitlink(entry)) {
+    for path in staged
+        .iter()
+        .filter_map(|entry| staged_path(entry, b"160000 "))
+    {
         let folder = top.join(&path);
         if folder.join(".git").is_dir() {
             found.forgotten.push(path.clone());
@@ -42,12 +50,38 @@ fn has_entries(folder: &Path) -> bool {
     is_folder(folder) && std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some())
 }
 
-fn gitlink(entry: &Path) -> Option<PathBuf> {
+fn taken_over(top: &Path, staged: &[PathBuf]) -> Vec<PathBuf> {
+    let folders = staged
+        .iter()
+        .filter_map(|entry| staged_path(entry, b""))
+        .flat_map(|path| {
+            let above = path.ancestors().skip(1).map(Path::to_path_buf);
+            above
+                .filter(|folder| !folder.as_os_str().is_empty())
+                .collect::<Vec<_>>()
+        })
+        .collect::<BTreeSet<_>>();
+    let mut found: Vec<PathBuf> = Vec::new();
+    for folder in folders {
+        if found.iter().any(|outer| folder.starts_with(outer)) {
+            continue;
+        }
+        let path = top.join(&folder);
+        let linked = folder
+            .ancestors()
+            .filter(|above| !above.as_os_str().is_empty())
+            .any(|above| !is_folder(&top.join(above)));
+        if !linked && path.join(".git").is_dir() && is_repository(&path) {
+            found.push(folder);
+        }
+    }
+    found
+}
+
+fn staged_path(entry: &Path, mode: &[u8]) -> Option<PathBuf> {
     let entry = entry.as_os_str().as_encoded_bytes();
     let path = entry.iter().position(|byte| *byte == b'\t')? + 1;
-    entry
-        .starts_with(b"160000 ")
-        .then(|| path_of(&entry[path..]))
+    entry.starts_with(mode).then(|| path_of(&entry[path..]))
 }
 
 pub(super) fn untracked(top: &Path, envs: &[(&str, &OsStr)]) -> Result<Vec<PathBuf>, String> {

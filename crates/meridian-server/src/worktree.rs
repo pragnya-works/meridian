@@ -11,6 +11,7 @@ pub enum Files {
     Committed,
     Pinned,
     Project,
+    Worked,
 }
 
 pub struct PreparedWorktree {
@@ -53,7 +54,7 @@ pub fn prepare(
     files: Files,
 ) -> Result<PreparedWorktree, String> {
     let root_output = git(Path::new(workspace_root), &["rev-parse", "--show-toplevel"])?;
-    let repo_root = PathBuf::from(root_output.trim());
+    let repo_root = PathBuf::from(root_output.strip_suffix('\n').unwrap_or(&root_output));
     std::fs::create_dir_all(worktree_root)
         .map_err(|error| format!("failed to create worktree root: {error}"))?;
     let _ = git(&repo_root, &["worktree", "prune"]);
@@ -116,6 +117,10 @@ fn starting_commit(
     thread: &ThreadId,
     files: Files,
 ) -> Result<Option<String>, String> {
+    if files == Files::Worked {
+        carry::release(worktrees, thread)?;
+        return Ok(None);
+    }
     if files == Files::Project {
         carry::pin_project(repository, worktrees, thread).map_err(|error| carry::failed(&error))?;
     }
