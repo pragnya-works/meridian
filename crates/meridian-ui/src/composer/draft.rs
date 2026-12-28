@@ -1,5 +1,5 @@
 use crate::attachments::{ImageJobs, ImageResult, ImageSource, SelectedAttachment};
-use crate::preview::ReopenedFiles;
+use crate::preview::Reopening;
 use egui::Ui;
 use meridian_server::attachments::{LIMITS, MAX_FILES, MAX_MESSAGE_BYTES, validate_name};
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ pub struct Draft {
     pub files: Vec<SelectedAttachment>,
     pub(super) error: Option<String>,
     pub(super) preparing_image: Option<mpsc::Receiver<ImageResult>>,
-    pub(super) reopening: Option<mpsc::Receiver<ReopenedFiles>>,
+    pub(super) reopening: Option<Reopening>,
 }
 
 impl Draft {
@@ -20,10 +20,20 @@ impl Draft {
     }
 
     pub(crate) fn is_preparing(&self) -> bool {
-        self.preparing_image.is_some() || self.reopening.is_some()
+        self.preparing().is_some()
     }
 
-    pub(crate) fn reopened(text: String, files: Option<mpsc::Receiver<ReopenedFiles>>) -> Self {
+    pub(crate) fn preparing(&self) -> Option<&'static str> {
+        if self.reopening.is_some() {
+            Some("Preparing attachments…")
+        } else {
+            self.preparing_image
+                .as_ref()
+                .map(|_| "Preparing pasted image…")
+        }
+    }
+
+    pub(crate) fn reopened(text: String, files: Option<Reopening>) -> Self {
         Self {
             text,
             reopening: files,
@@ -120,10 +130,10 @@ impl Draft {
     }
 
     pub(super) fn finish_reopening(&mut self) {
-        let Some(receiver) = &self.reopening else {
+        let Some(reopening) = &self.reopening else {
             return;
         };
-        let reopened = match receiver.try_recv() {
+        let reopened = match reopening.files.try_recv() {
             Ok(reopened) => reopened,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => Err(String::new()),

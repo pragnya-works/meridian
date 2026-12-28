@@ -11,7 +11,7 @@ use meridian_core::orchestration::{
 use meridian_ui::client::{ClientCommand, ClientUpdate};
 use meridian_ui::shell::Shell;
 
-fn turn(state: &mut ThreadState, text: &str, reply: Option<&str>) -> RunId {
+pub(super) fn turn(state: &mut ThreadState, text: &str, reply: Option<&str>) -> RunId {
     let thread_id = state.thread.as_ref().unwrap().id.clone();
     let mut run = |command: Command| {
         let decision = Orchestrator::decide(state, &command, now()).unwrap();
@@ -55,18 +55,18 @@ fn turn(state: &mut ThreadState, text: &str, reply: Option<&str>) -> RunId {
     run_id
 }
 
-struct Stage {
-    window: Harness<'static, Shell>,
-    thread: Thread,
-    runs: Vec<RunId>,
+pub(super) struct Stage {
+    pub(super) window: Harness<'static, Shell>,
+    pub(super) thread: Thread,
+    pub(super) runs: Vec<RunId>,
 }
 
 impl Stage {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(|_, _| {})
     }
 
-    fn with(change: impl FnOnce(&mut Shell, &Thread)) -> Self {
+    pub(super) fn with(change: impl FnOnce(&mut Shell, &Thread)) -> Self {
         let (mut shell, _, thread) = shell_with_thread("Original");
         let state = shell.model.thread.as_mut().unwrap();
         let runs = vec![
@@ -84,12 +84,12 @@ impl Stage {
         }
     }
 
-    fn apply(&mut self, update: ClientUpdate) {
+    pub(super) fn apply(&mut self, update: ClientUpdate) {
         self.window.state_mut().apply(update);
         steps(&mut self.window, 5);
     }
 
-    fn click_last(&mut self, label: &str) {
+    pub(super) fn click_last(&mut self, label: &str) {
         self.window
             .query_all_by_label(label)
             .last()
@@ -98,7 +98,7 @@ impl Stage {
         steps(&mut self.window, 5);
     }
 
-    fn forks(&mut self) -> Vec<(ThreadId, ForkPoint)> {
+    pub(super) fn forks(&mut self) -> Vec<(ThreadId, ForkPoint)> {
         let commands = self.window.state_mut().take_commands();
         let asked = commands.into_iter().filter_map(|command| match command {
             ClientCommand::ForkThread(input) => {
@@ -110,13 +110,43 @@ impl Stage {
         asked.collect()
     }
 
-    fn after(&self, turn: usize) -> ForkPoint {
+    pub(super) fn after(&self, turn: usize) -> ForkPoint {
         ForkPoint::After {
             run_id: self.runs[turn].clone(),
         }
     }
 
-    fn selected(&self) -> Option<ThreadId> {
+    pub(super) fn open_new_branch(&mut self, fork: Thread, fork_id: ThreadId) {
+        self.apply(ClientUpdate::Threads(vec![
+            self.thread.clone(),
+            fork.clone(),
+        ]));
+        self.apply(ClientUpdate::ThreadForked {
+            fork_id: fork_id.clone(),
+            result: Ok(()),
+        });
+        self.load(fork, fork_id);
+    }
+
+    pub(super) fn load(&mut self, fork: Thread, fork_id: ThreadId) {
+        let commands = self.window.state_mut().take_commands();
+        let load_id = commands.iter().find_map(|command| match command {
+            ClientCommand::LoadThread { thread_id, load_id } if *thread_id == fork_id => {
+                Some(*load_id)
+            }
+            _ => None,
+        });
+        self.apply(ClientUpdate::ThreadState {
+            thread_id: fork_id,
+            load_id: load_id.unwrap(),
+            state: Box::new(ThreadState {
+                thread: Some(fork),
+                ..ThreadState::default()
+            }),
+        });
+    }
+
+    pub(super) fn selected(&self) -> Option<ThreadId> {
         self.window.state().model.selected_thread.clone()
     }
 }
@@ -297,27 +327,7 @@ fn a_new_branch_without_turns_shows_where_it_came_from() {
         title: "Original".into(),
         own_worktree: false,
     });
-    stage.apply(ClientUpdate::Threads(vec![
-        stage.thread.clone(),
-        fork.clone(),
-    ]));
-    stage.apply(ClientUpdate::ThreadForked {
-        fork_id: fork_id.clone(),
-        result: Ok(()),
-    });
-    let commands = stage.window.state_mut().take_commands();
-    let load_id = commands.iter().find_map(|command| match command {
-        ClientCommand::LoadThread { thread_id, load_id } if *thread_id == fork_id => Some(*load_id),
-        _ => None,
-    });
-    stage.apply(ClientUpdate::ThreadState {
-        thread_id: fork_id,
-        load_id: load_id.unwrap(),
-        state: Box::new(ThreadState {
-            thread: Some(fork),
-            ..ThreadState::default()
-        }),
-    });
+    stage.open_new_branch(fork, fork_id);
     assert_eq!(stage.window.state().composer_text(), Some("one"));
     let origin = "Branched from Original";
     stage

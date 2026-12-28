@@ -4,6 +4,8 @@ mod agents_page;
 mod agents_updates;
 #[path = "shell/composer.rs"]
 mod composer;
+#[path = "shell/fork_details.rs"]
+mod fork_details;
 #[path = "shell/forks.rs"]
 mod forks;
 #[path = "shell/inspector.rs"]

@@ -19,6 +19,10 @@ impl Shell {
         self.model.connection == ConnectionState::Connected && self.view.forking.is_none()
     }
 
+    pub(super) fn offers_branch(&self) -> bool {
+        self.can_fork() && self.model.can_branch()
+    }
+
     pub(super) fn act_on_fork(&mut self, action: ForkAction, context: &egui::Context) {
         match action {
             ForkAction::Start(point) => self.start_fork(point, None),
@@ -85,22 +89,30 @@ impl Shell {
                 if result.is_err() {
                     return;
                 }
-                if let Some(draft) = fork.draft {
-                    self.view
-                        .composers
-                        .insert(ComposerKey::Thread(fork.fork_id.clone()), draft);
-                }
+                self.hand_over(&fork.fork_id, fork.draft);
                 if self.model.selected_thread == Some(fork.source) {
                     self.open_thread(fork.fork_id, None);
                 }
             }
-            ClientUpdate::Disconnected if self.view.forking.take().is_some() => {
+            ClientUpdate::Disconnected => {
+                let Some(fork) = self.view.forking.take() else {
+                    return;
+                };
+                self.hand_over(&fork.fork_id, fork.draft);
                 self.model.push_error(
                     "The connection was lost while branching. If the branch was made, it will be in the sidebar."
                         .into(),
                 );
             }
             _ => {}
+        }
+    }
+
+    fn hand_over(&mut self, fork_id: &ThreadId, draft: Option<Draft>) {
+        if let Some(draft) = draft {
+            self.view
+                .composers
+                .insert(ComposerKey::Thread(fork_id.clone()), draft);
         }
     }
 }

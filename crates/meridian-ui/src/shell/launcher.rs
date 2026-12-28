@@ -58,9 +58,11 @@ impl Shell {
     }
 
     pub(super) fn show_palette(&mut self, context: &Context, presses: &[Press]) {
+        let branchable = self.offers_branch();
         let Some(palette) = &mut self.view.palette else {
             return;
         };
+        palette.branchable = branchable;
         let outcome = palette.show(context, &self.model, presses);
         let connected = self.model.connection == ConnectionState::Connected;
         self.outbox.extend(palette.request(connected));

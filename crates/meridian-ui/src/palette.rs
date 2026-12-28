@@ -18,6 +18,7 @@ pub(crate) struct Palette {
     answer: Option<(String, Result<MessageMatches, String>)>,
     pub(crate) returns_focus_to: Option<egui::Id>,
     reveal: bool,
+    pub(crate) branchable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,7 +140,7 @@ impl Palette {
     }
 
     fn sections(&self, model: &AppModel, typed: &Typed) -> Vec<Section> {
-        entries::sections(model, typed, &self.matches(typed))
+        entries::sections(model, typed, &self.matches(typed), self.branchable)
     }
 
     fn position(&self, rows: &[&Entry]) -> usize {

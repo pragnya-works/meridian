@@ -218,7 +218,8 @@ fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) 
         .into_iter()
         .filter(|entry| !matches!(entry, Entry::Item(item) if pinned.as_ref() == Some(&item.id)))
         .collect::<Vec<_>>();
-    let rail = show_rows(ui, &entries, state, &agents, cx);
+    let closing = forks::closing_replies(state);
+    let rail = show_rows(ui, &entries, &closing, state, &agents, cx);
     if let Some(run) = state.active_run().filter(|run| {
         run.status != RunStatus::Queued
             || !state
@@ -248,6 +249,7 @@ fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) 
 fn show_rows(
     ui: &mut Ui,
     entries: &[Entry<'_>],
+    closing: &HashSet<&TurnItemId>,
     state: &ThreadState,
     agents: &SubAgents<'_>,
     cx: &mut TimelineContext<'_>,
@@ -280,7 +282,9 @@ fn show_rows(
         let top = ui.cursor().top();
         let node = match entry {
             Entry::Item(item) => {
-                let node = show_item(ui, item, &entries[index..], state, agents, cx);
+                let rest = &entries[index..];
+                let closes = closing.contains(&item.id);
+                let node = show_item(ui, item, (rest, closes), state, agents, cx);
                 if cx
                     .jump_to
                     .as_ref()
@@ -313,6 +317,13 @@ fn show_rows(
 }
 
 fn opens_turn(state: &ThreadState, run_id: &RunId, item: &TurnItem) -> bool {
+    if state
+        .runs
+        .iter()
+        .any(|run| run.id == *run_id && run.steered_into().is_some())
+    {
+        return false;
+    }
     let first = state.turn_items.iter().find(|item| {
         item.kind == TurnItemKind::UserMessage
             && !item.is_sub_agent_message()
@@ -336,7 +347,7 @@ fn shows(item: &TurnItem, message: &MessageId) -> bool {
 fn show_item(
     ui: &mut Ui,
     item: &TurnItem,
-    rest: &[Entry<'_>],
+    (rest, ends_turn): (&[Entry<'_>], bool),
     state: &ThreadState,
     agents: &SubAgents<'_>,
     cx: &mut TimelineContext<'_>,
@@ -385,14 +396,10 @@ fn show_item(
             let narrates =
                 next.is_some_and(|row| row.on_rail() && row.run_id() == item.run_id.as_ref());
             let newest = item.parent_item_id.is_none()
-                && rest
-                    .iter()
-                    .all(|entry| matches!(entry, Entry::Checkpoint(_) | Entry::Origin(_)));
-            let ends_turn = item.parent_item_id.is_none()
-                && rest
-                    .iter()
-                    .find(|entry| matches!(entry, Entry::Item(_)))
-                    .is_none_or(|entry| entry.run_id() != item.run_id.as_ref());
+                && rest.iter().all(|entry| match entry {
+                    Entry::Checkpoint(_) | Entry::Origin(_) => true,
+                    _ => ends_turn && entry.run_id() == item.run_id.as_ref(),
+                });
             let place = if narrates {
                 ReplyPlace::Narration
             } else if newest {

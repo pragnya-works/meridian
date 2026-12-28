@@ -117,7 +117,12 @@ pub(super) struct Section {
     pub(super) entries: Vec<Entry>,
 }
 
-pub(super) fn sections(model: &AppModel, typed: &Typed, found: &[&MessageMatch]) -> Vec<Section> {
+pub(super) fn sections(
+    model: &AppModel,
+    typed: &Typed,
+    found: &[&MessageMatch],
+    branchable: bool,
+) -> Vec<Section> {
     let mut buffer = String::new();
     let mut matches = |text: &str| {
         typed
@@ -125,7 +130,7 @@ pub(super) fn sections(model: &AppModel, typed: &Typed, found: &[&MessageMatch])
             .as_ref()
             .is_none_or(|words| words.find(text, &mut buffer).is_some())
     };
-    let mut actions = actions(model);
+    let mut actions = actions(model, branchable);
     actions.retain(|action| {
         typed
             .words
@@ -242,7 +247,7 @@ pub(super) fn sections(model: &AppModel, typed: &Typed, found: &[&MessageMatch])
     sections
 }
 
-fn actions(model: &AppModel) -> Vec<Entry> {
+fn actions(model: &AppModel, branchable: bool) -> Vec<Entry> {
     let mut actions = vec![
         Entry::action(Target::OpenFolder, Icon::Folder, "Open folder"),
         Entry::action(Target::CustomModels, Icon::Sliders, "Custom models"),
@@ -255,7 +260,7 @@ fn actions(model: &AppModel) -> Vec<Entry> {
             Entry::action(Target::NewThread, Icon::Plus, "New thread"),
         );
     }
-    if model.can_branch() {
+    if branchable {
         let at = usize::from(!model.projects.is_empty());
         actions.insert(
             at,
