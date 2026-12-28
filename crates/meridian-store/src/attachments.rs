@@ -130,6 +130,24 @@ pub(super) fn save_attachments(
     Ok(())
 }
 
+pub(super) fn share_attachments(
+    tx: &Transaction<'_>,
+    from: &MessageId,
+    to: &MessageId,
+) -> StoreResult<()> {
+    if awaits_upgrade(tx)? {
+        while let Some(old) = old_attachment(tx, Some(from))? {
+            move_attachment(tx, &old)?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO attachment_refs(message_id,ordinal,sha256)
+         SELECT ?2,ordinal,sha256 FROM attachment_refs WHERE message_id=?1",
+        params![from.as_str(), to.as_str()],
+    )?;
+    Ok(())
+}
+
 fn save(
     tx: &Transaction<'_>,
     message_id: &MessageId,
@@ -180,24 +198,7 @@ pub(super) fn upgrade_next(connection: &mut Connection) -> StoreResult<Attachmen
     if !awaits_upgrade(&tx)? {
         return Ok(AttachmentUpgrade::Finished { unplaced: 0 });
     }
-    let next = tx
-        .query_row(
-            "SELECT old.rowid,old.message_id,old.ordinal,old.content,message.payload_json
-               FROM message_attachments old JOIN projection_messages message USING(message_id)
-              ORDER BY old.rowid LIMIT 1",
-            [],
-            |row| {
-                let content = row.get_ref(3)?.as_blob()?;
-                Ok(OldAttachment {
-                    row: row.get(0)?,
-                    message_id: row.get(1)?,
-                    ordinal: row.get(2)?,
-                    sha256: hash(content),
-                    message: row.get(4)?,
-                })
-            },
-        )
-        .optional()?;
+    let next = old_attachment(&tx, None)?;
     let done = match next {
         Some(old) => AttachmentUpgrade::Moved {
             mislabeled: move_attachment(&tx, &old)?,
@@ -216,6 +217,30 @@ struct OldAttachment {
     ordinal: i64,
     sha256: String,
     message: String,
+}
+
+fn old_attachment(
+    tx: &Transaction<'_>,
+    of: Option<&MessageId>,
+) -> StoreResult<Option<OldAttachment>> {
+    let found = tx.query_row(
+        "SELECT old.rowid,old.message_id,old.ordinal,old.content,message.payload_json
+           FROM message_attachments old JOIN projection_messages message USING(message_id)
+          WHERE ?1 IS NULL OR old.message_id=?1
+          ORDER BY old.rowid LIMIT 1",
+        params![of.map(MessageId::as_str)],
+        |row| {
+            let content = row.get_ref(3)?.as_blob()?;
+            Ok(OldAttachment {
+                row: row.get(0)?,
+                message_id: row.get(1)?,
+                ordinal: row.get(2)?,
+                sha256: hash(content),
+                message: row.get(4)?,
+            })
+        },
+    );
+    Ok(found.optional()?)
 }
 
 fn move_attachment(tx: &Transaction<'_>, old: &OldAttachment) -> StoreResult<Option<MessageId>> {

@@ -1,4 +1,4 @@
-use super::attachments::save_attachments;
+use super::attachments::{save_attachments, share_attachments};
 use super::deletion::delete_thread_tx;
 use super::projections::{
     upsert_checkpoint_tx, upsert_git_operation_tx, upsert_item_tx, upsert_message_tx,
@@ -61,6 +61,9 @@ pub(super) fn append_command_tx(
     }
 
     save_attachments(tx, command, files)?;
+    for copied in &decision.attachments {
+        share_attachments(tx, &copied.from, &copied.to)?;
+    }
 
     for effect in &decision.effects {
         let (run_id, effect_type) = match effect {

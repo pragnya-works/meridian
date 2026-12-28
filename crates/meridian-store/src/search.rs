@@ -5,7 +5,7 @@ use meridian_core::ids::{MessageId, ThreadId};
 use meridian_core::search::{SearchQuery, excerpt};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 const BUSY_WAIT: Duration = Duration::from_secs(5);
@@ -58,8 +58,10 @@ pub(super) fn search_messages(
     query: &SearchQuery,
     limit: usize,
 ) -> StoreResult<MessageMatches> {
+    let forks = forks_beside_their_source(connection)?;
     let mut statement = connection.prepare(
-        "SELECT thread_id,message_id,role,text,status FROM projection_messages ORDER BY rowid DESC",
+        "SELECT thread_id,message_id,role,text,status,created_at FROM projection_messages
+          ORDER BY rowid DESC",
     )?;
     let mut rows = statement.query([])?;
     let mut found = MessageMatches::default();
@@ -68,6 +70,11 @@ pub(super) fn search_messages(
     while let Some(row) = rows.next()? {
         let thread = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
         if threads.contains(thread) {
+            continue;
+        }
+        if let Some(forked_at) = forks.get(thread)
+            && row.get_ref(5)?.as_str().map_err(rusqlite::Error::from)? < forked_at.as_str()
+        {
             continue;
         }
         let role: MessageRole = serde_json::from_str(&row.get::<_, String>(2)?)?;
@@ -99,6 +106,17 @@ pub(super) fn search_messages(
         });
     }
     Ok(found)
+}
+
+fn forks_beside_their_source(connection: &Connection) -> StoreResult<HashMap<String, String>> {
+    let mut statement = connection.prepare(
+        "SELECT fork.thread_id,fork.created_at FROM projection_threads fork
+           JOIN projection_threads source
+             ON source.thread_id=fork.payload_json->>'$.forked_from.thread_id'
+          WHERE source.archived_at IS NULL",
+    )?;
+    let forks = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(forks.collect::<rusqlite::Result<_>>()?)
 }
 
 fn invalid(id: &str) -> StoreError {
