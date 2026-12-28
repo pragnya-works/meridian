@@ -389,9 +389,10 @@ fn show_item(
                     .iter()
                     .all(|entry| matches!(entry, Entry::Checkpoint(_) | Entry::Origin(_)));
             let ends_turn = item.parent_item_id.is_none()
-                && next.is_none_or(|entry| {
-                    !matches!(entry, Entry::Item(_)) || entry.run_id() != item.run_id.as_ref()
-                });
+                && rest
+                    .iter()
+                    .find(|entry| matches!(entry, Entry::Item(_)))
+                    .is_none_or(|entry| entry.run_id() != item.run_id.as_ref());
             let place = if narrates {
                 ReplyPlace::Narration
             } else if newest {

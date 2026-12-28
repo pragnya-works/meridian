@@ -208,13 +208,17 @@ fn actions(
             quiet(ui, "Reverted").on_hover_text("Taken back together with an earlier turn");
         }
         Standing::Reverted => {
-            if !archived && action(ui, "Undo", blocked).clicked() {
+            let theirs = state.is_inherited(&checkpoint.run_id);
+            if !archived && !theirs && action(ui, "Undo", blocked).clicked() {
                 cx.commands.push(ClientCommand::UndoRevert {
                     thread_id: checkpoint.thread_id.clone(),
                     checkpoint_id: checkpoint.id.clone(),
                 });
             }
-            quiet(ui, "Reverted");
+            let note = quiet(ui, "Reverted");
+            if theirs {
+                note.on_hover_text("Reverted in the original thread");
+            }
         }
         Standing::InPlace => {
             if !archived && checkpoint.can_revert() && action(ui, "Revert", blocked).clicked() {
