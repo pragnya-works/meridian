@@ -58,6 +58,7 @@ fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
         repo.to_str().unwrap(),
         &deleted,
         effects.worktrees.as_deref().unwrap(),
+        None,
     )
     .unwrap();
     std::fs::write(prepared.path.join("agent.txt"), "committed").unwrap();
