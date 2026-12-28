@@ -174,6 +174,9 @@ async fn a_branch_gets_the_project_files_even_if_its_original_is_gone_before_the
     let source = stage.fork(&original).await;
     isolate(&stage, &source, false).await;
     stage.say(&source, "in the project").await;
+    tokio::fs::write(stage.repo().join("project.txt"), "made since")
+        .await
+        .unwrap();
     isolate(&stage, &source, true).await;
     let onward = ThreadId::new();
     let point = ForkPoint::After {
@@ -207,6 +210,7 @@ async fn a_branch_gets_the_project_files_even_if_its_original_is_gone_before_the
     .await;
     stage.say(&onward, "onward").await;
     let folder = stage.folder(&onward).await;
+    assert_eq!(read(folder.join("project.txt")), "made since");
     assert_eq!(read(folder.join("README.md")), "base");
     assert!(!folder.join("draft.txt").exists());
 }
