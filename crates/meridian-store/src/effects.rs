@@ -49,6 +49,20 @@ pub(super) fn claim_effects(
                     AND (pin.thread_id=job.thread_id
                       OR json_extract(pin.input_json,'$.fork_id')=job.thread_id)
                 ))
+                AND (job.effect_type <> 'pin_fork_files' OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects asked JOIN projection_git_operations git
+                    ON git.operation_id=json_extract(asked.input_json,'$.operation_id')
+                   WHERE asked.thread_id=job.thread_id AND asked.effect_type='run_git_operation'
+                     AND asked.status IN ('pending','running') AND git.action='commit'
+                     AND asked.rowid < job.rowid
+                ))
+                AND (job.effect_type <> 'run_git_operation' OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects pin JOIN projection_git_operations git
+                    ON git.operation_id=json_extract(job.input_json,'$.operation_id')
+                   WHERE pin.thread_id=job.thread_id AND pin.effect_type='pin_fork_files'
+                     AND pin.status IN ('pending','running') AND git.action='commit'
+                     AND pin.rowid < job.rowid
+                ))
                 AND (job.effect_type NOT IN ('pin_fork_files','delete_thread_files') OR NOT EXISTS (
                   SELECT 1 FROM outbox_effects pin WHERE pin.effect_type='pin_fork_files'
                     AND pin.status IN ('pending','running')
