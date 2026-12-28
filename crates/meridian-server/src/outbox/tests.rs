@@ -33,8 +33,8 @@ fn git(cwd: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-#[tokio::test]
-async fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
+#[test]
+fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -87,7 +87,10 @@ async fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
             &["--git-dir", ".", "for-each-ref", "--format=%(refname)"],
         )
     };
-    let store = Store::open_in_memory().await.unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let store = runtime.block_on(Store::open_in_memory()).unwrap();
     let (photo, other) = (MessageId::new(), MessageId::new());
     std::fs::create_dir_all(temp.path().join("cache")).unwrap();
     let cached = |id: &MessageId| {
@@ -105,7 +108,7 @@ async fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
         None,
         "a worktree the client named is never removed"
     );
-    let delete = async |thread: &ThreadId, path: Option<&std::path::Path>, sent: &[&MessageId]| {
+    let delete = |thread: &ThreadId, path: Option<&std::path::Path>, sent: &[&MessageId]| {
         let deleted = DeletedThread {
             thread_id: thread.clone(),
             project_id: project.clone(),
@@ -113,11 +116,10 @@ async fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
             attachment_message_ids: sent.iter().map(|id| (*id).clone()).collect(),
             attachment_hashes: Default::default(),
         };
-        delete_thread_files(effects.clone(), &store, &cache, deleted)
-            .await
-            .unwrap();
+        let deletion = delete_thread_files(effects.clone(), &store, &cache, deleted);
+        runtime.block_on(deletion).unwrap();
     };
-    delete(&deleted, Some(&prepared.path), &[&photo]).await;
+    delete(&deleted, Some(&prepared.path), &[&photo]);
 
     assert!(!prepared.path.exists());
     assert!(!git(&repo, &["worktree", "list"]).contains(deleted.as_str()));
@@ -133,7 +135,7 @@ async fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
     assert!(cached(&other).exists());
     assert!(user_checkout.exists());
 
-    delete(&kept, None, &[]).await;
+    delete(&kept, None, &[]);
     assert!(
         !temp
             .path()
@@ -141,7 +143,7 @@ async fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
             .join(project.as_str())
             .exists()
     );
-    delete(&deleted, Some(&prepared.path), &[&photo]).await;
+    delete(&deleted, Some(&prepared.path), &[&photo]);
 }
 
 struct StartRecorder(Arc<std::sync::atomic::AtomicBool>);
