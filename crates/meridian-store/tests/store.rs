@@ -6,6 +6,8 @@ mod fork;
 mod ordering;
 #[path = "store/outbox.rs"]
 mod outbox;
+#[path = "store/streamed.rs"]
+mod streamed;
 
 use chrono::{TimeZone, Utc};
 use meridian_core::domain::{

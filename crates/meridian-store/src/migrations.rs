@@ -34,6 +34,13 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         CREATE INDEX IF NOT EXISTS idx_events_type_sequence ON events(event_type, sequence);
         CREATE INDEX IF NOT EXISTS idx_message_events_run ON events(run_id, sequence) WHERE event_type='message.updated';
 
+        CREATE TABLE IF NOT EXISTS streamed_snapshots (
+          entity_id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          latest_sequence INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_streamed_snapshots_thread ON streamed_snapshots(thread_id);
+
         CREATE TABLE IF NOT EXISTS command_receipts (
           command_id TEXT PRIMARY KEY,
           command_type TEXT NOT NULL,

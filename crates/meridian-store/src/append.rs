@@ -5,6 +5,7 @@ use super::projections::{
     upsert_message_tx, upsert_run_tx, upsert_runtime_request_tx, upsert_thread_tx,
 };
 use super::protocol::{AppendOutcome, StoreResult};
+use super::streamed::replace_last_snapshot;
 use super::{command_thread_id, rfc3339};
 use chrono::Utc;
 use meridian_core::orchestration::{
@@ -58,6 +59,7 @@ pub(super) fn append_command_tx(
             first_sequence = sequence;
         }
         last_sequence = sequence;
+        replace_last_snapshot(tx, event, sequence)?;
         apply_projection(tx, event)?;
     }
 
