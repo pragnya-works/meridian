@@ -2,14 +2,12 @@ use super::OutboxWorker;
 use crate::actor::{RuntimeRequest, submit_command};
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::turn_events::{TurnOrigin, coalesce, provider_event_command};
-use crate::worktree::{self, Origin, PreparedWorktree};
+use crate::worktree::{self, Files, PreparedWorktree};
 use crate::{turn_context, turn_snapshots};
-use meridian_core::domain::{Project, RunStatus, Thread};
+use meridian_core::domain::{RunStatus, ThreadState};
 use meridian_core::ids::{CommandId, MessageId, RunId, ThreadId};
 use meridian_core::orchestration::{CommandRejection, OrchestrationCommand, TerminalRunStatus};
 use meridian_provider::ProviderTurnRequest;
-use meridian_store::Store;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -86,11 +84,12 @@ impl OutboxWorker {
                     "worktree isolation requires a configured data directory".to_owned(),
                 ));
             };
-            let origin = fork_origin(&store, &thread, &project).await?;
+            let files = starting_files(&state, &run_id);
+            let roots = root.clone();
             let workspace = project.workspace_root.clone();
             let prepare_thread = thread_id.clone();
             let prepared = tokio::task::spawn_blocking(move || {
-                worktree::prepare(&workspace, &prepare_thread, &root, origin.as_ref())
+                worktree::prepare(&workspace, &prepare_thread, &root, files)
             })
             .await
             .map_err(|error| RuntimeError::Worktree(error.to_string()))?
@@ -114,6 +113,7 @@ impl OutboxWorker {
             .await?;
             thread.branch = Some(branch);
             thread.worktree_path = Some(path);
+            release_copy(roots, thread_id.clone()).await;
         }
         let items = state.own_items().cloned().collect();
         turn_snapshots::before_turn(&workspace_effects, &project, &thread, &run_id, items).await;
@@ -264,30 +264,26 @@ impl OutboxWorker {
     }
 }
 
-async fn fork_origin(
-    store: &Store,
-    thread: &Thread,
-    project: &Project,
-) -> RuntimeResult<Option<Origin>> {
-    let mut seen = HashSet::new();
-    let mut origin = thread.forked_from.clone();
-    while let Some(from) = origin.take() {
-        let folder = match store.get_thread(from.thread_id.clone()).await? {
-            Some(source) => match source.worktree_path {
-                Some(path) => Some(PathBuf::from(path)),
-                None if !source.worktree_isolation => Some(project.workspace_root.clone().into()),
-                None if source.forked_from.is_some() && seen.insert(from.thread_id.clone()) => {
-                    origin = source.forked_from;
-                    continue;
-                }
-                None => None,
-            },
-            None => None,
-        };
-        return Ok(Some(Origin {
-            thread_id: from.thread_id,
-            folder,
-        }));
+async fn release_copy(worktrees: PathBuf, thread_id: ThreadId) {
+    let released =
+        tokio::task::spawn_blocking(move || worktree::release_pin(&worktrees, &thread_id)).await;
+    if let Ok(Err(error)) = released {
+        tracing::warn!(%error, "failed to drop the files a branch started from");
     }
-    Ok(None)
+}
+
+fn starting_files(state: &ThreadState, run_id: &RunId) -> Files {
+    let origin = state
+        .thread
+        .as_ref()
+        .and_then(|thread| thread.forked_from.as_ref());
+    let ran = state
+        .runs
+        .iter()
+        .any(|run| run.id != *run_id && !run.is_inherited() && run.started_at.is_some());
+    match origin {
+        Some(origin) if origin.own_worktree => Files::Pinned,
+        Some(_) if !ran => Files::Project,
+        _ => Files::Committed,
+    }
 }

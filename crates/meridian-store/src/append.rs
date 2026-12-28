@@ -87,6 +87,7 @@ pub(super) fn append_command_tx(
             }
             EffectIntent::GenerateThreadTitle { .. } => (None, "generate_thread_title"),
             EffectIntent::CloseProviderSession { .. } => (None, "close_provider_session"),
+            EffectIntent::PinForkFiles { .. } => (None, "pin_fork_files"),
             EffectIntent::DeleteThreadFiles { .. } => (None, "delete_thread_files"),
             EffectIntent::RunGitOperation { .. } => (None, "run_git_operation"),
             EffectIntent::RevertFiles { .. } => (None, "revert_files"),
@@ -108,6 +109,7 @@ pub(super) fn append_command_tx(
             | EffectIntent::CaptureCheckpoint { thread_id, .. }
             | EffectIntent::GenerateThreadTitle { thread_id, .. }
             | EffectIntent::CloseProviderSession { thread_id, .. }
+            | EffectIntent::PinForkFiles { thread_id, .. }
             | EffectIntent::DeleteThreadFiles { thread_id, .. }
             | EffectIntent::DeliverUserInput { thread_id, .. }
             | EffectIntent::RevertFiles { thread_id, .. }

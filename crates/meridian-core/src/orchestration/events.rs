@@ -126,6 +126,13 @@ pub enum EffectIntent {
         thread_id: ThreadId,
         provider_instance_id: String,
     },
+    PinForkFiles {
+        thread_id: ThreadId,
+        fork_id: ThreadId,
+        project_id: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
     DeleteThreadFiles {
         thread_id: ThreadId,
         project_id: ProjectId,

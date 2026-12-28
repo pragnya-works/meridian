@@ -58,7 +58,7 @@ fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
         repo.to_str().unwrap(),
         &deleted,
         effects.worktrees.as_deref().unwrap(),
-        None,
+        worktree::Files::Committed,
     )
     .unwrap();
     std::fs::write(prepared.path.join("agent.txt"), "committed").unwrap();
@@ -319,4 +319,38 @@ async fn a_turn_claimed_before_a_commit_waits_for_the_commit() {
     worker.clone().execute(claimed.remove(0)).await;
     assert!(started.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(run_status().await, RunStatus::Completed);
+}
+
+#[test]
+fn deleting_a_thread_drops_the_copy_it_never_used() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["commit", "-qm", "base", "--allow-empty"]);
+    std::fs::write(repo.join("draft.txt"), "uncommitted").unwrap();
+    git(&repo, &["init", "-q", "library"]);
+    std::fs::write(repo.join("library/code.rs"), "inside").unwrap();
+    let effects = WorkspaceEffects {
+        worktrees: Some(temp.path().join("worktrees")),
+        ..WorkspaceEffects::default()
+    };
+    let roots = effects.worktrees.as_deref().unwrap();
+    let cache = AttachmentCache::new(Some(temp.path().join("cache"))).unwrap();
+    let source = worktree::Source {
+        thread_id: ThreadId::new(),
+        folder: None,
+    };
+    let fork = ThreadId::new();
+    worktree::pin(&repo, roots, &source, &fork).unwrap();
+    let kept = || git(&repo, &["for-each-ref", "refs/meridian/carry"]);
+    assert!(kept().contains(fork.as_str()));
+
+    for _ in 0..2 {
+        delete_thread_files(&effects, &cache, &fork, &ProjectId::new(), None, &[]).unwrap();
+        assert_eq!(kept(), "");
+        assert_eq!(std::fs::read_dir(roots).unwrap().count(), 0);
+    }
 }

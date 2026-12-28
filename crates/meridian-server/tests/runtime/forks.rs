@@ -22,7 +22,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
-const WRITTEN: &str = "nested-repo/src/lib.rs";
+pub(super) const WRITTEN: &str = "nested-repo/src/lib.rs";
 
 struct ShellProvider;
 
@@ -76,13 +76,13 @@ impl ProviderDriver for ShellProvider {
     }
 }
 
-struct Stage {
-    directory: tempfile::TempDir,
-    project_id: ProjectId,
-    runtime: Runtime,
+pub(super) struct Stage {
+    pub(super) directory: tempfile::TempDir,
+    pub(super) project_id: ProjectId,
+    pub(super) runtime: Runtime,
 }
 
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(super) fn git(cwd: &Path, args: &[&str]) -> String {
     let mut command = std::process::Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
@@ -94,7 +94,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-async fn open(directory: &Path) -> Runtime {
+pub(super) async fn open(directory: &Path) -> Runtime {
     let store = Store::open(directory.join("state.sqlite")).await.unwrap();
     let mut providers = ProviderRegistry::default();
     providers.register(Arc::new(FileWritingProvider("writer")));
@@ -105,7 +105,7 @@ async fn open(directory: &Path) -> Runtime {
 }
 
 impl Stage {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let repo = directory.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -132,15 +132,15 @@ impl Stage {
         }
     }
 
-    fn repo(&self) -> PathBuf {
+    pub(super) fn repo(&self) -> PathBuf {
         self.directory.path().join("repo")
     }
 
-    async fn thread(&self, text: &str, isolated: bool) -> ThreadId {
+    pub(super) async fn thread(&self, text: &str, isolated: bool) -> ThreadId {
         self.thread_with("writer", text, isolated).await
     }
 
-    async fn thread_with(&self, agent: &str, text: &str, isolated: bool) -> ThreadId {
+    pub(super) async fn thread_with(&self, agent: &str, text: &str, isolated: bool) -> ThreadId {
         let thread_id = ThreadId::new();
         self.runtime
             .create_thread(CreateThreadInput {
@@ -170,15 +170,19 @@ impl Stage {
         thread_id
     }
 
-    async fn state(&self, thread: &ThreadId) -> ThreadState {
+    pub(super) async fn state(&self, thread: &ThreadId) -> ThreadState {
         self.runtime.load_thread(thread.clone()).await.unwrap()
     }
 
-    async fn summary(&self, thread: &ThreadId) -> Thread {
+    pub(super) async fn summary(&self, thread: &ThreadId) -> Thread {
         self.state(thread).await.thread.unwrap()
     }
 
-    async fn wait(&self, thread: &ThreadId, done: impl Fn(&ThreadState) -> bool) -> ThreadState {
+    pub(super) async fn wait(
+        &self,
+        thread: &ThreadId,
+        done: impl Fn(&ThreadState) -> bool,
+    ) -> ThreadState {
         let mut events = self.runtime.subscribe_events();
         let waiting = async {
             loop {
@@ -196,7 +200,7 @@ impl Stage {
         waited.expect("the thread did not settle")
     }
 
-    async fn settled(&self, thread: &ThreadId, turns: usize) -> ThreadState {
+    pub(super) async fn settled(&self, thread: &ThreadId, turns: usize) -> ThreadState {
         let state = self.wait(thread, |state| state.checkpoints.len() == turns);
         let state = state.await;
         let last = state.runs.last().unwrap();
@@ -204,7 +208,7 @@ impl Stage {
         state
     }
 
-    async fn say(&self, thread: &ThreadId, text: &str) {
+    pub(super) async fn say(&self, thread: &ThreadId, text: &str) {
         let turns = self.state(thread).await.checkpoints.len() + 1;
         self.runtime
             .dispatch_message(DispatchMessageInput {
@@ -217,12 +221,12 @@ impl Stage {
         self.settled(thread, turns).await;
     }
 
-    async fn fork(&self, thread: &ThreadId) -> ThreadId {
+    pub(super) async fn fork(&self, thread: &ThreadId) -> ThreadId {
         let run_id = self.state(thread).await.runs[0].id.clone();
         self.fork_after(thread, run_id).await
     }
 
-    async fn fork_after(&self, thread: &ThreadId, run_id: RunId) -> ThreadId {
+    pub(super) async fn fork_after(&self, thread: &ThreadId, run_id: RunId) -> ThreadId {
         let fork = ThreadId::new();
         let point = ForkPoint::After { run_id };
         let forked = self
@@ -232,18 +236,18 @@ impl Stage {
         fork
     }
 
-    async fn folder(&self, thread: &ThreadId) -> PathBuf {
+    pub(super) async fn folder(&self, thread: &ThreadId) -> PathBuf {
         PathBuf::from(self.summary(thread).await.worktree_path.unwrap())
     }
 
-    async fn delete(&self, thread: &ThreadId) {
+    pub(super) async fn delete(&self, thread: &ThreadId) {
         let archive = self.runtime.set_thread_archived(thread.clone(), true);
         archive.await.unwrap();
         self.runtime.delete_thread(thread.clone()).await.unwrap();
     }
 }
 
-fn read(path: impl AsRef<Path>) -> String {
+pub(super) fn read(path: impl AsRef<Path>) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 

@@ -4,6 +4,8 @@ mod agents;
 mod deletion;
 #[path = "runtime/durability.rs"]
 mod durability;
+#[path = "runtime/fork_files.rs"]
+mod fork_files;
 #[path = "runtime/forks.rs"]
 mod forks;
 #[path = "runtime/titles.rs"]

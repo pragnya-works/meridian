@@ -1,10 +1,17 @@
 mod carry;
 
-pub use carry::Origin;
+pub(crate) use carry::{Source, pin, refuse as refuse_pin, release as release_pin};
 use meridian_core::ids::ThreadId;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Files {
+    Committed,
+    Pinned,
+    Project,
+}
 
 pub struct PreparedWorktree {
     pub branch: String,
@@ -43,7 +50,7 @@ pub fn prepare(
     workspace_root: &str,
     thread_id: &ThreadId,
     worktree_root: &Path,
-    origin: Option<&Origin>,
+    files: Files,
 ) -> Result<PreparedWorktree, String> {
     let root_output = git(Path::new(workspace_root), &["rev-parse", "--show-toplevel"])?;
     let repo_root = PathBuf::from(root_output.trim());
@@ -57,7 +64,7 @@ pub fn prepare(
         if git(&path, &["rev-parse", "--is-inside-work-tree"]).is_ok() {
             let current = git(&path, &["branch", "--show-current"])?;
             if current.trim() == branch {
-                carry::finish(&path, thread_id)?;
+                carry::finish(&path, worktree_root, thread_id)?;
                 return Ok(PreparedWorktree { branch, path });
             }
             return Err(format!(
@@ -80,11 +87,12 @@ pub fn prepare(
 
     let branch_ref = format!("refs/heads/{branch}");
     let branch_exists = git(&repo_root, &["show-ref", "--verify", &branch_ref]).is_ok();
-    let start = match origin.filter(|_| !branch_exists) {
-        Some(origin) => carry::start_from(&repo_root, origin, thread_id, worktree_root)?,
-        None => None,
+    let start = if branch_exists {
+        None
+    } else {
+        starting_commit(&repo_root, worktree_root, thread_id, files)?
     };
-    let commit = start.as_ref().map_or("HEAD", |start| &start.commit);
+    let commit = start.as_deref().unwrap_or("HEAD");
     let args = if branch_exists {
         vec!["worktree", "add", path.to_str().unwrap_or(""), &branch]
     } else {
@@ -98,10 +106,24 @@ pub fn prepare(
         ]
     };
     git(&repo_root, &args)?;
-    if start.is_some_and(|start| start.unsaved) {
-        carry::finish(&path, thread_id)?;
-    }
+    carry::finish(&path, worktree_root, thread_id)?;
     Ok(PreparedWorktree { branch, path })
+}
+
+fn starting_commit(
+    repository: &Path,
+    worktrees: &Path,
+    thread: &ThreadId,
+    files: Files,
+) -> Result<Option<String>, String> {
+    if files == Files::Project {
+        carry::pin_project(repository, worktrees, thread).map_err(|error| carry::failed(&error))?;
+    }
+    let pinned = carry::pinned(repository, worktrees, thread)?;
+    if pinned.is_none() && files == Files::Pinned {
+        return Err(carry::failed("no copy of them was kept"));
+    }
+    Ok(pinned)
 }
 
 fn managed_branch(thread_id: &ThreadId) -> String {
@@ -170,6 +192,11 @@ fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn git_with(cwd: &Path, args: &[&str], envs: &[(&str, &OsStr)]) -> Result<String, String> {
+    String::from_utf8(git_bytes(cwd, args, envs)?)
+        .map_err(|error| format!("git output was not UTF-8: {error}"))
+}
+
+fn git_bytes(cwd: &Path, args: &[&str], envs: &[(&str, &OsStr)]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command.args(args).current_dir(cwd);
     for key in crate::git::SCRUBBED_ENV {
@@ -180,8 +207,7 @@ fn git_with(cwd: &Path, args: &[&str], envs: &[(&str, &OsStr)]) -> Result<String
         .output()
         .map_err(|error| format!("failed to run git {}: {error}", args.join(" ")))?;
     if output.status.success() {
-        String::from_utf8(output.stdout)
-            .map_err(|error| format!("git output was not UTF-8: {error}"))
+        Ok(output.stdout)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if stderr.is_empty() {
@@ -225,7 +251,7 @@ mod tests {
 
         let id = ThreadId::new();
         let roots = temp.path().join("worktrees");
-        let first = prepare(repo.to_str().unwrap(), &id, &roots, None).unwrap();
+        let first = prepare(repo.to_str().unwrap(), &id, &roots, Files::Committed).unwrap();
         assert_eq!(first.branch, format!("meridian/{id}"));
         assert_eq!(
             std::fs::read_to_string(first.path.join("file.txt")).unwrap(),
@@ -234,7 +260,7 @@ mod tests {
         std::fs::write(first.path.join("agent.txt"), "isolated").unwrap();
         assert!(!repo.join("agent.txt").exists());
 
-        let second = prepare(repo.to_str().unwrap(), &id, &roots, None).unwrap();
+        let second = prepare(repo.to_str().unwrap(), &id, &roots, Files::Committed).unwrap();
         assert_eq!(second.path, first.path);
         assert!(second.path.join("agent.txt").exists());
 
@@ -266,7 +292,13 @@ mod tests {
         assert!(!has_unsaved_work(&missing));
         remove(&missing).unwrap();
 
-        let clean = prepare(repo.to_str().unwrap(), &ThreadId::new(), &roots, None).unwrap();
+        let clean = prepare(
+            repo.to_str().unwrap(),
+            &ThreadId::new(),
+            &roots,
+            Files::Committed,
+        )
+        .unwrap();
         assert!(!has_unsaved_work(&clean.path));
         std::fs::write(clean.path.join("untracked.txt"), "new").unwrap();
         assert!(has_unsaved_work(&clean.path));
@@ -274,7 +306,13 @@ mod tests {
         assert!(!clean.path.exists());
         assert!(git_ok(&repo, &["branch", "--list", &clean.branch]).contains(&clean.branch));
 
-        let stranded = prepare(repo.to_str().unwrap(), &ThreadId::new(), &roots, None).unwrap();
+        let stranded = prepare(
+            repo.to_str().unwrap(),
+            &ThreadId::new(),
+            &roots,
+            Files::Committed,
+        )
+        .unwrap();
         std::fs::rename(&repo, temp.path().join("moved")).unwrap();
         assert!(
             has_unsaved_work(&stranded.path),
