@@ -93,12 +93,12 @@ pub(super) fn upsert_run_tx(tx: &rusqlite::Transaction<'_>, run: &Run) -> StoreR
 pub(super) fn upsert_item_tx(tx: &rusqlite::Transaction<'_>, item: &TurnItem) -> StoreResult<()> {
     tx.execute(
         "INSERT INTO projection_turn_items(item_id,thread_id,run_id,ordinal,kind,status,title,text,created_at,updated_at,payload_json)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,?8,?9,?10)
          ON CONFLICT(item_id) DO UPDATE SET run_id=excluded.run_id,ordinal=excluded.ordinal,kind=excluded.kind,status=excluded.status,title=excluded.title,
            text=excluded.text,updated_at=excluded.updated_at,payload_json=excluded.payload_json",
         params![
             item.id.to_string(), item.thread_id.to_string(), item.run_id.as_ref().map(ToString::to_string), item.ordinal,
-            serde_json::to_string(&item.kind)?, serde_json::to_string(&item.status)?, item.title, item.text,
+            serde_json::to_string(&item.kind)?, serde_json::to_string(&item.status)?, item.title,
             rfc3339(item.created_at), rfc3339(item.updated_at), serde_json::to_string(item)?
         ],
     )?;
