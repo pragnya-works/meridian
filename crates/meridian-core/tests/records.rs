@@ -100,13 +100,13 @@ impl Chat {
 fn messages_stay_in_the_order_they_are_saved_in_whatever_order_they_arrive() {
     let mut chat = Chat::new();
     chat.message("msg_c", 5_000, "c");
-    chat.message("msg_e", 9_000, "e");
-    chat.message("msg_a", 1_000, "a");
+    chat.message("msg_a", 9_000, "the last, though its id is the first");
+    chat.message("msg_e", 1_000, "the first, though its id is the last");
     chat.message("msg_d", 5_900, "same microsecond as c, so by id");
     chat.message("msg_b", 5_999, "same microsecond as c, so by id");
     let ids = chat.messages().into_iter().map(|(id, _)| id);
     let ids = ids.collect::<Vec<_>>();
-    assert_eq!(ids, ["msg_a", "msg_b", "msg_c", "msg_d", "msg_e"]);
+    assert_eq!(ids, ["msg_e", "msg_b", "msg_c", "msg_d", "msg_a"]);
     chat.message("msg_c", 5_000, "changed");
     assert_eq!(chat.messages()[2], ("msg_c", "changed"));
     assert_eq!(chat.messages().len(), 5);
