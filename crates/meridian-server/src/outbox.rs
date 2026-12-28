@@ -190,12 +190,13 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
             fork_id,
             project_id,
             folder,
+            in_project,
         } => {
             let source = Source {
                 thread_id,
                 folder: folder.map(Into::into),
             };
-            files::pin_fork_files(worker, source, fork_id, project_id).await
+            files::pin_fork_files(worker, source, in_project, fork_id, project_id).await
         }
         EffectIntent::DeleteThreadFiles {
             thread_id,

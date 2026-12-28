@@ -132,6 +132,8 @@ pub enum EffectIntent {
         project_id: ProjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        in_project: bool,
     },
     DeleteThreadFiles {
         thread_id: ThreadId,

@@ -76,6 +76,7 @@ pub(super) fn fork_thread(
             fork_id: fork_id.clone(),
             project_id: source.project_id.clone(),
             folder: source.worktree_path.clone(),
+            in_project: source.worktree_path.is_none() && state.own_started_runs().next().is_some(),
         });
     Ok(CommandDecision {
         events: kinds

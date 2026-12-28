@@ -223,6 +223,33 @@ fn only_the_turns_a_branch_ran_itself_count_as_started_by_it() {
 }
 
 #[test]
+fn a_branch_is_told_when_the_original_worked_in_the_project_folder() {
+    let mut chat = branch_of_one_turn();
+    let inherited = chat.state.runs[0].id.clone();
+    let copied_from = |chat: &Chat| {
+        let point = ForkPoint::After {
+            run_id: inherited.clone(),
+        };
+        let decision = chat.try_fork(point).unwrap().1;
+        let [
+            EffectIntent::PinForkFiles {
+                folder, in_project, ..
+            },
+        ] = &decision.effects[..]
+        else {
+            panic!("a branch copies files once");
+        };
+        (folder.clone(), *in_project)
+    };
+    assert_eq!(copied_from(&chat), (None, false));
+    chat.turn("work of its own");
+    assert_eq!(copied_from(&chat), (None, true));
+    let worktree = Some("/worktrees/branch".to_owned());
+    chat.state.thread.as_mut().unwrap().worktree_path = worktree.clone();
+    assert_eq!(copied_from(&chat), (worktree, false));
+}
+
+#[test]
 fn a_branch_whose_origin_was_forgotten_is_still_told_its_files_were_not_rewound() {
     let mut fork = branch_of_one_turn();
     fork.state.thread.as_mut().unwrap().forked_from = None;

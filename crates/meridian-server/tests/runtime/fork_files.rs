@@ -168,6 +168,50 @@ async fn a_branch_that_worked_in_the_project_folder_leaves_its_first_copy_behind
 }
 
 #[tokio::test]
+async fn a_branch_gets_the_project_files_even_if_its_original_is_gone_before_the_copy() {
+    let mut stage = Stage::new().await;
+    let (original, _) = unsaved_original(&stage).await;
+    let source = stage.fork(&original).await;
+    isolate(&stage, &source, false).await;
+    stage.say(&source, "in the project").await;
+    isolate(&stage, &source, true).await;
+    let onward = ThreadId::new();
+    let point = ForkPoint::After {
+        run_id: stage.state(&source).await.runs[0].id.clone(),
+    };
+    let commands = [
+        OrchestrationCommand::ThreadFork {
+            command_id: CommandId::new(),
+            thread_id: source.clone(),
+            fork_id: onward.clone(),
+            point,
+        },
+        OrchestrationCommand::ThreadArchive {
+            command_id: CommandId::new(),
+            thread_id: source.clone(),
+            archived: true,
+        },
+        OrchestrationCommand::ThreadDelete {
+            command_id: CommandId::new(),
+            thread_id: source.clone(),
+            archived_before: None,
+        },
+    ];
+    restart(&mut stage, async |store| {
+        for command in commands {
+            let state = store.load_thread(source.clone()).await.unwrap();
+            let decision = Orchestrator::decide(&state, &command, chrono::Utc::now()).unwrap();
+            store.append_command(command, decision).await.unwrap();
+        }
+    })
+    .await;
+    stage.say(&onward, "onward").await;
+    let folder = stage.folder(&onward).await;
+    assert_eq!(read(folder.join("README.md")), "base");
+    assert!(!folder.join("draft.txt").exists());
+}
+
+#[tokio::test]
 async fn a_copy_left_behind_by_a_crash_is_dropped_on_the_next_turn() {
     let stage = Stage::new().await;
     let (original, _) = unsaved_original(&stage).await;
