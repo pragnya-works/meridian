@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 #[path = "store/deletion.rs"]
 mod deletion;
 #[path = "store/fork.rs"]

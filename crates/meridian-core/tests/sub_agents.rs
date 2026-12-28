@@ -120,18 +120,27 @@ impl Turn {
     }
 
     fn ask(&mut self, parent: Option<&TurnItemId>) -> RuntimeRequest {
+        let request_id = RuntimeRequestId::new();
         self.apply(OrchestrationCommand::ProviderPermissionRequest {
             command_id: CommandId::new(),
             thread_id: self.thread_id.clone(),
             run_id: self.run_id.clone(),
-            request_id: RuntimeRequestId::new(),
+            request_id: request_id.clone(),
             parent_item_id: parent.cloned(),
             kind: ProviderRequestKind::Command,
             prompt: "Run `make`".into(),
             payload: None,
         })
         .unwrap();
-        self.state.runtime_requests.last().unwrap().clone()
+        self.request(&request_id).clone()
+    }
+
+    fn request(&self, id: &RuntimeRequestId) -> &RuntimeRequest {
+        self.state
+            .runtime_requests
+            .iter()
+            .find(|request| request.id == *id)
+            .unwrap()
     }
 
     fn finish(&mut self, status: TerminalRunStatus) {
@@ -247,7 +256,7 @@ fn a_request_names_its_sub_agent_and_survives_an_unknown_one() {
         decision: PermissionDecision::Accept,
     })
     .unwrap();
-    let resolved = turn.state.runtime_requests.last().unwrap();
+    let resolved = turn.request(&request.id);
     assert_eq!(resolved.decision, Some(PermissionDecision::Accept));
     assert_eq!(resolved.parent_item_id, Some(launch));
 }

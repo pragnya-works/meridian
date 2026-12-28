@@ -1,5 +1,6 @@
 use super::AttachmentCache;
 use crate::database_lock::DatabaseLock;
+use meridian_core::ids::MessageId;
 use meridian_store::{AttachmentUpgrade, Store};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -15,8 +16,8 @@ pub(crate) async fn run(
         match store.upgrade_next_attachment().await {
             Ok(AttachmentUpgrade::Moved { mislabeled }) => {
                 moved += 1;
-                if let Some(message_id) = mislabeled {
-                    tracing::warn!(%message_id, "a saved attachment is not the file its message describes");
+                if let Some(message_id) = &mislabeled {
+                    warn_mislabeled(message_id);
                 }
             }
             Ok(AttachmentUpgrade::Finished { unplaced }) => {
@@ -37,4 +38,8 @@ pub(crate) async fn run(
             }
         }
     }
+}
+
+pub(crate) fn warn_mislabeled(message_id: &MessageId) {
+    tracing::warn!(%message_id, "a saved attachment is not the file its message describes");
 }

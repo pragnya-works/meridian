@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 use super::*;
 use crate::attachments::upgrade;
 use crate::database_lock::DatabaseLock;

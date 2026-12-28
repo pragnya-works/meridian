@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 import tomllib
@@ -25,8 +24,6 @@ CORE_FORBIDDEN = {
     "image",
 }
 HANDLER_LIMIT = 80
-THREAD_WRITER = "actor.rs"
-THREAD_WRITE = re.compile(r"\.\s*append_command(_with_files)?\s*\(")
 
 
 def run_bytes(*args: str) -> bytes:
@@ -148,23 +145,6 @@ def check_transport_handlers(errors: list[str]) -> None:
             )
 
 
-def is_test_source(path: Path) -> bool:
-    return path.name == "tests.rs" or "tests" in path.parts
-
-
-def check_single_thread_writer(errors: list[str]) -> None:
-    source = ROOT / "crates/meridian-server/src"
-    for path in sorted(source.rglob("*.rs")):
-        relative = path.relative_to(source)
-        if str(relative) == THREAD_WRITER or is_test_source(relative):
-            continue
-        if THREAD_WRITE.search(path.read_text()):
-            errors.append(
-                f"crates/meridian-server/src/{relative} saves commands itself; "
-                f"only {THREAD_WRITER} may, because it keeps working threads in memory"
-            )
-
-
 def check_file_ratchet(errors: list[str], explicit_base: str | None = None) -> None:
     try:
         base = base_ref(explicit_base)
@@ -215,7 +195,6 @@ def main() -> int:
     errors: list[str] = []
     check_core_purity(errors)
     check_transport_handlers(errors)
-    check_single_thread_writer(errors)
     check_file_ratchet(errors, args.base)
     if errors:
         for error in errors:

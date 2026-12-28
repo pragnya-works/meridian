@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 #[path = "reverts/app.rs"]
 mod app;
 

@@ -1,9 +1,12 @@
+#![expect(clippy::disallowed_methods)]
+
 use super::*;
-use chrono::TimeDelta;
+use chrono::{DateTime, TimeDelta, Utc};
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode};
 use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId};
 use meridian_core::orchestration::{OrchestrationCommand as Command, Orchestrator};
 use meridian_store::Store;
+use serde_json::{Value, json};
 
 const NOW: DateTime<Utc> = DateTime::<Utc>::UNIX_EPOCH;
 
@@ -46,7 +49,7 @@ fn start(thread_id: &ThreadId, run_id: RunId) -> Command {
     }
 }
 
-fn thread(bytes: usize, working: bool) -> (ThreadId, LiveThread) {
+fn thread(working: bool) -> (ThreadId, LiveThread) {
     let thread_id = ThreadId::new();
     let mut state = ThreadState::default();
     let run = |state: &mut ThreadState, command: Command| {
@@ -60,8 +63,7 @@ fn thread(bytes: usize, working: bool) -> (ThreadId, LiveThread) {
         let run_id = state.runs[0].id.clone();
         run(&mut state, start(&thread_id, run_id));
     }
-    let loaded = LoadedThread { state, bytes };
-    (thread_id, LiveThread::from(loaded))
+    (thread_id, LiveThread::from(state))
 }
 
 fn small_memory() -> LiveThreads {
@@ -73,7 +75,8 @@ fn small_memory() -> LiveThreads {
 
 impl LiveThreads {
     fn admit(&mut self, bytes: usize, now: Instant) -> ThreadId {
-        let (thread_id, thread) = thread(bytes, true);
+        let (thread_id, mut thread) = thread(true);
+        thread.bytes = bytes;
         self.keep(thread_id.clone(), thread, now);
         thread_id
     }
@@ -87,13 +90,13 @@ impl LiveThreads {
 fn only_threads_with_an_agent_at_work_stay_in_memory() {
     let mut live = LiveThreads::default();
     let now = Instant::now();
-    let (waiting, thread_waiting) = thread(1, false);
+    let (waiting, thread_waiting) = thread(false);
     live.keep(waiting.clone(), thread_waiting, now);
     assert!(
         !live.holds(&waiting),
         "a queued message alone keeps nothing"
     );
-    let empty = LiveThread::from(LoadedThread::default());
+    let empty = LiveThread::from(ThreadState::default());
     live.keep(ThreadId::new(), empty, now);
     assert!(live.kept.is_empty());
 
@@ -122,7 +125,7 @@ fn memory_is_bounded_and_busy_threads_are_not_pushed_out() {
     let fourth = live.admit(50, start + QUIET);
     assert!(live.holds(&fourth) && live.holds(&second));
     assert!(!live.holds(&first), "the quiet one makes room");
-    let held = live.kept.values().map(|kept| kept.thread.bytes());
+    let held = live.kept.values().map(|kept| kept.thread.bytes);
     assert_eq!(held.sum::<usize>(), 90);
 }
 
@@ -137,20 +140,69 @@ fn a_thread_larger_than_the_whole_budget_is_kept_while_it_is_alone() {
 }
 
 #[test]
-fn a_thread_is_read_again_once_its_size_is_a_guess() {
-    let mut live = LiveThreads::default();
+fn threads_give_way_only_to_one_that_costs_more_to_read_than_all_of_them() {
     let now = Instant::now();
-    for (loaded, grown, kept) in [
-        (0, GROWTH_BYTES, true),
-        (0, GROWTH_BYTES + 1, false),
-        (GROWTH_BYTES * 2, GROWTH_BYTES * 2, true),
-        (GROWTH_BYTES * 2, GROWTH_BYTES * 2 + 1, false),
+    for (small, newcomer, gives_way) in [
+        (&[1][..], 1_000, true),
+        (&[40, 50], 95, true),
+        (&[40, 50], 91, true),
+        (&[40, 50], 90, false),
+        (&[30, 60], 40, true),
+        (&[50, 50], 90, false),
+        (&[60], 60, false),
+        (&[60], 61, true),
+        (&[30, 70], 60, false),
     ] {
-        let (thread_id, mut thread) = thread(loaded, true);
-        thread.grown_bytes = grown;
-        live.keep(thread_id.clone(), thread, now);
-        assert_eq!(live.holds(&thread_id), kept, "{loaded} {grown}");
-        live.take(&thread_id);
+        let mut live = small_memory();
+        let held = small.iter().map(|bytes| live.admit(*bytes, now));
+        let held = held.collect::<Vec<_>>();
+        let newcomer_id = live.admit(newcomer, now);
+        let left = held.iter().filter(|thread| live.holds(thread)).count();
+        assert_eq!(live.holds(&newcomer_id), gives_way, "{small:?} {newcomer}");
+        assert_eq!(left == held.len(), !gives_way, "{small:?} {newcomer}");
+        for (thread, bytes) in held.iter().zip(small) {
+            if !live.holds(thread) && gives_way {
+                live.admit(*bytes, now);
+                assert!(live.holds(&newcomer_id), "they never take turns");
+            }
+        }
+    }
+}
+
+#[test]
+fn quiet_threads_stay_when_dropping_them_would_not_help() {
+    let mut live = small_memory();
+    let start = Instant::now();
+    let quiet = live.admit(10, start);
+    let busy = live.admit(80, start + QUIET);
+    let refused = live.admit(70, start + QUIET);
+    assert!(live.holds(&quiet) && live.holds(&busy) && !live.holds(&refused));
+}
+
+#[test]
+fn values_count_for_the_memory_they_take_and_not_for_their_length_as_text() {
+    let map_node = 11 * (size_of::<String>() + size_of::<Value>());
+    let smallest_list = 4 * size_of::<Value>();
+    let run_with = |value: Value| {
+        let (_, thread) = thread(true);
+        let mut run = thread.state.runs[0].clone();
+        run.metadata.insert("of the agent".into(), value);
+        footprint(&run)
+    };
+    let nothing = run_with(json!([]));
+    for (value, held) in [
+        (json!("x".repeat(5_000)), 5_000),
+        (json!(vec![1; 1_000]), 1_000 * size_of::<Value>()),
+        (json!(vec![[1]; 1_000]), 1_000 * smallest_list),
+        (json!(vec![json!({"a": 1}); 1_000]), 1_000 * map_node),
+        (
+            json!([[[[{"a": {"b": {}}}]]]]),
+            4 * smallest_list + 2 * map_node,
+        ),
+    ] {
+        let counted = run_with(value) - nothing;
+        assert!(counted + smallest_list >= held, "{counted} for {held}");
+        assert!(counted <= held * 3 + 2_000, "{counted} for {held}");
     }
 }
 
@@ -158,7 +210,7 @@ fn a_thread_is_read_again_once_its_size_is_a_guess() {
 async fn memory_equals_the_database_even_when_the_clock_stands_still_or_goes_back() {
     let store = Store::open_in_memory().await.unwrap();
     let thread_id = ThreadId::new();
-    let mut live = LiveThread::from(LoadedThread::default());
+    let mut live = LiveThread::from(ThreadState::default());
     let tick =
         |micros: i64| NOW + TimeDelta::days(400) + TimeDelta::nanoseconds(micros * 1_000 + 7);
     let mut commands = vec![(tick(0), create(&thread_id))];
@@ -170,10 +222,9 @@ async fn memory_equals_the_database_even_when_the_clock_stands_still_or_goes_bac
         let outcome = store.append_command(command, decision).await.unwrap();
         let committed = store.events_after(outcome.first_sequence - 1, 100).await;
         live.apply(&committed.unwrap());
-        let loaded = store.open_thread(thread_id.clone()).await.unwrap();
-        assert_eq!(*live.state(), loaded.state);
+        let loaded = store.load_thread(thread_id.clone()).await.unwrap();
+        assert_eq!(*live.state(), loaded);
+        assert_eq!(live.bytes, LiveThread::from(loaded).bytes);
     }
     assert_eq!(live.state().messages.len(), 7);
-    let loaded = store.open_thread(thread_id).await.unwrap();
-    assert!(loaded.bytes > 1_000 && live.grown_bytes >= loaded.bytes);
 }

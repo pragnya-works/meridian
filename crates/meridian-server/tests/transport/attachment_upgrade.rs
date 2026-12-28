@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 use meridian_core::domain::{
     Attachment, InteractionMode, ModelSelection, RuntimeMode, ThreadState,
 };

@@ -240,7 +240,7 @@ fn attachment_user_items_carry_the_message_reference_payload() {
 }
 
 #[test]
-fn user_item_reordering_is_replayed_in_ordinal_order() {
+fn reordered_items_are_replayed_in_the_order_they_are_saved_in() {
     let (mut state, thread_id, run_id) = started_thread();
     let tool = meridian_core::ids::TurnItemId::new();
     tool_update(
@@ -269,11 +269,6 @@ fn user_item_reordering_is_replayed_in_ordinal_order() {
 
     let mut tool_item = state.turn_items[0].clone();
     tool_item.ordinal = 9;
-    let before = state
-        .turn_items
-        .iter()
-        .map(|item| item.id.clone())
-        .collect::<Vec<_>>();
     state.apply(&DomainEvent {
         id: EventId::new(),
         thread_id,
@@ -281,15 +276,9 @@ fn user_item_reordering_is_replayed_in_ordinal_order() {
         occurred_at: now(),
         kind: DomainEventKind::TurnItemUpdated { item: tool_item },
     });
-    let after = state
-        .turn_items
-        .iter()
-        .map(|item| item.id.clone())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        before, after,
-        "only user-message moves reorder the timeline"
-    );
+    let replayed = state.turn_items.iter().map(|item| item.ordinal);
+    assert_eq!(replayed.collect::<Vec<_>>(), [5, 9]);
+    assert_eq!(state.turn_items[1].id, tool);
 }
 
 #[test]

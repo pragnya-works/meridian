@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 use chrono::{TimeZone, Utc};
 use meridian_core::domain::{
     Attachment, InteractionMode, ModelSelection, Project, RuntimeMode, ThreadState,

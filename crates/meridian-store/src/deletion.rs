@@ -14,11 +14,7 @@ pub(super) fn delete_project(
     if get_project(&tx, project_id)?.is_none() {
         return Ok(None);
     }
-    let mut outcome = AppendOutcome {
-        duplicate: false,
-        first_sequence: 0,
-        last_sequence: 0,
-    };
+    let mut outcome = AppendOutcome::default();
     for (command, decision) in deletions {
         let appended = append_command_tx(&tx, command, decision, &[])?;
         if outcome.first_sequence == 0 {

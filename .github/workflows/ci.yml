@@ -46,7 +46,6 @@ jobs:
       - run: python3 tests/prune-ci-caches.py
       - run: python3 tests/check-fuzz-manifest.py
       - run: python3 tests/check-architecture.py
-      - run: python3 tests/check-thread-writer.py
       - run: python3 tests/check-coverage.py
       - run: python3 tests/check-rustdoctor-trend.py
       - run: python3 tests/check-duplicate-dependencies.py

@@ -3,7 +3,9 @@ use super::protocol::{StoreError, StoreRequest, StoreResult};
 use meridian_core::domain::{Attachment, Message};
 use meridian_core::ids::MessageId;
 use meridian_core::orchestration::OrchestrationCommand;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
@@ -134,10 +136,11 @@ pub(super) fn share_attachments(
     tx: &Transaction<'_>,
     from: &MessageId,
     to: &MessageId,
-) -> StoreResult<()> {
+) -> StoreResult<Vec<MessageId>> {
+    let mut mislabeled = Vec::new();
     if awaits_upgrade(tx)? {
         while let Some(old) = old_attachment(tx, Some(from))? {
-            move_attachment(tx, &old)?;
+            mislabeled.extend(move_attachment(tx, &old)?);
         }
     }
     tx.execute(
@@ -145,7 +148,7 @@ pub(super) fn share_attachments(
          SELECT ?2,ordinal,sha256 FROM attachment_refs WHERE message_id=?1",
         params![from.as_str(), to.as_str()],
     )?;
-    Ok(())
+    Ok(mislabeled)
 }
 
 fn save(
@@ -223,23 +226,25 @@ fn old_attachment(
     tx: &Transaction<'_>,
     of: Option<&MessageId>,
 ) -> StoreResult<Option<OldAttachment>> {
-    let found = tx.query_row(
+    let next = match of {
+        Some(_) => "WHERE old.message_id=?1 ORDER BY old.ordinal LIMIT 1",
+        None => "ORDER BY old.rowid LIMIT 1",
+    };
+    let query = format!(
         "SELECT old.rowid,old.message_id,old.ordinal,old.content,message.payload_json
            FROM message_attachments old JOIN projection_messages message USING(message_id)
-          WHERE ?1 IS NULL OR old.message_id=?1
-          ORDER BY old.rowid LIMIT 1",
-        params![of.map(MessageId::as_str)],
-        |row| {
-            let content = row.get_ref(3)?.as_blob()?;
-            Ok(OldAttachment {
-                row: row.get(0)?,
-                message_id: row.get(1)?,
-                ordinal: row.get(2)?,
-                sha256: hash(content),
-                message: row.get(4)?,
-            })
-        },
+          {next}"
     );
+    let found = tx.query_row(&query, params_from_iter(of.map(MessageId::as_str)), |row| {
+        let content = row.get_ref(3)?.as_blob()?;
+        Ok(OldAttachment {
+            row: row.get(0)?,
+            message_id: row.get(1)?,
+            ordinal: row.get(2)?,
+            sha256: hash(content),
+            message: row.get(4)?,
+        })
+    });
     Ok(found.optional()?)
 }
 

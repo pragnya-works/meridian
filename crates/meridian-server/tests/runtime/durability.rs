@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 use super::agents::HeldTurnProvider;
 use super::titles::create_title_probe_thread;
 use super::{selection, wait_for_run_status};

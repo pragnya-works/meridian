@@ -28,7 +28,7 @@ use projections::{
     archived_before, events_after, get_project, get_thread, list_projects, list_threads,
     load_thread, upsert_project,
 };
-pub use protocol::{AppendOutcome, LoadedThread, OutboxEffect, StoreError, StoredEvent};
+pub use protocol::{AppendOutcome, OutboxEffect, StoreError, StoredEvent};
 use protocol::{StoreRequest, StoreResult};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -222,6 +222,7 @@ impl Store {
         rx.await.map_err(|_| StoreError::WorkerStopped)?
     }
 
+    #[expect(clippy::disallowed_methods)]
     pub async fn append_command(
         &self,
         command: OrchestrationCommand,
@@ -247,10 +248,6 @@ impl Store {
     }
 
     pub async fn load_thread(&self, thread_id: ThreadId) -> StoreResult<ThreadState> {
-        Ok(self.open_thread(thread_id).await?.state)
-    }
-
-    pub async fn open_thread(&self, thread_id: ThreadId) -> StoreResult<LoadedThread> {
         self.send(|reply| StoreRequest::LoadThread { thread_id, reply })
             .await
     }
@@ -457,6 +454,7 @@ fn submitted_message(
                 duplicate: true,
                 first_sequence,
                 last_sequence,
+                ..AppendOutcome::default()
             }))
         }
         _ => Err(StoreError::MessageIdConflict),

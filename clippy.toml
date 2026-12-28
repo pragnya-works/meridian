@@ -3,4 +3,6 @@ disallowed-methods = [
     { path = "egui::style::ScrollStyle::solid", reason = "scroll bars stay hidden; theme::install sets the scroll style" },
     { path = "egui::style::ScrollStyle::thin", reason = "scroll bars stay hidden; theme::install sets the scroll style" },
     { path = "egui::style::ScrollStyle::floating", reason = "scroll bars stay hidden; theme::install sets the scroll style" },
+    { path = "meridian_store::Store::append_command", reason = "only the runtime actor saves commands, because it keeps working threads in memory" },
+    { path = "meridian_store::Store::append_command_with_files", reason = "only the runtime actor saves commands, because it keeps working threads in memory" },
 ]

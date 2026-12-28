@@ -8,6 +8,7 @@ mod fork;
 mod git_operations;
 mod provider_items;
 mod queue;
+mod records;
 mod requests;
 mod reverts;
 mod sub_agents;
@@ -31,6 +32,7 @@ use queue::{
     cancel_waiting_run, edit_queued_run, push_user_turn, queue_state_event, queued_user_turn,
     steer_queued_run,
 };
+pub use records::{Record, find};
 use requests::{close_user_input, resolve_permission, resolve_user_input};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

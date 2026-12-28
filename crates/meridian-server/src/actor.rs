@@ -1,3 +1,4 @@
+use super::attachments::upgrade::warn_mislabeled;
 use super::checkpoint::CheckpointStore;
 use super::error::{RuntimeError, RuntimeResult};
 use super::input::AcceptedCommand;
@@ -6,9 +7,9 @@ use super::permissions::PermissionBroker;
 use super::{hosting, project_delete, worktree};
 use chrono::Utc;
 use meridian_core::domain::{Project, ThreadState};
-use meridian_core::ids::{ProjectId, ThreadId};
+use meridian_core::ids::{ProjectId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::{
-    CommandRejection, EffectIntent, OrchestrationCommand, Orchestrator,
+    CommandDecision, CommandRejection, EffectIntent, OrchestrationCommand, Orchestrator,
 };
 use meridian_store::{Store, StoreError, StoredEvent};
 use std::path::PathBuf;
@@ -76,6 +77,11 @@ impl WorkspaceEffects {
     }
 }
 
+struct Prepared {
+    decision: CommandDecision,
+    staged: Option<RuntimeRequestId>,
+}
+
 pub(super) struct RuntimeActor {
     pub(super) store: Store,
     pub(super) rx: mpsc::Receiver<RuntimeRequest>,
@@ -137,6 +143,37 @@ impl RuntimeActor {
         }
     }
 
+    fn prepare(
+        &self,
+        state: &ThreadState,
+        command: &OrchestrationCommand,
+    ) -> Result<Prepared, CommandRejection> {
+        let mut decision = Orchestrator::decide(state, command, Utc::now())?;
+        if !self.capture_checkpoints {
+            decision
+                .effects
+                .retain(|effect| !matches!(effect, EffectIntent::CaptureCheckpoint { .. }));
+        }
+        let OrchestrationCommand::UserInputResolve {
+            request_id,
+            answers,
+            ..
+        } = command
+        else {
+            return Ok(Prepared {
+                decision,
+                staged: None,
+            });
+        };
+        if !self.permissions.stage_input(request_id, answers.clone()) {
+            return Err(CommandRejection::RuntimeRequestMissing);
+        }
+        Ok(Prepared {
+            decision,
+            staged: Some(request_id.clone()),
+        })
+    }
+
     async fn handle_command(
         &mut self,
         command: OrchestrationCommand,
@@ -167,20 +204,15 @@ impl RuntimeActor {
         }
         let mut thread = match self.live.take(&thread_id) {
             Some(thread) => thread,
-            None => LiveThread::from(self.store.open_thread(thread_id.clone()).await?),
+            None => LiveThread::from(self.store.load_thread(thread_id.clone()).await?),
         };
-        let mut decision = match Orchestrator::decide(thread.state(), &command, Utc::now()) {
-            Ok(decision) => decision,
+        let Prepared { decision, staged } = match self.prepare(thread.state(), &command) {
+            Ok(prepared) => prepared,
             Err(rejection) => {
                 self.live.keep(thread_id, thread, Instant::now());
                 return Err(rejection.into());
             }
         };
-        if !self.capture_checkpoints {
-            decision
-                .effects
-                .retain(|effect| !matches!(effect, EffectIntent::CaptureCheckpoint { .. }));
-        }
         let wake_outbox = !decision.effects.is_empty()
             || matches!(
                 command,
@@ -188,24 +220,12 @@ impl RuntimeActor {
                     | OrchestrationCommand::RunCancelQueued { .. }
                     | OrchestrationCommand::RunInterrupt { .. }
             );
-        let staged = if let OrchestrationCommand::UserInputResolve {
-            request_id,
-            answers,
-            ..
-        } = &command
-        {
-            if !self.permissions.stage_input(request_id, answers.clone()) {
-                return Err(CommandRejection::RuntimeRequestMissing.into());
-            }
-            Some(request_id.clone())
-        } else {
-            None
-        };
-        let outcome = match self
+        #[expect(clippy::disallowed_methods)]
+        let saved = self
             .store
             .append_command_with_files(command, decision.clone(), files)
-            .await
-        {
+            .await;
+        let outcome = match saved {
             Ok(outcome) => outcome,
             Err(error) => {
                 if let Some(id) = staged {
@@ -230,6 +250,9 @@ impl RuntimeActor {
 
         if wake_outbox {
             self.outbox_ready.notify_one();
+        }
+        for message_id in &outcome.mislabeled {
+            warn_mislabeled(message_id);
         }
         for event in &decision.events {
             if let meridian_core::orchestration::DomainEventKind::RuntimeRequestUpdated { request } =
@@ -280,3 +303,6 @@ pub(super) async fn submit_accepted(
     .map_err(|_| RuntimeError::WorkerStopped)?;
     rx.await.map_err(|_| RuntimeError::WorkerStopped)?
 }
+
+#[cfg(test)]
+mod tests;

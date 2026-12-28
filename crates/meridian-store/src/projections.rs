@@ -1,4 +1,4 @@
-use super::protocol::{LoadedThread, StoreError, StoreResult, StoredEvent};
+use super::protocol::{StoreError, StoreResult, StoredEvent};
 use super::rfc3339;
 use chrono::{DateTime, Utc};
 use meridian_core::domain::{
@@ -196,62 +196,52 @@ pub(super) fn get_thread(
 pub(super) fn load_thread(
     connection: &Connection,
     thread_id: &ThreadId,
-) -> StoreResult<LoadedThread> {
-    let mut bytes = 0;
-    let state = ThreadState {
+) -> StoreResult<ThreadState> {
+    Ok(ThreadState {
         thread: get_thread(connection, thread_id)?,
         messages: rows(
             connection,
             "SELECT payload_json FROM projection_messages WHERE thread_id=?1 ORDER BY created_at,message_id",
             thread_id,
-            &mut bytes,
         )?,
         runs: rows(
             connection,
             "SELECT payload_json FROM projection_runs WHERE thread_id=?1 ORDER BY ordinal",
             thread_id,
-            &mut bytes,
         )?,
         turn_items: rows(
             connection,
             "SELECT payload_json FROM projection_turn_items WHERE thread_id=?1 ORDER BY ordinal",
             thread_id,
-            &mut bytes,
         )?,
         runtime_requests: rows(
             connection,
             "SELECT full_json FROM projection_runtime_requests WHERE thread_id=?1 ORDER BY created_at,request_id",
             thread_id,
-            &mut bytes,
         )?,
         checkpoints: rows(
             connection,
             "SELECT payload_json FROM projection_checkpoints WHERE thread_id=?1 ORDER BY ordinal",
             thread_id,
-            &mut bytes,
         )?,
         git_operations: rows(
             connection,
             "SELECT payload_json FROM projection_git_operations WHERE thread_id=?1 ORDER BY created_at,operation_id",
             thread_id,
-            &mut bytes,
         )?,
-    };
-    Ok(LoadedThread { state, bytes })
+    })
 }
 
 fn rows<T: DeserializeOwned>(
     connection: &Connection,
     query: &str,
     thread_id: &ThreadId,
-    bytes: &mut usize,
 ) -> StoreResult<Vec<T>> {
     let mut statement = connection.prepare(query)?;
     let mut rows = statement.query(params![thread_id.as_str()])?;
     let mut found = Vec::new();
     while let Some(row) = rows.next()? {
         let json = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-        *bytes += json.len();
         found.push(serde_json::from_str(json)?);
     }
     Ok(found)
