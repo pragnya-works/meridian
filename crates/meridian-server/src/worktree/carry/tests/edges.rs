@@ -320,16 +320,45 @@ fn leftovers_that_only_look_like_repositories_do_not_stop_a_branch() {
 }
 
 #[test]
-fn a_worktree_someone_made_inside_the_folder_is_copied_without_its_link() {
+fn a_worktree_someone_made_inside_the_folder_becomes_a_repository_of_its_own() {
     let stage = Stage::new();
     run(
         &stage.repo,
         &["worktree", "add", "-q", "side", "-b", "side"],
     );
-    write(&stage.repo, "side/new.txt", "new");
-    let (_, fork) = stage.branch(&ThreadId::new(), None);
-    assert_eq!(files(&fork), files(&stage.repo));
-    assert!(!fork.join("side/.git").exists(), "never a second checkout");
+    let side = stage.repo.join("side");
+    write(&side, "committed.txt", "in side");
+    run(&side, &["add", "--all"]);
+    run(&side, &["commit", "-qm", "in side"]);
+    write(&side, "new.txt", "new");
+    write(&side, "same.txt", "staged");
+    run(&side, &["add", "same.txt"]);
+    run(&stage.repo, &["worktree", "lock", "side"]);
+    let look = |repository: &Path| {
+        let status = run(repository, &["status", "--porcelain=v2", "--branch"]);
+        let inner = repository.join("side");
+        let changes = run(&inner, &["status", "--porcelain=v2", "--branch"]);
+        (
+            changes,
+            run(&inner, &["log", "--format=%H"]),
+            status.contains("? side/"),
+        )
+    };
+    let expected = look(&stage.repo);
+    assert!(expected.2);
+    let (child, grandchild) = (ThreadId::new(), ThreadId::new());
+    stage.pin(&ThreadId::new(), None, &child).unwrap();
+    stage.pin(&child, None, &grandchild).unwrap();
+    for fork in [child, grandchild] {
+        let fork = stage.start(&fork).unwrap();
+        assert_eq!(files(&fork), files(&stage.repo));
+        assert_eq!(look(&fork), expected);
+        let copy = fork.join("side");
+        assert!(copy.join(".git").is_dir(), "never a second checkout");
+        run(&copy, &["commit", "-qm", "in the branch"]);
+        run(&copy, &["fsck", "--strict"]);
+        assert_eq!(look(&stage.repo), expected, "the original did not move");
+    }
 }
 
 #[test]

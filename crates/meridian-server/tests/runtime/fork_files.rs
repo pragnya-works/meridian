@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 use super::forks::{Stage, WRITTEN, git, open, read};
 use meridian_core::domain::{ModelSelection, RunStatus, RuntimeMode, ThreadState};
 use meridian_core::ids::{CommandId, MessageId, ThreadId};
@@ -431,4 +433,44 @@ async fn the_originals_next_turn_waits_until_its_forks_have_their_files() {
         assert_eq!(read(folder.join(WRITTEN)), last);
         last = next;
     }
+}
+
+#[tokio::test]
+async fn a_copy_whose_branch_is_gone_is_dropped_as_soon_as_it_can_be() {
+    let stage = Stage::new().await;
+    let (original, _) = unsaved_original(&stage).await;
+    let waiting = stage.fork(&original).await;
+    stage.say(&original, "the copy is made before this").await;
+    let folder = |thread: &ThreadId| {
+        let name = format!("data/worktrees/{thread}.carry");
+        stage.directory.path().join(name)
+    };
+    let reference = |thread: &ThreadId| format!("refs/meridian/carry/{thread}");
+    let gone = ThreadId::new();
+    std::fs::create_dir(folder(&gone)).unwrap();
+    let repository = folder(&waiting).join("repository");
+    std::fs::copy(repository, folder(&gone).join("repository")).unwrap();
+    let hold = ["update-ref", &reference(&gone), &reference(&waiting)];
+    git(&stage.repo(), &hold);
+    let kept = |thread: &ThreadId| {
+        let refs = git(&stage.repo(), &["for-each-ref", &reference(thread)]);
+        (folder(thread).exists(), !refs.is_empty())
+    };
+    let sweep = async || {
+        let now = chrono::Utc::now();
+        let swept = stage.runtime.delete_expired_archives(now).await;
+        assert_eq!(swept.unwrap(), 0);
+    };
+    let lock = format!(".git/{}.lock", reference(&gone));
+    let lock = stage.repo().join(lock);
+    std::fs::write(&lock, "").unwrap();
+    sweep().await;
+    assert_eq!(kept(&gone), (true, true), "Git holds on to it");
+    std::fs::remove_file(lock).unwrap();
+    sweep().await;
+    assert_eq!(kept(&gone), (false, false));
+    assert_eq!(kept(&waiting), (true, true));
+    stage.say(&waiting, "still whole").await;
+    assert_given_files(&stage, &waiting).await;
+    assert_no_copies_left(&stage);
 }
