@@ -1,4 +1,5 @@
 mod cache;
+pub(crate) mod upgrade;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use cache::AttachmentCache;

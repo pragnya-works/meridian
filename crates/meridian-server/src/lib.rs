@@ -144,6 +144,11 @@ impl Runtime {
                 RuntimeError::Attachment("Could not prepare attachment storage.".into())
             })?,
         );
+        tokio::spawn(attachments::upgrade::run(
+            store.clone(),
+            database_lock.clone(),
+            shutdown.clone(),
+        ));
         store.requeue_running_effects().await?;
         let providers = Arc::new(providers);
         let (tx, rx) = mpsc::channel(1024);
