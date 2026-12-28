@@ -142,6 +142,18 @@ pub(super) fn upsert_checkpoint_tx(
     Ok(())
 }
 
+pub(super) fn create_thread_tx(tx: &rusqlite::Transaction<'_>, thread: &Thread) -> StoreResult<()> {
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projection_threads WHERE thread_id=?1)",
+        params![thread.id.as_str()],
+        |row| row.get(0),
+    )?;
+    if taken {
+        return Err(StoreError::ThreadExists);
+    }
+    upsert_thread_tx(tx, thread)
+}
+
 pub(super) fn upsert_git_operation_tx(
     tx: &rusqlite::Transaction<'_>,
     operation: &GitOperation,

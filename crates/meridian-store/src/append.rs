@@ -1,8 +1,8 @@
 use super::attachments::{save_attachments, share_attachments};
 use super::deletion::delete_thread_tx;
 use super::projections::{
-    upsert_checkpoint_tx, upsert_git_operation_tx, upsert_item_tx, upsert_message_tx,
-    upsert_run_tx, upsert_runtime_request_tx, upsert_thread_tx,
+    create_thread_tx, upsert_checkpoint_tx, upsert_git_operation_tx, upsert_item_tx,
+    upsert_message_tx, upsert_run_tx, upsert_runtime_request_tx, upsert_thread_tx,
 };
 use super::protocol::{AppendOutcome, StoreResult};
 use super::{command_thread_id, rfc3339};
@@ -169,17 +169,7 @@ fn event_type(kind: &DomainEventKind) -> &'static str {
 
 fn apply_projection(tx: &rusqlite::Transaction<'_>, event: &DomainEvent) -> StoreResult<()> {
     match &event.kind {
-        DomainEventKind::ThreadCreated { thread } => {
-            let taken: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM projection_threads WHERE thread_id=?1)",
-                params![thread.id.as_str()],
-                |row| row.get(0),
-            )?;
-            if taken {
-                return Err(StoreError::ThreadExists);
-            }
-            upsert_thread_tx(tx, thread)?;
-        }
+        DomainEventKind::ThreadCreated { thread } => create_thread_tx(tx, thread)?,
         DomainEventKind::ThreadUpdated { thread } => upsert_thread_tx(tx, thread)?,
         DomainEventKind::MessageUpdated { message } => upsert_message_tx(tx, message)?,
         DomainEventKind::RunUpdated { run } => upsert_run_tx(tx, run)?,
