@@ -13,8 +13,8 @@ use meridian_core::ids::{
     CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
 };
 use meridian_core::orchestration::{
-    CommandDecision, CommandRejection, DomainEventKind, ForkPoint, OrchestrationCommand as Command,
-    Orchestrator, SteerOutcome, TerminalRunStatus,
+    CommandDecision, CommandRejection, DomainEventKind, EffectIntent, ForkPoint,
+    OrchestrationCommand as Command, Orchestrator, SteerOutcome, TerminalRunStatus,
 };
 use meridian_core::revert::{RepositorySnapshot, RevertResult};
 use serde_json::json;
@@ -185,7 +185,22 @@ impl Chat {
             assert_eq!(event.thread_id, fork_id);
             fork.apply(event);
         }
-        assert!(decision.effects.is_empty());
+        let pins = decision.effects.iter().map(|effect| match effect {
+            EffectIntent::PinForkFiles {
+                thread_id,
+                fork_id: copy,
+                folder,
+                ..
+            } => (thread_id, copy, folder.as_deref()),
+            other => panic!("a branch only copies files: {other:?}"),
+        });
+        let source = self.state.thread.as_ref().unwrap();
+        let own = (source.worktree_isolation).then_some((
+            &self.id,
+            &fork_id,
+            source.worktree_path.as_deref(),
+        ));
+        assert!(pins.eq(own));
         assert!(matches!(
             decision.events[0].kind,
             DomainEventKind::ThreadCreated { .. }

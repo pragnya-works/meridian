@@ -11,6 +11,7 @@ use crate::database_lock::DatabaseLock;
 use crate::delegation::{Delegation, Holder};
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::permissions::PermissionBroker;
+use crate::worktree::Source;
 use crate::{reverts, source_control, sub_agents, turn_snapshots};
 use files::{DeletedThread, delete_thread_files};
 use meridian_core::domain::RunStatus;
@@ -183,6 +184,18 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
             worker
                 .close_provider_session(thread_id, provider_instance_id)
                 .await
+        }
+        EffectIntent::PinForkFiles {
+            thread_id,
+            fork_id,
+            project_id,
+            folder,
+        } => {
+            let source = Source {
+                thread_id,
+                folder: folder.map(Into::into),
+            };
+            files::pin_fork_files(worker, source, fork_id, project_id).await
         }
         EffectIntent::DeleteThreadFiles {
             thread_id,

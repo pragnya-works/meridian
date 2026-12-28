@@ -1,5 +1,5 @@
 use super::decision::{CommandDecision, CommandRejection, MessageCopy};
-use super::events::{DomainEvent, DomainEventKind};
+use super::events::{DomainEvent, DomainEventKind, EffectIntent};
 use super::existing_thread;
 use super::turns::{STEERED_INTO, find_run};
 use crate::domain::{
@@ -43,6 +43,7 @@ pub(super) fn fork_thread(
             .rfind(|run| steered_into(run).is_none())
             .map(|run| run.id.clone()),
         title: source.title.clone(),
+        own_worktree: source.worktree_isolation,
     };
     let runs = copy.runs();
     let thread = forked(state, source, fork_id, origin, completed_turns(&runs), now);
@@ -68,13 +69,21 @@ pub(super) fn fork_thread(
         let run = Some(checkpoint.run_id.clone());
         (run, DomainEventKind::CheckpointUpdated { checkpoint })
     }));
+    let pin = source
+        .worktree_isolation
+        .then(|| EffectIntent::PinForkFiles {
+            thread_id: thread_id.clone(),
+            fork_id: fork_id.clone(),
+            project_id: source.project_id.clone(),
+            folder: source.worktree_path.clone(),
+        });
     Ok(CommandDecision {
         events: kinds
             .into_iter()
             .map(|(run, kind)| DomainEvent::new(fork_id.clone(), run, now, kind))
             .collect(),
+        effects: pin.into_iter().collect(),
         copies,
-        ..CommandDecision::default()
     })
 }
 

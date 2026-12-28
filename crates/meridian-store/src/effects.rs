@@ -43,6 +43,17 @@ pub(super) fn claim_effects(
                      ))
                      AND earlier.effect_id <> job.effect_id
                 ))
+                AND (job.effect_type NOT IN ('start_provider_turn','revert_files') OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects pin WHERE pin.effect_type='pin_fork_files'
+                    AND pin.status IN ('pending','running')
+                    AND (pin.thread_id=job.thread_id
+                      OR json_extract(pin.input_json,'$.fork_id')=job.thread_id)
+                ))
+                AND (job.effect_type NOT IN ('pin_fork_files','delete_thread_files') OR NOT EXISTS (
+                  SELECT 1 FROM outbox_effects pin WHERE pin.effect_type='pin_fork_files'
+                    AND pin.status IN ('pending','running')
+                    AND json_extract(pin.input_json,'$.fork_id')=job.thread_id
+                ))
                 AND (job.effect_type <> 'delete_thread_files' OR NOT EXISTS (
                   SELECT 1 FROM outbox_effects earlier WHERE earlier.thread_id=job.thread_id
                     AND earlier.status IN ('pending','running') AND earlier.effect_id <> job.effect_id
