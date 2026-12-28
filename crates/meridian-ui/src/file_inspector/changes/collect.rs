@@ -1,11 +1,13 @@
-use super::{Changes, Revision, Tally, TurnChanges, locations, session_tally, workspace_label};
+use super::{
+    Changes, Reverted, Revision, Tally, TurnChanges, locations, session_tally, workspace_label,
+};
 use crate::diff::{self, DiffLine, FileDiff};
 use chrono::{DateTime, Utc};
 use meridian_core::domain::{Checkpoint, CheckpointStatus, ThreadState, TurnItem, TurnItemStatus};
 use meridian_core::ids::RunId;
 use meridian_server::checkpoint::evidence::{command_folders, same_spelling};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 pub(super) const TOOL_CALL: &str = "Tool call";
@@ -55,24 +57,53 @@ fn reported_without_diff(payload: &Value) -> Vec<FileDiff> {
     files
 }
 
+struct Folders<'a> {
+    root: Option<&'a Path>,
+    inherited: HashMap<&'a RunId, &'a Path>,
+}
+
+impl<'a> Folders<'a> {
+    fn new(state: &'a ThreadState, root: Option<&'a Path>) -> Self {
+        let ran_in = |run: &RunId| {
+            let checkpoint = state.checkpoints.iter().find(|one| one.run_id == *run);
+            checkpoint.and_then(|one| one.workspace.as_deref().map(Path::new))
+        };
+        let inherited = || state.runs.iter().filter(|run| run.is_inherited());
+        let mut latest = inherited().find_map(|run| ran_in(&run.id));
+        let inherited = inherited()
+            .filter_map(|run| {
+                latest = ran_in(&run.id).or(latest);
+                latest.map(|folder| (&run.id, folder))
+            })
+            .collect();
+        Self { root, inherited }
+    }
+
+    fn label(&self, run: Option<&RunId>, path: &str) -> String {
+        let folder = run.and_then(|run| self.inherited.get(run).copied());
+        workspace_label(path, folder.or(self.root))
+    }
+}
+
 pub(crate) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
     let mut turn = TurnChanges {
         outside: unseen_folders(state, root),
         ..TurnChanges::default()
     };
+    let folders = Folders::new(state, root);
     let mut checkpoints = state.checkpoints.iter().peekable();
-    for item in state.own_items() {
+    for item in &state.turn_items {
         while let Some(checkpoint) =
             checkpoints.next_if(|checkpoint| checkpoint.created_at <= item.created_at)
         {
-            add_checkpoint(&mut turn, checkpoint, root);
+            add_checkpoint(&mut turn, checkpoint, &folders);
         }
-        add_item(&mut turn, item, root);
+        add_item(&mut turn, item, &folders);
     }
     for checkpoint in checkpoints {
-        add_checkpoint(&mut turn, checkpoint, root);
+        add_checkpoint(&mut turn, checkpoint, &folders);
     }
-    take_back(&mut turn, state, root);
+    take_back(&mut turn, state, &folders);
     turn.totals = turn
         .files
         .iter()
@@ -81,33 +112,35 @@ pub(crate) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
     turn
 }
 
-fn take_back(turn: &mut TurnChanges, state: &ThreadState, root: Option<&Path>) {
-    let mut reverted = state
-        .checkpoints
-        .iter()
-        .filter(|checkpoint| {
-            let revert = checkpoint.revert.as_ref();
-            revert.is_some_and(|revert| revert.status.is_in_effect())
-        })
-        .peekable();
-    turn.reverted_elsewhere = reverted.peek().is_some()
-        && reverted.all(|checkpoint| state.is_inherited(&checkpoint.run_id));
-    let taken: HashSet<(&RunId, String)> = state
-        .checkpoints
-        .iter()
-        .flat_map(|checkpoint| {
-            let paths = state.files_taken_back(checkpoint);
-            paths.map(|path| (&checkpoint.run_id, workspace_label(path, root)))
-        })
-        .collect();
-    for (run, path) in taken {
+fn take_back(turn: &mut TurnChanges, state: &ThreadState, folders: &Folders<'_>) {
+    let mut taken: HashMap<(&RunId, String), Reverted> = HashMap::new();
+    for checkpoint in &state.checkpoints {
+        for path in state.files_taken_back(checkpoint) {
+            let run = &checkpoint.run_id;
+            let reverted = taken
+                .entry((run, folders.label(Some(run), path)))
+                .or_default();
+            for start in state.taking_back(checkpoint, path) {
+                let elsewhere = state.is_inherited(&start.run_id);
+                reverted.elsewhere |= elsewhere;
+                reverted.here |= !elsewhere;
+            }
+        }
+    }
+    let mut gone: BTreeMap<String, Reverted> = BTreeMap::new();
+    for ((run, path), reverted) in taken {
         let Some(revisions) = turn.files.get_mut(&path) else {
             continue;
         };
         revisions.retain(|revision| revision.run.as_ref() != Some(run));
-        if revisions.is_empty() {
+        let all = gone.entry(path).or_default();
+        all.here |= reverted.here;
+        all.elsewhere |= reverted.elsewhere;
+    }
+    for (path, reverted) in gone {
+        if turn.files.get(&path).is_some_and(Vec::is_empty) {
             turn.files.remove(&path);
-            turn.taken_back.insert(path);
+            turn.taken_back.insert(path, reverted);
         }
     }
 }
@@ -155,7 +188,7 @@ fn unseen_folders(state: &ThreadState, root: Option<&Path>) -> Vec<String> {
         .collect()
 }
 
-fn add_item(turn: &mut TurnChanges, item: &TurnItem, root: Option<&Path>) {
+fn add_item(turn: &mut TurnChanges, item: &TurnItem, folders: &Folders<'_>) {
     let Some(payload) = &item.payload else {
         return;
     };
@@ -178,14 +211,15 @@ fn add_item(turn: &mut TurnChanges, item: &TurnItem, root: Option<&Path>) {
     for file in files {
         add(
             &mut turn.files,
-            workspace_label(&file.path, root),
+            folders.label(item.run_id.as_ref(), &file.path),
             file.lines,
             &origin,
         );
     }
 }
 
-fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, root: Option<&Path>) {
+fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, folders: &Folders<'_>) {
+    let run = Some(&checkpoint.run_id);
     if checkpoint.status == CheckpointStatus::Failed {
         turn.failed += 1;
     } else {
@@ -199,15 +233,10 @@ fn add_checkpoint(turn: &mut TurnChanges, checkpoint: &Checkpoint, root: Option<
     };
     let diff = checkpoint.diff.as_deref().unwrap_or_default();
     for (path, lines) in diff::split_git_diff(diff) {
-        add(
-            &mut turn.files,
-            workspace_label(&path, root),
-            lines,
-            &origin,
-        );
+        add(&mut turn.files, folders.label(run, &path), lines, &origin);
     }
     for file in &checkpoint.files {
-        let path = workspace_label(&file.path, root);
+        let path = folders.label(run, &file.path);
         let mut noted = false;
         let revision = match turn
             .files

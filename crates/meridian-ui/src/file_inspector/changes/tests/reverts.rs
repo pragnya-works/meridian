@@ -54,7 +54,7 @@ fn a_reverted_turn_leaves_the_list_and_earlier_and_unrecorded_changes_stay() {
     let turn = reverted(RevertStatus::Reverted, &[]);
     assert_eq!(listed(&turn), [("again.rs", 1, 0), ("ignored.rs", 1, 0)]);
     assert_eq!(turn.files["again.rs"].len(), 1);
-    assert!(turn.taken_back.iter().eq(["new.rs"]));
+    assert!(turn.taken_back.keys().eq(["new.rs"]));
 }
 
 #[test]

@@ -1,3 +1,4 @@
+mod inherited;
 mod reverts;
 mod snapshots;
 

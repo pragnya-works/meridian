@@ -146,12 +146,20 @@ impl ThreadState {
         checkpoint: &'a Checkpoint,
     ) -> impl Iterator<Item = &'a str> {
         let paths = checkpoint.files.iter().map(|file| file.path.as_str());
-        paths.filter(move |path| {
-            self.reverts_over(checkpoint).any(|(_, revert)| {
+        paths.filter(move |path| self.taking_back(checkpoint, path).next().is_some())
+    }
+
+    pub fn taking_back<'a>(
+        &'a self,
+        checkpoint: &'a Checkpoint,
+        path: &'a str,
+    ) -> impl Iterator<Item = &'a Checkpoint> {
+        self.reverts_over(checkpoint)
+            .filter(move |(_, revert)| {
                 revert.status != RevertStatus::Reverting
-                    && !revert.kept.iter().any(|kept| kept.path == *path)
+                    && !revert.kept.iter().any(|kept| kept.path == path)
             })
-        })
+            .map(|(start, _)| start)
     }
 
     fn reverts_over(
