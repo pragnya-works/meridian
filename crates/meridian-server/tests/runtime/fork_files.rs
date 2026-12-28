@@ -5,6 +5,7 @@ use meridian_core::orchestration::{ForkPoint, OrchestrationCommand, Orchestrator
 use meridian_server::{CreateThreadInput, DispatchMessageInput, UpdateThreadInput};
 use meridian_store::Store;
 use std::path::{Path, PathBuf};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Duration, timeout};
 
 async fn unsaved_original(stage: &Stage) -> (ThreadId, PathBuf) {
@@ -53,7 +54,10 @@ async fn attempt(stage: &Stage, thread: &ThreadId) -> (RunStatus, String) {
 async fn restart(stage: &mut Stage, meanwhile: impl AsyncFnOnce(Store)) {
     let elsewhere = tempfile::tempdir().unwrap();
     let parked = open(elsewhere.path()).await;
+    let mut events = stage.runtime.subscribe_events();
     drop(std::mem::replace(&mut stage.runtime, parked));
+    let stopped = async { while !matches!(events.recv().await, Err(RecvError::Closed)) {} };
+    timeout(Duration::from_secs(20), stopped).await.unwrap();
     let database = stage.directory.path().join("state.sqlite");
     meanwhile(Store::open(database).await.unwrap()).await;
     let directory = stage.directory.path().to_owned();
@@ -88,6 +92,92 @@ async fn a_fork_made_while_its_fork_starts_gets_the_same_files() {
         assert_given_files(&stage, &grandchild).await;
     }
     assert_no_copies_left(&stage);
+}
+
+async fn listening_only(stage: &Stage, thread: &ThreadId) {
+    let change = stage.runtime.update_thread(UpdateThreadInput {
+        thread_id: thread.clone(),
+        title: None,
+        model_selection: Some(ModelSelection {
+            provider_instance_id: "shell".into(),
+            model: None,
+            options: Default::default(),
+        }),
+        runtime_mode: None,
+        interaction_mode: None,
+        worktree_isolation: None,
+    });
+    change.await.unwrap();
+}
+
+async fn isolate(stage: &Stage, thread: &ThreadId, isolated: bool) {
+    let change = stage.runtime.update_thread(UpdateThreadInput {
+        thread_id: thread.clone(),
+        title: None,
+        model_selection: None,
+        runtime_mode: None,
+        interaction_mode: None,
+        worktree_isolation: Some(isolated),
+    });
+    change.await.unwrap();
+}
+
+#[tokio::test]
+async fn what_a_branch_writes_never_reaches_a_branch_taken_from_it_before() {
+    let stage = Stage::new().await;
+    let (original, _) = unsaved_original(&stage).await;
+    let child = stage.fork(&original).await;
+    let grandchild = stage.fork(&child).await;
+    stage.say(&child, "starting").await;
+    let child = stage.folder(&child).await;
+    assert_eq!(read(child.join(WRITTEN)), "starting");
+    listening_only(&stage, &grandchild).await;
+    stage.say(&grandchild, "look").await;
+    assert_given_files(&stage, &grandchild).await;
+    let grandchild = stage.folder(&grandchild).await;
+    assert_eq!(read(grandchild.join(WRITTEN)), "first");
+}
+
+#[tokio::test]
+async fn a_branch_that_worked_in_the_project_folder_leaves_its_first_copy_behind() {
+    let stage = Stage::new().await;
+    let (original, _) = unsaved_original(&stage).await;
+    let fork = stage.fork(&original).await;
+    isolate(&stage, &fork, false).await;
+    stage.say(&fork, "in the project").await;
+    std::fs::write(stage.repo().join("project.txt"), "made since").unwrap();
+    isolate(&stage, &fork, true).await;
+
+    let onward = stage.fork(&fork).await;
+    stage.say(&onward, "onward").await;
+    let folder = stage.folder(&onward).await;
+    assert_eq!(read(folder.join("project.txt")), "made since");
+    assert!(!folder.join("draft.txt").exists());
+
+    stage.say(&fork, "isolated again").await;
+    let folder = stage.folder(&fork).await;
+    assert!(!folder.join("draft.txt").exists());
+    assert_eq!(read(folder.join("README.md")), "base");
+    assert_no_copies_left(&stage);
+}
+
+#[tokio::test]
+async fn a_copy_left_behind_by_a_crash_is_dropped_on_the_next_turn() {
+    let stage = Stage::new().await;
+    let (original, _) = unsaved_original(&stage).await;
+    let fork = stage.fork(&original).await;
+    stage.say(&fork, "started").await;
+    let left = format!("data/worktrees/{fork}.carry");
+    let left = stage.directory.path().join(left);
+    std::fs::create_dir_all(&left).unwrap();
+    let repository = stage.repo().canonicalize().unwrap();
+    let repository = repository.to_str().unwrap();
+    std::fs::write(left.join("repository"), repository).unwrap();
+    let reference = format!("refs/meridian/carry/{fork}");
+    git(&stage.repo(), &["update-ref", &reference, "HEAD"]);
+    stage.say(&fork, "again").await;
+    assert_no_copies_left(&stage);
+    assert_given_files(&stage, &fork).await;
 }
 
 #[cfg(unix)]

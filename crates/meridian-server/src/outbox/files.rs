@@ -5,7 +5,7 @@ use crate::error::{RuntimeError, RuntimeResult};
 use crate::worktree::{self, Source};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_store::Store;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) struct DeletedThread {
     pub(super) thread_id: ThreadId,
@@ -80,7 +80,7 @@ fn delete_workspace(
 
 pub(super) async fn pin_fork_files(
     worker: OutboxWorker,
-    source: Source,
+    mut source: Source,
     fork_id: ThreadId,
     project_id: ProjectId,
 ) -> RuntimeResult<()> {
@@ -90,6 +90,12 @@ pub(super) async fn pin_fork_files(
     let Some(project) = worker.store.get_project(project_id).await? else {
         return Ok(());
     };
+    if source.folder.is_none() {
+        let state = worker.store.load_thread(source.thread_id.clone()).await?;
+        if state.own_started_runs().next().is_some() {
+            source.folder = Some(PathBuf::from(&project.workspace_root));
+        }
+    }
     tokio::task::spawn_blocking(move || {
         let root = Path::new(&project.workspace_root);
         worktree::pin(root, &worktrees, &source, &fork_id).inspect_err(|reason| {

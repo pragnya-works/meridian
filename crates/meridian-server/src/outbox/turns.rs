@@ -4,7 +4,7 @@ use crate::error::{RuntimeError, RuntimeResult};
 use crate::turn_events::{TurnOrigin, coalesce, provider_event_command};
 use crate::worktree::{self, Files, PreparedWorktree};
 use crate::{turn_context, turn_snapshots};
-use meridian_core::domain::{RunStatus, ThreadState};
+use meridian_core::domain::{ForkOrigin, RunStatus};
 use meridian_core::ids::{CommandId, MessageId, RunId, ThreadId};
 use meridian_core::orchestration::{CommandRejection, OrchestrationCommand, TerminalRunStatus};
 use meridian_provider::ProviderTurnRequest;
@@ -78,14 +78,14 @@ impl OutboxWorker {
             .get_project(thread.project_id.clone())
             .await?
             .ok_or(RuntimeError::ProjectMissing)?;
+        let ran = state.own_started_runs().any(|run| run.id != run_id);
         if thread.worktree_isolation && thread.worktree_path.is_none() {
             let Some(root) = workspace_effects.worktrees.clone() else {
                 return Err(RuntimeError::Worktree(
                     "worktree isolation requires a configured data directory".to_owned(),
                 ));
             };
-            let files = starting_files(&state, &run_id);
-            let roots = root.clone();
+            let files = starting_files(thread.forked_from.as_ref(), ran);
             let workspace = project.workspace_root.clone();
             let prepare_thread = thread_id.clone();
             let prepared = tokio::task::spawn_blocking(move || {
@@ -113,7 +113,11 @@ impl OutboxWorker {
             .await?;
             thread.branch = Some(branch);
             thread.worktree_path = Some(path);
-            release_copy(roots, thread_id.clone()).await;
+        }
+        if (ran || thread.worktree_path.is_some())
+            && let Some(root) = workspace_effects.worktrees.clone()
+        {
+            release_copy(root, thread_id.clone()).await;
         }
         let items = state.own_items().cloned().collect();
         turn_snapshots::before_turn(&workspace_effects, &project, &thread, &run_id, items).await;
@@ -272,18 +276,11 @@ async fn release_copy(worktrees: PathBuf, thread_id: ThreadId) {
     }
 }
 
-fn starting_files(state: &ThreadState, run_id: &RunId) -> Files {
-    let origin = state
-        .thread
-        .as_ref()
-        .and_then(|thread| thread.forked_from.as_ref());
-    let ran = state
-        .runs
-        .iter()
-        .any(|run| run.id != *run_id && !run.is_inherited() && run.started_at.is_some());
+fn starting_files(origin: Option<&ForkOrigin>, ran: bool) -> Files {
     match origin {
+        _ if ran => Files::Worked,
         Some(origin) if origin.own_worktree => Files::Pinned,
-        Some(_) if !ran => Files::Project,
-        _ => Files::Committed,
+        Some(_) => Files::Project,
+        None => Files::Committed,
     }
 }

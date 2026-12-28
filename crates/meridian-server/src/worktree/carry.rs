@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 const REPOSITORY: &str = "repository";
 const NESTED: &str = "nested";
 const FAILURE: &str = "error";
+const ATTEMPTS: usize = 3;
 
 pub struct Source {
     pub thread_id: ThreadId,
@@ -123,6 +124,12 @@ fn record_folder(
 }
 
 fn record(top: &Path, worktrees: &Path, thread: &ThreadId) -> Result<(), String> {
+    (1..ATTEMPTS).fold(read_files(top, worktrees, thread), |outcome, _| {
+        outcome.or_else(|_| read_files(top, worktrees, thread))
+    })
+}
+
+fn read_files(top: &Path, worktrees: &Path, thread: &ThreadId) -> Result<(), String> {
     if resolve(top, "HEAD").is_none() {
         return Ok(());
     }
@@ -164,6 +171,7 @@ fn record(top: &Path, worktrees: &Path, thread: &ThreadId) -> Result<(), String>
     embedded.sort();
     embedded.dedup();
     let kept = store(worktrees, thread).join(NESTED);
+    remove(&kept)?;
     for path in embedded {
         nested::copy(&top.join(&path), &kept.join(&path))?;
     }
@@ -260,14 +268,18 @@ fn copy_index(index: &Path, copy: &Path) -> std::io::Result<()> {
 
 fn repository_of(project: &Path) -> Option<PathBuf> {
     let top = git(project, &["rev-parse", "--show-toplevel"]).ok()?;
-    Some(PathBuf::from(top.trim()))
+    Some(without_newline(&top))
+}
+
+fn without_newline(printed: &str) -> PathBuf {
+    PathBuf::from(printed.strip_suffix('\n').unwrap_or(printed))
 }
 
 fn same_repository(repository: &Path, folder: &Path) -> Option<PathBuf> {
     let common = |path: &Path| {
         let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
         let found = git(path, &args).ok()?;
-        std::fs::canonicalize(found.trim()).ok()
+        std::fs::canonicalize(without_newline(&found)).ok()
     };
     let top = repository_of(folder)?;
     (common(repository)? == common(folder)?).then_some(top)

@@ -18,7 +18,7 @@ fn walk(top: &Path, folder: &Path, found: &mut BTreeMap<PathBuf, Entry>) {
     for entry in fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap();
-        if name == ".git" || name == "secret.env" {
+        if name == ".git" || (name == "secret.env" && !tracked(top, &path)) {
             continue;
         }
         let kind = fs::symlink_metadata(&path).unwrap();
@@ -35,6 +35,16 @@ fn walk(top: &Path, folder: &Path, found: &mut BTreeMap<PathBuf, Entry>) {
         };
         found.insert(path.strip_prefix(top).unwrap().to_owned(), held);
     }
+}
+
+fn tracked(top: &Path, path: &Path) -> bool {
+    let listed = std::process::Command::new("git")
+        .args(["ls-files", "--error-unmatch", "--"])
+        .arg(path)
+        .current_dir(top)
+        .output()
+        .unwrap();
+    listed.status.success()
 }
 
 #[cfg(unix)]
