@@ -1,5 +1,6 @@
 use super::MessageInput;
 use super::events::{SteerOutcome, SubAgentMessageOutcome, TerminalRunStatus};
+use super::fork::ForkPoint;
 use crate::domain::{
     AgentSession, AssistantStreamTiming, Attachment, CheckpointCapture, ContextUsage,
     InteractionMode, ModelSelection, PermissionDecision, ProviderRequestKind, RuntimeMode,
@@ -75,6 +76,12 @@ pub enum OrchestrationCommand {
         command_id: CommandId,
         thread_id: ThreadId,
         project_id: ProjectId,
+    },
+    ThreadFork {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        fork_id: ThreadId,
+        point: ForkPoint,
     },
     MessageDispatch {
         command_id: CommandId,
@@ -335,6 +342,7 @@ impl OrchestrationCommand {
             | Self::ThreadArchive { command_id, .. }
             | Self::ThreadDelete { command_id, .. }
             | Self::ProjectThreadDelete { command_id, .. }
+            | Self::ThreadFork { command_id, .. }
             | Self::MessageDispatch { command_id, .. }
             | Self::MessageSteer { command_id, .. }
             | Self::RunInterrupt { command_id, .. }
@@ -378,6 +386,7 @@ impl OrchestrationCommand {
             | Self::ThreadArchive { thread_id, .. }
             | Self::ThreadDelete { thread_id, .. }
             | Self::ProjectThreadDelete { thread_id, .. }
+            | Self::ThreadFork { thread_id, .. }
             | Self::MessageDispatch { thread_id, .. }
             | Self::MessageSteer { thread_id, .. }
             | Self::RunInterrupt { thread_id, .. }
@@ -424,6 +433,7 @@ impl OrchestrationCommand {
             } => "thread.unarchive",
             Self::ThreadDelete { .. } => "thread.delete",
             Self::ProjectThreadDelete { .. } => "project.delete-thread",
+            Self::ThreadFork { .. } => "thread.fork",
             Self::MessageDispatch { .. } => "message.dispatch",
             Self::MessageSteer { .. } => "message.steer",
             Self::RunInterrupt { .. } => "run.interrupt",

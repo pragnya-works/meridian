@@ -119,6 +119,7 @@ pub(super) fn git_decision(
             DomainEventKind::GitOperationUpdated { operation },
         )],
         effects,
+        ..CommandDecision::default()
     }
 }
 

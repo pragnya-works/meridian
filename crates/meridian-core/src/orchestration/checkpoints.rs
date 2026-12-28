@@ -43,6 +43,6 @@ pub(super) fn record_checkpoint(
             now,
             DomainEventKind::CheckpointUpdated { checkpoint },
         )],
-        effects: vec![],
+        ..CommandDecision::default()
     })
 }

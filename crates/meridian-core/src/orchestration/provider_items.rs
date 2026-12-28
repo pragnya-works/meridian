@@ -34,7 +34,7 @@ impl Report<'_> {
                     )
                 })
                 .collect(),
-            effects: vec![],
+            ..CommandDecision::default()
         }
     }
 

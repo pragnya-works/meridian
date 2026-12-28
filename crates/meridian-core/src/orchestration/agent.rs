@@ -85,6 +85,6 @@ pub(super) fn bind_session(
             now,
             DomainEventKind::ThreadUpdated { thread },
         )],
-        effects: vec![],
+        ..CommandDecision::default()
     })
 }

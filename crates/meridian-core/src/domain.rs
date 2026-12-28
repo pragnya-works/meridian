@@ -5,7 +5,7 @@ mod tests;
 mod thread;
 mod turn;
 
-use crate::ids::CommandId;
+use crate::ids::{CommandId, RunId};
 pub use checkpoint::{Checkpoint, CheckpointCapture, CheckpointFile, CheckpointStatus};
 use chrono::{DateTime, Utc};
 pub use provider::{
@@ -14,8 +14,8 @@ pub use provider::{
 };
 use serde::{Deserialize, Serialize};
 pub use thread::{
-    AgentSession, ContextUsage, InteractionMode, ModelSelection, Project, RuntimeMode, Thread,
-    ThreadTitleOrigin, ThreadTitleState,
+    AgentSession, ContextUsage, ForkOrigin, InteractionMode, ModelSelection, Project, RuntimeMode,
+    Thread, ThreadTitleOrigin, ThreadTitleState,
 };
 pub use turn::{
     AssistantStreamTiming, Attachment, Message, MessageRole, MessageStatus, Run, RunStatus,
@@ -43,6 +43,14 @@ pub struct ThreadState {
 impl ThreadState {
     pub fn active_run(&self) -> Option<&Run> {
         self.runs.iter().find(|run| run.status.is_active())
+    }
+
+    pub fn is_inherited(&self, run_id: &RunId) -> bool {
+        let run = self.runs.iter().find(|run| run.id == *run_id);
+        self.thread
+            .as_ref()
+            .zip(run)
+            .is_some_and(|(thread, run)| thread.inherits(run))
     }
 
     pub fn next_run_ordinal(&self) -> u32 {

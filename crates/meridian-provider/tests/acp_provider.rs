@@ -107,6 +107,7 @@ fn request(spec: &TurnSpec<'_>, thread_id: ThreadId) -> ProviderTurnRequest {
             context_usage: None,
             last_provider_instance_id: None,
             agent_session: None,
+            forked_from: None,
         },
         run: Run {
             id: run_id.clone(),

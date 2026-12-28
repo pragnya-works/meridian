@@ -1,3 +1,4 @@
+use super::Run;
 use crate::ids::{ProjectId, RunId, ThreadId};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -106,6 +107,17 @@ pub struct Thread {
     pub last_provider_instance_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<AgentSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ForkOrigin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkOrigin {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    pub title: String,
+    pub turns: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +129,12 @@ pub struct AgentSession {
 }
 
 impl Thread {
+    pub fn inherits(&self, run: &Run) -> bool {
+        self.forked_from
+            .as_ref()
+            .is_some_and(|origin| run.ordinal <= origin.turns)
+    }
+
     pub const ARCHIVE_RETENTION: chrono::TimeDelta = chrono::TimeDelta::days(30);
 
     pub fn agent_instance_id(&self) -> &str {

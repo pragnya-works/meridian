@@ -1,4 +1,5 @@
 use super::{DomainEvent, EffectIntent};
+use crate::ids::MessageId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -7,6 +8,14 @@ pub struct CommandDecision {
     pub events: Vec<DomainEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<EffectIntent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<CopiedAttachments>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopiedAttachments {
+    pub from: MessageId,
+    pub to: MessageId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -73,4 +82,8 @@ pub enum CommandRejection {
     RevertNotRunning,
     #[error("there is no revert to undo")]
     NothingToUndo,
+    #[error("wait for the turn to finish before branching from it")]
+    TurnUnfinished,
+    #[error("this turn happened in the original thread; revert it there")]
+    TurnInherited,
 }

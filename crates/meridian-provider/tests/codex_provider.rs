@@ -101,6 +101,7 @@ fn request(spec: &Spec<'_>, thread_id: ThreadId, handler: Arc<Recorded>) -> Prov
             context_usage: None,
             last_provider_instance_id: None,
             agent_session: None,
+            forked_from: None,
         },
         run: Run {
             id: run_id.clone(),

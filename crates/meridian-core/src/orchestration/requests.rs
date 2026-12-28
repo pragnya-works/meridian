@@ -83,7 +83,7 @@ pub(super) fn resolve_permission(
             now,
             DomainEventKind::RuntimeRequestUpdated { request },
         )],
-        effects: vec![],
+        ..CommandDecision::default()
     })
 }
 
@@ -114,6 +114,7 @@ pub(super) fn resolve_user_input(
             run_id,
             request_id: request_id.clone(),
         }],
+        ..CommandDecision::default()
     })
 }
 
@@ -135,6 +136,6 @@ pub(super) fn close_user_input(
     request.input_status = Some(status);
     Ok(CommandDecision {
         events: vec![input_event(request, now)],
-        effects: vec![],
+        ..CommandDecision::default()
     })
 }

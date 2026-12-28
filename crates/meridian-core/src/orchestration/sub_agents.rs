@@ -122,6 +122,7 @@ pub(super) fn stop(target: Target<'_>) -> Result<CommandDecision, CommandRejecti
             run_id: run_id.clone(),
             item_id: launch.id.clone(),
         }],
+        ..CommandDecision::default()
     })
 }
 
@@ -147,7 +148,7 @@ pub(super) fn stop_failed(
     }
     Ok(CommandDecision {
         events,
-        effects: vec![],
+        ..CommandDecision::default()
     })
 }
 
@@ -189,6 +190,7 @@ pub(super) fn message(
             item_id: launch.id.clone(),
             message_id: message_id.clone(),
         }],
+        ..CommandDecision::default()
     })
 }
 
@@ -210,6 +212,6 @@ pub(super) fn message_settled(
     item.updated_at = target.now;
     Ok(CommandDecision {
         events: vec![target.updated(item)],
-        effects: vec![],
+        ..CommandDecision::default()
     })
 }

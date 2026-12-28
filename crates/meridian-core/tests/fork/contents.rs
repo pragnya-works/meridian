@@ -1,0 +1,183 @@
+use super::*;
+
+#[test]
+fn turns_that_failed_are_kept_and_messages_never_sent_are_not() {
+    let mut chat = Chat::new();
+    let failed = chat.queue("breaks", vec![]);
+    let dropped = chat.queue("never sent", vec![]);
+    chat.start(&failed);
+    chat.run(Command::RunCancelQueued {
+        command_id: CommandId::new(),
+        thread_id: chat.id.clone(),
+        run_id: dropped.clone(),
+    });
+    chat.finish(&failed, TerminalRunStatus::Failed);
+    let last = chat.turn("again");
+    let fork = chat.after(&last);
+    assert_eq!(texts(&fork), ["breaks", "again", "answer to again"]);
+    assert_eq!(fork.runs[0].status, RunStatus::Failed);
+    let never_sent = ForkPoint::After { run_id: dropped };
+    assert_eq!(
+        chat.try_fork(never_sent).unwrap_err(),
+        CommandRejection::TurnUnfinished
+    );
+}
+
+#[test]
+fn a_message_steered_into_a_turn_comes_with_it() {
+    let mut chat = Chat::new();
+    let turn = chat.queue("start", vec![]);
+    chat.start(&turn);
+    let waiting = chat.queue("still queued", vec![]);
+    let steered = chat.queue("also this", vec![]);
+    for command in [
+        Command::ProviderSteerStarted {
+            command_id: CommandId::new(),
+            thread_id: chat.id.clone(),
+            run_id: steered.clone(),
+            target_run_id: turn.clone(),
+        },
+        Command::ProviderSteerSettled {
+            command_id: CommandId::new(),
+            thread_id: chat.id.clone(),
+            run_id: steered.clone(),
+            target_run_id: turn.clone(),
+            outcome: SteerOutcome::Delivered,
+        },
+    ] {
+        chat.run(command);
+    }
+    chat.finish(&turn, TerminalRunStatus::Completed);
+    let fork = chat.after(&turn);
+    assert_eq!(texts(&fork), ["start", "also this"]);
+    assert_eq!(
+        fork.runs[1].metadata["steered_into"],
+        fork.runs[0].id.as_str()
+    );
+    let origin = thread(&fork).forked_from.as_ref().unwrap();
+    assert_eq!(origin.run_id.as_ref(), Some(&turn));
+    assert_eq!(chat.state.last_finished_turn().unwrap().id, turn);
+    assert_eq!(chat.state.runs[1].id, waiting);
+    assert_eq!(chat.state.runs[1].status, RunStatus::Queued);
+}
+
+#[test]
+fn attachments_sub_agents_and_answered_requests_are_copied() {
+    let mut chat = Chat::new();
+    let file = Attachment {
+        name: "log.txt".into(),
+        media_type: "text/plain".into(),
+        size: 3,
+        sha256: "hash".into(),
+    };
+    let run = chat.queue("look", vec![file.clone()]);
+    chat.start(&run);
+    let launch = chat.tool(&run, None);
+    chat.tool(&run, Some(&launch));
+    for (answered, parent) in [(true, Some(&launch)), (true, None), (false, None)] {
+        let request_id = RuntimeRequestId::new();
+        chat.run(Command::ProviderPermissionRequest {
+            command_id: CommandId::new(),
+            thread_id: chat.id.clone(),
+            run_id: run.clone(),
+            request_id: request_id.clone(),
+            parent_item_id: parent.cloned(),
+            kind: ProviderRequestKind::Command,
+            prompt: "ls".into(),
+            payload: None,
+        });
+        if answered {
+            chat.run(Command::PermissionResolve {
+                command_id: CommandId::new(),
+                thread_id: chat.id.clone(),
+                request_id,
+                decision: PermissionDecision::Accept,
+            });
+        }
+    }
+    chat.finish(&run, TerminalRunStatus::Completed);
+    let open = chat.state.runtime_requests.last_mut().unwrap();
+    open.resolved_at = None;
+    let after = ForkPoint::After { run_id: run };
+    let (fork, decision) = chat.try_fork(after).unwrap();
+    let (message, copied) = (&chat.state.messages[0], &decision.attachments);
+    assert_eq!(copied.len(), 1);
+    assert_eq!(copied[0].from, message.id);
+    assert_eq!(copied[0].to, fork.messages[0].id);
+    assert_eq!(fork.messages[0].attachments, [file]);
+    let user = fork.turn_items[0].payload.as_ref().unwrap();
+    assert_eq!(user["message_id"], fork.messages[0].id.as_str());
+    let [_, launch, child] = &fork.turn_items[..] else {
+        panic!("unexpected items: {:?}", fork.turn_items);
+    };
+    assert_eq!(child.parent_item_id.as_ref(), Some(&launch.id));
+    assert!(launch.launches_agent() && !launch.stoppable());
+    assert_eq!(fork.runtime_requests.len(), 2);
+    assert_eq!(
+        fork.runtime_requests[0].parent_item_id.as_ref(),
+        Some(&launch.id)
+    );
+}
+
+#[test]
+fn file_changes_are_shown_but_only_the_original_can_revert_them() {
+    let mut chat = Chat::new();
+    let first = chat.turn("one");
+    chat.checkpoint(&first);
+    let second = chat.turn("two");
+    chat.checkpoint(&second);
+    let revert = |chat: &Chat, state: &ThreadState, undo: bool| {
+        let (command_id, checkpoint) = (CommandId::new(), &state.checkpoints[0]);
+        let (thread_id, checkpoint_id) = (checkpoint.thread_id.clone(), checkpoint.id.clone());
+        let command = if undo {
+            Command::CheckpointRevertUndo {
+                command_id,
+                thread_id,
+                checkpoint_id,
+            }
+        } else {
+            let plan = "plan".into();
+            Command::CheckpointRevertRequest {
+                command_id,
+                thread_id,
+                checkpoint_id,
+                plan,
+            }
+        };
+        Orchestrator::decide(state, &command, at(chat.minute))
+    };
+    let fork = chat.after(&second);
+    assert_eq!(fork.checkpoints.len(), 2);
+    assert_eq!(fork.checkpoints[0].files, chat.state.checkpoints[0].files);
+    assert_eq!(fork.checkpoints[0].diff.as_deref(), Some("the diff"));
+    assert!(!fork.checkpoints[0].can_revert());
+    let refused = revert(&chat, &fork, false).unwrap_err();
+    assert_eq!(refused, CommandRejection::TurnInherited);
+
+    chat.minute += 1;
+    let started = revert(&chat, &chat.state, false).unwrap();
+    for event in &started.events {
+        chat.state.apply(event);
+    }
+    let after = ForkPoint::After {
+        run_id: second.clone(),
+    };
+    assert_eq!(
+        chat.try_fork(after).unwrap_err(),
+        CommandRejection::RevertInFlight
+    );
+    chat.run(Command::CheckpointRevertSettled {
+        command_id: CommandId::new(),
+        thread_id: chat.id.clone(),
+        checkpoint_id: chat.state.checkpoints[0].id.clone(),
+        result: RevertResult::Finished {
+            files: vec!["src/parser.rs".into()],
+            kept: vec![],
+        },
+    });
+    let fork = chat.after(&second);
+    assert!(fork.reverted_by(&fork.checkpoints[1]).is_some());
+    let refused = revert(&chat, &fork, true).unwrap_err();
+    assert_eq!(refused, CommandRejection::TurnInherited);
+    assert!(revert(&chat, &chat.state, true).is_ok());
+}
