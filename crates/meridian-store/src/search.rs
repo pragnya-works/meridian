@@ -3,7 +3,7 @@ use super::protocol::{StoreError, StoreRequest, StoreResult};
 use meridian_core::domain::{MessageRole, MessageStatus};
 use meridian_core::ids::{MessageId, ThreadId};
 use meridian_core::search::{SearchQuery, excerpt};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Duration;
@@ -60,15 +60,13 @@ pub(super) fn search_messages(
 ) -> StoreResult<MessageMatches> {
     let snapshot = connection.unchecked_transaction()?;
     let mut statement = snapshot.prepare(
-        "SELECT thread_id,message_id,role,text,status FROM projection_messages
-          ORDER BY rowid DESC",
-    )?;
-    let mut origin_of =
-        snapshot.prepare("SELECT origin_id FROM message_origins WHERE message_id=?1")?;
-    let mut listed = snapshot.prepare(
-        "SELECT EXISTS(SELECT 1 FROM projection_messages message
-           JOIN projection_threads thread ON thread.thread_id=message.thread_id
-          WHERE message.message_id=?1 AND thread.archived_at IS NULL)",
+        "SELECT message.thread_id,message.message_id,message.role,message.text,message.status,
+                copy.origin_id,source.thread_id IS NOT NULL AND source.archived_at IS NULL
+           FROM projection_messages message
+           LEFT JOIN message_origins copy ON copy.message_id=message.message_id
+           LEFT JOIN projection_messages original ON original.message_id=copy.origin_id
+           LEFT JOIN projection_threads source ON source.thread_id=original.thread_id
+          ORDER BY message.rowid DESC",
     )?;
     let mut shown_copies = HashSet::new();
     let mut rows = statement.query([])?;
@@ -94,14 +92,9 @@ pub(super) fn search_messages(
         {
             continue;
         }
-        let origin: Option<String> = origin_of
-            .query_row(
-                [row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let origin: Option<String> = row.get(5)?;
         if let Some(origin) = origin
-            && (listed.query_row([&origin], |row| row.get(0))? || !shown_copies.insert(origin))
+            && (row.get(6)? || !shown_copies.insert(origin))
         {
             continue;
         }
