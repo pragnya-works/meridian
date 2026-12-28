@@ -1,4 +1,4 @@
-use super::decision::{CommandDecision, CommandRejection, MessageCopy};
+use super::decision::{CommandDecision, CommandRejection, Inherited, InheritedMessage};
 use super::events::{DomainEvent, DomainEventKind, EffectIntent};
 use super::existing_thread;
 use super::turns::find_run;
@@ -47,28 +47,6 @@ pub(super) fn fork_thread(
     };
     let runs = copy.runs();
     let thread = forked(state, source, fork_id, origin, completed_turns(&runs), now);
-    let mut kinds = vec![(None, DomainEventKind::ThreadCreated { thread })];
-    kinds.extend(
-        runs.into_iter()
-            .map(|run| (Some(run.id.clone()), DomainEventKind::RunUpdated { run })),
-    );
-    let (messages, copies) = copy.messages();
-    kinds.extend(messages.into_iter().map(|message| {
-        let run = message.run_id.clone();
-        (run, DomainEventKind::MessageUpdated { message })
-    }));
-    kinds.extend(copy.items().into_iter().map(|item| {
-        let run = item.run_id.clone();
-        (run, DomainEventKind::TurnItemUpdated { item })
-    }));
-    kinds.extend(copy.requests().into_iter().map(|request| {
-        let run = request.run_id.clone();
-        (run, DomainEventKind::RuntimeRequestUpdated { request })
-    }));
-    kinds.extend(copy.checkpoints().into_iter().map(|checkpoint| {
-        let run = Some(checkpoint.run_id.clone());
-        (run, DomainEventKind::CheckpointUpdated { checkpoint })
-    }));
     let pin = source
         .worktree_isolation
         .then(|| EffectIntent::PinForkFiles {
@@ -78,13 +56,17 @@ pub(super) fn fork_thread(
             folder: source.worktree_path.clone(),
             in_project: source.worktree_path.is_none() && state.own_started_runs().next().is_some(),
         });
+    let created = DomainEventKind::ThreadCreated { thread };
     Ok(CommandDecision {
-        events: kinds
-            .into_iter()
-            .map(|(run, kind)| DomainEvent::new(fork_id.clone(), run, now, kind))
-            .collect(),
+        events: vec![DomainEvent::new(fork_id.clone(), None, now, created)],
         effects: pin.into_iter().collect(),
-        copies,
+        inherited: Inherited {
+            messages: copy.messages(),
+            turn_items: copy.items(),
+            runtime_requests: copy.requests(),
+            checkpoints: copy.checkpoints(),
+            runs,
+        },
     })
 }
 
@@ -268,20 +250,13 @@ impl<'a> Copy<'a> {
             .collect()
     }
 
-    fn messages(&self) -> (Vec<Message>, Vec<MessageCopy>) {
-        let mut copies = Vec::new();
-        let messages = self
-            .state
+    fn messages(&self) -> Vec<InheritedMessage> {
+        self.state
             .messages
             .iter()
             .filter_map(|message| {
-                let id = self.messages.get(&message.id)?.clone();
-                copies.push(MessageCopy {
-                    from: message.id.clone(),
-                    to: id.clone(),
-                });
-                Some(Message {
-                    id,
+                let copied = Message {
+                    id: self.messages.get(&message.id)?.clone(),
                     thread_id: self.fork_id.clone(),
                     run_id: self.run(message.run_id.as_ref()),
                     status: match message.status {
@@ -289,10 +264,13 @@ impl<'a> Copy<'a> {
                         ref settled => settled.clone(),
                     },
                     ..message.clone()
+                };
+                Some(InheritedMessage {
+                    from: message.id.clone(),
+                    message: copied,
                 })
             })
-            .collect();
-        (messages, copies)
+            .collect()
     }
 
     fn items(&self) -> Vec<TurnItem> {

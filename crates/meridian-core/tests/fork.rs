@@ -182,10 +182,22 @@ impl Chat {
             point,
         })?;
         let mut fork = ThreadState::default();
-        for event in &decision.events {
-            assert_eq!(event.thread_id, fork_id);
-            fork.apply(event);
-        }
+        let [created] = &decision.events[..] else {
+            panic!("a branch is one event, however long it is");
+        };
+        assert_eq!(created.thread_id, fork_id);
+        assert!(matches!(
+            created.kind,
+            DomainEventKind::ThreadCreated { .. }
+        ));
+        fork.apply(created);
+        let inherited = decision.inherited.clone();
+        fork.runs = inherited.runs;
+        fork.turn_items = inherited.turn_items;
+        fork.runtime_requests = inherited.runtime_requests;
+        fork.checkpoints = inherited.checkpoints;
+        let messages = inherited.messages.into_iter();
+        fork.messages = messages.map(|inherited| inherited.message).collect();
         let pins = decision.effects.iter().map(|effect| match effect {
             EffectIntent::PinForkFiles {
                 thread_id,
@@ -202,10 +214,6 @@ impl Chat {
             source.worktree_path.as_deref(),
         ));
         assert!(pins.eq(own));
-        assert!(matches!(
-            decision.events[0].kind,
-            DomainEventKind::ThreadCreated { .. }
-        ));
         self.assert_separate(&fork, &fork_id);
         Ok((fork, decision))
     }

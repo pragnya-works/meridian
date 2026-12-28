@@ -100,10 +100,10 @@ fn attachments_sub_agents_and_answered_requests_are_copied() {
     open.resolved_at = None;
     let after = ForkPoint::After { run_id: run };
     let (fork, decision) = chat.try_fork(after).unwrap();
-    let (message, copied) = (&chat.state.messages[0], &decision.copies);
+    let (message, copied) = (&chat.state.messages[0], &decision.inherited.messages);
     assert_eq!(copied.len(), fork.messages.len());
     assert_eq!(copied[0].from, message.id);
-    assert_eq!(copied[0].to, fork.messages[0].id);
+    assert_eq!(copied[0].message.id, fork.messages[0].id);
     assert_eq!(fork.messages[0].attachments, [file]);
     let user = fork.turn_items[0].payload.as_ref().unwrap();
     assert_eq!(user["message_id"], fork.messages[0].id.as_str());
