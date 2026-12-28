@@ -114,7 +114,6 @@ fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
             project_id: project.clone(),
             worktree_path: path.map(|path| path.to_str().unwrap().to_owned()),
             attachment_message_ids: sent.iter().map(|id| (*id).clone()).collect(),
-            attachment_hashes: Default::default(),
         };
         let deletion = delete_thread_files(effects.clone(), &store, &cache, deleted);
         runtime.block_on(deletion).unwrap();

@@ -4,12 +4,14 @@ use meridian_core::ids::MessageId;
 use meridian_provider::ProviderAttachment;
 use meridian_store::Store;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use tokio::sync::RwLock;
 
+const HASH_LENGTH: usize = 64;
+const COMPARED_AT_ONCE: usize = 64 * 1024;
 #[cfg(unix)]
 const READ_ONLY: u32 = 0o400;
 
@@ -85,51 +87,72 @@ impl AttachmentCache {
         Ok(result)
     }
 
-    pub async fn forget(
-        &self,
-        store: &Store,
-        message_ids: &[MessageId],
-        hashes: BTreeSet<String>,
-    ) -> Result<(), String> {
+    pub async fn forget(&self, store: &Store, message_ids: &[MessageId]) -> Result<(), String> {
         let _alone = self.in_use.write().await;
-        let mut unused = message_ids
-            .iter()
-            .map(Self::old_name)
-            .collect::<HashSet<_>>();
-        for sha256 in hashes {
-            let used = store.attachment_in_use(sha256.clone()).await;
-            if !used.map_err(|error| error.to_string())? {
-                unused.insert(sha256);
-            }
-        }
-        if unused.is_empty() {
-            return Ok(());
-        }
+        let old_names = message_ids.iter().map(Self::old_name).collect();
         let root = self.root.clone();
-        tokio::task::spawn_blocking(move || remove(&root, &unused))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())
+        let found = blocking(move || Files::in_folder(&root, &old_names)).await?;
+        let hashes = found.shared.iter().map(|(sha256, _)| sha256.clone());
+        let unused = store.unused_attachments(hashes.collect()).await;
+        let unused = unused.map_err(|error| error.to_string())?;
+        blocking(move || found.remove(&unused)).await
     }
 }
 
-fn remove(root: &Path, unused: &HashSet<String>) -> std::io::Result<()> {
-    let entries = match fs::read_dir(root) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        entries => entries?,
-    };
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let owner = name.to_str().and_then(|name| name.split(['-', '.']).next());
-        if owner.is_some_and(|owner| unused.contains(owner))
-            && let Err(error) = fs::remove_file(entry.path())
-            && error.kind() != ErrorKind::NotFound
-        {
-            return Err(error);
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Default)]
+struct Files {
+    old: Vec<PathBuf>,
+    shared: Vec<(String, PathBuf)>,
+}
+
+impl Files {
+    fn in_folder(root: &Path, old_names: &HashSet<String>) -> std::io::Result<Self> {
+        let mut found = Self::default();
+        let entries = match fs::read_dir(root) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(found),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if let Some((message, _)) = name.split_once('-') {
+                if old_names.contains(message) {
+                    found.old.push(entry.path());
+                }
+                continue;
+            }
+            let sha256 = name.split_once('.').map_or(name, |(sha256, _)| sha256);
+            if sha256.len() == HASH_LENGTH {
+                found.shared.push((sha256.to_owned(), entry.path()));
+            }
         }
+        Ok(found)
     }
-    Ok(())
+
+    fn remove(self, unused: &HashSet<String>) -> std::io::Result<()> {
+        let shared = self.shared.into_iter();
+        let shared = shared.filter_map(|(sha256, path)| unused.contains(&sha256).then_some(path));
+        let mut result = Ok(());
+        for path in self.old.into_iter().chain(shared) {
+            if let Err(error) = fs::remove_file(path)
+                && error.kind() != ErrorKind::NotFound
+            {
+                result = Err(error);
+            }
+        }
+        result
+    }
 }
 
 fn place(root: &Path, name: &str, data: &[u8]) -> std::io::Result<PathBuf> {
@@ -189,8 +212,14 @@ fn is_intact(path: &Path, data: &[u8]) -> bool {
             return false;
         }
     }
-    let mut found = Vec::with_capacity(data.len());
-    info.len() == data.len() as u64 && file.read_to_end(&mut found).is_ok() && found == data
+    if info.len() != data.len() as u64 {
+        return false;
+    }
+    let mut found = vec![0; COMPARED_AT_ONCE.min(data.len())];
+    data.chunks(COMPARED_AT_ONCE).all(|expected| {
+        let found = &mut found[..expected.len()];
+        file.read_exact(found).is_ok() && found == expected
+    })
 }
 
 #[cfg(test)]
