@@ -101,6 +101,7 @@ fn an_open_thread_closes_its_session_before_its_files_go() {
                 project_id: project_id.clone(),
                 worktree_path: Some("/data/worktrees/thread".to_owned()),
                 attachment_message_ids: vec![photo],
+                attachment_hashes: ["abc".to_owned()].into(),
             },
         ]
     );

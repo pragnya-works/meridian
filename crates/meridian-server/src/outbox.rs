@@ -12,7 +12,7 @@ use crate::delegation::{Delegation, Holder};
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::permissions::PermissionBroker;
 use crate::{reverts, source_control, sub_agents, turn_snapshots};
-use files::delete_thread_files;
+use files::{DeletedThread, delete_thread_files};
 use meridian_core::domain::RunStatus;
 use meridian_core::ids::{CommandId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::{
@@ -189,19 +189,20 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
             project_id,
             worktree_path,
             attachment_message_ids,
-        } => tokio::task::spawn_blocking(move || {
-            delete_thread_files(
-                &worker.workspace_effects,
-                &worker.attachment_cache,
-                &thread_id,
-                &project_id,
-                worktree_path.as_deref(),
-                &attachment_message_ids,
-            )
-        })
-        .await
-        .map_err(|_| RuntimeError::WorkerStopped)?
-        .map_err(RuntimeError::Worktree),
+            attachment_hashes,
+        } => {
+            let deleted = DeletedThread {
+                thread_id,
+                project_id,
+                worktree_path,
+                attachment_message_ids,
+                attachment_hashes,
+            };
+            let (effects, cache) = (worker.workspace_effects, worker.attachment_cache);
+            delete_thread_files(effects, &worker.store, &cache, deleted)
+                .await
+                .map_err(RuntimeError::Worktree)
+        }
         EffectIntent::RevertFiles {
             thread_id,
             checkpoint_id,

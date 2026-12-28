@@ -1,14 +1,14 @@
+mod cache;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub(crate) use cache::AttachmentCache;
 use file_format::{FileFormat, Kind};
-use meridian_core::domain::{Attachment, Message};
-use meridian_core::ids::MessageId;
-use meridian_provider::ProviderAttachment;
-use meridian_store::Store;
+use meridian_core::domain::Attachment;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::Path;
 
 pub const MAX_FILES: usize = 8;
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -229,134 +229,6 @@ pub(crate) fn decode(
         })
         .collect::<Result<Vec<_>, _>>()
         .map(|files| files.into_iter().unzip())
-}
-
-pub(crate) struct AttachmentCache {
-    root: PathBuf,
-    _tempdir: Option<tempfile::TempDir>,
-}
-
-impl AttachmentCache {
-    pub fn new(path: Option<PathBuf>) -> std::io::Result<Self> {
-        match path {
-            Some(root) => Ok(Self {
-                root,
-                _tempdir: None,
-            }),
-            None => {
-                let mut builder = tempfile::Builder::new();
-                builder.prefix("meridian-attachments-");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    builder.permissions(fs::Permissions::from_mode(0o700));
-                }
-                let dir = builder.tempdir()?;
-                Ok(Self {
-                    root: dir.path().canonicalize()?,
-                    _tempdir: Some(dir),
-                })
-            }
-        }
-    }
-
-    pub fn forget(&self, message_ids: &[MessageId]) -> std::io::Result<()> {
-        let prefixes = message_ids
-            .iter()
-            .map(cache_prefix)
-            .collect::<std::collections::HashSet<_>>();
-        if prefixes.is_empty() {
-            return Ok(());
-        }
-        let entries = match fs::read_dir(&self.root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name
-                .to_str()
-                .and_then(|name| name.split_once('-'))
-                .is_some_and(|(prefix, _)| prefixes.contains(prefix))
-                && let Err(error) = fs::remove_file(entry.path())
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(error);
-            }
-        }
-        Ok(())
-    }
-
-    pub async fn materialize(
-        &self,
-        store: &Store,
-        message: &Message,
-    ) -> Result<Vec<ProviderAttachment>, String> {
-        let mut result = Vec::with_capacity(message.attachments.len());
-        for (index, meta) in message.attachments.iter().enumerate() {
-            let data = store
-                .attachment_bytes(message.id.clone(), index)
-                .await
-                .map_err(|_| "Could not load the saved attachment.")?;
-            let root = self.root.clone();
-            let mut name = format!("{}-{index}", cache_prefix(&message.id));
-            let ext = match meta.media_type.as_str() {
-                "image/png" => Some("png"),
-                "image/jpeg" => Some("jpg"),
-                "application/pdf" => Some("pdf"),
-                _ => suffix(&meta.name),
-            };
-            if let Some(ext) = ext {
-                name.push('.');
-                name.push_str(ext);
-            }
-            let path = tokio::task::spawn_blocking(move || materialize(&root, &name, &data))
-                .await
-                .map_err(|_| "Could not prepare the attachment file.")?
-                .map_err(|_| "Could not prepare the attachment file on the Meridian host.")?;
-            result.push(ProviderAttachment {
-                metadata: meta.clone(),
-                path,
-            });
-        }
-        Ok(result)
-    }
-}
-
-pub(crate) fn cache_prefix(message_id: &MessageId) -> String {
-    hex::encode(Sha256::digest(message_id.as_str()))
-}
-
-fn materialize(root: &Path, name: &str, data: &[u8]) -> std::io::Result<PathBuf> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(root) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    let info = fs::symlink_metadata(root)?;
-    if !info.is_dir() {
-        return Err(std::io::ErrorKind::InvalidInput.into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if info.permissions().mode() & 0o077 != 0 {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
-        }
-    }
-    let path = root.join(name);
-    let mut file = tempfile::NamedTempFile::new_in(root)?;
-    file.write_all(data)?;
-    file.persist(&path).map_err(|error| error.error)?;
-    Ok(path)
 }
 
 #[cfg(test)]

@@ -1,11 +1,11 @@
 use super::OutboxWorker;
-use super::files::delete_thread_files;
+use super::files::{DeletedThread, delete_thread_files};
 use crate::actor::{RuntimeActor, WorkspaceEffects, submit_command};
 use crate::attachments::AttachmentCache;
 use crate::checkpoint::{self, CheckpointStore};
 use crate::database_lock::DatabaseLock;
 use crate::permissions::PermissionBroker;
-use crate::{attachments, hosting, worktree};
+use crate::{hosting, worktree};
 use async_trait::async_trait;
 use chrono::Utc;
 use meridian_core::domain::{InteractionMode, ModelSelection, Project, RunStatus, RuntimeMode};
@@ -33,8 +33,8 @@ fn git(cwd: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-#[test]
-fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
+#[tokio::test]
+async fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -87,12 +87,13 @@ fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
             &["--git-dir", ".", "for-each-ref", "--format=%(refname)"],
         )
     };
+    let store = Store::open_in_memory().await.unwrap();
     let (photo, other) = (MessageId::new(), MessageId::new());
     std::fs::create_dir_all(temp.path().join("cache")).unwrap();
     let cached = |id: &MessageId| {
         temp.path()
             .join("cache")
-            .join(format!("{}-0.png", attachments::cache_prefix(id)))
+            .join(format!("{}-0.png", AttachmentCache::old_name(id)))
     };
     std::fs::write(cached(&photo), b"png").unwrap();
     std::fs::write(cached(&other), b"png").unwrap();
@@ -104,15 +105,19 @@ fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
         None,
         "a worktree the client named is never removed"
     );
-    delete_thread_files(
-        &effects,
-        &cache,
-        &deleted,
-        &project,
-        Some(prepared.path.to_str().unwrap()),
-        std::slice::from_ref(&photo),
-    )
-    .unwrap();
+    let delete = async |thread: &ThreadId, path: Option<&std::path::Path>, sent: &[&MessageId]| {
+        let deleted = DeletedThread {
+            thread_id: thread.clone(),
+            project_id: project.clone(),
+            worktree_path: path.map(|path| path.to_str().unwrap().to_owned()),
+            attachment_message_ids: sent.iter().map(|id| (*id).clone()).collect(),
+            attachment_hashes: Default::default(),
+        };
+        delete_thread_files(effects.clone(), &store, &cache, deleted)
+            .await
+            .unwrap();
+    };
+    delete(&deleted, Some(&prepared.path), &[&photo]).await;
 
     assert!(!prepared.path.exists());
     assert!(!git(&repo, &["worktree", "list"]).contains(deleted.as_str()));
@@ -128,7 +133,7 @@ fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
     assert!(cached(&other).exists());
     assert!(user_checkout.exists());
 
-    delete_thread_files(&effects, &cache, &kept, &project, None, &[]).unwrap();
+    delete(&kept, None, &[]).await;
     assert!(
         !temp
             .path()
@@ -136,15 +141,7 @@ fn deleted_thread_files_go_but_shared_and_user_owned_files_stay() {
             .join(project.as_str())
             .exists()
     );
-    delete_thread_files(
-        &effects,
-        &cache,
-        &deleted,
-        &project,
-        Some(prepared.path.to_str().unwrap()),
-        &[photo],
-    )
-    .unwrap();
+    delete(&deleted, Some(&prepared.path), &[&photo]).await;
 }
 
 struct StartRecorder(Arc<std::sync::atomic::AtomicBool>);

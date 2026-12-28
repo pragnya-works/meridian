@@ -41,6 +41,11 @@ impl Store {
         .await
     }
 
+    pub async fn attachment_in_use(&self, sha256: String) -> StoreResult<bool> {
+        self.send(|reply| StoreRequest::AttachmentInUse { sha256, reply })
+            .await
+    }
+
     pub async fn upgrade_next_attachment(&self) -> StoreResult<AttachmentUpgrade> {
         self.send(|reply| StoreRequest::UpgradeNextAttachment { reply })
             .await
@@ -70,6 +75,18 @@ pub(super) fn attachment_bytes(
         |row| row.get(0),
     );
     Ok(found.optional()?)
+}
+
+pub(super) fn attachment_in_use(connection: &Connection, sha256: &str) -> StoreResult<bool> {
+    let any = |query: &str| connection.query_row(query, params![sha256], |row| row.get(0));
+    if any("SELECT EXISTS(SELECT 1 FROM attachment_refs WHERE sha256=?1)")? {
+        return Ok(true);
+    }
+    Ok(awaits_upgrade(connection)?
+        && any("SELECT EXISTS(SELECT 1 FROM message_attachments old
+                  JOIN projection_messages message USING(message_id)
+                  JOIN json_each(message.payload_json,'$.attachments') file ON file.key=old.ordinal
+                 WHERE json_extract(file.value,'$.sha256')=?1)")?)
 }
 
 pub(super) fn save_attachments(
