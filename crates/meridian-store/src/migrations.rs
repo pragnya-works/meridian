@@ -46,13 +46,28 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_command_receipts_thread ON command_receipts(thread_id, completed_at);
 
-        CREATE TABLE IF NOT EXISTS message_attachments (
+        CREATE TABLE IF NOT EXISTS attachment_blobs (
+          sha256 TEXT PRIMARY KEY,
+          size INTEGER NOT NULL CHECK (size = length(content)),
+          content BLOB NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS attachment_refs (
           message_id TEXT NOT NULL REFERENCES projection_messages(message_id) ON DELETE CASCADE,
           ordinal INTEGER NOT NULL,
-          size INTEGER NOT NULL,
-          content BLOB NOT NULL,
+          sha256 TEXT NOT NULL REFERENCES attachment_blobs(sha256),
           PRIMARY KEY (message_id, ordinal)
         );
+        CREATE INDEX IF NOT EXISTS idx_attachment_refs_sha256 ON attachment_refs(sha256);
+        CREATE TRIGGER IF NOT EXISTS attachment_refs_deleted AFTER DELETE ON attachment_refs
+        BEGIN
+          DELETE FROM attachment_blobs WHERE sha256=OLD.sha256
+            AND NOT EXISTS (SELECT 1 FROM attachment_refs WHERE sha256=OLD.sha256);
+        END;
+        CREATE TRIGGER IF NOT EXISTS attachment_refs_repointed AFTER UPDATE OF sha256 ON attachment_refs
+        BEGIN
+          DELETE FROM attachment_blobs WHERE sha256=OLD.sha256
+            AND NOT EXISTS (SELECT 1 FROM attachment_refs WHERE sha256=OLD.sha256);
+        END;
 
         CREATE TABLE IF NOT EXISTS outbox_effects (
           effect_id TEXT PRIMARY KEY,

@@ -48,7 +48,8 @@ async fn idle_thread(store: &Store, project_id: &ProjectId) -> ThreadId {
                 name: "a.txt".to_owned(),
                 media_type: "text/plain".to_owned(),
                 size: 3,
-                sha256: "abc".to_owned(),
+                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                    .to_owned(),
             }],
             output_schema: None,
         }),
