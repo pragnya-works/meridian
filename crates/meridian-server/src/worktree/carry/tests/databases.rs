@@ -152,6 +152,28 @@ fn a_repository_that_borrows_objects_stands_on_its_own_in_a_branch() {
 
 #[cfg(unix)]
 #[test]
+fn a_repository_may_borrow_from_a_folder_with_any_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let stage = Stage::new();
+    let library = repository(&stage.repo.with_file_name("library"));
+    let args = ["clone", "-q", "--shared", "../library", "vendor"];
+    run(&stage.repo, &args);
+    let odd = library.with_file_name(OsStr::from_bytes(b"caf\xe9"));
+    if fs::rename(&library, &odd).is_err() {
+        return;
+    }
+    let list = stage.repo.join("vendor/.git/objects/info/alternates");
+    let mut borrowed = b"../../../../caf\xe9/.git/objects".to_vec();
+    borrowed.push(b'\n');
+    fs::write(list, borrowed).unwrap();
+    let (_, fork) = stage.branch(&ThreadId::new(), None);
+    fs::remove_dir_all(odd).unwrap();
+    run(&fork.join("vendor"), &["fsck", "--strict"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn stored_history_is_shared_on_disk_but_files_never_are() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let stage = Stage::new();
@@ -347,8 +369,8 @@ fn a_part_that_cannot_be_looked_at_is_never_left_out_silently() {
     pin().unwrap();
 
     let private = side.join("private");
-    fs::create_dir(&private).unwrap();
-    fs::write(private.join("key"), "secret").unwrap();
+    fs::create_dir_all(private.join("deeper")).unwrap();
+    fs::write(private.join("deeper/key"), "secret").unwrap();
     run(&side, &["add", "private"]);
     fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
     let holds_for_this_user = fs::read_dir(&private).is_err();

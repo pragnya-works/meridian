@@ -5,10 +5,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub(super) fn restore(from: &Path, to: &Path) -> Result<(), String> {
-    if from.exists() {
-        folder_over(from, to, Within::Files)?;
+    match look(from)? {
+        Some(_) => folder_over(from, to, Within::Files),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 pub(super) fn folder_over(from: &Path, to: &Path, within: Within) -> Result<(), String> {
@@ -91,6 +91,16 @@ fn file_over(from: &Path, kind: &Metadata, to: &Path, within: Within) -> Result<
         std::fs::copy(from, to).map(drop)
     };
     copied.map_err(|error| failure(from, &error))
+}
+
+pub(super) fn look(path: &Path) -> Result<Option<Metadata>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(None)
+        }
+        Err(error) => Err(failure(path, &error)),
+    }
 }
 
 pub(super) fn names(folder: &Path) -> Result<Vec<OsString>, String> {
