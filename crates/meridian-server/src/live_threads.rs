@@ -37,8 +37,9 @@ impl LiveThread {
         }
     }
 
-    fn measure(&mut self) -> usize {
-        *self.bytes.get_or_insert_with(|| whole(&self.state))
+    fn bytes_if_working(&mut self) -> Option<usize> {
+        let working = self.is_working();
+        working.then(|| *self.bytes.get_or_insert_with(|| whole(&self.state)))
     }
 
     fn held_for(&self, kind: &DomainEventKind) -> usize {
@@ -123,10 +124,9 @@ impl LiveThreads {
     }
 
     pub(super) fn keep(&mut self, thread_id: ThreadId, mut thread: LiveThread, now: Instant) {
-        if !thread.is_working() {
+        let Some(bytes) = thread.bytes_if_working() else {
             return;
-        }
-        let bytes = thread.measure();
+        };
         let Some(in_the_way) = self.in_the_way_of(bytes, now) else {
             return;
         };

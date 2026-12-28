@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
 const STILL_REOPENING: &str =
-    "The message’s attachments are still coming back. Add more once they are here.";
+    "Not added, because the message’s own attachments were still coming back. Add it again.";
 
 #[derive(Default)]
 pub struct Draft {
@@ -150,7 +150,6 @@ impl Draft {
         self.reopening = None;
         match reopened {
             Ok(files) => {
-                self.error = None;
                 self.files.splice(0..0, files);
                 if !self.within_limits() {
                     self.error = Some(LIMITS.into());

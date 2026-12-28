@@ -82,6 +82,8 @@ pub fn show(
     commands: &mut Vec<ClientCommand>,
 ) -> ComposerOutput {
     let mut output = ComposerOutput::default();
+    input.draft.finish_image();
+    input.draft.finish_reopening();
     if input.accept_drop {
         let paths = ui
             .input_mut(|state| std::mem::take(&mut state.raw.dropped_files))
@@ -110,8 +112,6 @@ pub fn show(
     }
     let id = ui.make_persistent_id(COMPOSER_ID);
     let focused = ui.memory(|memory| memory.has_focus(id));
-    input.draft.finish_image();
-    input.draft.finish_reopening();
     if focused && input.accept_drop {
         let read_clipboard = ui.input_mut(|input| {
             input.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::V)

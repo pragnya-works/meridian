@@ -4,12 +4,14 @@ mod nested;
 mod snapshot;
 #[cfg(test)]
 mod tests;
+mod within;
 
 use super::{git, git_with, managed_branch, managed_path};
-use files::{Within, folder_over, private_folder, restore};
+use files::{folder_over, private_folder, restore};
 use meridian_core::ids::ThreadId;
 use snapshot::Snapshot;
 use std::path::{Path, PathBuf};
+use within::Within;
 
 const REPOSITORY: &str = "repository";
 const OBJECTS: &str = "objects";

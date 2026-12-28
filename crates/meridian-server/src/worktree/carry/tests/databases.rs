@@ -201,6 +201,11 @@ fn a_repository_whose_parts_are_links_gets_parts_of_its_own() {
     fs::write(inner.join("check.sh"), "#!/bin/sh\n").unwrap();
     symlink("../../check.sh", database.join("hooks/pre-commit")).unwrap();
     symlink("nowhere", database.join("dangling")).unwrap();
+    let outside = stage.repo.with_file_name("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("diary"), "not for Git").unwrap();
+    symlink(&outside, database.join("outside")).unwrap();
+    symlink(outside.join("diary"), database.join("diary")).unwrap();
     let head = run(&inner, &["symbolic-ref", "HEAD"]);
     fs::remove_file(database.join("HEAD")).unwrap();
     symlink(head.trim(), database.join("HEAD")).unwrap();
@@ -213,6 +218,10 @@ fn a_repository_whose_parts_are_links_gets_parts_of_its_own() {
     let copy = fork.join("vendor");
     let kind = |part: &str| fs::symlink_metadata(copy.join(".git").join(part)).unwrap();
     assert!(kind("objects").is_dir() && kind("config").is_file());
+    for unrelated in ["outside", "diary", "dangling"] {
+        let copied = fs::symlink_metadata(copy.join(".git").join(unrelated));
+        assert!(copied.is_err(), "{unrelated} is nothing Git stores in");
+    }
     let hook = fs::read_link(copy.join(".git/hooks/pre-commit")).unwrap();
     assert_eq!(hook, Path::new("../../check.sh"));
     assert_eq!(run(&copy, &["symbolic-ref", "HEAD"]), head);
@@ -270,4 +279,102 @@ fn a_file_renamed_while_it_is_copied_is_found_under_its_new_name() {
     let read = |name: &str| read(&kept.join(name));
     assert_eq!(read("another name").as_deref(), Some("kept"));
     assert_eq!(read("old name"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn links_that_lead_back_to_themselves_are_copied_at_most_once() {
+    use std::os::unix::fs::symlink;
+    let stage = Stage::new();
+    let database = repository(&stage.repo.join("vendor")).join(".git");
+    let aside = stage.repo.with_file_name("aside");
+    fs::create_dir(&aside).unwrap();
+    symlink("..", database.join("refs/up")).unwrap();
+    symlink(".", database.join("objects/here")).unwrap();
+    symlink(&aside, database.join("info/away")).unwrap();
+    symlink(database.join("info"), aside.join("back")).unwrap();
+    fs::write(aside.join("kept"), "").unwrap();
+    let fork = ThreadId::new();
+    stage.pin(&ThreadId::new(), None, &fork).unwrap();
+    let store = stage.roots.join(format!("{fork}.carry/nested/vendor/.git"));
+    assert!(store.join("info/away/kept").exists());
+    assert!(!store.join("info/away/back/away").exists());
+    assert!(!store.join("refs/up").exists() && !store.join("objects/here").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn sockets_and_pipes_are_passed_over() {
+    use crate::worktree::carry::files::entry_over;
+    use crate::worktree::carry::within::Within;
+    let stage = Stage::new();
+    let inner = repository(&stage.repo.join("vendor"));
+    let _monitor = std::os::unix::net::UnixListener::bind(inner.join(".git/ipc")).unwrap();
+    let pipe = inner.join(".git/info/pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let (_, fork) = stage.branch(&ThreadId::new(), None);
+    let copy = fork.join("vendor");
+    assert!(!copy.join(".git/ipc").exists() && !copy.join(".git/info/pipe").exists());
+    run(&copy, &["fsck", "--strict"]);
+    for within in [Within::Files, Within::Database] {
+        entry_over(&pipe, &copy.join(".git"), within).unwrap();
+        assert!(copy.join(".git/HEAD").exists(), "nothing makes way for it");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_part_that_cannot_be_looked_at_is_never_left_out_silently() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let stage = Stage::new();
+    let inner = repository(&stage.repo.with_file_name("other"));
+    let side = stage.repo.join("side");
+    let args = [
+        "worktree",
+        "add",
+        "-q",
+        side.to_str().unwrap(),
+        "-b",
+        "side",
+    ];
+    run(&inner, &args);
+    let part = inner.join(".git/rr-cache");
+    symlink("rr-cache", &part).unwrap();
+    let pin = || stage.pin(&ThreadId::new(), None, &ThreadId::new());
+    assert!(pin().unwrap_err().contains("rr-cache"));
+    fs::remove_file(part).unwrap();
+    pin().unwrap();
+
+    let private = side.join("private");
+    fs::create_dir(&private).unwrap();
+    fs::write(private.join("key"), "secret").unwrap();
+    run(&side, &["add", "private"]);
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
+    let holds_for_this_user = fs::read_dir(&private).is_err();
+    let pinned = pin();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(pinned.is_err(), holds_for_this_user, "{pinned:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tracked_folder_replaced_inside_a_repository_stays_replaced() {
+    use std::os::unix::fs::symlink;
+    let stage = Stage::new();
+    let inner = repository(&stage.repo.join("vendor"));
+    for folder in ["linked", "filed", "target"] {
+        fs::create_dir(inner.join(folder)).unwrap();
+        fs::write(inner.join(folder).join("same"), folder).unwrap();
+    }
+    commit_all(&inner, "folders");
+    for folder in ["linked", "filed"] {
+        fs::remove_dir_all(inner.join(folder)).unwrap();
+    }
+    symlink("target", inner.join("linked")).unwrap();
+    fs::write(inner.join("filed"), "a file now").unwrap();
+    let (_, fork) = stage.branch(&ThreadId::new(), None);
+    assert_eq!(files(&fork), files(&stage.repo));
+    let link = fs::read_link(fork.join("vendor/linked")).unwrap();
+    assert_eq!(link, Path::new("target"));
 }

@@ -55,7 +55,11 @@ fn nothing_is_added_while_the_files_of_a_message_come_back() {
 
     message.files_arrive(&[("a.txt", "a"), ("a.txt", "a"), ("b.txt", "b")]);
     assert_eq!(names(&message.draft), ["a.txt", "a.txt", "b.txt"]);
-    assert_eq!(message.draft.error, None);
+    let said = message.draft.error.as_deref();
+    assert_eq!(said, Some(STILL_REOPENING), "it does not go unnoticed");
     message.draft.add_files(picked());
-    assert_eq!(names(&message.draft).len(), 4);
+    assert_eq!(message.draft.error, None);
+    assert_eq!(names(&message.draft), ["a.txt", "a.txt", "b.txt", "a.txt"]);
+    let added = &message.draft.files[3];
+    assert!(matches!(added, SelectedAttachment::File { path: added, .. } if *added == path));
 }

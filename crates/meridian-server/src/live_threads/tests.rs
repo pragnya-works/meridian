@@ -111,15 +111,14 @@ fn only_threads_with_an_agent_at_work_stay_in_memory() {
 }
 
 #[test]
-fn a_thread_that_is_not_kept_is_not_measured() {
-    let mut live = LiveThreads::default();
-    let (thread_id, idle) = thread(false);
-    assert_eq!(idle.bytes, None);
-    live.keep(thread_id, idle, Instant::now());
-    let (thread_id, working) = thread(true);
-    live.keep(thread_id.clone(), working, Instant::now());
-    let kept = live.take(&thread_id).unwrap();
-    assert_eq!(kept.bytes, Some(whole(kept.state())));
+fn only_a_working_thread_is_measured() {
+    let (_, mut idle) = thread(false);
+    assert_eq!((idle.bytes_if_working(), idle.bytes), (None, None));
+    let (_, mut working) = thread(true);
+    let whole = whole(working.state());
+    assert_eq!(working.bytes, None);
+    assert_eq!(working.bytes_if_working(), Some(whole));
+    assert_eq!(working.bytes, Some(whole));
 }
 
 #[test]
@@ -229,6 +228,7 @@ async fn memory_equals_the_database_even_when_the_clock_stands_still_or_goes_bac
     let store = Store::open_in_memory().await.unwrap();
     let thread_id = ThreadId::new();
     let mut live = LiveThread::from(ThreadState::default());
+    live.bytes = Some(0);
     let tick =
         |micros: i64| NOW + TimeDelta::days(400) + TimeDelta::nanoseconds(micros * 1_000 + 7);
     let mut commands = vec![(tick(0), create(&thread_id))];
@@ -242,7 +242,7 @@ async fn memory_equals_the_database_even_when_the_clock_stands_still_or_goes_bac
         live.apply(&committed.unwrap());
         let loaded = store.load_thread(thread_id.clone()).await.unwrap();
         assert_eq!(*live.state(), loaded);
-        assert_eq!(live.measure(), LiveThread::from(loaded).measure());
+        assert_eq!(live.bytes, Some(whole(&loaded)));
     }
     assert_eq!(live.state().messages.len(), 7);
 }
@@ -252,7 +252,7 @@ fn a_reply_that_is_replaced_by_a_longer_one_counts_once() {
     let (thread_id, mut live) = thread(true);
     let run_id = live.state().runs[0].id.clone();
     let message_id = MessageId::new();
-    let before = live.measure();
+    let before = live.bytes_if_working().unwrap();
     let mut sequence = 0;
     let mut save = |live: &mut LiveThread, command: Command| {
         let decision = Orchestrator::decide(live.state(), &command, NOW).unwrap();
@@ -275,7 +275,7 @@ fn a_reply_that_is_replaced_by_a_longer_one_counts_once() {
         };
         save(&mut live, piece);
     }
-    let grown = live.measure() - before;
+    let grown = live.bytes.unwrap() - before;
     assert!(
         (100_000..110_000).contains(&grown),
         "message and item: {grown}"

@@ -1,5 +1,6 @@
 use super::database::Database;
-use super::files::{Within, as_private_as, create, entry_over, is_folder, restore};
+use super::files::{as_private_as, create, entry_over, failure, is_folder, restore};
+use super::within::Within;
 use crate::worktree::{git, git_bytes};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -110,14 +111,22 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     ];
     let mut folders = BTreeSet::from([PathBuf::new()]);
     let entries = listed(from, &files, &[])?;
-    let mut vanished = false;
+    let mut gone = false;
     for entry in &entries {
         let (source, target) = (from.join(entry), to.join(entry));
-        if std::fs::symlink_metadata(&source).is_err() {
-            vanished = true;
+        let is_real = |above: &&Path| folders.contains(*above) || is_folder(&from.join(above));
+        if !entry.ancestors().skip(1).all(|above| is_real(&above)) {
+            gone = true;
             continue;
         }
         folders.extend(entry.ancestors().skip(1).map(Path::to_path_buf));
+        match std::fs::symlink_metadata(&source) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                gone = true;
+                continue;
+            }
+            found => found.map_err(|error| failure(&source, &error))?,
+        };
         if !is_folder(&source) {
             entry_over(&source, &target, Within::Files)?;
         } else if is_repository(&source) {
@@ -126,7 +135,7 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
             restore(&source, &target)?;
         }
     }
-    if vanished && listed(from, &files, &[])? != entries {
+    if gone && listed(from, &files, &[])? != entries {
         return Err(format!("{} changed while it was copied", from.display()));
     }
     folders
