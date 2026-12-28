@@ -9,6 +9,7 @@ use meridian_core::domain::{
     MessageStatus, ModelSelection, PermissionDecision, ProviderRequestKind, Run, RunStatus,
     RuntimeMode, Thread, ThreadState, ThreadTitleOrigin, TurnItemKind, TurnItemStatus,
 };
+use meridian_core::handoff::{MessageFiles, conversation};
 use meridian_core::ids::{
     CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
 };
