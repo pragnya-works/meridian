@@ -76,7 +76,7 @@ impl Desk {
         state.messages[0].clone()
     }
 
-    async fn delete(&self, message: &Message) -> (Vec<MessageId>, BTreeSet<String>) {
+    async fn delete(&self, message: &Message) -> Vec<MessageId> {
         let thread_id = message.thread_id.clone();
         let run_id = self
             .store
@@ -108,18 +108,17 @@ impl Desk {
         }
         let Some(EffectIntent::DeleteThreadFiles {
             attachment_message_ids,
-            attachment_hashes,
             ..
         }) = last.pop()
         else {
             panic!("deleting a thread cleans up its files");
         };
-        (attachment_message_ids, attachment_hashes)
+        attachment_message_ids
     }
 
     async fn forget(&self, message: &Message) {
-        let (ids, hashes) = self.delete(message).await;
-        self.cache.forget(&self.store, &ids, hashes).await.unwrap();
+        let ids = self.delete(message).await;
+        self.cache.forget(&self.store, &ids).await.unwrap();
     }
 
     async fn given(&self, message: &Message) -> PathBuf {
@@ -202,10 +201,10 @@ async fn a_file_just_given_to_a_turn_is_never_taken_away() {
     let desk = Desk::new().await;
     let first = desk.send("a.txt", b"same").await;
     let path = desk.given(&first).await;
-    let (ids, hashes) = desk.delete(&first).await;
+    let ids = desk.delete(&first).await;
 
     let turn = desk.cache.in_use.read().await;
-    let mut forgetting = pin!(desk.cache.forget(&desk.store, &ids, hashes));
+    let mut forgetting = pin!(desk.cache.forget(&desk.store, &ids));
     assert!(blocked(forgetting.as_mut()), "waits for turns taking files");
     let second = desk.send("a.txt", b"same").await;
     drop(turn);
@@ -214,20 +213,54 @@ async fn a_file_just_given_to_a_turn_is_never_taken_away() {
 
     let removal = desk.cache.in_use.write().await;
     let mut given = pin!(desk.given(&second));
-    let elsewhere = async {
-        for _ in 0..50 {
-            desk.store.list_threads().await.unwrap();
-            tokio::task::spawn_blocking(|| ()).await.unwrap();
-        }
-    };
-    tokio::select! {
-        biased;
-        _ = given.as_mut() => panic!("a turn waits for a removal under way"),
-        () = elsewhere => {}
-    }
+    assert!(blocked(given.as_mut()), "waits for a removal under way");
     fs::remove_file(&path).unwrap();
     drop(removal);
     assert_eq!(fs::read(given.await).unwrap(), b"same");
+
+    let mut given = pin!(desk.given(&second));
+    assert!(blocked(given.as_mut()));
+    let removal = desk.cache.in_use.try_write();
+    assert!(removal.is_err(), "no removal while a turn takes its files");
+    given.await;
+    let mut forgetting = pin!(desk.cache.forget(&desk.store, &[]));
+    assert!(blocked(forgetting.as_mut()));
+    let turn = desk.cache.in_use.try_read();
+    assert!(turn.is_err(), "no turn takes files during a removal");
+    forgetting.await.unwrap();
+    assert!(desk.cache.in_use.try_write().is_ok());
+}
+
+#[tokio::test]
+async fn a_file_whose_message_describes_it_wrongly_goes_with_its_thread_too() {
+    let desk = Desk::new().await;
+    let message = desk.send("a.txt", b"as described").await;
+    let sql = rusqlite::Connection::open(desk.directory.path().join("state.sqlite")).unwrap();
+    let other = hex::encode(Sha256::digest(b"something else"));
+    sql.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    let swap =
+        "UPDATE attachment_blobs SET sha256=?1,size=14,content=CAST('something else' AS BLOB)";
+    sql.execute(swap, [&other]).unwrap();
+    sql.execute("UPDATE attachment_refs SET sha256=?1", [&other])
+        .unwrap();
+    let path = desk.given(&message).await;
+    assert_eq!(fs::read(&path).unwrap(), b"something else");
+    desk.forget(&message).await;
+    assert_eq!(desk.files(), 0);
+}
+
+#[tokio::test]
+async fn one_file_that_cannot_be_removed_does_not_keep_the_others() {
+    let desk = Desk::new().await;
+    let message = desk.send("a.txt", b"one").await;
+    let path = desk.given(&message).await;
+    let name = AttachmentCache::old_name(&message.id);
+    let stuck = desk.directory.path().join(format!("cache/{name}-0.txt"));
+    fs::create_dir(&stuck).unwrap();
+    let ids = desk.delete(&message).await;
+    let error = desk.cache.forget(&desk.store, &ids).await.unwrap_err();
+    assert!(!error.is_empty());
+    assert!(!path.exists());
 }
 
 #[tokio::test]

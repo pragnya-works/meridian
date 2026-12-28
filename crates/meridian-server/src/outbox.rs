@@ -189,14 +189,12 @@ async fn execute_effect(effect: EffectIntent, worker: OutboxWorker) -> RuntimeRe
             project_id,
             worktree_path,
             attachment_message_ids,
-            attachment_hashes,
         } => {
             let deleted = DeletedThread {
                 thread_id,
                 project_id,
                 worktree_path,
                 attachment_message_ids,
-                attachment_hashes,
             };
             let (effects, cache) = (worker.workspace_effects, worker.attachment_cache);
             delete_thread_files(effects, &worker.store, &cache, deleted)

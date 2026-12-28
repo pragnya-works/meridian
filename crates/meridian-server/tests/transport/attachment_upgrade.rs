@@ -78,7 +78,7 @@ fn waiting(path: &Path) -> i64 {
 }
 
 #[tokio::test]
-async fn files_from_an_older_build_can_be_read_while_they_are_moved_and_after() {
+async fn files_from_an_older_build_can_be_read_before_and_after_they_are_moved() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("state.sqlite");
     let files = (0..4u8)
@@ -99,31 +99,39 @@ async fn files_from_an_older_build_can_be_read_while_they_are_moved_and_after() 
     );
     drop(owner);
 
-    let runtime = Runtime::new(store.clone(), ProviderRegistry::default())
-        .await
-        .unwrap();
-    let config = TransportConfig {
-        bind_addr: "127.0.0.1:0".parse().unwrap(),
-        auth_token: Some("token".into()),
-    };
-    let server = serve(runtime, config).await.unwrap();
-    let http = reqwest::Client::new();
-    for _ in 0..3 {
-        for (index, file) in files.iter().enumerate() {
-            let address = server.local_addr();
-            let url = format!("http://{address}/attachments?message_id={message_id}&index={index}");
-            let response = http.get(url).bearer_auth("token").send().await.unwrap();
-            assert_eq!(response.status(), 200);
-            assert_eq!(response.bytes().await.unwrap().as_ref(), file);
-        }
-    }
-    assert_eq!(waiting(&path), 0, "moved without being asked");
     let sql = rusqlite::Connection::open(&path).unwrap();
+    let held = "CREATE TRIGGER held BEFORE DELETE ON message_attachments
+        BEGIN SELECT RAISE(ABORT,'held'); END;";
+    sql.execute_batch(held).unwrap();
+    assert_served(&store, &message_id, &files).await;
+    assert_eq!(waiting(&path), 4, "every file was read from its old place");
+    sql.execute_batch("DROP TRIGGER held").unwrap();
+    assert_served(&store, &message_id, &files).await;
+    assert_eq!(waiting(&path), 0, "moved without being asked");
+    assert_served(&store, &message_id, &files).await;
     let kept: i64 = sql
         .query_row("SELECT COUNT(*) FROM attachment_blobs", [], |row| {
             row.get(0)
         })
         .unwrap();
     assert_eq!(kept, 2);
+}
+
+async fn assert_served(store: &Store, message_id: &MessageId, files: &[Vec<u8>]) {
+    let runtime = Runtime::new(store.clone(), ProviderRegistry::default());
+    let config = TransportConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        auth_token: Some("token".into()),
+    };
+    let server = serve(runtime.await.unwrap(), config).await.unwrap();
+    let address = server.local_addr();
+    let http = reqwest::Client::new();
+    let three_times = files.iter().enumerate().cycle().take(3 * files.len());
+    for (index, file) in three_times {
+        let url = format!("http://{address}/attachments?message_id={message_id}&index={index}");
+        let response = http.get(url).bearer_auth("token").send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), file);
+    }
     server.shutdown().await.unwrap();
 }

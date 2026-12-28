@@ -5,6 +5,7 @@ use meridian_core::ids::MessageId;
 use meridian_core::orchestration::OrchestrationCommand;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 #[cfg(test)]
 mod tests;
@@ -41,8 +42,11 @@ impl Store {
         .await
     }
 
-    pub async fn attachment_in_use(&self, sha256: String) -> StoreResult<bool> {
-        self.send(|reply| StoreRequest::AttachmentInUse { sha256, reply })
+    pub async fn unused_attachments(
+        &self,
+        hashes: HashSet<String>,
+    ) -> StoreResult<HashSet<String>> {
+        self.send(|reply| StoreRequest::UnusedAttachments { hashes, reply })
             .await
     }
 
@@ -77,16 +81,36 @@ pub(super) fn attachment_bytes(
     Ok(found.optional()?)
 }
 
-pub(super) fn attachment_in_use(connection: &Connection, sha256: &str) -> StoreResult<bool> {
-    let any = |query: &str| connection.query_row(query, params![sha256], |row| row.get(0));
-    if any("SELECT EXISTS(SELECT 1 FROM attachment_refs WHERE sha256=?1)")? {
-        return Ok(true);
+pub(super) fn unused_attachments(
+    connection: &Connection,
+    mut hashes: HashSet<String>,
+) -> StoreResult<HashSet<String>> {
+    let mut used = connection.prepare("SELECT 1 FROM attachment_refs WHERE sha256=?1")?;
+    let mut failed = None;
+    hashes.retain(|sha256| match used.exists(params![sha256]) {
+        Ok(used) => !used,
+        Err(error) => {
+            failed = Some(error);
+            false
+        }
+    });
+    if let Some(error) = failed {
+        return Err(error.into());
     }
-    Ok(awaits_upgrade(connection)?
-        && any("SELECT EXISTS(SELECT 1 FROM message_attachments old
-                  JOIN projection_messages message USING(message_id)
-                  JOIN json_each(message.payload_json,'$.attachments') file ON file.key=old.ordinal
-                 WHERE json_extract(file.value,'$.sha256')=?1)")?)
+    if hashes.is_empty() || !awaits_upgrade(connection)? {
+        return Ok(hashes);
+    }
+    let mut waiting = connection.prepare(
+        "SELECT json_extract(message.payload_json,'$.attachments['||old.ordinal||'].sha256')
+           FROM message_attachments old JOIN projection_messages message USING(message_id)",
+    )?;
+    let mut rows = waiting.query([])?;
+    while let Some(row) = rows.next()? {
+        if let Some(sha256) = row.get::<_, Option<String>>(0)? {
+            hashes.remove(&sha256);
+        }
+    }
+    Ok(hashes)
 }
 
 pub(super) fn save_attachments(

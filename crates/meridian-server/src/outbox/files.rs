@@ -3,14 +3,12 @@ use crate::attachments::AttachmentCache;
 use crate::worktree;
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_store::Store;
-use std::collections::BTreeSet;
 
 pub(super) struct DeletedThread {
     pub(super) thread_id: ThreadId,
     pub(super) project_id: ProjectId,
     pub(super) worktree_path: Option<String>,
     pub(super) attachment_message_ids: Vec<MessageId>,
-    pub(super) attachment_hashes: BTreeSet<String>,
 }
 
 pub(super) async fn delete_thread_files(
@@ -24,7 +22,6 @@ pub(super) async fn delete_thread_files(
         project_id,
         worktree_path,
         attachment_message_ids,
-        attachment_hashes,
     } = deleted;
     let thread = thread_id.clone();
     let mut failures = tokio::task::spawn_blocking(move || {
@@ -36,9 +33,11 @@ pub(super) async fn delete_thread_files(
         )
     })
     .await
-    .map_err(|error| error.to_string())?;
-    let forgotten = attachment_cache.forget(store, &attachment_message_ids, attachment_hashes);
-    if let Err(error) = forgotten.await {
+    .unwrap_or_else(|error| vec![format!("worktree and checkpoints: {error}")]);
+    if let Err(error) = attachment_cache
+        .forget(store, &attachment_message_ids)
+        .await
+    {
         failures.push(format!("attachment copies: {error}"));
     }
     if failures.is_empty() {

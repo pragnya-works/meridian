@@ -10,7 +10,7 @@ mod search;
 
 use append::append_command_tx;
 pub use attachments::AttachmentUpgrade;
-use attachments::{attachment_bytes, attachment_in_use, upgrade_next};
+use attachments::{attachment_bytes, unused_attachments, upgrade_next};
 use chrono::{DateTime, SecondsFormat, Utc};
 use database_file::{lock_setup, protect_database};
 use deletion::{delete_project, forget_finished_effects};
@@ -136,8 +136,8 @@ impl Store {
                 } => {
                     let _ = reply.send(attachment_bytes(connection, &message_id, index));
                 }
-                StoreRequest::AttachmentInUse { sha256, reply } => {
-                    let _ = reply.send(attachment_in_use(connection, &sha256));
+                StoreRequest::UnusedAttachments { hashes, reply } => {
+                    let _ = reply.send(unused_attachments(connection, hashes));
                 }
                 StoreRequest::UpgradeNextAttachment { reply } => {
                     let _ = reply.send(upgrade_next(connection));

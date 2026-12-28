@@ -7,6 +7,7 @@ use meridian_core::orchestration::{
 };
 use meridian_core::search::SearchQuery;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use tokio::sync::oneshot;
 
 #[derive(Debug, thiserror::Error)]
@@ -88,9 +89,9 @@ pub(super) enum StoreRequest {
         index: usize,
         reply: oneshot::Sender<StoreResult<Option<Vec<u8>>>>,
     },
-    AttachmentInUse {
-        sha256: String,
-        reply: oneshot::Sender<StoreResult<bool>>,
+    UnusedAttachments {
+        hashes: HashSet<String>,
+        reply: oneshot::Sender<StoreResult<HashSet<String>>>,
     },
     UpgradeNextAttachment {
         reply: oneshot::Sender<StoreResult<AttachmentUpgrade>>,
