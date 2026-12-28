@@ -36,7 +36,28 @@ impl<'a> ForkControl<'a> {
     }
 }
 
-pub(super) fn closing_replies(state: &ThreadState) -> HashSet<&TurnItemId> {
+pub(super) fn branch_points(state: &ThreadState) -> HashSet<&TurnItemId> {
+    let mut points = closing_replies(state).collect::<HashSet<_>>();
+    points.extend(opening_messages(state));
+    points
+}
+
+fn opening_messages(state: &ThreadState) -> impl Iterator<Item = &TurnItemId> {
+    let mut passed = state
+        .runs
+        .iter()
+        .filter(|run| run.steered_into().is_some())
+        .map(|run| &run.id)
+        .collect::<HashSet<_>>();
+    state
+        .turn_items
+        .iter()
+        .filter(|item| item.kind == TurnItemKind::UserMessage && !item.is_sub_agent_message())
+        .filter(move |item| item.run_id.as_ref().is_some_and(|run| passed.insert(run)))
+        .map(|item| &item.id)
+}
+
+fn closing_replies(state: &ThreadState) -> impl Iterator<Item = &TurnItemId> {
     let finished = state
         .runs
         .iter()
@@ -57,7 +78,6 @@ pub(super) fn closing_replies(state: &ThreadState) -> HashSet<&TurnItemId> {
         })
         .collect::<HashMap<_, _>>()
         .into_values()
-        .collect()
 }
 
 const BUTTON: f32 = 24.0;

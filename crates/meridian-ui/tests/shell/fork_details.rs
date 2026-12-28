@@ -105,12 +105,15 @@ fn a_steered_message_is_part_of_the_turn_it_joined() {
     let stage = Stage::with(|shell, _| {
         let state = shell.model.thread.as_mut().unwrap();
         turn(state, "also this", None);
-        let joined = state.runs[1].id.to_string();
+        let joined = state.runs[1].id.clone();
         let steered = state.runs.last_mut().unwrap();
         steered.status = RunStatus::Completed;
         steered
             .metadata
-            .insert(Run::STEERED_INTO.into(), joined.into());
+            .insert(Run::STEERED_INTO.into(), joined.to_string().into());
+        let message = state.turn_items.last_mut().unwrap();
+        assert_eq!(message.kind, TurnItemKind::UserMessage);
+        message.run_id = Some(joined);
         let reply = state
             .turn_items
             .iter()
