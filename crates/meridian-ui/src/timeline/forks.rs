@@ -5,9 +5,10 @@ use egui::{
     Align, CornerRadius, Layout, Rect, Response, RichText, Role, Sense, Stroke, Ui, Vec2,
     WidgetInfo, pos2, vec2,
 };
-use meridian_core::domain::{ForkOrigin, Thread};
-use meridian_core::ids::{RunId, ThreadId};
+use meridian_core::domain::{ForkOrigin, Thread, ThreadState, TurnItemKind};
+use meridian_core::ids::{RunId, ThreadId, TurnItemId};
 use meridian_core::orchestration::ForkPoint;
+use std::collections::{HashMap, HashSet};
 
 pub enum ForkAction {
     Start(ForkPoint),
@@ -33,6 +34,30 @@ impl<'a> ForkControl<'a> {
             })
             .collect()
     }
+}
+
+pub(super) fn closing_replies(state: &ThreadState) -> HashSet<&TurnItemId> {
+    let finished = state
+        .runs
+        .iter()
+        .filter(|run| !run.status.is_active())
+        .map(|run| &run.id)
+        .collect::<HashSet<_>>();
+    state
+        .turn_items
+        .iter()
+        .filter(|item| {
+            item.kind == TurnItemKind::AssistantMessage
+                && item.parent_item_id.is_none()
+                && item.text.as_deref().is_some_and(|text| !text.is_empty())
+        })
+        .filter_map(|item| {
+            let run = item.run_id.as_ref()?;
+            finished.contains(run).then_some((run, &item.id))
+        })
+        .collect::<HashMap<_, _>>()
+        .into_values()
+        .collect()
 }
 
 const BUTTON: f32 = 24.0;
@@ -158,10 +183,7 @@ fn count_button(ui: &mut Ui, count: usize) -> Response {
 }
 
 pub(crate) fn origin(ui: &mut Ui, origin: &ForkOrigin, forks: &mut ForkControl<'_>) {
-    let source = forks
-        .threads
-        .iter()
-        .find(|thread| thread.id == origin.thread_id);
+    let source = crate::model::source_of(forks.threads, origin);
     let title = source.map_or(&origin.title, |thread| &thread.title);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BUTTON), Sense::hover());
     let prefix = ui.painter().layout_no_wrap(

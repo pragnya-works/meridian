@@ -6,9 +6,7 @@ use super::rail::{
 use crate::preview::{Preview, PreviewJobs};
 use crate::widgets::{self, Icon};
 use crate::{selection, theme, tokenizer};
-use egui::{
-    Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Sense, Ui, Vec2, pos2, vec2,
-};
+use egui::{Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Sense, Ui, pos2, vec2};
 use meridian_core::domain::{Message, ThreadState, TurnItem, TurnItemStatus};
 use meridian_core::ids::RunId;
 
@@ -167,10 +165,16 @@ pub(super) fn assistant_message(
     }
 
     let narrates = place == ReplyPlace::Narration;
+    let turn = item.run_id.as_ref().filter(|_| ends_turn);
+    let forks = turn.map(|run_id| cx.forks.of_turn(run_id));
+    let beside = forks.as_ref().map_or(0.0, |forks| match forks.len() {
+        0 => 26.0,
+        _ => 50.0,
+    });
     let rect = ui.available_rect_before_wrap();
     let message = ui.scope(|ui| {
         if narrates {
-            ui.set_max_width((rect.width() - 32.0).max(0.0));
+            ui.set_max_width((rect.width() - 32.0 - beside).max(0.0));
         }
         prose_styles(ui, item.parent_item_id.is_some());
         crate::markdown::show(ui, cx.markdown, &item.id, text);
@@ -184,23 +188,31 @@ pub(super) fn assistant_message(
         return;
     }
     if narrates {
-        let slot = Rect::from_center_size(
-            pos2(rect.right() - 12.0, rect.top() + 11.5),
-            Vec2::splat(24.0),
+        let slot = Rect::from_min_max(
+            pos2(rect.right() - 24.0 - beside, rect.top() - 0.5),
+            pos2(rect.right(), rect.top() + 23.5),
         );
-        row_content(ui, slot, Layout::top_down(Align::Min), |ui| {
-            reveal(ui, message.response.rect.union(slot), item, false);
-            let copy = copy_message(ui, item, text, "Copy response");
-            if item.status == TurnItemStatus::Completed {
-                copy.on_hover_ui(|ui| show_response_rate(ui, state, item, text));
+        let area = message.response.rect.union(slot);
+        row_content(ui, slot, Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.scope(|ui| {
+                reveal(ui, area, item, false);
+                let copy = copy_message(ui, item, text, "Copy response");
+                if item.status == TurnItemStatus::Completed {
+                    copy.on_hover_ui(|ui| show_response_rate(ui, state, item, text));
+                }
+            });
+            if let Some((run_id, forks)) = turn.zip(forks) {
+                ui.scope(|ui| {
+                    reveal(ui, area, item, !forks.is_empty());
+                    forks::turn_button(ui, run_id, &forks, cx);
+                });
             }
         });
     } else {
         let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
         let area = message.response.rect.union(slot);
         let slot = slot.translate(vec2(-COPY_INSET, 0.0));
-        let turn = item.run_id.as_ref().filter(|_| ends_turn);
-        let forks = turn.map(|run_id| cx.forks.of_turn(run_id));
         let always = place == ReplyPlace::Newest || forks.as_ref().is_some_and(|f| !f.is_empty());
         row_content(ui, slot, Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;

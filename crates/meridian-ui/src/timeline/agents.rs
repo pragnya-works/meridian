@@ -345,7 +345,7 @@ fn agent(
                         ui.add_space(20.0);
                         heading(ui, "Activity");
                         ui.add_space(6.0);
-                        show_rows(ui, below, state, agents, cx);
+                        show_rows(ui, below, &Default::default(), state, agents, cx);
                     }
                     if let Some(result) = result(launch, below) {
                         ui.add_space(20.0);

@@ -82,8 +82,11 @@ fn reopening_a_file_waits_out_a_busy_host_and_gives_up_on_a_broken_one() {
         };
         let jobs = PreviewJobs::with_host(&url, "token".into());
         let context = egui::Context::default();
-        let files = jobs.reopen(&context, &message, &ImageJobs::default());
-        let files = files.recv_timeout(Duration::from_secs(10)).unwrap();
+        let reopening = jobs.reopen(&context, &message, &ImageJobs::default());
+        let files = reopening
+            .files
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
         server.join().unwrap();
         assert_eq!(files.is_ok(), served, "{files:?}");
         if let Ok(files) = files {

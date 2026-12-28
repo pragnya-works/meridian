@@ -29,6 +29,11 @@ const REOPEN_PAUSE: Duration = Duration::from_millis(250);
 
 pub(crate) type ReopenedFiles = Result<Vec<SelectedAttachment>, String>;
 
+pub(crate) struct Reopening {
+    pub(crate) files: mpsc::Receiver<ReopenedFiles>,
+    pub(crate) _cancel_on_drop: oneshot::Sender<()>,
+}
+
 pub(super) struct Payload {
     pub(super) bytes: Arc<[u8]>,
     pub(super) visual: Visual,
@@ -78,46 +83,55 @@ impl PreviewJobs {
         context: &Context,
         message: &Message,
         images: &ImageJobs,
-    ) -> mpsc::Receiver<ReopenedFiles> {
+    ) -> Reopening {
         let (send, receive) = mpsc::sync_channel(1);
+        let (cancel_on_drop, cancelled) = oneshot::channel();
         let (host, hold, context) = (self.host.clone(), images.hold(), context.clone());
         let files = message
             .attachments
             .iter()
             .enumerate()
             .map(|(index, file)| {
-                let source = Source::Saved {
-                    locator: AttachmentReadInput {
-                        message_id: message.id.clone(),
-                        index,
-                    },
-                    size: file.size,
+                let locator = AttachmentReadInput {
+                    message_id: message.id.clone(),
+                    index,
                 };
-                (file.name.clone(), source)
+                (file.name.clone(), locator, file.size)
             })
             .collect::<Vec<_>>();
         let _ = std::thread::Builder::new()
             .name("meridian-attachment-reopen".into())
             .spawn(move || {
-                let (_keep, mut cancelled) = oneshot::channel();
-                let reopened = files
-                    .into_iter()
-                    .map(|(name, source)| {
+                let fetched = async {
+                    let mut reopened = Vec::new();
+                    for (name, locator, size) in files {
                         let mut left = REOPEN_ATTEMPTS;
                         let bytes = loop {
                             left -= 1;
-                            match read_source(source.clone(), host.clone(), &mut cancelled) {
-                                Err(_) if left > 0 => std::thread::sleep(REOPEN_PAUSE),
+                            match read_saved(host.clone(), locator.clone(), size).await {
+                                Err(_) if left > 0 => tokio::time::sleep(REOPEN_PAUSE).await,
                                 read => break read?,
                             }
                         };
-                        hold(name, bytes)
+                        reopened.push(hold(name, bytes)?);
+                    }
+                    Ok::<_, String>(reopened)
+                };
+                let reopened = preview_runtime().and_then(|runtime| {
+                    runtime.block_on(async {
+                        tokio::select! {
+                            _ = cancelled => Err(CLOSED.into()),
+                            reopened = fetched => reopened,
+                        }
                     })
-                    .collect();
+                });
                 let _ = send.send(reopened);
                 context.request_repaint();
             });
-        receive
+        Reopening {
+            files: receive,
+            _cancel_on_drop: cancel_on_drop,
+        }
     }
 
     pub(super) fn load(
@@ -150,7 +164,7 @@ impl PreviewJobs {
                             cancelled.try_recv(),
                             Err(oneshot::error::TryRecvError::Empty)
                         ) {
-                            return Err("Preview was closed.".into());
+                            return Err(CLOSED.into());
                         }
                         let visual = inspect(&name, &bytes, page, &mut cancelled);
                         Ok(Payload { bytes, visual })
@@ -174,24 +188,34 @@ pub(super) fn read_source(
             read_file(&path, MAX_FILE_BYTES).map(|(_, bytes)| bytes)
         }
         Source::Draft(SelectedAttachment::InMemory { file, .. }) => Ok(file.as_bytes().to_vec()),
-        Source::Saved { locator, size } => {
-            let host =
-                host.ok_or("Connect over TLS or run Meridian locally to preview sent files.")?;
-            if size > MAX_FILE_BYTES {
-                return Err("The attachment exceeds the preview limit.".into());
+        Source::Saved { locator, size } => preview_runtime()?.block_on(async {
+            tokio::select! {
+                _ = cancelled => Err(CLOSED.into()),
+                result = read_saved(host, locator, size) => result,
             }
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|_| "Couldn't start the attachment preview.")?
-                .block_on(async {
-                    tokio::select! {
-                        _ = cancelled => Err("Preview was closed.".into()),
-                        result = fetch(host, locator, size) => result,
-                    }
-                })
-        }
+        }),
     }
+}
+
+const CLOSED: &str = "Preview was closed.";
+
+fn preview_runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Couldn't start the attachment preview.".to_owned())
+}
+
+async fn read_saved(
+    host: Option<Host>,
+    locator: AttachmentReadInput,
+    size: usize,
+) -> Result<Vec<u8>, String> {
+    let host = host.ok_or("Connect over TLS or run Meridian locally to preview sent files.")?;
+    if size > MAX_FILE_BYTES {
+        return Err("The attachment exceeds the preview limit.".into());
+    }
+    fetch(host, locator, size).await
 }
 
 async fn fetch(host: Host, locator: AttachmentReadInput, size: usize) -> Result<Vec<u8>, String> {

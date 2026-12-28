@@ -84,8 +84,7 @@ impl Shell {
                                 });
                                 ui.close();
                             }
-                            if self.can_fork()
-                                && self.model.can_branch()
+                            if self.offers_branch()
                                 && widgets::menu_item(
                                     ui,
                                     Some(Icon::Fork),

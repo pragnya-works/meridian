@@ -19,7 +19,7 @@ use files::show_document;
 use files::{file_details, fit_image, save_copy};
 pub use jobs::PreviewJobs;
 use jobs::{Load, Payload, Source};
-pub(crate) use jobs::{ReopenedFiles, decode_image};
+pub(crate) use jobs::{Reopening, decode_image};
 use meridian_core::domain::Message;
 use meridian_server::transport::AttachmentReadInput;
 use std::sync::{Arc, mpsc};

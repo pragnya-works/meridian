@@ -343,7 +343,7 @@ pub fn show(
                             });
                         let notice = deletion_notice(thread, now).or_else(|| {
                             let origin = thread.forked_from.as_ref()?;
-                            Some(format!("Branched from {}", origin.title))
+                            Some(format!("Branched from {}", model.origin_title(origin)))
                         });
                         let response = match notice {
                             Some(notice) => response.on_hover_text(notice),

@@ -6,7 +6,9 @@ use crate::client::{ClientCommand, ClientUpdate};
 use crate::timeline::{AgentControl, AgentDrafts};
 use catalogs::CatalogEntry;
 pub use catalogs::ModelCatalog;
-use meridian_core::domain::{Project, ProviderRequestKind, RunStatus, Thread, ThreadState};
+use meridian_core::domain::{
+    ForkOrigin, Project, ProviderRequestKind, RunStatus, Thread, ThreadState,
+};
 use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::{DomainEvent, DomainEventKind};
 use meridian_provider::ProviderDescriptor;
@@ -135,6 +137,10 @@ impl Default for AppModel {
             listing: None,
         }
     }
+}
+
+pub(crate) fn source_of<'a>(threads: &'a [Thread], origin: &ForkOrigin) -> Option<&'a Thread> {
+    threads.iter().find(|thread| thread.id == origin.thread_id)
 }
 
 impl AppModel {
@@ -305,6 +311,10 @@ impl AppModel {
     pub fn selected_thread_summary(&self) -> Option<&Thread> {
         let id = self.selected_thread.as_ref()?;
         self.threads.iter().find(|thread| &thread.id == id)
+    }
+
+    pub(crate) fn origin_title<'a>(&'a self, origin: &'a ForkOrigin) -> &'a str {
+        source_of(&self.threads, origin).map_or(&origin.title, |thread| &thread.title)
     }
 
     pub(crate) fn can_branch(&self) -> bool {
