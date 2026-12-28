@@ -24,6 +24,7 @@ Thread history is saved locally in SQLite. A thread can use its own Git worktree
 ## Everything in one workspace
 
 - **Persistent threads.** Leave a conversation and pick it up later with its history intact.
+- **Branch a conversation.** Try another approach from any finished reply, or edit an earlier message, without losing the original.
 - **Agents side by side.** Keep separate agent threads moving across the same workspace.
 - **The whole run, visible.** Responses, reasoning, tool calls, commands, and file edits as they happen.
 - **Control without friction.** Approve the actions that matter, or choose how much freedom the agent has.
