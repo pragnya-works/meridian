@@ -9,7 +9,6 @@ use crate::ids::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -134,8 +133,6 @@ pub enum EffectIntent {
         worktree_path: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachment_message_ids: Vec<MessageId>,
-        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-        attachment_hashes: BTreeSet<String>,
     },
     RevertFiles {
         thread_id: ThreadId,
