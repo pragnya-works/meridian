@@ -1,5 +1,7 @@
 #[path = "store/deletion.rs"]
 mod deletion;
+#[path = "store/fork.rs"]
+mod fork;
 #[path = "store/outbox.rs"]
 mod outbox;
 

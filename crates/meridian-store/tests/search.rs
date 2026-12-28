@@ -1,7 +1,7 @@
 use meridian_core::domain::{InteractionMode, MessageRole, ModelSelection, RuntimeMode};
 use meridian_core::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
-    MessageInput, OrchestrationCommand, Orchestrator, TerminalRunStatus,
+    ForkPoint, MessageInput, OrchestrationCommand, Orchestrator, TerminalRunStatus,
 };
 use meridian_core::search::SearchQuery;
 use meridian_store::{MessageMatches, Store};
@@ -157,4 +157,50 @@ async fn a_queued_message_that_was_taken_back_is_not_found() {
         search(&store, "needle", 10).await,
         MessageMatches::default()
     );
+}
+
+#[tokio::test]
+async fn a_message_a_fork_inherited_is_found_once_in_the_original() {
+    let store = Store::open_in_memory().await.unwrap();
+    let original = thread_with(&store, "a needle").await;
+    let state = store.load_thread(original.clone()).await.unwrap();
+    let fork = ThreadId::new();
+    let command = OrchestrationCommand::ThreadFork {
+        command_id: CommandId::new(),
+        thread_id: original.clone(),
+        fork_id: fork.clone(),
+        point: ForkPoint::After {
+            run_id: state.runs[0].id.clone(),
+        },
+    };
+    run(&store, &original, command).await;
+    let found = search(&store, "needle", 10).await;
+    assert_eq!(threads(&found), std::slice::from_ref(&original));
+
+    let own = OrchestrationCommand::MessageDispatch {
+        command_id: CommandId::new(),
+        thread_id: fork.clone(),
+        message_id: MessageId::new(),
+        text: "a thimble".to_owned(),
+        attachments: vec![],
+        output_schema: None,
+    };
+    run(&store, &fork, own).await;
+    let found = search(&store, "thimble", 10).await;
+    assert_eq!(threads(&found), std::slice::from_ref(&fork));
+
+    let archive = OrchestrationCommand::ThreadArchive {
+        command_id: CommandId::new(),
+        thread_id: original.clone(),
+        archived: true,
+    };
+    run(&store, &original, archive).await;
+    assert_eq!(search(&store, "needle", 10).await.matches.len(), 2);
+    let delete = OrchestrationCommand::ThreadDelete {
+        command_id: CommandId::new(),
+        thread_id: original.clone(),
+        archived_before: None,
+    };
+    run(&store, &original, delete).await;
+    assert_eq!(threads(&search(&store, "needle", 10).await), [fork]);
 }
