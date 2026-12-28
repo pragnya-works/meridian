@@ -2,25 +2,33 @@ use super::Shell;
 use super::view_state::ComposerKey;
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::Draft;
-use crate::model::ConnectionState;
 use crate::timeline::ForkAction;
 use meridian_core::ids::{RunId, ThreadId};
 use meridian_core::orchestration::ForkPoint;
 use meridian_server::transport::ThreadForkInput;
+use std::time::Duration;
+
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
 pub(super) struct Forking {
     source: ThreadId,
     fork_id: ThreadId,
     draft: Option<Draft>,
+    first_seen: Option<f64>,
 }
 
 impl Shell {
     pub(super) fn can_fork(&self) -> bool {
-        self.model.connection == ConnectionState::Connected && self.view.forking.is_none()
+        self.view.forking.is_none() && self.model.can_branch()
     }
 
     pub(super) fn offers_branch(&self) -> bool {
-        self.can_fork() && self.model.can_branch()
+        self.can_fork() && self.latest_turn().is_some()
+    }
+
+    fn latest_turn(&self) -> Option<RunId> {
+        let state = self.model.thread.as_ref()?;
+        state.last_finished_turn().map(|run| run.id.clone())
     }
 
     pub(super) fn act_on_fork(&mut self, action: ForkAction, context: &egui::Context) {
@@ -35,13 +43,7 @@ impl Shell {
     }
 
     pub(super) fn fork_latest_turn(&mut self) {
-        let latest = self
-            .model
-            .thread
-            .as_ref()
-            .and_then(|state| state.last_finished_turn())
-            .map(|run| run.id.clone());
-        if let Some(run_id) = latest {
+        if let Some(run_id) = self.latest_turn() {
             self.start_fork(ForkPoint::After { run_id }, None);
         }
     }
@@ -73,7 +75,30 @@ impl Shell {
             source,
             fork_id,
             draft,
+            first_seen: None,
         });
+    }
+
+    pub(super) fn give_up_on_a_lost_fork(&mut self, context: &egui::Context) {
+        let Some(forking) = &mut self.view.forking else {
+            return;
+        };
+        let now = context.input(|input| input.time);
+        let waited = now - *forking.first_seen.get_or_insert(now);
+        match LONGEST_WAIT.checked_sub(Duration::from_secs_f64(waited.max(0.0))) {
+            Some(left) if !left.is_zero() => context.request_repaint_after(left),
+            _ => self.lose_fork("Meridian did not answer while branching."),
+        }
+    }
+
+    fn lose_fork(&mut self, reason: &str) {
+        let Some(fork) = self.view.forking.take() else {
+            return;
+        };
+        self.hand_over(&fork.fork_id, fork.draft);
+        self.model.push_error(format!(
+            "{reason} If the branch was made, it will be in the sidebar."
+        ));
     }
 
     pub(super) fn observe_fork(&mut self, update: &ClientUpdate) {
@@ -95,14 +120,7 @@ impl Shell {
                 }
             }
             ClientUpdate::Disconnected => {
-                let Some(fork) = self.view.forking.take() else {
-                    return;
-                };
-                self.hand_over(&fork.fork_id, fork.draft);
-                self.model.push_error(
-                    "The connection was lost while branching. If the branch was made, it will be in the sidebar."
-                        .into(),
-                );
+                self.lose_fork("The connection was lost while branching.");
             }
             _ => {}
         }

@@ -31,8 +31,9 @@ fn byte_sizes_use_binary_units_without_rounding_up_to_the_next_unit() {
     }
 }
 
-#[test]
-fn reopening_a_file_waits_out_a_busy_host_and_gives_up_on_a_broken_one() {
+type Answer = (&'static str, &'static str);
+
+fn reopened(answers: Vec<Answer>) -> (super::jobs::ReopenedFiles, usize) {
     use super::PreviewJobs;
     use crate::attachments::ImageJobs;
     use chrono::Utc;
@@ -40,55 +41,76 @@ fn reopening_a_file_waits_out_a_busy_host_and_gives_up_on_a_broken_one() {
     use meridian_core::ids::{MessageId, ThreadId};
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::sync::mpsc;
     use std::time::Duration;
 
-    for (busy, served) in [(2, true), (4, false)] {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let mut answers = vec![("503 Service Unavailable", ""); busy];
-            if served {
-                answers.push(("200 OK", "abc"));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (asked, requests) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        for (stream, (status, body)) in listener.incoming().zip(answers) {
+            let mut reader = BufReader::new(stream.unwrap());
+            reader
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
             }
-            for (status, body) in answers {
-                let (stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                while reader.read_line(&mut line).unwrap() > 2 {
-                    line.clear();
-                }
-                let length = body.len();
-                let response = format!(
-                    "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
-                );
-                reader.get_mut().write_all(response.as_bytes()).unwrap();
+            if line.is_empty() {
+                return;
             }
-        });
-        let message = Message {
-            id: MessageId::new(),
-            thread_id: ThreadId::new(),
-            run_id: None,
-            role: MessageRole::User,
-            text: String::new(),
-            attachments: vec![Attachment {
-                name: "a.txt".into(),
-                media_type: "text/plain".into(),
-                size: 3,
-                sha256: String::new(),
-            }],
-            status: MessageStatus::Completed,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
-        let jobs = PreviewJobs::with_host(&url, "token".into());
-        let context = egui::Context::default();
-        let reopening = jobs.reopen(&context, &message, &ImageJobs::default());
-        let files = reopening
-            .files
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap();
-        server.join().unwrap();
-        assert_eq!(files.is_ok(), served, "{files:?}");
+            asked.send(()).unwrap();
+            let length = body.len();
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+            );
+            reader.get_mut().write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let message = Message {
+        id: MessageId::new(),
+        thread_id: ThreadId::new(),
+        run_id: None,
+        role: MessageRole::User,
+        text: String::new(),
+        attachments: vec![Attachment {
+            name: "a.txt".into(),
+            media_type: "text/plain".into(),
+            size: 3,
+            sha256: String::new(),
+        }],
+        status: MessageStatus::Completed,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    let jobs = PreviewJobs::with_host(&format!("http://{address}"), "token".into());
+    let reopening = jobs.reopen(&egui::Context::default(), &message, &ImageJobs::default());
+    let files = reopening.files.recv_timeout(Duration::from_secs(20));
+    drop(std::net::TcpStream::connect(address));
+    server.join().unwrap();
+    (files.unwrap(), requests.try_iter().count())
+}
+
+#[test]
+fn reopening_a_file_waits_out_a_busy_host_but_not_a_lasting_answer() {
+    const BUSY: Answer = ("503 Service Unavailable", "");
+    const FILE: Answer = ("200 OK", "abc");
+    for (answers, asked, served) in [
+        (vec![FILE], 1, true),
+        (vec![BUSY, ("429 Too Many Requests", ""), FILE], 3, true),
+        (vec![BUSY, BUSY, BUSY, FILE], 4, true),
+        (vec![BUSY, BUSY, BUSY, BUSY, FILE], 4, false),
+        (vec![("401 Unauthorized", ""), FILE], 1, false),
+        (vec![("403 Forbidden", ""), FILE], 1, false),
+        (vec![("404 Not Found", ""), FILE], 1, false),
+        (vec![("200 OK", "too long"), FILE], 1, false),
+        (vec![BUSY, ("404 Not Found", ""), FILE], 2, false),
+    ] {
+        let (files, requests) = reopened(answers.clone());
+        assert_eq!(requests, asked, "{answers:?}");
+        assert_eq!(files.is_ok(), served, "{answers:?} {files:?}");
         if let Ok(files) = files {
             assert_eq!(files[0].name(), "a.txt");
             assert_eq!(files[0].known_size(), Some(3));

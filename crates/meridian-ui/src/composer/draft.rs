@@ -141,7 +141,16 @@ impl Draft {
         self.reopening = None;
         match reopened {
             Ok(files) => {
-                self.files.splice(0..0, files);
+                let picked = std::mem::take(&mut self.files);
+                let is_picked = |file: &SelectedAttachment| match file {
+                    SelectedAttachment::InMemory { name, file } => {
+                        picked.iter().any(|picked| picked.is_copy_of(file, name))
+                    }
+                    SelectedAttachment::File { .. } => false,
+                };
+                self.files = files;
+                self.files.retain(|file| !is_picked(file));
+                self.files.extend(picked);
                 if !self.within_limits() {
                     self.error = Some(LIMITS.into());
                 }
@@ -198,3 +207,6 @@ pub(super) fn paste_image_event(ui: &Ui) -> Option<Arc<egui::ColorImage>> {
         pasted
     })
 }
+
+#[cfg(test)]
+mod tests;

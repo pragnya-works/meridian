@@ -240,10 +240,7 @@ impl Shell {
             if state.turn_items.is_empty() && state.runtime_requests.is_empty() {
                 let origin = summary.and_then(|thread| thread.forked_from.as_ref());
                 if let Some(origin) = origin {
-                    let mut forks = ForkControl {
-                        threads: &self.model.threads,
-                        ..Default::default()
-                    };
+                    let mut forks = ForkControl::new(&self.model.threads, false);
                     ui.add_space(24.0);
                     column(ui, theme::COLUMN_WIDTH, |ui| {
                         timeline::fork_origin(ui, origin, &mut forks);
@@ -304,11 +301,7 @@ impl Shell {
                                 agent: &mut agent,
                                 control,
                                 revert: &mut self.view.revert,
-                                forks: ForkControl {
-                                    threads: &self.model.threads,
-                                    ready: can_fork,
-                                    action: None,
-                                },
+                                forks: ForkControl::new(&self.model.threads, can_fork),
                                 jump_to: self.view.jump_to.take(),
                                 now,
                                 motion: self.motion,

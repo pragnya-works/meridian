@@ -18,21 +18,33 @@ pub enum ForkAction {
 
 #[derive(Default)]
 pub struct ForkControl<'a> {
-    pub threads: &'a [Thread],
-    pub ready: bool,
+    threads: &'a [Thread],
+    by_turn: HashMap<&'a RunId, Vec<&'a Thread>>,
+    ready: bool,
     pub action: Option<ForkAction>,
 }
 
 impl<'a> ForkControl<'a> {
+    pub fn new(threads: &'a [Thread], ready: bool) -> Self {
+        let mut by_turn = HashMap::<_, Vec<_>>::new();
+        for thread in threads {
+            let origin = thread.forked_from.as_ref();
+            if let Some(run_id) = origin.and_then(|origin| origin.run_id.as_ref())
+                && thread.archived_at.is_none()
+            {
+                by_turn.entry(run_id).or_default().push(thread);
+            }
+        }
+        Self {
+            threads,
+            by_turn,
+            ready,
+            action: None,
+        }
+    }
+
     pub(super) fn of_turn(&self, run_id: &RunId) -> Vec<&'a Thread> {
-        self.threads
-            .iter()
-            .filter(|thread| thread.archived_at.is_none())
-            .filter(|thread| {
-                let origin = thread.forked_from.as_ref();
-                origin.is_some_and(|origin| origin.run_id.as_ref() == Some(run_id))
-            })
-            .collect()
+        self.by_turn.get(run_id).cloned().unwrap_or_default()
     }
 }
 

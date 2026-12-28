@@ -6,6 +6,8 @@ mod agents_updates;
 mod composer;
 #[path = "shell/fork_details.rs"]
 mod fork_details;
+#[path = "shell/fork_reverts.rs"]
+mod fork_reverts;
 #[path = "shell/forks.rs"]
 mod forks;
 #[path = "shell/inspector.rs"]

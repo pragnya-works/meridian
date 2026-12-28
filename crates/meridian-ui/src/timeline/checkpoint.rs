@@ -195,6 +195,7 @@ fn actions(
     } else {
         None
     };
+    let theirs = state.is_inherited(&checkpoint.run_id);
     match standing {
         Standing::Running(status) => {
             let text = match status {
@@ -205,10 +206,13 @@ fn actions(
             widgets::spinner(ui, widgets::ICON_INDICATOR, theme::text_faint());
         }
         Standing::RevertedEarlier => {
-            quiet(ui, "Reverted").on_hover_text("Taken back together with an earlier turn");
+            quiet(ui, "Reverted").on_hover_text(if theirs {
+                "Taken back together with an earlier turn, in the original thread"
+            } else {
+                "Taken back together with an earlier turn"
+            });
         }
         Standing::Reverted => {
-            let theirs = state.is_inherited(&checkpoint.run_id);
             if !archived && !theirs && action(ui, "Undo", blocked).clicked() {
                 cx.commands.push(ClientCommand::UndoRevert {
                     thread_id: checkpoint.thread_id.clone(),

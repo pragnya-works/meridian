@@ -105,14 +105,7 @@ impl PreviewJobs {
                 let fetched = async {
                     let mut reopened = Vec::new();
                     for (name, locator, size) in files {
-                        let mut left = REOPEN_ATTEMPTS;
-                        let bytes = loop {
-                            left -= 1;
-                            match read_saved(host.clone(), locator.clone(), size).await {
-                                Err(_) if left > 0 => tokio::time::sleep(REOPEN_PAUSE).await,
-                                read => break read?,
-                            }
-                        };
+                        let bytes = read_patiently(host.clone(), locator, size).await?;
                         reopened.push(hold(name, bytes)?);
                     }
                     Ok::<_, String>(reopened)
@@ -191,7 +184,7 @@ pub(super) fn read_source(
         Source::Saved { locator, size } => preview_runtime()?.block_on(async {
             tokio::select! {
                 _ = cancelled => Err(CLOSED.into()),
-                result = read_saved(host, locator, size) => result,
+                result = read_saved(host, locator, size) => result.map_err(String::from),
             }
         }),
     }
@@ -206,58 +199,88 @@ fn preview_runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|_| "Couldn't start the attachment preview.".to_owned())
 }
 
+enum Miss {
+    Passing(&'static str),
+    Lasting(&'static str),
+}
+
+impl From<Miss> for String {
+    fn from(miss: Miss) -> Self {
+        let (Miss::Passing(reason) | Miss::Lasting(reason)) = miss;
+        reason.to_owned()
+    }
+}
+
+async fn read_patiently(
+    host: Option<Host>,
+    locator: AttachmentReadInput,
+    size: usize,
+) -> Result<Vec<u8>, Miss> {
+    for _ in 1..REOPEN_ATTEMPTS {
+        match read_saved(host.clone(), locator.clone(), size).await {
+            Err(Miss::Passing(_)) => tokio::time::sleep(REOPEN_PAUSE).await,
+            read => return read,
+        }
+    }
+    read_saved(host, locator, size).await
+}
+
 async fn read_saved(
     host: Option<Host>,
     locator: AttachmentReadInput,
     size: usize,
-) -> Result<Vec<u8>, String> {
-    let host = host.ok_or("Connect over TLS or run Meridian locally to preview sent files.")?;
+) -> Result<Vec<u8>, Miss> {
+    let host = host.ok_or(Miss::Lasting(
+        "Connect over TLS or run Meridian locally to preview sent files.",
+    ))?;
     if size > MAX_FILE_BYTES {
-        return Err("The attachment exceeds the preview limit.".into());
+        return Err(Miss::Lasting("The attachment exceeds the preview limit."));
     }
     fetch(host, locator, size).await
 }
 
-async fn fetch(host: Host, locator: AttachmentReadInput, size: usize) -> Result<Vec<u8>, String> {
+async fn fetch(host: Host, locator: AttachmentReadInput, size: usize) -> Result<Vec<u8>, Miss> {
     let mut response = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| "Couldn't start the attachment preview.")?
+        .map_err(|_| Miss::Lasting("Couldn't start the attachment preview."))?
         .get(host.url)
         .bearer_auth(host.token)
         .query(&locator)
         .send()
         .await
-        .map_err(|_| "Couldn't reach the Meridian host.")?;
-    if !response.status().is_success() {
-        return Err(match response.status().as_u16() {
-            404 => "This attachment is unavailable on the host.",
-            401 | 403 => "The Meridian host denied access to this attachment.",
-            _ => "The Meridian host couldn't load this attachment. Try again.",
-        }
-        .into());
+        .map_err(|_| Miss::Passing("Couldn't reach the Meridian host."))?;
+    let status = response.status();
+    if !status.is_success() {
+        let failed = "The Meridian host couldn't load this attachment. Try again.";
+        return Err(match status.as_u16() {
+            404 => Miss::Lasting("This attachment is unavailable on the host."),
+            401 | 403 => Miss::Lasting("The Meridian host denied access to this attachment."),
+            408 | 429 | 500.. => Miss::Passing(failed),
+            _ => Miss::Lasting(failed),
+        });
     }
     let invalid = "The saved attachment size doesn't match the message.";
     if response
         .content_length()
         .is_some_and(|len| len != size as u64)
     {
-        return Err(invalid.into());
+        return Err(Miss::Lasting(invalid));
     }
     let mut bytes = Vec::with_capacity(size);
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| "The attachment download was interrupted.")?
+        .map_err(|_| Miss::Passing("The attachment download was interrupted."))?
     {
         if chunk.len() > size - bytes.len() {
-            return Err(invalid.into());
+            return Err(Miss::Lasting(invalid));
         }
         bytes.extend_from_slice(&chunk);
     }
     if bytes.len() != size {
-        return Err(invalid.into());
+        return Err(Miss::Lasting(invalid));
     }
     Ok(bytes)
 }
