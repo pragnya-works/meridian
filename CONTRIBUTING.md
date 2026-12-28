@@ -37,6 +37,8 @@ If you change dependencies, also run `cargo-deny`, `cargo-audit` and `cargo-mach
 
 CI runs the full set, including coverage and binary-size checks.
 
+Closing an agent session kills its process. When a test does that while the agent is writing its coverage file, the file is left incomplete. CI skips such a file with a warning, as `--failure-mode all` asks, and the coverage floor still applies to the rest.
+
 ## Quality gates are not negotiable
 
 The committed baselines (`rustdoctor-baseline.json`, `coverage-baseline.json`, `binary-size-baseline.json`, `dependency-duplicates-baseline.json`), `scripts/check-architecture.py`, `deny.toml` and `clippy.toml` are hard floors. Do not lower a baseline, suppress a lint, weaken a test or add a retry to get a pull request green. If a gate fails, fix the cause. If you believe a gate itself is wrong, open an issue and explain why.
