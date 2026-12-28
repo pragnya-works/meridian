@@ -56,6 +56,7 @@ pub(super) fn delete_thread_tx(
         "projection_git_operations",
         "projection_threads",
         "command_receipts",
+        "streamed_snapshots",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE thread_id=?1"),

@@ -7,6 +7,7 @@ mod migrations;
 mod projections;
 mod protocol;
 mod search;
+mod streamed;
 
 use append::append_command_tx;
 pub use attachments::AttachmentUpgrade;
