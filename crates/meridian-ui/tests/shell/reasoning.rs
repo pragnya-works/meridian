@@ -139,8 +139,12 @@ fn compact_thread_keeps_tool_details_and_composer_controls_inside_the_window() {
         clip.contains_rect(text.visual_bounding_rect()),
         "the summary glyphs must be fully visible"
     );
-    harness.get_by_label("Failed");
-    assert!(harness.query_by_label("Output").is_none());
+    harness.get_by_label("Exit 101");
+    assert!(
+        harness
+            .query_by_label("Test executable returned an error")
+            .is_none()
+    );
     harness
         .get_by_role_and_label(Role::Button, &tool_label)
         .click();
@@ -151,7 +155,7 @@ fn compact_thread_keeps_tool_details_and_composer_controls_inside_the_window() {
         .bounding_box()
         .unwrap();
     let details = harness
-        .get_by_label("Exit code 101")
+        .get_by_label("Test executable returned an error")
         .accesskit_node()
         .bounding_box()
         .unwrap();
@@ -159,12 +163,15 @@ fn compact_thread_keeps_tool_details_and_composer_controls_inside_the_window() {
         details.y0 >= header.y1 + 4.0,
         "details overlap the tool header"
     );
-    harness.get_by_label("Test executable returned an error");
     in_window(harness.get_by_role_and_label(Role::Button, "Send"));
 
     harness
         .get_by_role_and_label(Role::Button, &tool_label)
         .click();
     harness.run();
-    assert!(harness.query_by_label("Output").is_none());
+    assert!(
+        harness
+            .query_by_label("Test executable returned an error")
+            .is_none()
+    );
 }

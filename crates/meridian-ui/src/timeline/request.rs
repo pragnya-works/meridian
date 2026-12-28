@@ -1,19 +1,19 @@
-use super::diff_view::diff_view;
+use super::diff_view::{Heading, diff_view};
+use super::sheet::text_sheet;
 use super::tool_call::display_command;
-use super::{TimelineContext, subagent};
+use super::{TimelineContext, subagent, tool_output};
 use crate::client::ClientCommand;
 use crate::diff::file_diffs;
 use crate::widgets::{self, ButtonKind, Icon};
 use crate::{selection, theme};
 use egui::epaint::Shadow;
-use egui::{
-    Align, Align2, CornerRadius, Frame, Id, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2, vec2,
-};
+use egui::{Align, CornerRadius, Frame, Id, Layout, Margin, RichText, Stroke, Ui, Vec2};
 use meridian_core::domain::{PermissionDecision, ProviderRequestKind, RuntimeRequest};
 use meridian_core::user_input::InputStatus;
 use serde_json::Value;
 
 const DIFF_LINES: usize = 40;
+const COMMAND_LINES: f32 = 10.0;
 const PAD: i8 = 16;
 
 pub(super) fn show(
@@ -99,16 +99,14 @@ fn approval(
                         }
                     });
                 });
-            if request.kind == ProviderRequestKind::Command {
-                command(ui, request);
-            } else {
-                Frame::new()
-                    .inner_margin(Margin {
-                        bottom: 14,
-                        ..Margin::symmetric(PAD, 0)
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+            Frame::new()
+                .inner_margin(Margin::symmetric(PAD, 0))
+                .show(ui, |ui| {
+                    ui.visuals_mut().faint_bg_color = theme::bg();
+                    ui.set_width(ui.available_width());
+                    if request.kind == ProviderRequestKind::Command {
+                        command(ui, request, cx);
+                    } else {
                         selection::text(
                             ui,
                             Id::unique((&request.id, "prompt")),
@@ -119,11 +117,10 @@ fn approval(
                         for (index, diff) in file_diffs(payload).iter().enumerate() {
                             ui.add_space(10.0);
                             let key = Id::unique((&request.id, "diff", index));
-                            diff_view(ui, key, diff, DIFF_LINES, None, cx.file_selection);
+                            diff_view(ui, key, diff, DIFF_LINES, Heading::Label, cx.file_selection);
                         }
-                    });
-                rule(ui);
-            }
+                    }
+                });
             if let Some(decision) = answers(ui, offers_always(payload)) {
                 cx.commands.push(ClientCommand::ResolvePermission {
                     thread_id: request.thread_id.clone(),
@@ -145,49 +142,11 @@ fn question(kind: &ProviderRequestKind) -> &'static str {
     }
 }
 
-fn rule(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter()
-        .hline(rect.x_range(), rect.center().y, (1.0, theme::border()));
-}
-
-fn command(ui: &mut Ui, request: &RuntimeRequest) {
-    rule(ui);
-    Frame::new()
-        .fill(theme::code())
-        .outer_margin(Margin::symmetric(1, 0))
-        .inner_margin(Margin::symmetric(PAD - 1, 14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
-                .id_salt(("command", request.id.to_string()))
-                .auto_shrink([false, true])
-                .max_height(180.0)
-                .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let (slot, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
-                        ui.painter().text(
-                            slot.left_center(),
-                            Align2::LEFT_CENTER,
-                            "$",
-                            theme::mono(13.0),
-                            theme::text_faint(),
-                        );
-                        ui.vertical(|ui| {
-                            selection::text(
-                                ui,
-                                Id::unique((&request.id, "command")),
-                                RichText::new(display_command(&request.prompt))
-                                    .font(theme::mono(13.0))
-                                    .line_height(Some(20.0))
-                                    .color(theme::text_strong()),
-                            );
-                        });
-                    });
-                });
-        });
-    rule(ui);
+fn command(ui: &mut Ui, request: &RuntimeRequest, cx: &mut TimelineContext<'_>) {
+    text_sheet(ui, |ui, fill| {
+        let text = display_command(&request.prompt);
+        tool_output::command(ui, request.id.as_str(), &text, COMMAND_LINES, fill, cx);
+    });
 }
 
 fn answers(ui: &mut Ui, always: bool) -> Option<PermissionDecision> {

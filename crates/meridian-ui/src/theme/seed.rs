@@ -109,6 +109,11 @@ fn grow(seed: &Seed) -> Palette {
         }
     };
     let code = step(ramp.code);
+    let surface = step(ramp.surface);
+    let on_sheets = |color, page, ratio| {
+        let on_page = readable(color, page, ratio, fg);
+        readable(on_page, surface, ratio.min(READABLE), fg)
+    };
     let accent = readable(seed.accent, bg, GRAPHIC, fg);
     let success = readable(seed.success, bg, GRAPHIC, fg);
     let danger = readable(seed.danger, bg, READABLE, fg);
@@ -118,15 +123,15 @@ fn grow(seed: &Seed) -> Palette {
         sidebar: step(ramp.sidebar),
         bg,
         code,
-        surface: step(ramp.surface),
+        surface,
         raised: step(ramp.raised),
         surface_hover: step(ramp.surface_hover),
         border: step(ramp.border),
         border_strong: step(ramp.border_strong),
         text_strong: fg,
         text: readable(mix(bg, fg, 0.895), bg, TEXT, fg),
-        text_muted: readable(mix(bg, fg, 0.645), bg, TEXT_MUTED, fg),
-        text_faint: readable(mix(bg, fg, 0.47), bg, TEXT_FAINT, fg),
+        text_muted: on_sheets(mix(bg, fg, 0.645), bg, TEXT_MUTED),
+        text_faint: on_sheets(mix(bg, fg, 0.47), bg, TEXT_FAINT),
         primary: fg,
         primary_hover: if dark {
             mix(fg, Color32::WHITE, 0.6)
@@ -145,9 +150,9 @@ fn grow(seed: &Seed) -> Palette {
         diff_add_bg,
         diff_del: readable(mix(danger, fg, 0.2), diff_del_bg, READABLE, fg),
         diff_del_bg,
-        syntax_keyword: readable(seed.keyword, code, READABLE, fg),
-        syntax_function: readable(seed.function, code, READABLE, fg),
-        syntax_string: readable(seed.string, code, READABLE, fg),
+        syntax_keyword: on_sheets(seed.keyword, code, READABLE),
+        syntax_function: on_sheets(seed.function, code, READABLE),
+        syntax_string: on_sheets(seed.string, code, READABLE),
         shade: Color32::from_black_alpha(ramp.shade),
     }
 }
@@ -232,6 +237,32 @@ mod tests {
             ("text", palette.text, palette.bg, TEXT),
             ("text_muted", palette.text_muted, palette.bg, TEXT_MUTED),
             ("text_faint", palette.text_faint, palette.bg, TEXT_FAINT),
+            ("sheet text", palette.text, palette.surface, READABLE),
+            ("sheet muted", palette.text_muted, palette.surface, READABLE),
+            (
+                "sheet faint",
+                palette.text_faint,
+                palette.surface,
+                TEXT_FAINT,
+            ),
+            (
+                "sheet keyword",
+                palette.syntax_keyword,
+                palette.surface,
+                READABLE,
+            ),
+            (
+                "sheet function",
+                palette.syntax_function,
+                palette.surface,
+                READABLE,
+            ),
+            (
+                "sheet string",
+                palette.syntax_string,
+                palette.surface,
+                READABLE,
+            ),
             ("accent", palette.accent, palette.bg, GRAPHIC),
             ("accent_strong", palette.accent_strong, palette.bg, READABLE),
             ("danger", palette.danger, palette.bg, READABLE),
@@ -256,7 +287,14 @@ mod tests {
     fn every_built_in_variant_stays_readable() {
         for theme in &BUILT_IN {
             for (mode, variant) in [("light", &theme.light), ("dark", &theme.dark)] {
-                assert_readable(&variant.palette(), &format!("{} {mode}", theme.name));
+                let palette = variant.palette();
+                assert_readable(&palette, &format!("{} {mode}", theme.name));
+                let lift = contrast(palette.surface, palette.bg);
+                assert!(
+                    lift >= 1.03,
+                    "{} {mode}: a sheet is lost on the page at {lift:.3}:1",
+                    theme.name
+                );
             }
         }
     }

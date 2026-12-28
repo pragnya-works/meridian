@@ -1,11 +1,12 @@
-use super::diff_view::{MAX_DIFF_LINES, code_block, diff_view};
-use super::rail::{rail_details, rail_hover, rail_row, row_content};
+use super::rail::{rail_hover, rail_row};
+use super::tool_details::Details;
+use super::tool_facts::facts;
 use super::{TimelineContext, tool_label};
-use crate::diff::{file_diffs, has_file_diffs};
+use crate::diff::has_file_diffs;
 use crate::file_inspector::{FileSelection, tool_paths};
-use crate::{theme, widgets};
-use egui::{Align, Id, Layout, Rect, RichText, Sense, Ui};
-use meridian_core::domain::{TurnItem, TurnItemKind, TurnItemStatus};
+use crate::theme;
+use egui::{Rect, RichText, Sense, Ui};
+use meridian_core::domain::{TurnItem, TurnItemKind};
 use serde_json::Value;
 
 pub(super) fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect {
@@ -27,13 +28,6 @@ pub(super) fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'
         (_, TurnItemKind::CommandOutput) => "Command output",
         _ => "Tool call",
     };
-    let status = match item.status {
-        TurnItemStatus::Pending => Some(("Queued", theme::text_faint())),
-        TurnItemStatus::Failed => Some(("Failed", theme::danger())),
-        TurnItemStatus::Cancelled => Some(("Skipped", theme::text_faint())),
-        TurnItemStatus::Streaming | TurnItemStatus::Completed => None,
-    };
-
     let read_target = (kind == "read")
         .then(|| tool_paths(payload))
         .and_then(|mut paths| if paths.len() == 1 { paths.pop() } else { None });
@@ -69,23 +63,21 @@ pub(super) fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_expanded(expanded));
     }
-    let meta = row_content(ui, rect, Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if let Some((label, color)) = status {
-            ui.label(RichText::new(label).font(theme::medium(12.0)).color(color));
-        }
-        if let Some(millis) = payload["durationMs"].as_i64() {
-            ui.label(
-                RichText::new(widgets::duration_label(millis))
-                    .font(theme::mono(11.5))
-                    .color(theme::text_faint()),
-            );
+    let details = open.then(|| Details::new(&id, item, payload, kind, output));
+    let titled = details.as_ref().and_then(|details| details.titled(&title));
+    let action = details
+        .as_ref()
+        .and_then(|details| details.action(titled, command));
+    let facts = facts(ui, rect, item, payload, titled, action.is_some());
+    let mut label = rect;
+    label.set_right(facts.taken.left() - 8.0);
+    let elided = tool_label::paint(ui, label, node, item, kind, &title, disclosure);
+    let response = response.on_hover_ui(|ui| {
+        ui.label(&title);
+        if let Some(cwd) = payload["cwd"].as_str() {
+            ui.label(RichText::new(cwd).color(theme::text_faint()));
         }
     });
-    let mut label = rect;
-    label.set_right(meta.left() - 8.0);
-    let elided = tool_label::paint(ui, label, node, item, kind, &title, disclosure);
-    let response = response.on_hover_text(&title);
     if response.clicked() {
         if let Some((path, line)) = read_target {
             *cx.file_selection = Some(FileSelection::file(&path, line));
@@ -93,60 +85,13 @@ pub(super) fn tool_call(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'
             cx.toggle(&id);
         }
     }
-    if open {
-        let exit_code = payload["exitCode"].as_i64();
-        let cwd = payload["cwd"].as_str();
-        let has_meta = kind == "execute" && (exit_code.is_some() || cwd.is_some());
-        let command = command.filter(|_| elided || !(has_meta || has_diffs || output.is_some()));
-        rail_details(ui, |ui| {
-            ui.spacing_mut().interact_size.y = 0.0;
-            ui.spacing_mut().item_spacing.y = 8.0;
-            if has_meta {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    if let Some(code) = exit_code {
-                        ui.label(
-                            RichText::new(format!("Exit code {code}"))
-                                .font(theme::mono(11.5))
-                                .color(if code == 0 {
-                                    theme::text_faint()
-                                } else {
-                                    theme::danger()
-                                }),
-                        );
-                    }
-                    if let Some(cwd) = cwd {
-                        widgets::truncated(
-                            ui,
-                            RichText::new(cwd)
-                                .font(theme::mono(11.5))
-                                .color(theme::text_faint()),
-                        )
-                        .on_hover_text(cwd);
-                    }
-                });
-            }
-            if let Some(command) = command {
-                code_block(ui, &format!("{id}:command"), None, command, 100.0, false);
-            }
-            if has_diffs {
-                for (index, diff) in file_diffs(payload).iter().enumerate() {
-                    let key = Id::unique((&id, "diff", index));
-                    diff_view(ui, key, diff, MAX_DIFF_LINES, Some(&id), cx.file_selection);
-                }
-            }
-            if let Some(output) = output {
-                code_block(
-                    ui,
-                    &id,
-                    Some("Output"),
-                    output,
-                    220.0,
-                    item.status == TurnItemStatus::Streaming,
-                );
-            }
-        });
+    let mut area = rect;
+    if let Some(details) = &details {
+        let command = command.filter(|_| elided || !(has_diffs || output.is_some()));
+        details.show(ui, command, titled.is_none(), cx);
+        area.set_bottom(ui.min_rect().bottom());
     }
+    facts.finish(ui, area, item, payload, action, cx);
     node
 }
 

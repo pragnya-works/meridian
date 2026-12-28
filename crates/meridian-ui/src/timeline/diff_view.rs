@@ -1,58 +1,17 @@
-use super::rail::gap;
+use super::sheet::sheet;
 use crate::diff::{DiffLine, DiffLineKind, FileDiff, diff_stats};
 use crate::file_inspector::FileSelection;
 use crate::widgets::{self, Icon};
 use crate::{selection, theme};
-use egui::{CornerRadius, Frame, Id, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{CornerRadius, Id, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 
 pub(super) const MAX_DIFF_LINES: usize = 400;
 
-pub(super) fn code_block(
-    ui: &mut Ui,
-    id: &str,
-    heading: Option<&str>,
-    text: &str,
-    max_height: f32,
-    follow_tail: bool,
-) {
-    let mut padding = Margin::symmetric(12, 10);
-    let mut outer = Margin::ZERO;
-    if heading.is_some() {
-        padding.top = 4;
-        outer.top = -padding.top;
-    }
-    Frame::new()
-        .fill(theme::code())
-        .stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(CornerRadius::same(theme::RADIUS))
-        .inner_margin(padding)
-        .outer_margin(outer)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if let Some(label) = heading {
-                ui.label(
-                    RichText::new(label)
-                        .font(theme::medium(12.0))
-                        .color(theme::text_muted()),
-                );
-                gap(ui, 4.0);
-            }
-            egui::ScrollArea::vertical()
-                .id_salt(("code", id))
-                .auto_shrink([false, true])
-                .max_height(max_height)
-                .stick_to_bottom(follow_tail)
-                .show(ui, |ui| {
-                    selection::text(
-                        ui,
-                        Id::unique((id, "code")),
-                        RichText::new(text)
-                            .font(theme::mono(12.0))
-                            .line_height(Some(18.0))
-                            .color(theme::text_muted()),
-                    );
-                });
-        });
+#[derive(Clone, Copy)]
+pub(super) enum Heading<'a> {
+    Hidden,
+    Label,
+    Opens(&'a str),
 }
 
 pub(super) fn diff_view(
@@ -60,56 +19,15 @@ pub(super) fn diff_view(
     id: Id,
     diff: &FileDiff,
     max_lines: usize,
-    source: Option<&str>,
+    heading: Heading<'_>,
     file_selection: &mut Option<FileSelection>,
 ) {
-    let (added, removed) = diff_stats(std::slice::from_ref(diff));
-    diff_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let sense = if source.is_some() {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), sense);
-        if let Some(source) = source {
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    ui.is_enabled(),
-                    format!("View diff: {}", diff.path),
-                )
-            });
-            if response.clicked() {
-                *file_selection = Some(FileSelection::diff(&diff.path, source));
-            }
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                ui.painter().rect_filled(
-                    rect,
-                    CornerRadius {
-                        nw: theme::RADIUS,
-                        ne: theme::RADIUS,
-                        sw: 0,
-                        se: 0,
-                    },
-                    theme::surface_hover().gamma_multiply(0.4),
-                );
-            }
+    sheet(ui, |ui| {
+        match heading {
+            Heading::Hidden => {}
+            Heading::Label => heading_row(ui, diff, None, file_selection),
+            Heading::Opens(source) => heading_row(ui, diff, Some(source), file_selection),
         }
-        file_heading(
-            ui,
-            rect.shrink2(vec2(12.0, 0.0)),
-            &diff.path,
-            added,
-            removed,
-        );
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom() - 0.5,
-            Stroke::new(1.0, theme::border()),
-        );
         diff_lines(
             ui,
             id,
@@ -120,11 +38,51 @@ pub(super) fn diff_view(
     });
 }
 
-pub(super) fn diff_frame() -> Frame {
-    Frame::new()
-        .fill(theme::code())
-        .stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(CornerRadius::same(theme::RADIUS))
+fn heading_row(
+    ui: &mut Ui,
+    diff: &FileDiff,
+    source: Option<&str>,
+    file_selection: &mut Option<FileSelection>,
+) {
+    let (added, removed) = diff_stats(std::slice::from_ref(diff));
+    let sense = if source.is_some() {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), sense);
+    if let Some(source) = source {
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                ui.is_enabled(),
+                format!("View diff: {}", diff.path),
+            )
+        });
+        if response.clicked() {
+            *file_selection = Some(FileSelection::diff(&diff.path, source));
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius {
+                    nw: theme::RADIUS_MD,
+                    ne: theme::RADIUS_MD,
+                    sw: 0,
+                    se: 0,
+                },
+                theme::surface_hover(),
+            );
+        }
+    }
+    file_heading(
+        ui,
+        rect.shrink2(vec2(12.0, 0.0)),
+        &diff.path,
+        added,
+        removed,
+    );
 }
 
 pub(super) fn file_heading(ui: &Ui, rect: Rect, path: &str, added: usize, removed: usize) {
@@ -192,11 +150,11 @@ pub(super) fn diff_lines(
     ui.spacing_mut().interact_size.y = 0.0;
     for (index, line) in lines.iter().take(max_lines).enumerate() {
         let (fg, bg, sign, language) = match line.kind {
-            DiffLineKind::Add => (theme::diff_add(), theme::diff_add_bg(), "+", language),
-            DiffLineKind::Remove => (theme::diff_del(), theme::diff_del_bg(), "−", language),
-            DiffLineKind::Hunk => (theme::text_faint(), theme::code(), "", None),
-            DiffLineKind::Note => (theme::text_faint(), theme::code(), "", None),
-            DiffLineKind::Context => (theme::text_muted(), theme::code(), " ", language),
+            DiffLineKind::Add => (theme::diff_add(), Some(theme::diff_add_bg()), "+", language),
+            DiffLineKind::Remove => (theme::diff_del(), Some(theme::diff_del_bg()), "−", language),
+            DiffLineKind::Hunk => (theme::text_faint(), None, "", None),
+            DiffLineKind::Note => (theme::text_faint(), None, "", None),
+            DiffLineKind::Context => (theme::text_muted(), None, " ", language),
         };
         let font = theme::mono(12.0);
         let mut job = egui::text::LayoutJob::default();
@@ -218,7 +176,7 @@ pub(super) fn diff_lines(
             })
             .response
             .rect;
-        if bg != theme::code() {
+        if let Some(bg) = bg {
             ui.painter().set(
                 background,
                 egui::Shape::rect_filled(

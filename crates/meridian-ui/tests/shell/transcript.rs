@@ -171,7 +171,7 @@ fn assert_scroll_bars_hidden(harness: &Harness<'_, Shell>) {
 }
 
 #[test]
-fn tool_output_scrolls_without_a_scroll_bar() {
+fn long_tool_output_folds_to_its_last_lines_and_opens_in_the_page() {
     let (mut shell, _, thread) = shell_with_thread("Narrow output");
     let output: String = (1..=60)
         .map(|line| format!("output line {line}\n"))
@@ -180,7 +180,7 @@ fn tool_output_scrolls_without_a_scroll_bar() {
         kind: TurnItemKind::ToolCall,
         title: Some("git log -1".to_owned()),
         payload: Some(serde_json::json!({"kind": "execute", "exitCode": 0})),
-        ..markdown_item(&thread, 1, output)
+        ..markdown_item(&thread, 1, output.clone())
     }];
     let mut harness = harness(shell);
     harness.run();
@@ -188,32 +188,103 @@ fn tool_output_scrolls_without_a_scroll_bar() {
         .get_by_role_and_label(Role::Button, "Command: git log -1")
         .click();
     harness.run();
-    assert_scroll_bars_hidden(&harness);
-
-    let line_y = |harness: &Harness<'_, Shell>| {
-        painted_text(harness)
-            .find_map(|(text, _)| {
-                let offset = text.galley.job.text.find("output line 1\n")?;
-                let row = text.galley.job.text[..offset].matches('\n').count();
-                Some(text.pos.y + text.galley.rows[row].min_y())
+    let line = |harness: &Harness<'_, Shell>, number: usize| {
+        let entry = harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text.starts_with("output line 1\n") => Some((
+                    text.pos.y + text.galley.rows[number - 1].min_y(),
+                    entry.clip_rect,
+                )),
+                _ => None,
             })
-            .expect("tool output")
+            .expect("tool output");
+        (entry.0, entry.1.y_range().contains(entry.0 + 9.0))
     };
-    let before = line_y(&harness);
-    harness.event(egui::Event::PointerMoved(egui::pos2(640.0, before + 20.0)));
+    assert!(line(&harness, 60).1, "a command folds to its result");
+    assert!(line(&harness, 51).1);
+    assert!(!line(&harness, 50).1, "ten lines show while folded");
+    assert_eq!(
+        harness.query_all_by_role(Role::ScrollBar).count(),
+        0,
+        "folded output has no scroll area of its own"
+    );
+
+    harness.get_by_label("Copy output").click();
+    harness.step();
+    assert!(
+        harness
+            .output()
+            .platform_output
+            .commands
+            .contains(&egui::OutputCommand::CopyText(output))
+    );
+
+    harness
+        .get_by_role_and_label(Role::Button, "Show all 60 lines")
+        .click();
+    harness.run();
+    assert_scroll_bars_hidden(&harness);
+    let before = line(&harness, 60).0;
+    harness.event(egui::Event::PointerMoved(egui::pos2(640.0, 200.0)));
     harness.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, -120.0),
+        delta: egui::vec2(0.0, 2_000.0),
         phase: egui::TouchPhase::Move,
         source: egui::MouseWheelSource::Wheel,
         modifiers: egui::Modifiers::NONE,
     });
-    harness.run();
-    assert!(
-        line_y(&harness) < before - 5.0,
-        "the tool output did not scroll"
-    );
+    steps(&mut harness, 12);
+    assert!(line(&harness, 60).0 > before, "the page itself scrolls");
+    assert!(line(&harness, 1).1, "the first line is on the page");
     assert_scroll_bars_hidden(&harness);
+    harness
+        .get_by_role_and_label(Role::Button, "Show less")
+        .click();
+    harness.run();
+    assert!(!line(&harness, 1).1);
+}
+
+#[test]
+fn a_fetched_page_reads_as_text_and_opens_only_web_links() {
+    let (mut shell, _, thread) = shell_with_thread("Fetched page");
+    let page = "## Related Pages\n\n[Home](https://example.com)\n\n[Local](file:///etc/hosts)\n\n[Relative](src/main.rs)\n\n\n";
+    shell.model.thread.as_mut().unwrap().turn_items = vec![TurnItem {
+        kind: TurnItemKind::ToolCall,
+        title: Some("Fetch URL".to_owned()),
+        payload: Some(serde_json::json!({"kind": "fetch"})),
+        ..markdown_item(&thread, 1, page)
+    }];
+    let mut harness = harness(shell);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Fetch: Fetch URL")
+        .click();
+    harness.run();
+    harness.get_by_label("Related Pages");
+    assert!(harness.query_by_label_contains("##").is_none());
+    for (link, opens) in [
+        ("Home", Some("https://example.com")),
+        ("Local", None),
+        ("Relative", None),
+    ] {
+        harness.get_by_role_and_label(Role::Link, link).click();
+        harness.step();
+        let opened = harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+                _ => None,
+            });
+        assert_eq!(opened.as_deref(), opens, "{link}");
+        harness.step();
+        assert!(harness.query_by_label("Close file viewer").is_none());
+    }
 }
 
 #[test]

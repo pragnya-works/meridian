@@ -223,7 +223,7 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
         .iter()
         .filter_map(|entry| match &entry.shape {
             egui::Shape::Rect(rect)
-                if rect.fill == meridian_ui::theme::code() && rect.rect.width() > 300.0 =>
+                if rect.fill == meridian_ui::theme::surface() && rect.rect.width() > 300.0 =>
             {
                 Some(rect.rect)
             }
@@ -239,14 +239,13 @@ fn every_rail_row_keeps_one_pitch_and_expanded_details_are_never_empty() {
     assert_eq!(row.height(), 32.0);
     assert_eq!(command.top() - row.bottom(), 4.0);
     let label_offset = find("Running").2 - row.top();
-    assert_eq!(find("Reading").2 - label_offset - command.bottom(), 4.0);
-    let ran = find("Ran").3;
-    let output_label = find("Output").3;
+    assert_eq!(find("Reading").2 - label_offset - command.bottom(), 12.0);
+    let output_label = find("Exited with code 0").3;
     assert!(
-        output_label.top() - ran.bottom() <= 20.0,
+        output_label.top() - output.top() <= 16.0,
         "no empty line above the output"
     );
-    assert!(output.top() - output_label.bottom() <= 8.0);
+    assert!(output.contains_rect(output_label));
 }
 
 fn activity_chain(status: meridian_core::domain::RunStatus) -> Harness<'static, ThreadState> {

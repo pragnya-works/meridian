@@ -1,6 +1,7 @@
 use super::TimelineContext;
-use super::diff_view::{MAX_DIFF_LINES, diff_frame, diff_lines, file_heading};
+use super::diff_view::{MAX_DIFF_LINES, diff_lines, file_heading};
 use super::rail::caret;
+use super::sheet::sheet;
 use crate::client::ClientCommand;
 use crate::diff::parse_unified;
 use crate::revert::{self, RevertDialog};
@@ -51,9 +52,7 @@ pub(super) fn show(
     let id = format!("checkpoint:{}", checkpoint.id);
     let failed = checkpoint.status == CheckpointStatus::Failed;
     let open = cx.is_open(&id, false);
-    diff_frame().fill(theme::surface()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 0.0;
+    sheet(ui, |ui| {
         if header(ui, state, checkpoint, open, cx).clicked() {
             cx.toggle(&id);
         }
@@ -63,7 +62,6 @@ pub(super) fn show(
         if !open {
             return;
         }
-        rule(ui);
         if failed {
             Frame::new()
                 .inner_margin(Margin::symmetric(INSET as i8, 10))
@@ -120,7 +118,7 @@ fn header(
     let hover = widgets::ease(ui, response.id.with("hover"), hovered);
     ui.painter().rect_filled(
         rect,
-        theme::RADIUS,
+        theme::RADIUS_MD,
         Color32::TRANSPARENT.lerp_to_gamma(theme::raised(), hover),
     );
     if response.hovered() {

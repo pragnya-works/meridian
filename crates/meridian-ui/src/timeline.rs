@@ -5,6 +5,7 @@ mod diff_view;
 mod messages;
 mod rail;
 mod request;
+mod sheet;
 mod status;
 mod sub_agent_composer;
 mod sub_agent_message;
@@ -12,7 +13,10 @@ mod subagent;
 #[cfg(test)]
 mod tests;
 mod tool_call;
+mod tool_details;
+mod tool_facts;
 mod tool_label;
+mod tool_output;
 
 use crate::client::ClientCommand;
 use crate::file_inspector::FileSelection;

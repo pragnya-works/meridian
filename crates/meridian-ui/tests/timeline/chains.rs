@@ -178,7 +178,9 @@ fn a_terminal_code_block_does_not_inflate_the_chain_gap() {
         .shapes
         .iter()
         .filter_map(|entry| match &entry.shape {
-            egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::code() => Some(rect.rect),
+            egui::Shape::Rect(rect) if rect.fill == meridian_ui::theme::surface() => {
+                Some(rect.rect)
+            }
             _ => None,
         })
         .fold(egui::Rect::NOTHING, |outer, rect| outer.union(rect));

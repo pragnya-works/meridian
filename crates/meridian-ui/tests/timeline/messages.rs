@@ -151,7 +151,7 @@ fn message_actions_copy_source_text_and_show_rates_only_when_complete() {
         .iter()
         .find_map(|entry| match &entry.shape {
             egui::Shape::Rect(rect)
-                if rect.fill == meridian_ui::theme::code()
+                if rect.fill == meridian_ui::theme::surface()
                     && rect.rect.contains_rect(code_button) =>
             {
                 Some(rect.rect)

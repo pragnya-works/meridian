@@ -125,15 +125,16 @@ pub(super) enum ReplyPlace {
     Newest,
 }
 
-pub(super) fn reveal(ui: &mut Ui, area: Rect, item: &TurnItem, always: bool) {
+pub(super) fn reveal(ui: &mut Ui, area: Rect, item: &TurnItem, always: bool) -> bool {
     let id = ui.make_persistent_id((&item.id, "copied"));
-    if !always
-        && !ui.rect_contains_pointer(area)
-        && !ui.memory(|memory| memory.has_focus(ui.next_auto_id()))
-        && !widgets::recently_copied(ui, id)
-    {
+    let shown = always
+        || ui.rect_contains_pointer(area)
+        || ui.memory(|memory| memory.has_focus(ui.next_auto_id()))
+        || widgets::recently_copied(ui, id);
+    if !shown {
         ui.set_opacity(0.0);
     }
+    shown
 }
 
 pub(super) fn prose_styles(ui: &mut Ui, report: bool) {

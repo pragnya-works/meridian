@@ -129,7 +129,11 @@ fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
         .get_by_role_and_label(Role::Button, "Command: cargo fmt --all")
         .click();
     harness.run();
-    let exit = harness.get_by_label("Exit code 0").rect();
+    let output = harness
+        .query_all_by_label("ok")
+        .last()
+        .expect("the command output")
+        .rect();
     let verb = harness
         .output()
         .shapes
@@ -139,8 +143,9 @@ fn consecutive_tool_calls_share_one_rail_and_details_align_with_their_text() {
             _ => None,
         })
         .expect("the command row reads as a verb and its target");
-    assert_eq!(exit.left(), verb);
-    assert!(exit.top() >= run.bottom() + 4.0);
+    assert_eq!(output.left(), verb + 12.0);
+    assert!(output.top() >= run.bottom() + 4.0);
+    assert!(harness.query_by_label_contains("Exit").is_none());
 }
 
 #[test]
@@ -197,13 +202,13 @@ fn described_reads_keep_the_file_and_range_beside_the_caret_and_expand_to_the_fu
     harness.get_by_role_and_label(Role::Button, &label);
     harness.get_by_label(title);
     harness.get_by_label("selected lines");
-    let heading = harness.get_by_label("Output").rect();
+    let heading = harness.get_by_label("selected lines").rect();
     assert!(
         harness.output().shapes.iter().any(|entry| {
             matches!(&entry.shape, Shape::Rect(r)
-            if r.fill == meridian_ui::theme::code() && r.rect.contains_rect(heading))
+            if r.fill == meridian_ui::theme::surface() && r.rect.contains_rect(heading))
         }),
-        "the caption belongs to the output inset"
+        "the output sits on its sheet"
     );
 }
 
@@ -299,4 +304,59 @@ fn a_running_turn_shows_the_pixel_loader_beside_a_shimmering_label_and_timer() {
         (grid.center() - node).abs().max_elem() <= 1.0,
         "{grid:?} off node {node:?}"
     );
+}
+
+#[test]
+fn a_row_reports_a_failed_exit_and_a_skipped_step_but_not_a_clean_one() {
+    use meridian_core::domain::{RunStatus, TurnItemKind::ToolCall, TurnItemStatus::*};
+
+    let mut harness = chain_harness(
+        RunStatus::Completed,
+        vec![
+            (1, ToolCall, Completed, Some("clean"), Some("fine")),
+            (2, ToolCall, Failed, Some("broken"), Some("bad")),
+            (3, ToolCall, Cancelled, Some("stopped"), Some("cut")),
+        ],
+    );
+    for (item, code) in harness.state_mut().turn_items.iter_mut().zip([0, 101, 130]) {
+        item.payload = Some(serde_json::json!({"kind": "execute", "exitCode": code}));
+    }
+    harness.run();
+    harness.get_by_label("Exit 101");
+    harness.get_by_label("Skipped");
+    assert_eq!(harness.query_all_by_label_contains("Exit ").count(), 1);
+}
+
+#[test]
+fn a_search_run_by_a_command_shows_its_first_hits_and_other_commands_their_last_lines() {
+    use egui::Shape;
+    use meridian_core::domain::{RunStatus, TurnItemKind::ToolCall, TurnItemStatus::Completed};
+
+    let hits: &'static str = (1..=30)
+        .map(|line| format!("src/a.rs:{line}:hit\n"))
+        .collect::<String>()
+        .leak();
+    for (title, shows_first) in [("Search hit in src", true), ("make hits", false)] {
+        let mut harness = chain_harness(
+            RunStatus::Completed,
+            vec![(1, ToolCall, Completed, Some(title), Some(hits))],
+        );
+        harness
+            .get_by_role_and_label(Role::Button, &format!("Command: {title}"))
+            .click();
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "Show all 30 lines");
+        let (top, clip) = harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text.starts_with("src/a.rs") => {
+                    Some((text.pos.y, entry.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("the output is painted");
+        assert_eq!(top >= clip.top(), shows_first, "{title}");
+    }
 }

@@ -72,7 +72,7 @@ struct Document {
 }
 
 type DocumentCache = egui::cache::FrameCache<Option<Arc<Document>>, CodeBlocks>;
-type ProseCache = egui::cache::FrameCache<Option<Arc<Vec<prose::Node>>>, Prose>;
+type ProseCache = egui::cache::FrameCache<Option<Arc<[prose::Node]>>, Prose>;
 
 const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_TASKLISTS)
@@ -83,9 +83,9 @@ const OPTIONS: Options = Options::ENABLE_TABLES
 #[derive(Default)]
 struct Prose;
 
-impl egui::cache::ComputerMut<&str, Option<Arc<Vec<prose::Node>>>> for Prose {
-    fn compute(&mut self, source: &str) -> Option<Arc<Vec<prose::Node>>> {
-        prose::parse(source, OPTIONS).map(Arc::new)
+impl egui::cache::ComputerMut<&str, Option<Arc<[prose::Node]>>> for Prose {
+    fn compute(&mut self, source: &str) -> Option<Arc<[prose::Node]>> {
+        prose::parse(source, OPTIONS).map(Arc::from)
     }
 }
 
@@ -247,6 +247,34 @@ pub(crate) fn show(
     });
 }
 
+pub(crate) struct Page(Arc<[prose::Node]>);
+
+pub(crate) fn page(ui: &Ui, source: &str) -> Option<Page> {
+    ui.memory_mut(|m| m.caches.cache::<ProseCache>().get(source).clone())
+        .map(Page)
+}
+
+impl Page {
+    pub(crate) fn show(&self, ui: &mut Ui, id: &str) {
+        let before = ui.ctx().output(|output| output.commands.len());
+        ui.push_id(("markdown", id), |ui| prose::show(ui, &self.0));
+        ui.ctx().output_mut(|output| {
+            let mut index = 0;
+            output.commands.retain(|command| {
+                index += 1;
+                index <= before
+                    || !matches!(command, egui::OutputCommand::OpenUrl(open) if !is_web(&open.url))
+            });
+        });
+    }
+}
+
+fn is_web(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+    })
+}
+
 const CODE_HEADER: f32 = 36.0;
 
 fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool, terminal: bool) {
@@ -254,21 +282,19 @@ fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool, terminal:
     let width = ui.available_width();
     ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
         Frame::new()
-            .fill(theme::code())
-            .stroke(Stroke::new(1.0, theme::border()))
+            .fill(ui.visuals().faint_bg_color)
             .corner_radius(theme::RADIUS_LG)
             .show(ui, |ui| {
-                ui.set_width(width - 2.0);
+                ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 code_header(ui, language, text);
-                let rule = ui.available_rect_before_wrap();
-                ui.painter().hline(
-                    rule.x_range(),
-                    rule.top() + 0.5,
-                    Stroke::new(1.0, theme::border()),
-                );
                 Frame::new()
-                    .inner_margin(Margin::symmetric(14, 12))
+                    .inner_margin(Margin {
+                        left: 14,
+                        right: 14,
+                        top: 0,
+                        bottom: 12,
+                    })
                     .show(ui, |ui| {
                         let mut job = widgets::code_job(
                             ui,
@@ -295,7 +321,7 @@ fn code_header(ui: &mut Ui, language: &str, text: &str) {
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(egui::Rect::from_min_max(
-                rect.min + vec2(12.0, 0.0),
+                rect.min + vec2(14.0, 0.0),
                 rect.max - vec2(inset, 0.0),
             ))
             .layout(Layout::right_to_left(Align::Center)),
@@ -388,7 +414,8 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool, terminal: bool) {
                             let (rect, _) =
                                 ui.allocate_exact_size(vec2(row_width, height), Sense::hover());
                             if index == 0 {
-                                ui.painter().rect_filled(rect, 0.0, theme::surface());
+                                ui.painter()
+                                    .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
                             }
                             ui.push_id(index, |ui| {
                                 table_row(ui, cells, runs, &widths, &table.alignments, rect);

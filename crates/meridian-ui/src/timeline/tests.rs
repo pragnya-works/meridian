@@ -1,4 +1,4 @@
-use super::diff_view::{MAX_DIFF_LINES, diff_view};
+use super::diff_view::{Heading, MAX_DIFF_LINES, diff_view};
 use super::status::format_elapsed;
 use super::tool_call::display_command;
 use crate::diff::file_diffs;
@@ -36,7 +36,7 @@ fn diffs_paint_code_in_the_syntax_palette_behind_their_change_signs() {
             Id::unique("diff"),
             &diff,
             MAX_DIFF_LINES,
-            None,
+            Heading::Label,
             &mut None,
         );
     });

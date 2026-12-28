@@ -14,6 +14,7 @@ pub(super) const CONTINUATION_GAP: f32 = 12.0;
 const BLOCK_GAP: f32 = 24.0;
 pub(super) const COPY_INSET: f32 = 5.0;
 const DETAILS_PAD: f32 = 4.0;
+const DETAILS_END: f32 = 12.0;
 
 pub(super) fn gap(ui: &mut Ui, gap: f32) {
     ui.add_space(gap - ui.spacing().item_spacing.y);
@@ -126,7 +127,7 @@ pub(super) fn rail_details<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R 
             .inner
         })
         .inner;
-    ui.add_space(DETAILS_PAD);
+    gap(ui, DETAILS_END);
     inner
 }
 
