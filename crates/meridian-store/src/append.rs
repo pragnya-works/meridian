@@ -8,7 +8,8 @@ use super::protocol::{AppendOutcome, StoreResult};
 use super::{command_thread_id, rfc3339};
 use chrono::Utc;
 use meridian_core::orchestration::{
-    CommandDecision, DomainEvent, DomainEventKind, EffectIntent, OrchestrationCommand,
+    CommandDecision, DomainEvent, DomainEventKind, EffectIntent, Inherited, InheritedMessage,
+    OrchestrationCommand,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -60,15 +61,8 @@ pub(super) fn append_command_tx(
         apply_projection(tx, event)?;
     }
 
+    store_inherited(tx, &decision.inherited)?;
     save_attachments(tx, command, files)?;
-    for copied in &decision.copies {
-        tx.execute(
-            "INSERT INTO message_origins(message_id,origin_id)
-             VALUES (?2,COALESCE((SELECT origin_id FROM message_origins WHERE message_id=?1),?1))",
-            params![copied.from.as_str(), copied.to.as_str()],
-        )?;
-        share_attachments(tx, &copied.from, &copied.to)?;
-    }
 
     for effect in &decision.effects {
         let (run_id, effect_type) = match effect {
@@ -151,6 +145,31 @@ pub(super) fn append_command_tx(
         first_sequence,
         last_sequence,
     })
+}
+
+fn store_inherited(tx: &rusqlite::Transaction<'_>, inherited: &Inherited) -> StoreResult<()> {
+    for run in &inherited.runs {
+        upsert_run_tx(tx, run)?;
+    }
+    for InheritedMessage { from, message } in &inherited.messages {
+        upsert_message_tx(tx, message)?;
+        tx.execute(
+            "INSERT INTO message_origins(message_id,origin_id)
+             VALUES (?2,COALESCE((SELECT origin_id FROM message_origins WHERE message_id=?1),?1))",
+            params![from.as_str(), message.id.as_str()],
+        )?;
+        share_attachments(tx, from, &message.id)?;
+    }
+    for item in &inherited.turn_items {
+        upsert_item_tx(tx, item)?;
+    }
+    for request in &inherited.runtime_requests {
+        upsert_runtime_request_tx(tx, request)?;
+    }
+    for checkpoint in &inherited.checkpoints {
+        upsert_checkpoint_tx(tx, checkpoint)?;
+    }
+    Ok(())
 }
 
 fn event_type(kind: &DomainEventKind) -> &'static str {

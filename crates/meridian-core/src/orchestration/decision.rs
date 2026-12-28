@@ -1,4 +1,5 @@
 use super::{DomainEvent, EffectIntent};
+use crate::domain::{Checkpoint, Message, Run, RuntimeRequest, TurnItem};
 use crate::ids::MessageId;
 use serde::{Deserialize, Serialize};
 
@@ -8,14 +9,23 @@ pub struct CommandDecision {
     pub events: Vec<DomainEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<EffectIntent>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub copies: Vec<MessageCopy>,
+    #[serde(default)]
+    pub inherited: Inherited,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MessageCopy {
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Inherited {
+    pub runs: Vec<Run>,
+    pub messages: Vec<InheritedMessage>,
+    pub turn_items: Vec<TurnItem>,
+    pub runtime_requests: Vec<RuntimeRequest>,
+    pub checkpoints: Vec<Checkpoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InheritedMessage {
     pub from: MessageId,
-    pub to: MessageId,
+    pub message: Message,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

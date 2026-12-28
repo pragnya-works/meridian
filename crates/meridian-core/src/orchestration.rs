@@ -20,7 +20,7 @@ use crate::ids::{MessageId, ThreadId};
 use checkpoints::record_checkpoint;
 use chrono::{DateTime, Utc};
 pub use command::OrchestrationCommand;
-pub use decision::{CommandDecision, CommandRejection, MessageCopy};
+pub use decision::{CommandDecision, CommandRejection, Inherited, InheritedMessage};
 pub use events::{
     DomainEvent, DomainEventKind, EffectIntent, SteerOutcome, SubAgentMessageOutcome,
     TerminalRunStatus,
