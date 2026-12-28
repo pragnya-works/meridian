@@ -146,6 +146,7 @@ impl Runtime {
         );
         tokio::spawn(attachments::upgrade::run(
             store.clone(),
+            attachment_cache.clone(),
             database_lock.clone(),
             shutdown.clone(),
         ));

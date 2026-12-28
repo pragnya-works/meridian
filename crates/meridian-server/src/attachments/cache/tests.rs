@@ -1,4 +1,6 @@
 use super::*;
+use crate::attachments::upgrade;
+use crate::database_lock::DatabaseLock;
 use meridian_core::domain::{Attachment, InteractionMode, ModelSelection, RuntimeMode};
 use meridian_core::ids::{CommandId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
@@ -6,6 +8,7 @@ use meridian_core::orchestration::{
 };
 use std::future::Future;
 use std::pin::pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 struct Desk {
@@ -283,13 +286,13 @@ async fn files_written_by_an_older_build_go_with_their_thread() {
 }
 
 #[tokio::test]
-async fn a_file_is_kept_for_a_message_still_waiting_to_be_moved() {
-    let desk = Desk::new().await;
-    let (first, second) = (
-        desk.send("a.txt", b"same").await,
-        desk.send("a.txt", b"same").await,
+async fn files_deleted_while_others_wait_to_be_moved_go_once_the_move_is_done() {
+    let mut desk = Desk::new().await;
+    let (deleted, kept) = (
+        desk.send("a.txt", b"deleted").await,
+        desk.send("a.txt", b"kept").await,
     );
-    let path = desk.given(&first).await;
+    let (gone, stays) = (desk.given(&deleted).await, desk.given(&kept).await);
     let sql = rusqlite::Connection::open(desk.directory.path().join("state.sqlite")).unwrap();
     sql.execute_batch(
         "CREATE TABLE message_attachments (message_id TEXT NOT NULL REFERENCES projection_messages(message_id) ON DELETE CASCADE,
@@ -299,8 +302,19 @@ async fn a_file_is_kept_for_a_message_still_waiting_to_be_moved() {
          DELETE FROM attachment_refs;",
     )
     .unwrap();
-    desk.forget(&first).await;
-    assert!(path.exists());
-    desk.forget(&second).await;
-    assert!(!path.exists());
+    desk.forget(&deleted).await;
+    assert!(
+        gone.exists() && stays.exists(),
+        "nothing goes during the move"
+    );
+
+    let (_running, shutdown) = tokio::sync::watch::channel(());
+    let owner = DatabaseLock::acquire(&desk.store, shutdown.clone());
+    let owner = owner.await.unwrap();
+    let cache = Arc::new(desk.cache);
+    upgrade::run(desk.store.clone(), cache.clone(), owner, shutdown).await;
+    assert!(!gone.exists() && stays.exists());
+    desk.cache = Arc::into_inner(cache).unwrap();
+    desk.forget(&kept).await;
+    assert_eq!(desk.files(), 0);
 }

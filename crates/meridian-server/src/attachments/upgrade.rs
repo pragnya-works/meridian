@@ -1,9 +1,15 @@
+use super::AttachmentCache;
 use crate::database_lock::DatabaseLock;
 use meridian_store::{AttachmentUpgrade, Store};
 use std::sync::Arc;
 use tokio::sync::watch;
 
-pub(crate) async fn run(store: Store, _owner: Arc<DatabaseLock>, shutdown: watch::Receiver<()>) {
+pub(crate) async fn run(
+    store: Store,
+    cache: Arc<AttachmentCache>,
+    _owner: Arc<DatabaseLock>,
+    shutdown: watch::Receiver<()>,
+) {
     let mut moved = 0;
     while shutdown.has_changed().is_ok() {
         match store.upgrade_next_attachment().await {
@@ -19,6 +25,9 @@ pub(crate) async fn run(store: Store, _owner: Arc<DatabaseLock>, shutdown: watch
                 }
                 if moved > 0 {
                     tracing::info!(moved, "moved saved attachments to shared storage");
+                    if let Err(error) = cache.forget(&store, &[]).await {
+                        tracing::warn!(%error, "could not remove attachment files nothing uses");
+                    }
                 }
                 return;
             }
