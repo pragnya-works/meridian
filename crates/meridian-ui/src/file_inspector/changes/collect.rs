@@ -7,7 +7,7 @@ use meridian_core::domain::{Checkpoint, CheckpointStatus, ThreadState, TurnItem,
 use meridian_core::ids::RunId;
 use meridian_server::checkpoint::evidence::{command_folders, same_spelling};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(super) const TOOL_CALL: &str = "Tool call";
@@ -59,36 +59,41 @@ fn reported_without_diff(payload: &Value) -> Vec<FileDiff> {
 
 struct Folders<'a> {
     root: Option<&'a Path>,
-    inherited: HashMap<&'a RunId, &'a Path>,
+    inherited: HashMap<&'a RunId, Option<&'a Path>>,
+    snapshots: HashMap<&'a RunId, &'a Checkpoint>,
 }
 
 impl<'a> Folders<'a> {
     fn new(state: &'a ThreadState, root: Option<&'a Path>) -> Self {
+        let snapshots = (state.checkpoints.iter().rev())
+            .map(|checkpoint| (&checkpoint.run_id, checkpoint))
+            .collect::<HashMap<_, _>>();
         let ran_in = |run: &RunId| {
-            let checkpoint = state.checkpoints.iter().find(|one| one.run_id == *run);
+            let checkpoint = snapshots.get(run);
             checkpoint.and_then(|one| one.workspace.as_deref().map(Path::new))
         };
         let inherited = || state.runs.iter().filter(|run| run.is_inherited());
         let mut latest = inherited().find_map(|run| ran_in(&run.id));
         let inherited = inherited()
-            .filter_map(|run| {
+            .map(|run| {
                 latest = ran_in(&run.id).or(latest);
-                latest.map(|folder| (&run.id, folder))
+                (&run.id, latest)
             })
             .collect();
-        Self { root, inherited }
-    }
-
-    fn of(&self, state: &ThreadState, run: Option<&RunId>) -> Option<&'a Path> {
-        match run {
-            Some(run) if state.is_inherited(run) => self.inherited.get(run).copied(),
-            _ => self.root,
+        Self {
+            root,
+            inherited,
+            snapshots,
         }
     }
 
+    fn of(&self, run: Option<&RunId>) -> Option<&'a Path> {
+        run.and_then(|run| self.inherited.get(run).copied())
+            .unwrap_or(self.root)
+    }
+
     fn label(&self, run: Option<&RunId>, path: &str) -> String {
-        let folder = run.and_then(|run| self.inherited.get(run).copied());
-        workspace_label(path, folder.or(self.root))
+        workspace_label(path, self.of(run).or(self.root))
     }
 }
 
@@ -153,6 +158,12 @@ fn take_back(turn: &mut TurnChanges, state: &ThreadState, folders: &Folders<'_>)
 }
 
 fn unseen_folders(state: &ThreadState, folders: &Folders<'_>) -> Vec<String> {
+    let working = state
+        .runs
+        .iter()
+        .filter(|run| !run.status.is_terminal())
+        .map(|run| &run.id)
+        .collect::<HashSet<_>>();
     let mut unseen: Vec<PathBuf> = Vec::new();
     for item in &state.turn_items {
         if item.status == TurnItemStatus::Cancelled {
@@ -161,18 +172,12 @@ fn unseen_folders(state: &ThreadState, folders: &Folders<'_>) -> Vec<String> {
         let Some(payload) = &item.payload else {
             continue;
         };
-        let Some(root) = folders.of(state, item.run_id.as_ref()) else {
+        let run = item.run_id.as_ref();
+        let Some(root) = folders.of(run) else {
             continue;
         };
-        let snapshot = state
-            .checkpoints
-            .iter()
-            .find(|checkpoint| Some(&checkpoint.run_id) == item.run_id.as_ref());
-        let running = state
-            .runs
-            .iter()
-            .any(|run| Some(&run.id) == item.run_id.as_ref() && !run.status.is_terminal());
-        if running && snapshot.is_none() {
+        let snapshot = run.and_then(|run| folders.snapshots.get(run));
+        if snapshot.is_none() && run.is_some_and(|run| working.contains(run)) {
             continue;
         }
         for folder in command_folders(payload, root) {
