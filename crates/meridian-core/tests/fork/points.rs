@@ -197,3 +197,23 @@ fn a_fork_is_named_again_after_its_first_own_turn_and_then_as_usual() {
     branch.turn("seven");
     assert_eq!(scheduled(&branch), 6);
 }
+
+#[test]
+fn a_turn_cancelled_at_work_is_history_and_one_cancelled_before_is_not() {
+    let mut chat = Chat::new();
+    let stopped = chat.queue("stopped midway", vec![]);
+    chat.start(&stopped);
+    chat.finish(&stopped, TerminalRunStatus::Cancelled);
+    assert_eq!(chat.state.last_finished_turn().unwrap().id, stopped);
+    let fork = chat.after(&stopped);
+    assert_eq!(texts(&fork), ["stopped midway"]);
+    assert_eq!(fork.runs[0].status, RunStatus::Cancelled);
+
+    let dropped = chat.queue("never started", vec![]);
+    chat.run(Command::RunCancelQueued {
+        command_id: CommandId::new(),
+        thread_id: chat.id.clone(),
+        run_id: dropped,
+    });
+    assert_eq!(chat.state.last_finished_turn().unwrap().id, stopped);
+}
