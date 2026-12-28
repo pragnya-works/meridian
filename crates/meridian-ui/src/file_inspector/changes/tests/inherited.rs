@@ -75,6 +75,31 @@ fn a_branch_lists_what_it_inherited_even_where_no_snapshot_kept_it() {
 }
 
 #[test]
+fn a_branch_is_warned_about_inherited_commands_that_left_the_originals_folder() {
+    let old = RunId::new();
+    let ran = |minute, folder: &str| {
+        let payload = serde_json::json!({"kind": "execute", "cwd": folder});
+        tool(&old, minute, TurnItemStatus::Completed, payload)
+    };
+    let mut state = ThreadState {
+        runs: vec![run(&old, 1, true)],
+        turn_items: vec![
+            ran(1, "/original/crates"),
+            ran(2, "relative"),
+            ran(3, "/elsewhere"),
+        ],
+        checkpoints: vec![recorded(&old, 4, ORIGINAL, &[])],
+        ..ThreadState::default()
+    };
+    let turn = collect(&state, Some(Path::new(ROOT)));
+    assert_eq!(turn.outside, ["/elsewhere"]);
+
+    state.checkpoints.clear();
+    let turn = collect(&state, Some(Path::new(ROOT)));
+    assert!(turn.outside.is_empty(), "{:?}", turn.outside);
+}
+
+#[test]
 fn a_turn_of_the_branch_is_read_against_the_branch_folder() {
     let (old, new) = (RunId::new(), RunId::new());
     let state = ThreadState {

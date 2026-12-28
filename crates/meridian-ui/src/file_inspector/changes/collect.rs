@@ -79,6 +79,13 @@ impl<'a> Folders<'a> {
         Self { root, inherited }
     }
 
+    fn of(&self, state: &ThreadState, run: Option<&RunId>) -> Option<&'a Path> {
+        match run {
+            Some(run) if state.is_inherited(run) => self.inherited.get(run).copied(),
+            _ => self.root,
+        }
+    }
+
     fn label(&self, run: Option<&RunId>, path: &str) -> String {
         let folder = run.and_then(|run| self.inherited.get(run).copied());
         workspace_label(path, folder.or(self.root))
@@ -86,11 +93,11 @@ impl<'a> Folders<'a> {
 }
 
 pub(crate) fn collect(state: &ThreadState, root: Option<&Path>) -> TurnChanges {
+    let folders = Folders::new(state, root);
     let mut turn = TurnChanges {
-        outside: unseen_folders(state, root),
+        outside: unseen_folders(state, &folders),
         ..TurnChanges::default()
     };
-    let folders = Folders::new(state, root);
     let mut checkpoints = state.checkpoints.iter().peekable();
     for item in &state.turn_items {
         while let Some(checkpoint) =
@@ -145,16 +152,16 @@ fn take_back(turn: &mut TurnChanges, state: &ThreadState, folders: &Folders<'_>)
     }
 }
 
-fn unseen_folders(state: &ThreadState, root: Option<&Path>) -> Vec<String> {
-    let Some(root) = root else {
-        return Vec::new();
-    };
+fn unseen_folders(state: &ThreadState, folders: &Folders<'_>) -> Vec<String> {
     let mut unseen: Vec<PathBuf> = Vec::new();
-    for item in state.own_items() {
+    for item in &state.turn_items {
         if item.status == TurnItemStatus::Cancelled {
             continue;
         }
         let Some(payload) = &item.payload else {
+            continue;
+        };
+        let Some(root) = folders.of(state, item.run_id.as_ref()) else {
             continue;
         };
         let snapshot = state
