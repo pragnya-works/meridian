@@ -13,6 +13,7 @@ pub use provider::{
     ProviderThread, ProviderTurn, RuntimeRequest,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 pub use thread::{
     AgentSession, ContextUsage, ForkOrigin, InteractionMode, ModelSelection, Project, RuntimeMode,
     Thread, ThreadTitleOrigin, ThreadTitleState,
@@ -51,6 +52,24 @@ impl ThreadState {
             .as_ref()
             .zip(run)
             .is_some_and(|(thread, run)| thread.inherits(run))
+    }
+
+    pub fn own_items(&self) -> impl Iterator<Item = &TurnItem> {
+        let inherited = self
+            .runs
+            .iter()
+            .filter(|run| {
+                self.thread
+                    .as_ref()
+                    .is_some_and(|thread| thread.inherits(run))
+            })
+            .map(|run| &run.id)
+            .collect::<HashSet<_>>();
+        self.turn_items.iter().filter(move |item| {
+            item.run_id
+                .as_ref()
+                .is_none_or(|run| !inherited.contains(run))
+        })
     }
 
     pub fn next_run_ordinal(&self) -> u32 {
