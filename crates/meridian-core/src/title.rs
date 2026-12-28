@@ -2,7 +2,7 @@ mod sanitize;
 #[cfg(test)]
 mod tests;
 
-use crate::domain::{MessageRole, ThreadState};
+use crate::domain::{MessageRole, Run, RunStatus, ThreadState};
 use crate::ids::RunId;
 pub use sanitize::clean_generated_title;
 use sanitize::{contextual_text, excerpt, one_line, truncate_chars};
@@ -81,12 +81,18 @@ pub fn title_generation_due(state: &ThreadState, revision: u32) -> bool {
 }
 
 pub fn completed_user_turns(state: &ThreadState, settling: &RunId) -> u32 {
-    state
-        .runs
-        .iter()
+    completed(&state.runs, Some(settling))
+}
+
+pub(crate) fn completed_turns<'a>(runs: impl IntoIterator<Item = &'a Run>) -> u32 {
+    completed(runs, None)
+}
+
+fn completed<'a>(runs: impl IntoIterator<Item = &'a Run>, settling: Option<&RunId>) -> u32 {
+    runs.into_iter()
         .filter(|run| {
             run.trigger_message_id.is_some()
-                && (run.status == crate::domain::RunStatus::Completed || run.id == *settling)
+                && (run.status == RunStatus::Completed || Some(&run.id) == settling)
         })
         .count()
         .min(u32::MAX as usize) as u32
@@ -117,9 +123,7 @@ pub fn title_context(state: &ThreadState) -> String {
                     .is_some_and(|run| {
                         !matches!(
                             run.status,
-                            crate::domain::RunStatus::Queued
-                                | crate::domain::RunStatus::Preparing
-                                | crate::domain::RunStatus::Steering
+                            RunStatus::Queued | RunStatus::Preparing | RunStatus::Steering
                         )
                     }),
                 _ => false,

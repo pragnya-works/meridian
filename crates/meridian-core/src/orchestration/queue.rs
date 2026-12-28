@@ -60,7 +60,7 @@ pub(super) fn edit_queued_run(
     }
     Ok(CommandDecision {
         events,
-        effects: vec![],
+        ..CommandDecision::default()
     })
 }
 
@@ -165,7 +165,7 @@ pub(super) fn settle_followup(
         .flatten();
     CommandDecision {
         events: events.chain(unpause).collect(),
-        effects: vec![],
+        ..CommandDecision::default()
     }
 }
 
@@ -302,5 +302,6 @@ pub(super) fn steer_queued_run(
             target_run_id: target_run_id.clone(),
             message_id,
         }],
+        ..CommandDecision::default()
     })
 }

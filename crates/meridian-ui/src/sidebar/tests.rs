@@ -29,6 +29,7 @@ fn archived(days_ago: i64, worktree: bool) -> (Thread, DateTime<Utc>) {
         context_usage: None,
         last_provider_instance_id: None,
         agent_session: None,
+        forked_from: None,
     };
     (thread, now)
 }

@@ -4,6 +4,7 @@ mod command;
 mod decision;
 mod delete;
 mod events;
+mod fork;
 mod git_operations;
 mod provider_items;
 mod queue;
@@ -19,11 +20,12 @@ use crate::ids::{MessageId, ThreadId};
 use checkpoints::record_checkpoint;
 use chrono::{DateTime, Utc};
 pub use command::OrchestrationCommand;
-pub use decision::{CommandDecision, CommandRejection};
+pub use decision::{CommandDecision, CommandRejection, CopiedAttachments};
 pub use events::{
     DomainEvent, DomainEventKind, EffectIntent, SteerOutcome, SubAgentMessageOutcome,
     TerminalRunStatus,
 };
+pub use fork::ForkPoint;
 use git_operations::{request_git_operation, settle_git_operation, start_git_operation};
 use queue::{
     cancel_waiting_run, edit_queued_run, push_user_turn, queue_state_event, queued_user_turn,
@@ -148,6 +150,12 @@ impl Orchestrator {
                 project_id,
                 ..
             } => delete::project_thread(state, thread_id, project_id, now),
+            OrchestrationCommand::ThreadFork {
+                thread_id,
+                fork_id,
+                point,
+                ..
+            } => fork::fork_thread(state, thread_id, fork_id, point, now),
             OrchestrationCommand::MessageDispatch {
                 thread_id,
                 message_id,
@@ -213,7 +221,7 @@ impl Orchestrator {
                 existing_thread(state, thread_id)?;
                 Ok(CommandDecision {
                     events: queue_state_event(state, false, now).into_iter().collect(),
-                    effects: vec![],
+                    ..CommandDecision::default()
                 })
             }
             OrchestrationCommand::RunSteerQueued {

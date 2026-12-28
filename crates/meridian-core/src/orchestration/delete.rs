@@ -89,5 +89,6 @@ fn deletion(
             DomainEventKind::ThreadDeleted,
         )],
         effects,
+        ..CommandDecision::default()
     }
 }

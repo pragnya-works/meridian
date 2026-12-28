@@ -13,6 +13,8 @@ use crate::title::completed_user_turns;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+pub(super) const STEERED_INTO: &str = "steered_into";
+
 pub(super) fn find_run<'a>(
     state: &'a ThreadState,
     thread_id: &ThreadId,
@@ -48,7 +50,7 @@ fn run_decision(run: Run, now: DateTime<Utc>) -> CommandDecision {
             now,
             DomainEventKind::RunUpdated { run },
         )],
-        effects: vec![],
+        ..CommandDecision::default()
     }
 }
 
@@ -69,7 +71,7 @@ fn settle_steer(
             find_run(state, &run.thread_id, target)?;
             run.status = RunStatus::Completed;
             run.metadata
-                .insert("steered_into".to_owned(), Value::String(target.to_string()));
+                .insert(STEERED_INTO.to_owned(), Value::String(target.to_string()));
             (
                 MessageStatus::Completed,
                 TurnItemStatus::Completed,
@@ -135,6 +137,7 @@ pub(super) fn interrupt_run(
             DomainEventKind::RunUpdated { run },
         )],
         effects: effects.into_iter().collect(),
+        ..CommandDecision::default()
     };
     cancel_open_requests(state, run_id, now, &mut decision);
     pause_pending_queue(state, run_id, now, &mut decision);
@@ -182,7 +185,7 @@ pub(super) fn prepare_turn(
     }
     Ok(CommandDecision {
         events,
-        effects: vec![],
+        ..CommandDecision::default()
     })
 }
 
@@ -255,6 +258,7 @@ pub(super) fn start_turn(
             DomainEventKind::RunUpdated { run },
         )],
         effects,
+        ..CommandDecision::default()
     };
     if let Some(revision) = title_revision {
         schedule_title_generation(state, thread_id, run_id, revision, now, &mut decision);
@@ -293,6 +297,7 @@ pub(super) fn finish_turn(
             thread_id: thread_id.clone(),
             run_id: run_id.clone(),
         }],
+        ..CommandDecision::default()
     };
     if status == TerminalRunStatus::Completed && user_triggered {
         let revision = completed_user_turns(state, run_id);

@@ -46,6 +46,7 @@ pub fn thread(project_id: &ProjectId, title: &str, provider: &str) -> Thread {
         context_usage: None,
         last_provider_instance_id: None,
         agent_session: None,
+        forked_from: None,
     }
 }
 

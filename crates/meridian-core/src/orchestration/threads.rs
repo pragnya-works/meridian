@@ -9,7 +9,7 @@ use crate::domain::{
 };
 use crate::ids::{ProjectId, RunId, ThreadId};
 use crate::title::{
-    clean_generated_title, derived_initial_title, legacy_title_is_automatic,
+    clean_generated_title, completed_turns, derived_initial_title, legacy_title_is_automatic,
     title_checkpoint_crossed, title_generation_due,
 };
 use chrono::{DateTime, Utc};
@@ -28,8 +28,10 @@ pub(super) fn schedule_title_generation(
     let legacy_automatic =
         current.title_state.origin == ThreadTitleOrigin::Legacy && legacy_title_is_automatic(state);
     let eligible = current.title_state.origin == ThreadTitleOrigin::Automatic || legacy_automatic;
+    let scheduled = current.title_state.scheduled_revision;
+    let new_direction = current.forked_from.is_some() && scheduled == inherited_turns(state);
     if eligible
-        && title_checkpoint_crossed(current.title_state.scheduled_revision, revision)
+        && (title_checkpoint_crossed(scheduled, revision) || new_direction)
         && current.title_state.generated_revision < revision
     {
         let mut thread = current.clone();
@@ -47,6 +49,11 @@ pub(super) fn schedule_title_generation(
             revision,
         });
     }
+}
+
+fn inherited_turns(state: &ThreadState) -> u32 {
+    let inherited = state.runs.iter().filter(|run| state.is_inherited(&run.id));
+    completed_turns(inherited)
 }
 
 pub(super) struct NewThread<'a> {
@@ -108,6 +115,7 @@ pub(super) fn create_thread(
         context_usage: None,
         last_provider_instance_id: None,
         agent_session: None,
+        forked_from: None,
     };
     let mut decision = CommandDecision::default();
     decision.events.push(DomainEvent::new(
@@ -195,6 +203,7 @@ pub(super) fn update_thread(
             DomainEventKind::ThreadUpdated { thread },
         )],
         effects,
+        ..CommandDecision::default()
     })
 }
 
@@ -227,7 +236,7 @@ pub(super) fn accept_generated_title(
             now,
             DomainEventKind::ThreadUpdated { thread },
         )],
-        effects: vec![],
+        ..CommandDecision::default()
     })
 }
 
@@ -264,6 +273,7 @@ pub(super) fn archive_thread(
             DomainEventKind::ThreadUpdated { thread },
         )],
         effects,
+        ..CommandDecision::default()
     })
 }
 
@@ -291,6 +301,6 @@ pub(super) fn record_context_usage(
             now,
             DomainEventKind::ThreadUpdated { thread },
         )],
-        effects: vec![],
+        ..CommandDecision::default()
     })
 }

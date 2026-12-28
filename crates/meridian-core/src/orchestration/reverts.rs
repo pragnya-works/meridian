@@ -31,6 +31,9 @@ impl<'a> Target<'a> {
         if thread.archived_at.is_some() {
             return Err(CommandRejection::ThreadArchived);
         }
+        if self.state.is_inherited(&checkpoint.run_id) {
+            return Err(CommandRejection::TurnInherited);
+        }
         if self.state.is_reverting() {
             return Err(CommandRejection::RevertInFlight);
         }
@@ -68,6 +71,7 @@ impl<'a> Target<'a> {
                 DomainEventKind::CheckpointUpdated { checkpoint },
             )],
             effects: start.then_some(effect).into_iter().collect(),
+            ..CommandDecision::default()
         }
     }
 
