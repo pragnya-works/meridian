@@ -4,7 +4,9 @@ use super::*;
 use chrono::{DateTime, TimeDelta, Utc};
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode};
 use meridian_core::ids::{CommandId, MessageId, ProjectId, RunId};
-use meridian_core::orchestration::{OrchestrationCommand as Command, Orchestrator};
+use meridian_core::orchestration::{
+    OrchestrationCommand as Command, Orchestrator, TerminalRunStatus,
+};
 use meridian_store::Store;
 use serde_json::{Value, json};
 
@@ -182,7 +184,8 @@ fn quiet_threads_stay_when_dropping_them_would_not_help() {
 #[test]
 fn values_count_for_the_memory_they_take_and_not_for_their_length_as_text() {
     let map_node = 11 * (size_of::<String>() + size_of::<Value>());
-    let smallest_list = 4 * size_of::<Value>();
+    let slot = size_of::<Value>();
+    let smallest_list = 4 * slot;
     let run_with = |value: Value| {
         let (_, thread) = thread(true);
         let mut run = thread.state.runs[0].clone();
@@ -192,9 +195,12 @@ fn values_count_for_the_memory_they_take_and_not_for_their_length_as_text() {
     let nothing = run_with(json!([]));
     for (value, held) in [
         (json!("x".repeat(5_000)), 5_000),
-        (json!(vec![1; 1_000]), 1_000 * size_of::<Value>()),
-        (json!(vec![[1]; 1_000]), 1_000 * smallest_list),
-        (json!(vec![json!({"a": 1}); 1_000]), 1_000 * map_node),
+        (json!(vec![1; 1_000]), 1_000 * slot),
+        (json!(vec![[1]; 1_000]), 1_000 * (slot + smallest_list)),
+        (
+            json!(vec![json!({"a": 1}); 1_000]),
+            1_000 * (slot + map_node),
+        ),
         (
             json!([[[[{"a": {"b": {}}}]]]]),
             4 * smallest_list + 2 * map_node,
@@ -227,4 +233,50 @@ async fn memory_equals_the_database_even_when_the_clock_stands_still_or_goes_bac
         assert_eq!(live.bytes, LiveThread::from(loaded).bytes);
     }
     assert_eq!(live.state().messages.len(), 7);
+}
+
+#[test]
+fn a_reply_that_is_replaced_by_a_longer_one_counts_once() {
+    let (thread_id, mut live) = thread(true);
+    let run_id = live.state().runs[0].id.clone();
+    let message_id = MessageId::new();
+    let before = live.bytes;
+    let mut sequence = 0;
+    let mut save = |live: &mut LiveThread, command: Command| {
+        let decision = Orchestrator::decide(live.state(), &command, NOW).unwrap();
+        let committed = decision.events.into_iter().map(|event| {
+            sequence += 1;
+            StoredEvent { sequence, event }
+        });
+        live.apply(&committed.collect::<Vec<_>>());
+        assert_eq!(live.bytes, whole(live.state()));
+    };
+    for _ in 0..50 {
+        let piece = Command::ProviderAssistantMessage {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+            message_id: message_id.clone(),
+            text: "x".repeat(1_000),
+            delta: true,
+            stream_timing: None,
+        };
+        save(&mut live, piece);
+    }
+    let grown = live.bytes - before;
+    assert!(
+        (100_000..110_000).contains(&grown),
+        "message and item: {grown}"
+    );
+    save(
+        &mut live,
+        Command::ProviderTurnFinished {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            run_id,
+            status: TerminalRunStatus::Completed,
+            error: None,
+        },
+    );
+    assert!(!live.is_working());
 }
