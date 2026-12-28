@@ -80,12 +80,6 @@ fn deletion(
             .filter(|message| !message.attachments.is_empty())
             .map(|message| message.id.clone())
             .collect(),
-        attachment_hashes: state
-            .messages
-            .iter()
-            .flat_map(|message| &message.attachments)
-            .map(|file| file.sha256.clone())
-            .collect(),
     });
     CommandDecision {
         events: vec![DomainEvent::new(

@@ -307,3 +307,11 @@ async fn attaching_a_file_again_repairs_its_damaged_copy() {
     saved.send(&[b"intact"]).await;
     assert_eq!(saved.read(&first, 0).await.unwrap(), b"intact");
 }
+
+#[tokio::test]
+async fn checking_the_limit_never_reads_the_files() {
+    let saved = Saved::new().await;
+    let query = "EXPLAIN QUERY PLAN SELECT COALESCE(SUM(size),0) FROM attachment_blobs";
+    let plan: String = saved.sql().query_row(query, [], |row| row.get(3)).unwrap();
+    assert!(plan.contains("COVERING INDEX"), "{plan}");
+}

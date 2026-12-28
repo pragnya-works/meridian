@@ -51,6 +51,7 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
           size INTEGER NOT NULL CHECK (size = length(content)),
           content BLOB NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_attachment_blobs_size ON attachment_blobs(size);
         CREATE TABLE IF NOT EXISTS attachment_refs (
           message_id TEXT NOT NULL REFERENCES projection_messages(message_id) ON DELETE CASCADE,
           ordinal INTEGER NOT NULL,
