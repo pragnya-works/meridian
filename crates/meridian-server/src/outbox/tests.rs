@@ -196,6 +196,7 @@ async fn a_turn_claimed_before_a_commit_waits_for_the_commit() {
             notifications: broadcast::channel(64).0,
             permissions: PermissionBroker::default(),
             outbox_ready: ready.clone(),
+            live: Default::default(),
             capture_checkpoints: false,
         }
         .run(),

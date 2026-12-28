@@ -55,6 +55,12 @@ pub struct StoredEvent {
     pub event: DomainEvent,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoadedThread {
+    pub state: ThreadState,
+    pub bytes: usize,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutboxEffect {
     pub effect_id: String,
@@ -73,7 +79,7 @@ pub(super) enum StoreRequest {
     },
     LoadThread {
         thread_id: ThreadId,
-        reply: oneshot::Sender<StoreResult<ThreadState>>,
+        reply: oneshot::Sender<StoreResult<LoadedThread>>,
     },
     GetThread {
         thread_id: ThreadId,

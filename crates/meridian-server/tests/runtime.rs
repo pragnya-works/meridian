@@ -8,6 +8,8 @@ mod durability;
 mod fork_files;
 #[path = "runtime/forks.rs"]
 mod forks;
+#[path = "runtime/streaming.rs"]
+mod streaming;
 #[path = "runtime/titles.rs"]
 mod titles;
 #[path = "runtime/turns.rs"]

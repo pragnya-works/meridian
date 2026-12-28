@@ -10,6 +10,7 @@ mod error;
 pub mod git;
 pub mod hosting;
 mod input;
+mod live_threads;
 mod outbox;
 mod permissions;
 #[cfg(test)]
@@ -43,6 +44,7 @@ pub use input::{
     AcceptedCommand, CreateProjectInput, CreateThreadInput, DispatchMessageInput,
     UpdateThreadInput, WorkspaceBranch,
 };
+use live_threads::LiveThreads;
 use meridian_core::domain::ThreadState;
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::OrchestrationCommand;
@@ -163,6 +165,7 @@ impl Runtime {
             notifications: notifications.clone(),
             permissions: permissions.clone(),
             outbox_ready: outbox_ready.clone(),
+            live: LiveThreads::default(),
             capture_checkpoints: workspace_effects.capture_checkpoints,
         };
         tokio::spawn(actor.run());
