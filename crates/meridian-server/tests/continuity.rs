@@ -370,6 +370,9 @@ fn a_fork_knows_only_the_turns_it_kept_and_talks_to_its_own_session() {
 
         let reply = say(&runtime, &fork, "Continue.").await;
         assert!(reply.contains("branched this conversation"), "{reply}");
+        let folder = workspace.path().to_string_lossy().into_owned();
+        let told = format!("You now work in {folder:?}");
+        assert!(reply.contains(&told), "{reply}");
         assert!(reply.contains("User: the colour is teal"), "{reply}");
         assert!(!reply.contains("the shape is round"), "{reply}");
         let reply = say(&runtime, &fork, "and again").await;
