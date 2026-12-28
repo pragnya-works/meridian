@@ -133,7 +133,7 @@ pub(crate) fn changed_files(ui: &mut Ui, changes: &TurnChanges) -> Option<String
             reverted(
                 ui,
                 "This thread’s file changes were taken back.",
-                changes.undo_hint(),
+                changes.all_taken_back().undo_hint(),
             );
             return None;
         }

@@ -9,7 +9,7 @@ use collect::{CHECKPOINT, TOOL_CALL};
 use meridian_core::ids::RunId;
 use meridian_server::checkpoint::evidence::same_spelling;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 pub struct FileSelection {
@@ -207,18 +207,36 @@ pub(super) struct TurnChanges {
     pub totals: BTreeMap<String, Tally>,
     pub outside: Vec<String>,
     pub failed: usize,
-    pub taken_back: BTreeSet<String>,
-    reverted_elsewhere: bool,
+    pub taken_back: BTreeMap<String, Reverted>,
     snapshotted: HashSet<RunId>,
 }
 
-impl TurnChanges {
-    pub fn undo_hint(&self) -> &'static str {
-        if self.reverted_elsewhere {
-            "They were reverted in the original thread."
-        } else {
-            "Undo on the turn’s card puts them back."
+#[derive(Clone, Copy, Default)]
+pub(super) struct Reverted {
+    pub here: bool,
+    pub elsewhere: bool,
+}
+
+impl Reverted {
+    pub fn undo_hint(self) -> &'static str {
+        match (self.here, self.elsewhere) {
+            (false, true) => "They were reverted in the original thread.",
+            (true, true) => {
+                "Some were reverted in the original thread. Undo on the turn’s card puts back the rest."
+            }
+            _ => "Undo on the turn’s card puts them back.",
         }
+    }
+}
+
+impl TurnChanges {
+    pub fn all_taken_back(&self) -> Reverted {
+        self.taken_back
+            .values()
+            .fold(Reverted::default(), |all, file| Reverted {
+                here: all.here || file.here,
+                elsewhere: all.elsewhere || file.elsewhere,
+            })
     }
 }
 
