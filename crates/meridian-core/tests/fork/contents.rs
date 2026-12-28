@@ -183,3 +183,18 @@ fn file_changes_are_shown_but_only_the_original_can_revert_them() {
     assert_eq!(refused, CommandRejection::TurnInherited);
     assert!(revert(&chat, &chat.state, true).is_ok());
 }
+
+#[test]
+fn an_item_that_belongs_to_no_turn_is_not_inherited() {
+    let mut chat = Chat::new();
+    let run = chat.turn("one");
+    let mut loose = chat.state.turn_items[1].clone();
+    loose.id = TurnItemId::new();
+    loose.run_id = None;
+    loose.ordinal = 0;
+    chat.state.turn_items.insert(0, loose);
+    let fork = chat.after(&run);
+    assert_eq!(fork.turn_items.len(), chat.state.turn_items.len() - 1);
+    assert!(fork.turn_items.iter().all(|item| item.run_id.is_some()));
+    assert_eq!(fork.own_items().count(), 0);
+}
