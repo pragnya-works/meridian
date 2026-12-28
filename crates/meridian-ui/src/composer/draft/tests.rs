@@ -37,43 +37,25 @@ fn names(draft: &Draft) -> Vec<&str> {
 }
 
 #[test]
-fn a_file_picked_while_the_same_one_comes_back_is_attached_once() {
-    let folder = tempfile::tempdir().unwrap();
-    let pick = |name: &str, text: &str| {
-        let path = folder.path().join(name);
-        std::fs::write(&path, text).unwrap();
-        path
-    };
-    let mut message = Message::being_edited();
-    message
-        .draft
-        .add_files(vec![pick("same.txt", "same"), pick("other.txt", "new")]);
-    message
-        .draft
-        .add_files(vec![pick("changed.txt", "12"), pick("longer.txt", "abc")]);
-    message.files_arrive(&[
-        ("first.txt", "first"),
-        ("same.txt", "same"),
-        ("changed.txt", "21"),
-        ("longer.txt", "a"),
-        ("twin.txt", "same"),
-    ]);
-    let draft = &message.draft;
-    let returned = ["first.txt", "changed.txt", "longer.txt", "twin.txt"];
-    let picked = ["same.txt", "other.txt", "changed.txt", "longer.txt"];
-    assert_eq!(names(draft), [returned, picked].concat());
-    assert!(matches!(draft.files[4], SelectedAttachment::File { .. }));
-    assert_eq!(draft.preparing(), None);
-}
-
-#[test]
-fn a_picked_file_that_is_gone_does_not_cost_the_one_that_comes_back() {
+fn nothing_is_added_while_the_files_of_a_message_come_back() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("a.txt");
     std::fs::write(&path, "a").unwrap();
     let mut message = Message::being_edited();
-    message.draft.add_files(vec![path.clone()]);
-    std::fs::remove_file(path).unwrap();
-    message.files_arrive(&[("a.txt", "a")]);
-    assert_eq!(names(&message.draft), ["a.txt", "a.txt"]);
+    let picked = || vec![path.clone()];
+    message.draft.add_files(picked());
+    assert_eq!(message.draft.error.as_deref(), Some(STILL_REOPENING));
+    message.draft.error = None;
+    let image = Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED));
+    let (jobs, context) = (ImageJobs::default(), egui::Context::default());
+    let source = ImageSource::Event(image);
+    message.draft.start_image(source, &jobs, &context);
+    assert_eq!(message.draft.error.as_deref(), Some(STILL_REOPENING));
+    assert!(message.draft.files.is_empty() && message.draft.preparing_image.is_none());
+
+    message.files_arrive(&[("a.txt", "a"), ("a.txt", "a"), ("b.txt", "b")]);
+    assert_eq!(names(&message.draft), ["a.txt", "a.txt", "b.txt"]);
+    assert_eq!(message.draft.error, None);
+    message.draft.add_files(picked());
+    assert_eq!(names(&message.draft).len(), 4);
 }

@@ -55,6 +55,9 @@ impl Database {
         create(to)?;
         if let Some(shared) = &self.shared {
             for name in Self::SHARED {
+                if !shared.join(name).exists() {
+                    continue;
+                }
                 entry_over(&shared.join(name), &to.join(name), Within::Database)?;
             }
         }
@@ -94,9 +97,15 @@ fn own_borrowed_objects(from: &Path, to: &Path) -> Result<(), String> {
         });
     let kept = list(to);
     std::fs::write(&kept, absolute.collect::<String>()).map_err(|error| failure(&kept, &error))?;
-    let whole = git(to, &["--git-dir=.", "repack", "-a", "-d", "-q"]);
-    if whole.is_ok() {
-        std::fs::remove_file(&kept).map_err(|error| failure(&kept, &error))?;
+    let repack = ["--git-dir=.", "repack", "-a", "-d", "-q"];
+    match git(to, &repack) {
+        Ok(_) => std::fs::remove_file(&kept).map_err(|error| failure(&kept, &error)),
+        Err(error) if is_whole(from) => Err(error),
+        Err(_) => Ok(()),
     }
-    Ok(())
+}
+
+fn is_whole(database: &Path) -> bool {
+    let everything = ["--git-dir=.", "rev-list", "--objects", "--all", "--quiet"];
+    git(database, &everything).is_ok()
 }

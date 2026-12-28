@@ -14,6 +14,7 @@ impl Within {
         match self {
             Self::Files if named(".git") && folder.join("HEAD").is_file() => Self::Database,
             Self::Database if named("objects") => Self::Objects,
+            Self::Database if named("hooks") => Self::Files,
             within => within,
         }
     }
@@ -21,6 +22,10 @@ impl Within {
     fn leaves_out(self, name: &OsStr) -> bool {
         let held_by_git = name == "gc.pid" || name.as_encoded_bytes().ends_with(b".lock");
         self != Self::Files && held_by_git
+    }
+
+    fn follows_links(self, name: &OsStr) -> bool {
+        self != Self::Files && name != "HEAD"
     }
 }
 
@@ -48,31 +53,32 @@ pub(super) fn names(folder: &Path) -> Result<Vec<OsString>, String> {
 }
 
 pub(super) fn entry_over(from: &Path, to: &Path, within: Within) -> Result<(), String> {
-    if from.file_name().is_some_and(|name| within.leaves_out(name)) {
+    let name = from.file_name().unwrap_or_default();
+    if within.leaves_out(name) {
         return Ok(());
     }
-    let kind = match std::fs::symlink_metadata(from) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        metadata => metadata.map_err(|error| failure(from, &error))?,
-    };
+    let mut real = from.to_owned();
+    let mut kind = std::fs::symlink_metadata(from).map_err(|error| failure(from, &error))?;
+    if kind.is_symlink() && within.follows_links(name) {
+        real = match std::fs::canonicalize(from) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            target => target.map_err(|error| failure(from, &error))?,
+        };
+        kind = std::fs::symlink_metadata(&real).map_err(|error| failure(from, &error))?;
+    }
     if kind.is_dir() {
-        return folder_over(from, to, within.entering(from));
+        return folder_over(&real, to, within.entering(from));
     }
     if let Some(parent) = to.parent() {
         create(parent)?;
     }
-    match std::fs::remove_file(to) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(failure(to, &error));
-        }
-        _ => {}
-    }
+    make_way(to)?;
     let copied = if kind.is_symlink() {
-        link(from, to)
+        link(&real, to)
     } else if kind.is_file() && within == Within::Objects && kind.permissions().readonly() {
-        std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(drop))
+        std::fs::hard_link(&real, to).or_else(|_| std::fs::copy(&real, to).map(drop))
     } else if kind.is_file() {
-        std::fs::copy(from, to).map(drop)
+        std::fs::copy(&real, to).map(drop)
     } else {
         Ok(())
     };
@@ -87,6 +93,18 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn link(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::copy(from, to).map(drop)
+}
+
+fn make_way(to: &Path) -> Result<(), String> {
+    let cleared = if is_folder(to) {
+        std::fs::remove_dir_all(to)
+    } else {
+        std::fs::remove_file(to)
+    };
+    match cleared {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failure(to, &error)),
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn is_folder(path: &Path) -> bool {

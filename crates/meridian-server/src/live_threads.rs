@@ -16,7 +16,7 @@ const QUIET: Duration = Duration::from_secs(10);
 
 pub(super) struct LiveThread {
     state: ThreadState,
-    bytes: usize,
+    bytes: Option<usize>,
 }
 
 impl LiveThread {
@@ -26,11 +26,19 @@ impl LiveThread {
 
     pub(super) fn apply(&mut self, committed: &[StoredEvent]) {
         for stored in committed {
+            let Some(bytes) = self.bytes else {
+                self.state.apply(&stored.event);
+                continue;
+            };
             let kind = &stored.event.kind;
-            self.bytes -= self.held_for(kind);
+            let before = self.held_for(kind);
             self.state.apply(&stored.event);
-            self.bytes += self.held_for(kind);
+            self.bytes = Some(bytes - before + self.held_for(kind));
         }
+    }
+
+    fn measure(&mut self) -> usize {
+        *self.bytes.get_or_insert_with(|| whole(&self.state))
     }
 
     fn held_for(&self, kind: &DomainEventKind) -> usize {
@@ -66,8 +74,7 @@ impl LiveThread {
 
 impl From<ThreadState> for LiveThread {
     fn from(state: ThreadState) -> Self {
-        let bytes = whole(&state);
-        Self { state, bytes }
+        Self { state, bytes: None }
     }
 }
 
@@ -86,6 +93,7 @@ fn whole(state: &ThreadState) -> usize {
 
 struct Kept {
     thread: LiveThread,
+    bytes: usize,
     used: Instant,
 }
 
@@ -114,27 +122,31 @@ impl LiveThreads {
         self.kept.remove(thread_id).map(|kept| kept.thread)
     }
 
-    pub(super) fn keep(&mut self, thread_id: ThreadId, thread: LiveThread, now: Instant) {
-        if thread.is_working()
-            && let Some(in_the_way) = self.in_the_way_of(thread.bytes, now)
-        {
-            for other in in_the_way {
-                self.kept.remove(&other);
-            }
-            self.kept.insert(thread_id, Kept { thread, used: now });
+    pub(super) fn keep(&mut self, thread_id: ThreadId, mut thread: LiveThread, now: Instant) {
+        if !thread.is_working() {
+            return;
         }
+        let bytes = thread.measure();
+        let Some(in_the_way) = self.in_the_way_of(bytes, now) else {
+            return;
+        };
+        for other in in_the_way {
+            self.kept.remove(&other);
+        }
+        let kept = Kept {
+            thread,
+            bytes,
+            used: now,
+        };
+        self.kept.insert(thread_id, kept);
     }
 
     fn in_the_way_of(&self, bytes: usize, now: Instant) -> Option<Vec<ThreadId>> {
-        let mut held = self
-            .kept
-            .values()
-            .map(|kept| kept.thread.bytes)
-            .sum::<usize>();
+        let mut held = self.kept.values().map(|kept| kept.bytes).sum::<usize>();
         let (mut quiet, mut busy): (Vec<_>, Vec<_>) =
             self.kept.iter().partition(|(_, kept)| kept.is_quiet(now));
         quiet.sort_by_key(|(_, kept)| kept.used);
-        busy.sort_by_key(|(_, kept)| kept.thread.bytes);
+        busy.sort_by_key(|(_, kept)| kept.bytes);
         let mut saved_reading = bytes;
         let mut in_the_way = Vec::new();
         for (thread_id, kept) in quiet.into_iter().chain(busy) {
@@ -143,10 +155,10 @@ impl LiveThreads {
             }
             if !kept.is_quiet(now) {
                 saved_reading = saved_reading
-                    .checked_sub(kept.thread.bytes)
+                    .checked_sub(kept.bytes)
                     .filter(|left| *left > 0)?;
             }
-            held -= kept.thread.bytes;
+            held -= kept.bytes;
             in_the_way.push(thread_id.clone());
         }
         Some(in_the_way)

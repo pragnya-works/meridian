@@ -1,4 +1,4 @@
-use meridian_server::attachments::{AttachmentUpload, LIMITS, MAX_FILE_BYTES, read_file};
+use meridian_server::attachments::{AttachmentUpload, LIMITS, MAX_FILE_BYTES};
 use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -103,16 +103,6 @@ impl SelectedAttachment {
             }
             _ => false,
         }
-    }
-
-    pub(crate) fn is_copy_of(&self, other: &HeldFile, name: &str) -> bool {
-        self.name() == name
-            && match self {
-                Self::File { path, .. } => {
-                    read_file(path, other.len()).is_ok_and(|(_, bytes)| bytes == other.bytes)
-                }
-                Self::InMemory { file, .. } => file.bytes == other.bytes,
-            }
     }
 
     pub(crate) fn upload(&self, remaining: usize) -> Result<(AttachmentUpload, usize), String> {

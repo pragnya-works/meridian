@@ -268,12 +268,13 @@ fn copy_record(
     let Some(snapshot) = Snapshot::of(&from) else {
         return Ok(false);
     };
-    folder_over(&from.join(OBJECTS), &to.join(OBJECTS), Within::Objects)?;
-    restore(&from.join(NESTED), &to.join(NESTED))?;
+    let copied = folder_over(&from.join(OBJECTS), &to.join(OBJECTS), Within::Objects)
+        .and_then(|()| restore(&from.join(NESTED), &to.join(NESTED)));
     if Snapshot::of(&from).as_ref() != Some(&snapshot) {
         start_record(repository, worktrees, fork)?;
         return Ok(false);
     }
+    copied?;
     snapshot.publish(repository, &to, fork)?;
     Ok(true)
 }
