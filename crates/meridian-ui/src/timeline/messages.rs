@@ -10,6 +10,7 @@ use egui::{
     Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, Sense, Ui, Vec2, pos2, vec2,
 };
 use meridian_core::domain::{Message, ThreadState, TurnItem, TurnItemStatus};
+use meridian_core::ids::RunId;
 
 pub(super) fn reasoning(ui: &mut Ui, item: &TurnItem, cx: &mut TimelineContext<'_>) -> Rect {
     let id = item.id.to_string();
@@ -224,6 +225,32 @@ pub(super) fn assistant_message(
             }
         });
     }
+}
+
+pub(super) fn message_actions(
+    ui: &mut Ui,
+    area: Rect,
+    item: &TurnItem,
+    text: &str,
+    turn: Option<&RunId>,
+    cx: &mut TimelineContext<'_>,
+) {
+    let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    row_content(ui, slot, Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if !text.is_empty() {
+            ui.scope(|ui| {
+                reveal(ui, area, item, false);
+                copy_message(ui, item, text, "Copy message");
+            });
+        }
+        if let Some(run_id) = turn {
+            ui.scope(|ui| {
+                reveal(ui, area, item, false);
+                forks::edit_button(ui, run_id, &mut cx.forks);
+            });
+        }
+    });
 }
 
 pub(super) fn copy_message(

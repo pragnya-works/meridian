@@ -1,14 +1,17 @@
 use super::Shell;
+use super::view_state::ComposerKey;
 use crate::client::{ClientCommand, ClientUpdate};
+use crate::composer::Draft;
 use crate::model::ConnectionState;
 use crate::timeline::ForkAction;
-use meridian_core::ids::ThreadId;
+use meridian_core::ids::{RunId, ThreadId};
 use meridian_core::orchestration::ForkPoint;
 use meridian_server::transport::ThreadForkInput;
 
 pub(super) struct Forking {
     source: ThreadId,
     fork_id: ThreadId,
+    draft: Option<Draft>,
 }
 
 impl Shell {
@@ -16,9 +19,13 @@ impl Shell {
         self.model.connection == ConnectionState::Connected && self.view.forking.is_none()
     }
 
-    pub(super) fn act_on_fork(&mut self, action: ForkAction) {
+    pub(super) fn act_on_fork(&mut self, action: ForkAction, context: &egui::Context) {
         match action {
-            ForkAction::Start(point) => self.start_fork(point),
+            ForkAction::Start(point) => self.start_fork(point, None),
+            ForkAction::Edit(run_id) => {
+                let draft = self.reopened(&run_id, context);
+                self.start_fork(ForkPoint::Before { run_id }, draft);
+            }
             ForkAction::Open(thread_id) => self.open_thread(thread_id, None),
         }
     }
@@ -31,11 +38,21 @@ impl Shell {
             .and_then(|state| state.last_finished_turn())
             .map(|run| run.id.clone());
         if let Some(run_id) = latest {
-            self.start_fork(ForkPoint::After { run_id });
+            self.start_fork(ForkPoint::After { run_id }, None);
         }
     }
 
-    fn start_fork(&mut self, point: ForkPoint) {
+    fn reopened(&self, run_id: &RunId, context: &egui::Context) -> Option<Draft> {
+        let state = self.model.thread.as_ref()?;
+        let run = state.runs.iter().find(|run| run.id == *run_id)?;
+        let id = run.trigger_message_id.as_ref()?;
+        let message = state.messages.iter().find(|message| message.id == *id)?;
+        let files = (!message.attachments.is_empty())
+            .then(|| self.preview_jobs.reopen(context, message, &self.image_jobs));
+        Some(Draft::reopened(message.text.clone(), files))
+    }
+
+    fn start_fork(&mut self, point: ForkPoint, draft: Option<Draft>) {
         if !self.can_fork() {
             return;
         }
@@ -48,7 +65,11 @@ impl Shell {
             fork_id: fork_id.clone(),
             point,
         }));
-        self.view.forking = Some(Forking { source, fork_id });
+        self.view.forking = Some(Forking {
+            source,
+            fork_id,
+            draft,
+        });
     }
 
     pub(super) fn observe_fork(&mut self, update: &ClientUpdate) {
@@ -63,6 +84,11 @@ impl Shell {
                 };
                 if result.is_err() {
                     return;
+                }
+                if let Some(draft) = fork.draft {
+                    self.view
+                        .composers
+                        .insert(ComposerKey::Thread(fork.fork_id.clone()), draft);
                 }
                 if self.model.selected_thread == Some(fork.source) {
                     self.open_thread(fork.fork_id, None);

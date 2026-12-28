@@ -1,10 +1,11 @@
 #[cfg(target_os = "macos")]
 use super::macos;
 use super::{Slide, Visual, inline};
-use crate::attachments::{SelectedAttachment, dimensions};
+use crate::attachments::{ImageJobs, SelectedAttachment, dimensions};
 use crate::client::{is_private_endpoint, normalize_http_url};
 use egui::{ColorImage, Context};
 use image::ImageDecoder;
+use meridian_core::domain::Message;
 use meridian_server::attachments::{MAX_FILE_BYTES, read_file};
 use meridian_server::transport::AttachmentReadInput;
 use std::cell::RefCell;
@@ -22,6 +23,8 @@ pub(super) enum Source {
         size: usize,
     },
 }
+
+pub(crate) type ReopenedFiles = Result<Vec<SelectedAttachment>, String>;
 
 pub(super) struct Payload {
     pub(super) bytes: Arc<[u8]>,
@@ -65,6 +68,46 @@ impl PreviewJobs {
             host,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn reopen(
+        &self,
+        context: &Context,
+        message: &Message,
+        images: &ImageJobs,
+    ) -> mpsc::Receiver<ReopenedFiles> {
+        let (send, receive) = mpsc::sync_channel(1);
+        let (host, hold, context) = (self.host.clone(), images.hold(), context.clone());
+        let files = message
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                let source = Source::Saved {
+                    locator: AttachmentReadInput {
+                        message_id: message.id.clone(),
+                        index,
+                    },
+                    size: file.size,
+                };
+                (file.name.clone(), source)
+            })
+            .collect::<Vec<_>>();
+        let _ = std::thread::Builder::new()
+            .name("meridian-attachment-reopen".into())
+            .spawn(move || {
+                let (_keep, mut cancelled) = oneshot::channel();
+                let reopened = files
+                    .into_iter()
+                    .map(|(name, source)| {
+                        let bytes = read_source(source, host.clone(), &mut cancelled)?;
+                        hold(name, bytes)
+                    })
+                    .collect();
+                let _ = send.send(reopened);
+                context.request_repaint();
+            });
+        receive
     }
 
     pub(super) fn load(
@@ -120,7 +163,7 @@ pub(super) fn read_source(
         Source::Draft(SelectedAttachment::File { path, .. }) => {
             read_file(&path, MAX_FILE_BYTES).map(|(_, bytes)| bytes)
         }
-        Source::Draft(SelectedAttachment::PastedImage { png, .. }) => Ok(png.as_bytes().to_vec()),
+        Source::Draft(SelectedAttachment::InMemory { file, .. }) => Ok(file.as_bytes().to_vec()),
         Source::Saved { locator, size } => {
             let host =
                 host.ok_or("Connect over TLS or run Meridian locally to preview sent files.")?;
