@@ -24,6 +24,9 @@ pub(super) enum Source {
     },
 }
 
+const REOPEN_ATTEMPTS: usize = 4;
+const REOPEN_PAUSE: Duration = Duration::from_millis(250);
+
 pub(crate) type ReopenedFiles = Result<Vec<SelectedAttachment>, String>;
 
 pub(super) struct Payload {
@@ -100,7 +103,14 @@ impl PreviewJobs {
                 let reopened = files
                     .into_iter()
                     .map(|(name, source)| {
-                        let bytes = read_source(source, host.clone(), &mut cancelled)?;
+                        let mut left = REOPEN_ATTEMPTS;
+                        let bytes = loop {
+                            left -= 1;
+                            match read_source(source.clone(), host.clone(), &mut cancelled) {
+                                Err(_) if left > 0 => std::thread::sleep(REOPEN_PAUSE),
+                                read => break read?,
+                            }
+                        };
                         hold(name, bytes)
                     })
                     .collect();
