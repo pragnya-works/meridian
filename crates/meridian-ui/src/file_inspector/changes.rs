@@ -208,7 +208,18 @@ pub(super) struct TurnChanges {
     pub outside: Vec<String>,
     pub failed: usize,
     pub taken_back: BTreeSet<String>,
+    reverted_elsewhere: bool,
     snapshotted: HashSet<RunId>,
+}
+
+impl TurnChanges {
+    pub fn undo_hint(&self) -> &'static str {
+        if self.reverted_elsewhere {
+            "They were reverted in the original thread."
+        } else {
+            "Undo on the turn’s card puts them back."
+        }
+    }
 }
 
 fn session_tally(revisions: &[Revision], snapshotted: &HashSet<RunId>) -> Tally {

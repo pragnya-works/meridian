@@ -10,10 +10,19 @@ use egui::{
     Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 
-pub(crate) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[&Revision], taken_back: bool) {
+pub(crate) fn diff(
+    ui: &mut Ui,
+    file: &mut Selected,
+    revisions: &[&Revision],
+    taken_back: Option<&str>,
+) {
     let Some(mut index) = revisions.len().checked_sub(1) else {
-        if taken_back {
-            reverted(ui, "This thread’s changes to this file were taken back.");
+        if let Some(hint) = taken_back {
+            reverted(
+                ui,
+                "This thread’s changes to this file were taken back.",
+                hint,
+            );
             return;
         }
         status(
@@ -60,8 +69,8 @@ pub(crate) fn diff(ui: &mut Ui, file: &mut Selected, revisions: &[&Revision], ta
     }
 }
 
-fn reverted(ui: &mut Ui, what: &str) {
-    let undo = format!("{what} Undo on the turn’s card puts them back.");
+fn reverted(ui: &mut Ui, what: &str, hint: &str) {
+    let undo = format!("{what} {hint}");
     status(ui, Some(Icon::Undo), "Changes reverted", &undo);
 }
 
@@ -121,7 +130,11 @@ pub(crate) fn changed_files(ui: &mut Ui, changes: &TurnChanges) -> Option<String
     if changes.files.is_empty() {
         gaps(ui, changes);
         if !changes.taken_back.is_empty() {
-            reverted(ui, "This thread’s file changes were taken back.");
+            reverted(
+                ui,
+                "This thread’s file changes were taken back.",
+                changes.undo_hint(),
+            );
             return None;
         }
         status(

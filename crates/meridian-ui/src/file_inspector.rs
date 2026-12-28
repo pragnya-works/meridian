@@ -277,6 +277,7 @@ impl Inspector {
                         revisions.extend(diff.revision(&file.path));
                     }
                     let taken_back = self.changes.taken_back.contains(&file.path);
+                    let taken_back = taken_back.then(|| self.changes.undo_hint());
                     view::diff(ui, file, &revisions, taken_back);
                 }
                 Mode::File => {
