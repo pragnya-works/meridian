@@ -44,8 +44,7 @@ pub(crate) use menus::segmented_sized;
 pub use menus::{menu_frame, menu_item, segmented};
 pub(crate) use repaint::{ANIMATION_FRAME, AreaSizes, busy, ease, presize_area, redo_pass};
 pub use rows::row;
-pub(crate) use rows::{ROW_INSET, single_line};
-use rows::{focus_ring, hand_on_hover};
+pub(crate) use rows::{ROW_INSET, focus_ring, hand_on_hover, single_line};
 
 pub fn consume_plain_enter(input: &mut egui::InputState) -> bool {
     let mut consumed = false;

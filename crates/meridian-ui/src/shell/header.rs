@@ -84,6 +84,19 @@ impl Shell {
                                 });
                                 ui.close();
                             }
+                            if self.can_fork()
+                                && self.model.can_branch()
+                                && widgets::menu_item(
+                                    ui,
+                                    Some(Icon::Fork),
+                                    "Branch thread",
+                                    theme::text(),
+                                )
+                                .clicked()
+                            {
+                                self.fork_latest_turn();
+                                ui.close();
+                            }
                             let archived = thread.archived_at.is_some();
                             let (icon, label) = if archived {
                                 (Icon::Undo, "Unarchive thread")

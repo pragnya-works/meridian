@@ -152,7 +152,11 @@ impl AppModel {
             ClientUpdate::MessageSent {
                 result: Err(error), ..
             } => self.push_error(error),
-            ClientUpdate::MessageSent { result: Ok(()), .. } => {}
+            ClientUpdate::ThreadForked {
+                result: Err(error), ..
+            } => self.push_error(format!("Couldn’t branch the thread: {error}")),
+            ClientUpdate::MessageSent { result: Ok(()), .. }
+            | ClientUpdate::ThreadForked { result: Ok(()), .. } => {}
             ClientUpdate::TerminalOpened { .. }
             | ClientUpdate::Terminal(_)
             | ClientUpdate::TerminalSyncRequired
@@ -301,6 +305,14 @@ impl AppModel {
     pub fn selected_thread_summary(&self) -> Option<&Thread> {
         let id = self.selected_thread.as_ref()?;
         self.threads.iter().find(|thread| &thread.id == id)
+    }
+
+    pub(crate) fn can_branch(&self) -> bool {
+        self.connection == ConnectionState::Connected
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|state| state.last_finished_turn().is_some())
     }
 
     pub fn is_loading_thread(&self) -> bool {

@@ -23,6 +23,7 @@ impl Shell {
         self.view.question_drafts.observe(&update);
         self.view.queue_edit.observe(&update);
         self.view.agent_drafts.observe(&update);
+        self.observe_fork(&update);
         if let Some(dialog) = &mut self.view.delete_project
             && dialog.apply(&update)
         {

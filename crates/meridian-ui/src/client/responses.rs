@@ -31,6 +31,7 @@ pub(super) enum Pending {
     WorkspaceFile(ThreadId, String),
     ProjectCreated(ProjectId),
     ProjectDeleted(ProjectId),
+    Fork(ThreadId),
     Submit(MessageId),
     UserInput(RuntimeRequestId),
     QueueEdit(RunId),
@@ -125,6 +126,12 @@ where
                 notifier.send(ClientUpdate::MessageSent {
                     message_id,
                     result: result.map(|_| ()),
+                });
+            }
+            (Pending::Fork(fork_id), result) => {
+                notifier.send(ClientUpdate::ThreadForked {
+                    fork_id,
+                    result: result.map(drop),
                 });
             }
             (Pending::QueueEdit(run_id), result) => {
@@ -303,6 +310,7 @@ impl Pending {
             Self::SubAgentMessage(_) => "message sub-agent",
             Self::ProjectCreated(_) => "project.create",
             Self::ProjectDeleted(_) => "project.delete",
+            Self::Fork(_) => "branch thread",
             Self::Submit(_) => "send message",
             Self::UserInput(_) => "answer question",
             Self::QueueEdit(_) => "edit queued message",

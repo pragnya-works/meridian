@@ -3,7 +3,7 @@ use super::{HEADER_HEIGHT, Shell, column};
 use crate::client::ClientCommand;
 use crate::composer::{self, ComposerInput, SettingChange, TurnSettings};
 use crate::model::ConnectionState;
-use crate::timeline::{self, TimelineContext};
+use crate::timeline::{self, ForkControl, TimelineContext};
 use crate::{plan_dock, theme, widgets};
 use chrono::{DateTime, Utc};
 use egui::{CentralPanel, Frame, Id, Margin, Panel, RichText, Ui};
@@ -229,6 +229,7 @@ impl Shell {
         }
 
         let root = self.thread_root(summary);
+        let can_fork = self.can_fork();
         CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
             let Some(state) = self.model.thread.as_ref() else {
                 ui.centered_and_justified(|ui| {
@@ -237,6 +238,21 @@ impl Shell {
                 return;
             };
             if state.turn_items.is_empty() && state.runtime_requests.is_empty() {
+                let origin = summary.and_then(|thread| thread.forked_from.as_ref());
+                if let Some(origin) = origin {
+                    let mut forks = ForkControl {
+                        threads: &self.model.threads,
+                        ..Default::default()
+                    };
+                    ui.add_space(24.0);
+                    column(ui, theme::COLUMN_WIDTH, |ui| {
+                        timeline::fork_origin(ui, origin, &mut forks);
+                    });
+                    if let Some(action) = forks.action {
+                        self.act_on_fork(action);
+                        ui.ctx().request_repaint();
+                    }
+                }
                 ui.centered_and_justified(|ui| {
                     ui.label(
                         RichText::new("Send a message to start")
@@ -254,6 +270,7 @@ impl Shell {
                 .shown(thread_id)
                 .filter(|_| !self.view.inspector.is_open(thread_id));
             let mut agent = shown_agent.clone();
+            let mut fork = None;
             let end_id = Id::unique(("timeline-end", thread_id));
             let viewport_height = ui.available_height();
             let mut transcript = egui::ScrollArea::vertical()
@@ -287,11 +304,17 @@ impl Shell {
                                 agent: &mut agent,
                                 control,
                                 revert: &mut self.view.revert,
+                                forks: ForkControl {
+                                    threads: &self.model.threads,
+                                    ready: can_fork,
+                                    action: None,
+                                },
                                 jump_to: self.view.jump_to.take(),
                                 now,
                                 motion: self.motion,
                             };
                             timeline::show(ui, state, &mut cx);
+                            fork = cx.forks.action;
                         });
                         ui.add_space(transcript_padding);
                     })
@@ -312,6 +335,10 @@ impl Shell {
                     Some(agent) => self.show_agents(thread_id, Some(agent)),
                     None => self.view.agents.close(),
                 }
+                ui.ctx().request_repaint();
+            }
+            if let Some(action) = fork {
+                self.act_on_fork(action);
                 ui.ctx().request_repaint();
             }
             if let Some(selection) = file_selection {

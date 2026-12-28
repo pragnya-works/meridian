@@ -4,13 +4,13 @@ use egui::{
     Color32, CornerRadius, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
 
-pub(super) fn hand_on_hover(ui: &Ui, response: &Response) {
+pub(crate) fn hand_on_hover(ui: &Ui, response: &Response) {
     if response.hovered() && ui.is_enabled() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 }
 
-pub(super) fn focus_ring(ui: &Ui, response: &Response, radius: impl Into<CornerRadius>) {
+pub(crate) fn focus_ring(ui: &Ui, response: &Response, radius: impl Into<CornerRadius>) {
     if response.has_focus() {
         ui.painter().rect_stroke(
             response.rect,
