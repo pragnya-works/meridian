@@ -27,11 +27,11 @@ The connection goes through `mcp.sock` in the data directory, which only your us
 
 ## Branching a thread
 
-A branch is a new thread that starts with a copy of another thread's conversation up to one turn. Make one from the branch button under a finished reply, from **Edit in a branch** under an earlier message, or with **Branch thread** in the thread menu or the command palette, which branches from the last finished turn.
+A branch is a new thread that starts with a copy of another thread's conversation through a turn you choose. Make one from the branch button under a finished reply, from **Edit in a branch** under an earlier message, or with **Branch thread** in the thread menu or the command palette, which branches from the last finished turn.
 
 - The original is not changed, and either thread can be archived or deleted without affecting the other.
 - The new agent session is given Meridian's record of the kept turns. A long history is shortened to fit, as it is when a session is restored.
-- **Files are not rewound.** A branch in the project folder sees the files as they are now. A branch of a thread with its own worktree gets a worktree that starts from the original's commit and uncommitted files, not including ignored files.
+- **Files are not rewound.** A branch in the project folder sees the files as they are now. A branch of a thread with its own worktree gets a worktree with the original's commit and uncommitted files, including those of Git repositories inside it, but not ignored files. Meridian copies them as soon as the branch is made, so it keeps them even if the original is deleted before the branch is used, and the original's next turn waits until the copy is done. If they cannot be copied, the branch's first turn says why instead of starting from other files.
 - A branch shows the file changes it inherited, but only the original can revert them.
 - Attachments are copied into the branch and count toward the 1 GiB attachment limit.
 
