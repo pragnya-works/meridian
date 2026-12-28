@@ -71,10 +71,11 @@ pub fn conversation(
         .is_some_and(|thread| thread.forked_from.is_some())
         || state.runs.iter().any(Run::is_inherited);
     let restored = if forked {
+        let cwd = inert(&format!("{cwd:?}"));
         format!(
             "The user branched this conversation off another one, so your session does not have \
              it. These are the earlier turns, oldest first. The files were not rewound with it \
-             and may hold changes made after these turns. You now work in {cwd:?}; a path in the \
+             and may hold changes made after these turns. You now work in {cwd}; a path in the \
              record may point into the original conversation's folder, so use the matching file \
              in yours."
         )
@@ -112,6 +113,10 @@ pub fn conversation(
         }),
         files: files.values().flatten().cloned().collect(),
     }
+}
+
+fn inert(text: &str) -> String {
+    text.replace(CLOSE, "<\\/meridian-history>")
 }
 
 fn wrap(reason: &str, body: &str) -> String {
@@ -329,7 +334,7 @@ fn tool_input(payload: Option<&Value>) -> Option<String> {
 }
 
 fn excerpt(text: &str, cap: usize) -> String {
-    let text = text.replace(CLOSE, "<\\/meridian-history>");
+    let text = inert(text);
     if text.len() <= cap {
         return text;
     }
