@@ -81,6 +81,7 @@ fn delete_workspace(
 pub(super) async fn pin_fork_files(
     worker: OutboxWorker,
     mut source: Source,
+    in_project: bool,
     fork_id: ThreadId,
     project_id: ProjectId,
 ) -> RuntimeResult<()> {
@@ -90,11 +91,8 @@ pub(super) async fn pin_fork_files(
     let Some(project) = worker.store.get_project(project_id).await? else {
         return Ok(());
     };
-    if source.folder.is_none() {
-        let state = worker.store.load_thread(source.thread_id.clone()).await?;
-        if state.own_started_runs().next().is_some() {
-            source.folder = Some(PathBuf::from(&project.workspace_root));
-        }
+    if in_project {
+        source.folder = Some(PathBuf::from(&project.workspace_root));
     }
     tokio::task::spawn_blocking(move || {
         let root = Path::new(&project.workspace_root);
