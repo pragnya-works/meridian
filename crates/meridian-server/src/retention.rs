@@ -39,7 +39,28 @@ impl RetentionSweep {
         }
     }
 
+    pub(crate) async fn release_orphaned_pins(&self) -> RuntimeResult<()> {
+        let Some(worktrees) = self.workspace_effects.worktrees.clone() else {
+            return Ok(());
+        };
+        let folder = worktrees.clone();
+        let kept = tokio::task::spawn_blocking(move || worktree::kept_pins(&folder)).await;
+        for thread_id in kept.map_err(|_| RuntimeError::WorkerStopped)? {
+            if self.store.get_thread(thread_id.clone()).await?.is_some() {
+                continue;
+            }
+            let worktrees = worktrees.clone();
+            let released =
+                tokio::task::spawn_blocking(move || worktree::release_pin(&worktrees, &thread_id));
+            if let Err(error) = released.await.map_err(|_| RuntimeError::WorkerStopped)? {
+                tracing::warn!(%error, "failed to drop files a deleted branch left behind");
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn sweep(&self, now: DateTime<Utc>) -> RuntimeResult<usize> {
+        self.release_orphaned_pins().await?;
         let cutoff = now - Thread::ARCHIVE_RETENTION;
         let mut deleted = 0;
         let mut after = None;

@@ -94,15 +94,17 @@ pub(super) async fn pin_fork_files(
     if in_project {
         source.folder = Some(PathBuf::from(&project.workspace_root));
     }
-    tokio::task::spawn_blocking(move || {
+    let (folder, fork) = (worktrees.clone(), fork_id.clone());
+    let pinned = tokio::task::spawn_blocking(move || {
         let root = Path::new(&project.workspace_root);
-        worktree::pin(root, &worktrees, &source, &fork_id).inspect_err(|reason| {
-            if let Err(error) = worktree::refuse_pin(&worktrees, &fork_id, reason) {
-                tracing::warn!(%error, "failed to record why a branch has no files");
-            }
-        })
+        worktree::pin(root, &folder, &source, &fork)
     })
     .await
-    .map_err(|_| RuntimeError::WorkerStopped)?
-    .map_err(RuntimeError::Worktree)
+    .unwrap_or_else(|_| Err("Meridian ran into a problem while copying them".into()));
+    if let Err(reason) = &pinned
+        && let Err(error) = worktree::refuse_pin(&worktrees, &fork_id, reason)
+    {
+        tracing::warn!(%error, "failed to record why a branch has no files");
+    }
+    pinned.map_err(RuntimeError::Worktree)
 }

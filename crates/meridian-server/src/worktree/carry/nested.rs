@@ -1,5 +1,6 @@
-use super::git;
-use crate::worktree::git_bytes;
+use super::database::Database;
+use super::files::{Within, as_private_as, create, entry_over, is_folder, restore};
+use crate::worktree::{git, git_bytes};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -39,7 +40,11 @@ pub(super) fn replaced(top: &Path, envs: &[(&str, &OsStr)]) -> Result<Replaced, 
         if folder.join(".git").is_dir() {
             found.forgotten.push(path.clone());
             found.repositories.push(path);
-        } else if !folder.join(".git").exists() && has_entries(&folder) {
+        } else if folder.join(".git").exists() {
+            if Database::of(&folder).is_some() {
+                found.repositories.push(path);
+            }
+        } else if has_entries(&folder) {
             found.forgotten.push(path);
         }
     }
@@ -93,9 +98,8 @@ pub(super) fn untracked(top: &Path, envs: &[(&str, &OsStr)]) -> Result<Vec<PathB
 
 pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     create(to)?;
-    let database = from.join(".git");
-    if database.is_dir() {
-        restore(&database, &to.join(".git"))?;
+    if let Some(database) = Database::of(from) {
+        database.copy(&to.join(".git"))?;
     }
     let files = [
         "ls-files",
@@ -104,30 +108,22 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
         "--others",
         "--exclude-standard",
     ];
+    let mut folders = BTreeSet::from([PathBuf::new()]);
     for entry in listed(from, &files, &[])? {
+        folders.extend(entry.ancestors().skip(1).map(Path::to_path_buf));
         let (source, target) = (from.join(&entry), to.join(&entry));
         if !is_folder(&source) {
-            entry_over(&source, &target)?;
+            entry_over(&source, &target, Within::Files)?;
         } else if is_repository(&source) {
             copy(&source, &target)?;
         } else {
             restore(&source, &target)?;
         }
     }
-    Ok(())
-}
-
-pub(super) fn restore(from: &Path, to: &Path) -> Result<(), String> {
-    let entries = match std::fs::read_dir(from) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        entries => entries.map_err(|error| failure(from, &error))?,
-    };
-    create(to)?;
-    for entry in entries {
-        let entry = entry.map_err(|error| failure(from, &error))?;
-        entry_over(&entry.path(), &to.join(entry.file_name()))?;
-    }
-    Ok(())
+    folders
+        .iter()
+        .filter(|folder| to.join(folder).is_dir())
+        .try_for_each(|folder| as_private_as(&from.join(folder), &to.join(folder)))
 }
 
 fn listed(folder: &Path, args: &[&str], envs: &[(&str, &OsStr)]) -> Result<Vec<PathBuf>, String> {
@@ -149,59 +145,7 @@ fn path_of(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
-fn is_folder(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
-}
-
-fn is_repository(path: &Path) -> bool {
+pub(super) fn is_repository(path: &Path) -> bool {
     is_folder(path)
         && git(path, &["rev-parse", "--show-prefix"]).is_ok_and(|prefix| prefix.trim().is_empty())
-}
-
-fn entry_over(from: &Path, to: &Path) -> Result<(), String> {
-    let kind = match std::fs::symlink_metadata(from) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        metadata => metadata.map_err(|error| failure(from, &error))?,
-    };
-    if kind.is_dir() {
-        return restore(from, to);
-    }
-    if let Some(parent) = to.parent() {
-        create(parent)?;
-    }
-    match std::fs::remove_file(to) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(failure(to, &error));
-        }
-        _ => {}
-    }
-    let copied = if kind.is_symlink() {
-        link(from, to)
-    } else if kind.is_file() {
-        std::fs::copy(from, to).map(drop)
-    } else {
-        Ok(())
-    };
-    copied.map_err(|error| failure(from, &error))
-}
-
-#[cfg(unix)]
-fn link(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
-}
-
-#[cfg(not(unix))]
-fn link(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::copy(from, to).map(drop)
-}
-
-fn create(folder: &Path) -> Result<(), String> {
-    if std::fs::symlink_metadata(folder).is_ok_and(|found| !found.is_dir()) {
-        std::fs::remove_file(folder).map_err(|error| failure(folder, &error))?;
-    }
-    std::fs::create_dir_all(folder).map_err(|error| failure(folder, &error))
-}
-
-fn failure(path: &Path, error: &std::io::Error) -> String {
-    format!("{}: {error}", path.display())
 }

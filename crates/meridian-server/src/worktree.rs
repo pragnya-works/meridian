@@ -1,10 +1,12 @@
 mod carry;
 
-pub(crate) use carry::{Source, pin, refuse as refuse_pin, release as release_pin};
+pub(crate) use carry::{
+    Source, kept as kept_pins, pin, refuse as refuse_pin, release as release_pin,
+};
 use meridian_core::ids::ThreadId;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Files {
@@ -124,7 +126,7 @@ fn starting_commit(
     if files == Files::Project {
         carry::pin_project(repository, worktrees, thread).map_err(|error| carry::failed(&error))?;
     }
-    let pinned = carry::pinned(repository, worktrees, thread)?;
+    let pinned = carry::pinned(worktrees, thread)?;
     if pinned.is_none() && files == Files::Pinned {
         return Err(carry::failed("no copy of them was kept"));
     }
@@ -202,8 +204,17 @@ fn git_with(cwd: &Path, args: &[&str], envs: &[(&str, &OsStr)]) -> Result<String
 }
 
 fn git_bytes(cwd: &Path, args: &[&str], envs: &[(&str, &OsStr)]) -> Result<Vec<u8>, String> {
+    git_reading(cwd, args, envs, Stdio::null())
+}
+
+fn git_reading(
+    cwd: &Path,
+    args: &[&str],
+    envs: &[(&str, &OsStr)],
+    input: Stdio,
+) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
-    command.args(args).current_dir(cwd);
+    command.args(args).current_dir(cwd).stdin(input);
     for key in crate::git::SCRUBBED_ENV {
         command.env_remove(key);
     }

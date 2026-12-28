@@ -4,6 +4,7 @@ use meridian_core::ids::ThreadId;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod databases;
 mod edges;
 mod random;
 mod snapshot;
@@ -192,6 +193,7 @@ fn a_commit_made_in_the_original_while_copying_is_not_lost() {
     let fork_id = ThreadId::new();
     fs::write(folder.join("edited.txt"), "new").unwrap();
     stage.pin(&thread_id, Some(&folder), &fork_id).unwrap();
+    fs::write(folder.join("edited.txt"), "newer").unwrap();
     run(&folder, &["commit", "-qam", "later"]);
     let fork = stage.start(&fork_id).unwrap();
     assert_eq!(fs::read_to_string(fork.join("edited.txt")).unwrap(), "new");
@@ -289,8 +291,13 @@ fn a_fork_of_a_thread_whose_worktree_is_gone_starts_from_what_it_committed() {
     change(&folder);
     remove(&folder).unwrap();
     let (_, fork) = stage.branch(&thread_id, Some(&folder));
-    assert!(fork.join("committed.txt").exists());
-    assert!(!fork.join("staged.txt").exists());
+    let read = |name: &str| fs::read_to_string(fork.join(name)).ok();
+    assert_eq!(read("committed.txt").as_deref(), Some("committed"));
+    assert_eq!(read("edited.txt").as_deref(), Some("old"));
+    assert_eq!(read("deleted.txt").as_deref(), Some("gone"));
+    for lost in ["staged.txt", "deep folder/über.txt", "secret.env"] {
+        assert_eq!(read(lost), None, "{lost} went with the worktree");
+    }
 }
 
 #[test]
