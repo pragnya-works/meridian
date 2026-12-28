@@ -2,6 +2,8 @@
 mod deletion;
 #[path = "store/fork.rs"]
 mod fork;
+#[path = "store/ordering.rs"]
+mod ordering;
 #[path = "store/outbox.rs"]
 mod outbox;
 
