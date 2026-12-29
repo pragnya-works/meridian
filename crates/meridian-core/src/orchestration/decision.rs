@@ -98,4 +98,8 @@ pub enum CommandRejection {
     MessageSteered,
     #[error("this turn happened in the original thread; revert it there")]
     TurnInherited,
+    #[error("wait for the rewind to finish")]
+    RewindInFlight,
+    #[error("there is no rewind to undo")]
+    NothingToUndoRewind,
 }

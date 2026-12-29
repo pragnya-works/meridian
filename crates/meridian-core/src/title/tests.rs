@@ -79,6 +79,7 @@ fn thread(title: &str) -> crate::domain::Thread {
         last_provider_instance_id: None,
         agent_session: None,
         forked_from: None,
+        rewind: None,
     }
 }
 

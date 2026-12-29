@@ -178,15 +178,11 @@ impl ThreadState {
             | DomainEventKind::ThreadUpdated { thread } => {
                 self.thread = Some(thread.clone());
             }
-            DomainEventKind::MessageUpdated { message } => put(&mut self.messages, message),
-            DomainEventKind::RunUpdated { run } => put(&mut self.runs, run),
-            DomainEventKind::TurnItemUpdated { item } => put(&mut self.turn_items, item),
-            DomainEventKind::RuntimeRequestUpdated { request } => {
-                put(&mut self.runtime_requests, request);
-            }
-            DomainEventKind::CheckpointUpdated { checkpoint } => {
-                put(&mut self.checkpoints, checkpoint);
-            }
+            DomainEventKind::MessageUpdated { message } => self.put_message(message),
+            DomainEventKind::RunUpdated { run } => self.put_run(run),
+            DomainEventKind::TurnItemUpdated { item } => self.put_item(item),
+            DomainEventKind::RuntimeRequestUpdated { request } => self.put_request(request),
+            DomainEventKind::CheckpointUpdated { checkpoint } => self.put_checkpoint(checkpoint),
             DomainEventKind::GitOperationUpdated { operation } => {
                 put(&mut self.git_operations, operation);
             }

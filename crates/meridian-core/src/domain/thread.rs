@@ -108,6 +108,8 @@ pub struct Thread {
     pub agent_session: Option<AgentSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<ForkOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewind: Option<super::ThreadRewind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

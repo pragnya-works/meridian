@@ -11,7 +11,7 @@ pub fn find<'a, T: Record>(records: &'a [T], id: &str) -> Option<&'a T> {
     records.iter().rfind(|record| record.id() == id)
 }
 
-pub(super) fn put<T: Record>(records: &mut Vec<T>, record: &T) {
+pub(crate) fn put<T: Record>(records: &mut Vec<T>, record: &T) {
     let known = records.iter().rposition(|held| held.id() == record.id());
     if let Some(at) = known {
         if records[at].place() == record.place() {

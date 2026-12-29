@@ -189,8 +189,7 @@ impl ThreadState {
     }
 
     pub fn is_reverting(&self) -> bool {
-        self.checkpoints
-            .iter()
+        self.every_checkpoint()
             .filter_map(|checkpoint| checkpoint.revert.as_ref())
             .any(|revert| revert.status.is_running())
     }

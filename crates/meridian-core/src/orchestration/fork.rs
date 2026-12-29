@@ -161,6 +161,7 @@ fn forked(
         context_usage: None,
         agent_session: None,
         forked_from: Some(origin),
+        rewind: None,
         ..source.clone()
     }
 }

@@ -1,6 +1,6 @@
 use super::decision::{CommandDecision, CommandRejection};
 use super::events::{DomainEvent, DomainEventKind, EffectIntent};
-use super::existing_thread;
+use super::{existing_thread, rewind};
 use crate::domain::{Checkpoint, RunStatus, ThreadState};
 use crate::git::GitAction;
 use crate::ids::{CheckpointId, ThreadId};
@@ -19,8 +19,7 @@ impl<'a> Target<'a> {
     fn checkpoint(&self) -> Result<&'a Checkpoint, CommandRejection> {
         existing_thread(self.state, self.thread_id)?;
         self.state
-            .checkpoints
-            .iter()
+            .every_checkpoint()
             .find(|checkpoint| checkpoint.id == *self.checkpoint_id)
             .ok_or(CommandRejection::CheckpointMissing)
     }
@@ -189,5 +188,18 @@ pub(super) fn settled(
         }
     }
     revert.updated_at = target.now;
-    Ok(target.decide(revert, false))
+    let wanted = if undoing {
+        RevertStatus::Undone
+    } else {
+        RevertStatus::Reverted
+    };
+    let reached = revert.status == wanted;
+    let mut decision = target.decide(revert, false);
+    let turn = rewind::Turn {
+        state: target.state,
+        thread_id: target.thread_id,
+        now: target.now,
+    };
+    rewind::files_settled(turn, target.checkpoint_id, reached, &mut decision);
+    Ok(decision)
 }

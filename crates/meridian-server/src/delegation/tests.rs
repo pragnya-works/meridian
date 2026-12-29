@@ -55,6 +55,7 @@ fn request() -> ProviderTurnRequest {
             last_provider_instance_id: None,
             agent_session: None,
             forked_from: None,
+            rewind: None,
         },
         run: Run {
             id: run_id.clone(),

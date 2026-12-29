@@ -51,6 +51,7 @@ fn shell(appearance: Appearance, top_inset: f32) -> Shell {
         last_provider_instance_id: None,
         agent_session: None,
         forked_from: None,
+        rewind: None,
     };
     let mut shell = Shell::default()
         .with_clock(now())
