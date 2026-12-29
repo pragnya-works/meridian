@@ -4,7 +4,9 @@ use super::{existing_thread, rewind};
 use crate::domain::{Checkpoint, RunStatus, ThreadState};
 use crate::git::GitAction;
 use crate::ids::{CheckpointId, ThreadId};
-use crate::revert::{FileRevert, KeptFile, RepositorySnapshot, RevertResult, RevertStatus};
+use crate::revert::{
+    FileRevert, KeptFile, KeptReason, RepositorySnapshot, RevertResult, RevertStatus,
+};
 use chrono::{DateTime, Utc};
 
 #[derive(Clone, Copy)]
@@ -104,7 +106,7 @@ pub(super) fn request(target: Target<'_>, plan: &str) -> Result<CommandDecision,
         return Ok(CommandDecision::default());
     }
     target.writable()?;
-    if !checkpoint.can_revert() {
+    if !target.state.can_revert_from(checkpoint) {
         return Err(CommandRejection::NothingToRevert);
     }
     if target.state.reverted_by(checkpoint).is_some() {
@@ -215,7 +217,14 @@ pub(super) fn settled(
     } else {
         RevertStatus::Reverted
     };
-    let reached = revert.status == wanted;
+    let only_edited = matches!(
+        result,
+        RevertResult::Finished { files, kept }
+            if files.is_empty()
+                && !kept.is_empty()
+                && kept.iter().all(|file| file.reason == KeptReason::ChangedSince)
+    );
+    let reached = revert.status == wanted || (undoing && only_edited);
     let mut decision = target.decide(revert, false);
     let turn = rewind::Turn {
         state: target.state,

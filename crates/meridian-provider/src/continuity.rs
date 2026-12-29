@@ -60,6 +60,7 @@ pub(crate) struct Binding {
     run_id: RunId,
     open: bool,
     turn_id: Option<String>,
+    before: Option<String>,
 }
 
 impl Binding {
@@ -69,6 +70,7 @@ impl Binding {
             run_id: run_id.clone(),
             open: preamble.confirms,
             turn_id: None,
+            before: None,
         }
     }
 
@@ -82,6 +84,12 @@ impl Binding {
             return;
         }
         self.turn_id = Some(turn_id.to_owned());
+    }
+
+    pub fn starts_after(&mut self, cursor: &str) {
+        if self.open {
+            self.before.get_or_insert_with(|| cursor.to_owned());
+        }
     }
 
     pub async fn report(
@@ -98,6 +106,7 @@ impl Binding {
         events
             .send(ProviderEvent::SessionBound {
                 turn_id: self.turn_id.clone(),
+                before: self.before.clone(),
                 thread_id: self.thread_id.clone(),
                 run_id: self.run_id.clone(),
                 session_id: session_id.to_owned(),

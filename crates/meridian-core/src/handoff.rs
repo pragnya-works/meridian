@@ -35,7 +35,13 @@ pub struct Conversation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionFork {
     pub session_id: String,
-    pub last_turn_id: String,
+    pub cut: SessionCut,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionCut {
+    Before(String),
+    Through(String),
 }
 
 fn rewind_source(
@@ -45,33 +51,50 @@ fn rewind_source(
     cwd: &str,
 ) -> Option<SessionFork> {
     let index = state.runs.iter().position(|run| run.id == *run_id)?;
-    if state.runs[index].metadata.get(Run::AFTER_REWIND) != Some(&Value::Bool(true)) {
+    let next = &state.runs[index];
+    if next.metadata.get(Run::AFTER_REWIND) != Some(&Value::Bool(true)) {
         return None;
     }
     let prior = state.runs[..index].iter().rev().find(|run| {
         let unsent = run.status == RunStatus::Cancelled && run.started_at.is_none();
         run.steered_into().is_none() && !unsent
     })?;
-    if prior.is_inherited() || prior.status != RunStatus::Completed {
+    if prior.is_inherited() {
         return None;
     }
-    let saved = prior.metadata.get(Run::SESSION_POSITION)?;
-    let session: crate::domain::AgentSession = serde_json::from_value(saved.clone()).ok()?;
-    if (
-        &session.run_id,
-        session.provider_instance_id.as_str(),
-        session.cwd.as_str(),
-    ) != (&prior.id, provider, cwd)
+    let position = |run: &Run| {
+        let saved = run.metadata.get(Run::SESSION_POSITION)?;
+        let session: crate::domain::AgentSession = serde_json::from_value(saved.clone()).ok()?;
+        let ours = session.run_id == run.id
+            && session.provider_instance_id == provider
+            && session.cwd == cwd
+            && !session.session_id.is_empty();
+        ours.then_some(session)
+    };
+    let removed = state
+        .rewound
+        .runs
+        .iter()
+        .filter(|run| run.ordinal > prior.ordinal && run.ordinal < next.ordinal)
+        .filter(|run| run.steered_into().is_none() && run.started_at.is_some())
+        .min_by_key(|run| run.ordinal)
+        .and_then(position);
+    if let Some(session) = removed
+        && let Some(cursor) = session.before.filter(|cursor| !cursor.is_empty())
     {
+        return Some(SessionFork {
+            session_id: session.session_id,
+            cut: SessionCut::Before(cursor),
+        });
+    }
+    if prior.status != RunStatus::Completed {
         return None;
     }
-    let last_turn_id = session.turn_id.filter(|id| !id.is_empty())?;
-    if session.session_id.is_empty() {
-        return None;
-    }
+    let session = position(prior)?;
+    let turn_id = session.turn_id.filter(|id| !id.is_empty())?;
     Some(SessionFork {
         session_id: session.session_id,
-        last_turn_id,
+        cut: SessionCut::Through(turn_id),
     })
 }
 

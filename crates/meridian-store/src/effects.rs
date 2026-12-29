@@ -31,8 +31,9 @@ pub(super) fn claim_effects(
                     AND revert.effect_type='revert_files' AND revert.status IN ('pending','running')
                 ))
                 AND (job.effect_type <> 'revert_files' OR NOT EXISTS (
-                  SELECT 1 FROM outbox_effects capture WHERE capture.thread_id=job.thread_id
-                    AND capture.effect_type='capture_checkpoint' AND capture.status IN ('pending','running')
+                  SELECT 1 FROM outbox_effects before WHERE before.thread_id=job.thread_id
+                    AND before.effect_type IN ('capture_checkpoint','close_provider_session')
+                    AND before.status IN ('pending','running')
                 ))
                 AND (job.effect_type NOT IN ('start_provider_turn','capture_checkpoint') OR NOT EXISTS (
                   SELECT 1 FROM outbox_effects earlier JOIN projection_runs prior ON prior.run_id=earlier.run_id

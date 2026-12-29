@@ -267,17 +267,38 @@ impl AcpClient {
         meta: Value,
     ) -> AcpResult<NewSession> {
         let params = serde_json::json!({ "cwd": cwd.into(), "mcpServers": mcp_servers });
+        self.opened_session("session/new", with_meta(params, meta))
+            .await
+    }
+
+    pub async fn session_fork(
+        &self,
+        session_id: &str,
+        cursor_id: &str,
+        cwd: impl Into<String>,
+        mcp_servers: Value,
+        meta: Value,
+    ) -> AcpResult<NewSession> {
+        let params = serde_json::json!({
+            "sessionId": session_id,
+            "cursorId": cursor_id,
+            "cwd": cwd.into(),
+            "mcpServers": mcp_servers
+        });
+        self.opened_session("session/fork", with_meta(params, meta))
+            .await
+    }
+
+    async fn opened_session(&self, method: &str, params: Value) -> AcpResult<NewSession> {
         let Sequenced {
             value: result, seq, ..
-        } = self
-            .sequenced_request("session/new", with_meta(params, meta))
-            .await?;
+        } = self.sequenced_request(method, params).await?;
         let session_id = result
             .get("sessionId")
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| {
-                AcpError::JsonRpc(-32603, "session/new response missing sessionId".to_owned())
+                AcpError::JsonRpc(-32603, format!("{method} response missing sessionId"))
             })?;
         Ok(NewSession {
             session_id,

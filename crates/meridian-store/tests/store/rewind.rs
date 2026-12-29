@@ -1,8 +1,9 @@
 use super::{create_command, now};
-use meridian_core::domain::ThreadState;
+use meridian_core::domain::{CheckpointFile, ThreadState};
 use meridian_core::ids::{CheckpointId, CommandId, RunId, ThreadId};
 use meridian_core::orchestration::{
-    CommandDecision, OrchestrationCommand, Orchestrator, RewindFiles, TerminalRunStatus,
+    CheckpointCapture, CommandDecision, EffectIntent, OrchestrationCommand, Orchestrator,
+    RewindFiles, TerminalRunStatus,
 };
 use meridian_store::{Store, StoreError};
 
@@ -49,6 +50,15 @@ fn rows(database: &std::path::Path, table: &str) -> i64 {
             row.get(0)
         })
         .unwrap()
+}
+
+fn older_build_adds_a_run(database: &std::path::Path) -> rusqlite::Result<usize> {
+    rusqlite::Connection::open(database)?.execute(
+        "INSERT INTO projection_runs(run_id,thread_id,ordinal,status,created_at,payload_json)
+         SELECT 'older-build',thread_id,99,'queued',created_at,'{\"metadata\":{}}'
+         FROM projection_threads",
+        [],
+    )
 }
 
 #[tokio::test]
@@ -110,6 +120,14 @@ async fn a_rewind_receipt_survives_a_restart_and_only_answers_the_same_request()
     refused(&store, undo(CommandId::new())).await;
 
     append(&store, rewind(&CommandId::new(), &id, &run, None)).await;
+    let older = database.clone();
+    let refused_by_the_database =
+        tokio::task::spawn_blocking(move || older_build_adds_a_run(&older));
+    let error = refused_by_the_database.await.unwrap().unwrap_err();
+    assert!(
+        error.to_string().contains("supports thread rewind"),
+        "{error}"
+    );
     let hidden = store.load_thread(id.clone()).await.unwrap().rewound;
     assert_eq!((hidden.runs.len(), hidden.messages.len()), (1, 1));
     let thread = store.load_thread(id.clone()).await.unwrap().thread.unwrap();
@@ -133,4 +151,67 @@ async fn a_rewind_receipt_survives_a_restart_and_only_answers_the_same_request()
     ] {
         assert_eq!(rows(&database, table), 0, "{table}");
     }
+}
+
+#[tokio::test]
+async fn files_are_not_restored_until_the_agents_session_has_closed() {
+    let store = Store::open_in_memory().await.unwrap();
+    let id = ThreadId::new();
+    append(&store, create_command(id.clone())).await;
+    let run = store.load_thread(id.clone()).await.unwrap().runs[0]
+        .id
+        .clone();
+    let finished = OrchestrationCommand::ProviderTurnFinished {
+        command_id: CommandId::new(),
+        thread_id: id.clone(),
+        run_id: run.clone(),
+        status: TerminalRunStatus::Completed,
+        error: None,
+    };
+    append(&store, finished).await;
+    let captured = OrchestrationCommand::CheckpointCaptured {
+        command_id: CommandId::new(),
+        thread_id: id.clone(),
+        run_id: run.clone(),
+        capture: CheckpointCapture {
+            commit_id: Some("after".into()),
+            parent_commit_id: Some("before".into()),
+            files: vec![CheckpointFile {
+                path: "a.txt".into(),
+                added_lines: 1,
+                removed_lines: 0,
+            }],
+            ..CheckpointCapture::default()
+        },
+    };
+    append(&store, captured).await;
+    for effect in store.claim_effects(10).await.unwrap() {
+        store.complete_effect(effect.effect_id, None).await.unwrap();
+    }
+    for effect in store.claim_effects(10).await.unwrap() {
+        store.complete_effect(effect.effect_id, None).await.unwrap();
+    }
+    let state = store.load_thread(id.clone()).await.unwrap();
+    let files = RewindFiles {
+        checkpoint_id: state.checkpoints[0].id.clone(),
+        plan: "plan".into(),
+    };
+    append(&store, rewind(&CommandId::new(), &id, &run, Some(files))).await;
+    let claimed = store.claim_effects(10).await.unwrap();
+    let [close] = claimed.as_slice() else {
+        panic!("expected only the session to close, got {claimed:?}")
+    };
+    assert!(matches!(
+        close.intent,
+        EffectIntent::CloseProviderSession { .. }
+    ));
+    store
+        .complete_effect(close.effect_id.clone(), None)
+        .await
+        .unwrap();
+    let claimed = store.claim_effects(10).await.unwrap();
+    let [revert] = claimed.as_slice() else {
+        panic!("expected the files to follow, got {claimed:?}")
+    };
+    assert!(matches!(revert.intent, EffectIntent::RevertFiles { .. }));
 }

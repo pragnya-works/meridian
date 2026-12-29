@@ -105,3 +105,32 @@ fn a_corrupt_history_record_blocks_only_its_own_repository() {
     assert_eq!(case.read("a.txt"), "one\n");
     assert_eq!(case.read("vendor/lib/x.txt"), "keep\n");
 }
+
+#[test]
+fn a_repository_put_back_in_the_folder_is_not_blamed_for_what_happened_while_away() {
+    let mut case = Case::new();
+    case.write("vendor/lib/x.txt", "one\n");
+    let lib = case.app.join("vendor/lib");
+    git(&lib, &["init", "-q"]);
+    git(&lib, &["add", "."]);
+    git(&lib, &["commit", "-qm", "start"]);
+    case.turn(|case| case.write("vendor/lib/x.txt", "two\n"));
+    let away = case.app.join("vendor/lib.bak");
+    std::fs::rename(&lib, &away).unwrap();
+    case.turn(|_| {});
+    case.write("vendor/lib.bak/x.txt", "mine\n");
+    case.write("vendor/lib.bak/new.txt", "mine\n");
+    case.turn(|_| std::fs::rename(&away, &lib).unwrap());
+    assert_eq!(files(&case.preview(2)), []);
+    assert_eq!(case.read("vendor/lib/x.txt"), "mine\n");
+}
+
+#[test]
+fn a_repository_git_cannot_read_does_not_disable_the_rest() {
+    let mut case = Case::new();
+    case.write("vendor/broken/.git", "gitdir: /nonexistent\n");
+    case.write("vendor/broken/kept.txt", "one\n");
+    case.turn(|case| case.write("a.txt", "agent\n"));
+    assert_eq!(case.revert(0).files, ["a.txt"]);
+    assert_eq!(case.read("a.txt"), "one\n");
+}

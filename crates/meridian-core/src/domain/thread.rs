@@ -126,6 +126,8 @@ pub struct ForkOrigin {
 pub struct AgentSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
     pub provider_instance_id: String,
     pub session_id: String,
     pub cwd: String,

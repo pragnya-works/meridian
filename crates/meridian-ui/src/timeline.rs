@@ -178,6 +178,7 @@ fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
     }
     for checkpoint in &state.checkpoints {
         if checkpoint.status == CheckpointStatus::Completed
+            && checkpoint.revert.is_none()
             && checkpoint.files.is_empty()
             && checkpoint::diff_text(checkpoint).is_empty()
         {

@@ -33,10 +33,16 @@ fn the_conversation_moves_only_once_the_files_are_back() {
     let effects = with_files(&mut thread, &runs[1], &turn);
     assert_eq!(
         effects,
-        [EffectIntent::RevertFiles {
-            thread_id: thread.id.clone(),
-            checkpoint_id: turn.clone()
-        }]
+        [
+            EffectIntent::RevertFiles {
+                thread_id: thread.id.clone(),
+                checkpoint_id: turn.clone()
+            },
+            EffectIntent::CloseProviderSession {
+                thread_id: thread.id.clone(),
+                provider_instance_id: "agent".into()
+            },
+        ]
     );
     assert_eq!(shown(&thread.state), [1, 2, 3]);
     assert_eq!(phase(&thread), Some(RewindPhase::RevertingFiles));
@@ -250,4 +256,47 @@ fn a_successful_second_rewind_drops_the_old_undo_even_with_files() {
     thread.settle(&turn, Thread::finished(&["2.txt", "3.txt"]));
     assert_eq!(shown(&thread.state), [1, 2]);
     assert_eq!(hidden(&thread.state), [3]);
+}
+
+#[test]
+fn files_a_hidden_turn_changed_are_still_taken_back_from_an_earlier_message() {
+    let mut thread = Thread::new();
+    thread.turn(&["1.txt"]);
+    let quiet = thread.turn(&[]);
+    let gone = thread.turn(&["3.txt"]);
+    thread.rewind(&gone);
+    let next = thread.send();
+    thread.start(&next);
+    thread.end(&next);
+    thread.record(&next, &[]);
+    let anchor = thread.state.rewind_files_start(&quiet).unwrap().clone();
+    assert_eq!(anchor.run_id, quiet);
+    assert!(anchor.files.is_empty());
+    let effects = with_files(&mut thread, &quiet, &anchor.id);
+    assert!(matches!(effects[0], EffectIntent::RevertFiles { .. }));
+}
+
+#[test]
+fn undo_brings_the_chat_back_when_every_restored_file_was_edited_since() {
+    use meridian_core::revert::{KeptFile, KeptReason};
+    for (reason, shown_after) in [
+        (KeptReason::ChangedSince, vec![1, 2, 3]),
+        (KeptReason::HistoryChanged, vec![1]),
+    ] {
+        let (mut thread, runs) = three_turns();
+        let turn = checkpoints(&thread)[1].clone();
+        with_files(&mut thread, &runs[1], &turn);
+        thread.settle(&turn, Thread::finished(&["2.txt", "3.txt"]));
+        thread.undo_rewind();
+        let nothing = RevertResult::Finished {
+            files: vec![],
+            kept: vec![KeptFile {
+                path: "2.txt".into(),
+                reason,
+            }],
+        };
+        thread.settle(&turn, nothing);
+        assert_eq!(shown(&thread.state), shown_after);
+        assert_eq!(thread.revert_status(&turn), Some(RevertStatus::Reverted));
+    }
 }

@@ -91,7 +91,9 @@ impl CheckpointStore {
     ) -> Result<(BTreeMap<String, Work>, BTreeSet<String>), String> {
         let mut steps = Vec::new();
         for turn in turns {
-            steps.push((turn.created_at, Some(turn), turn.snapshots()));
+            let mut snapshots = turn.snapshots();
+            snapshots.retain(|snapshot| snapshot.before != snapshot.after);
+            steps.push((turn.created_at, Some(turn), snapshots));
             if let Some(revert) = &turn.revert
                 && revert.status == RevertStatus::Reverted
             {

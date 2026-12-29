@@ -84,7 +84,7 @@ pub(super) fn bind_session(
         now,
         DomainEventKind::ThreadUpdated { thread },
     )];
-    if session.turn_id.is_some() {
+    if session.turn_id.is_some() || session.before.is_some() {
         let mut run = run.clone();
         run.metadata.insert(
             crate::domain::Run::SESSION_POSITION.into(),

@@ -1,13 +1,17 @@
 use super::forks::Stage;
 use super::rewind::{asked, carry_out, changed_files, choose, composer, server_rewinds, state};
+use super::steps;
 use super::support::now;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 use meridian_core::domain::ThreadState;
 use meridian_core::ids::{CheckpointId, CommandId, EventId, RunId};
 use meridian_core::orchestration::{
     DomainEvent, DomainEventKind, OrchestrationCommand, Orchestrator, RewindFiles,
 };
 use meridian_core::revert::{
-    FileChange, FileRevert, PlannedFile, RevertPreview, RevertResult, RevertStatus,
+    FileChange, FileRevert, KeptFile, KeptReason, PlannedFile, RevertPreview, RevertResult,
+    RevertStatus,
 };
 use meridian_ui::client::{ClientCommand, ClientUpdate};
 
@@ -252,4 +256,79 @@ fn a_rewind_undone_elsewhere_before_it_was_drawn_does_not_lock_the_buttons() {
     assert_eq!(composer(&stage), "");
     choose(&mut stage, "Rewind conversation");
     assert_eq!(asked(&mut stage).len(), 1);
+}
+
+fn type_message(stage: &mut Stage, text: &str) {
+    let composer = stage.window.get_by_role(Role::MultilineTextInput);
+    composer.focus();
+    composer.type_text(text);
+    steps(&mut stage.window, 4);
+}
+
+#[test]
+fn typing_after_a_rewind_goes_after_the_restored_message() {
+    let mut stage = Stage::new();
+    stage.window.get_by_role(Role::MultilineTextInput).focus();
+    steps(&mut stage.window, 2);
+    let second = stage.runs[1].clone();
+    choose(&mut stage, "Rewind conversation");
+    server_rewinds(&mut stage, &second);
+    type_message(&mut stage, "!");
+    assert_eq!(composer(&stage), "two!");
+}
+
+#[test]
+fn nothing_can_be_rewound_while_a_message_is_still_sending() {
+    let mut stage = Stage::new();
+    type_message(&mut stage, "next");
+    stage.window.key_press(egui::Key::Enter);
+    steps(&mut stage.window, 4);
+    let commands = stage.window.state_mut().take_commands();
+    assert!(
+        matches!(&commands[..], [ClientCommand::SendMessage { .. }]),
+        "{commands:?}"
+    );
+    stage.click_last("Rewind to here");
+    assert!(stage.window.query_by_label("Rewind conversation").is_none());
+}
+
+#[test]
+fn a_resync_does_not_leave_the_buttons_locked() {
+    let mut stage = Stage::new();
+    choose(&mut stage, "Rewind conversation");
+    assert_eq!(asked(&mut stage).len(), 1);
+    stage.apply(ClientUpdate::ResyncRequired);
+    choose(&mut stage, "Rewind conversation");
+    assert_eq!(asked(&mut stage).len(), 1);
+}
+
+#[test]
+fn files_left_behind_by_a_rewind_are_said_so() {
+    let mut stage = with_changes();
+    review_rewind(&mut stage);
+    let (run_id, files) = confirm_rewind(&mut stage);
+    let checkpoint_id = files.checkpoint_id.clone();
+    let command = OrchestrationCommand::ThreadRewind {
+        command_id: CommandId::new(),
+        thread_id: stage.thread.id.clone(),
+        run_id,
+        files: Some(files),
+    };
+    carry_out(&mut stage, command);
+    let settled = OrchestrationCommand::CheckpointRevertSettled {
+        command_id: CommandId::new(),
+        thread_id: stage.thread.id.clone(),
+        checkpoint_id,
+        result: RevertResult::Finished {
+            files: vec!["a.rs".into()],
+            kept: vec![KeptFile {
+                path: "b.rs".into(),
+                reason: KeptReason::ChangedSince,
+            }],
+        },
+    };
+    carry_out(&mut stage, settled);
+    stage
+        .window
+        .get_by_label_contains("1 file was left as it is.");
 }

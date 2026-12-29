@@ -21,6 +21,7 @@ const OWN_ACTIONS: [&str; 6] = [
     "cherry-pick: ",
     "revert: ",
 ];
+pub(super) const SQUASHED: &str = "SQUASH_MSG";
 pub(super) const UNFINISHED: [&str; 5] = [
     "MERGE_HEAD",
     "CHERRY_PICK_HEAD",
@@ -120,7 +121,10 @@ impl Head {
             commit: named("HEAD"),
             reflog: reflog(folder, "HEAD", "1").into_iter().next(),
             stashes,
-            unfinished: UNFINISHED.iter().any(|name| git_dir.join(name).exists())
+            unfinished: UNFINISHED
+                .iter()
+                .chain([&SQUASHED])
+                .any(|name| git_dir.join(name).exists())
                 || owner_git(folder, &["ls-files", "-u", "-z"])
                     .is_none_or(|files| !files.is_empty()),
         })

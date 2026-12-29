@@ -178,6 +178,7 @@ impl Thread {
             thread_id: self.id.clone(),
             session: AgentSession {
                 turn_id: None,
+                before: None,
                 provider_instance_id: "agent".into(),
                 session_id: "session".into(),
                 cwd: "/work".into(),

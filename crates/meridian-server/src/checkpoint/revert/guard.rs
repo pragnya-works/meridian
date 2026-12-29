@@ -55,11 +55,14 @@ impl Guard {
                 warnings.insert(RevertWarning::Unchecked);
             }
             next = started.as_ref().and_then(|start| start.head.clone());
-            if position == 0
-                && next.is_some()
-                && next.as_ref().and_then(|head| head.commit.as_ref())
-                    != now.as_ref().and_then(|now| now.commit.as_ref())
-            {
+            let began = next.as_ref().and_then(|head| head.commit.as_ref());
+            let reached = now.as_ref().and_then(|now| now.commit.as_ref());
+            let committed = match (&next, &started) {
+                (Some(_), _) => began != reached,
+                (None, Some(_)) => reached.is_some(),
+                (None, None) => false,
+            };
+            if position == 0 && committed {
                 warnings.insert(RevertWarning::CommitsStay);
             }
             let cover = started.and_then(|start| start.unrecorded);

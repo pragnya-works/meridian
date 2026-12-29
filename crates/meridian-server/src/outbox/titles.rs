@@ -54,6 +54,8 @@ pub(super) async fn execute_title_generation(
     if context.trim().is_empty() {
         return Ok(());
     }
+    let summarized = state.messages.iter().map(|message| message.id.clone());
+    let summarized = summarized.collect::<Vec<_>>();
     let request = IsolatedPrompt {
         thread,
         prompt: title_prompt(&context),
@@ -82,6 +84,12 @@ pub(super) async fn execute_title_generation(
     let Some(title) = generated else {
         return Ok(());
     };
+    let latest = store.load_thread(thread_id.clone()).await?;
+    let kept = latest.messages.iter().map(|message| &message.id);
+    let kept = kept.collect::<std::collections::HashSet<_>>();
+    if !summarized.iter().all(|message| kept.contains(message)) {
+        return Ok(());
+    }
     match submit_command(
         tx,
         OrchestrationCommand::ThreadTitleGenerated {

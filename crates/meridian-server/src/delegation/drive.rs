@@ -118,7 +118,7 @@ pub(super) async fn drive(
     }
 }
 
-fn follow_up(request: &mut ProviderTurnRequest, text: String) {
+pub(super) fn follow_up(request: &mut ProviderTurnRequest, text: String) {
     let now = Utc::now();
     request.prompt = Message {
         id: MessageId::new(),
@@ -133,6 +133,7 @@ fn follow_up(request: &mut ProviderTurnRequest, text: String) {
     };
     request.conversation.missed = None;
     request.conversation.catch_up = None;
+    request.conversation.fork = None;
 }
 
 async fn prompt(

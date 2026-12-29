@@ -162,6 +162,10 @@ pub(super) fn rewind(
         .filter(|checkpoint| checkpoint.id == files.checkpoint_id)
         .ok_or(CommandRejection::NothingToRevert)?;
     let mut decision = reverts::request(turn.revert_of(&checkpoint.id), &files.plan)?;
+    decision.effects.push(EffectIntent::CloseProviderSession {
+        thread_id: turn.thread_id.clone(),
+        provider_instance_id: thread.agent_instance_id().to_owned(),
+    });
     let mut waiting = thread.clone();
     waiting.rewind = Some(ThreadRewind {
         phase: RewindPhase::RevertingFiles,

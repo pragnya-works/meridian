@@ -162,16 +162,18 @@ impl ThreadState {
     pub fn rewind_files_start(&self, run_id: &RunId) -> Option<&Checkpoint> {
         let start = self.rewind_start(run_id)?;
         let checkpoints = self
-            .checkpoints
-            .iter()
+            .every_checkpoint()
+            .collect::<Vec<_>>()
+            .into_iter()
             .rev()
             .map(|entry| (&entry.run_id, entry))
             .collect::<std::collections::HashMap<_, _>>();
-        let mut candidates = Vec::new();
-        for run in self.runs_from(start) {
-            if run.steered_into().is_some() {
-                continue;
-            }
+        let since = self
+            .every_run()
+            .filter(|run| run.ordinal >= start.ordinal && run.steered_into().is_none());
+        let mut shown = Vec::new();
+        let mut changed = Vec::new();
+        for run in since {
             if run.is_inherited() {
                 return None;
             }
@@ -184,15 +186,31 @@ impl ThreadState {
             if entry.status != super::CheckpointStatus::Completed {
                 return None;
             }
+            let visible = find(&self.checkpoints, entry.id.as_str()).is_some();
+            if visible {
+                shown.push(entry);
+            }
             if entry.files.is_empty() || self.reverted_by(entry).is_some() {
                 continue;
             }
             if !entry.can_revert() {
                 return None;
             }
-            candidates.push(entry);
+            changed.push((entry, visible));
         }
-        candidates.into_iter().min_by_key(|entry| entry.ordinal)
+        let (first, visible) = changed.into_iter().min_by_key(|(entry, _)| entry.ordinal)?;
+        if visible {
+            return Some(first);
+        }
+        shown.into_iter().min_by_key(|entry| entry.ordinal)
+    }
+
+    pub fn can_revert_from(&self, start: &Checkpoint) -> bool {
+        start.status == super::CheckpointStatus::Completed
+            && self
+                .every_checkpoint()
+                .filter(|entry| entry.ordinal >= start.ordinal)
+                .any(Checkpoint::can_revert)
     }
 }
 

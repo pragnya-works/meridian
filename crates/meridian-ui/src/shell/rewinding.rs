@@ -75,10 +75,10 @@ impl Shell {
         self.model.connection == ConnectionState::Connected
             && self.model.thread.as_ref().is_some_and(|state| {
                 is_still(state)
-                    && state
-                        .thread
-                        .as_ref()
-                        .is_some_and(|thread| !self.rewind_pending(&thread.id))
+                    && state.thread.as_ref().is_some_and(|thread| {
+                        !self.rewind_pending(&thread.id)
+                            && !self.composer_sending(&ComposerKey::Thread(thread.id.clone()))
+                    })
             })
     }
 
@@ -145,7 +145,7 @@ impl Shell {
             } => {
                 self.view.rewinding.remove(thread_id);
             }
-            ClientUpdate::Disconnected => {
+            ClientUpdate::Disconnected | ClientUpdate::ResyncRequired => {
                 for pending in self.view.rewinding.values_mut() {
                     pending.answer_lost = true;
                 }

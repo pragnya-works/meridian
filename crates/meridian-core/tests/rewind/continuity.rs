@@ -1,6 +1,6 @@
 use super::{OrchestrationCommand, RunId, RunStatus, Thread, ThreadState, conversation};
 use meridian_core::domain::Run;
-use meridian_core::handoff::{Conversation, SessionFork};
+use meridian_core::handoff::{Conversation, SessionCut, SessionFork};
 use meridian_core::ids::CommandId;
 
 fn request(state: &ThreadState, run: &RunId) -> Conversation {
@@ -40,7 +40,7 @@ fn replay_forks_at_the_last_visible_agent_turn_and_preserves_the_file_warning() 
         handoff.fork,
         Some(SessionFork {
             session_id: "session".into(),
-            last_turn_id: "kept".into()
+            cut: SessionCut::Through("kept".into())
         })
     );
     assert!(handoff.catch_up.unwrap().contains("removed turns"));
@@ -102,7 +102,7 @@ fn a_message_cancelled_before_it_was_sent_does_not_hide_the_position_to_fork_fro
     thread.rewind(&gone);
     let next = thread.send();
     let fork = request(&thread.state, &next).fork.unwrap();
-    assert_eq!(fork.last_turn_id, "kept");
+    assert_eq!(fork.cut, SessionCut::Through("kept".into()));
     let mut started = thread.state.clone();
     let run = started.runs.iter_mut().find(|run| run.id == unsent);
     run.unwrap().started_at = Some(thread.now);

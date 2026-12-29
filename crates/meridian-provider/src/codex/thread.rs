@@ -7,6 +7,7 @@ use crate::continuity::{Holds, SessionMemory};
 use crate::driver::SteerDelivery;
 use crate::request::{ProviderTurnRequest, turn_cwd};
 use meridian_acp::AcpClient;
+use meridian_core::handoff::{SessionCut, SessionFork};
 use meridian_core::ids::RunId;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -112,11 +113,14 @@ async fn release(client: &AcpClient, thread_id: &str) {
 async fn fork_at(
     client: &AcpClient,
     settings: &Value,
-    source: &meridian_core::handoff::SessionFork,
+    source: &SessionFork,
 ) -> Option<(String, Value, Holds)> {
+    let SessionCut::Through(last_turn_id) = &source.cut else {
+        return None;
+    };
     let mut params = settings.clone();
     params["threadId"] = json!(source.session_id);
-    params["lastTurnId"] = json!(source.last_turn_id);
+    params["lastTurnId"] = json!(last_turn_id);
     let deadline = Instant::now() + RESUME_TIMEOUT;
     let asked = client.start_request("thread/fork", params);
     let pending = timeout_at(deadline, asked).await.ok()?.ok()?;
@@ -142,8 +146,7 @@ async fn fork_at(
         return None;
     }
     let last = thread["turns"].as_array().and_then(|turns| turns.last());
-    if !last.is_some_and(|turn| turn["id"] == source.last_turn_id && turn["status"] == "completed")
-    {
+    if !last.is_some_and(|turn| turn["id"] == *last_turn_id && turn["status"] == "completed") {
         release(client, id).await;
         return None;
     }
@@ -247,7 +250,6 @@ impl CodexProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meridian_core::handoff::SessionFork;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     #[tokio::test(start_paused = true)]
@@ -263,7 +265,7 @@ mod tests {
         };
         let source = SessionFork {
             session_id: "original".into(),
-            last_turn_id: "turn".into(),
+            cut: SessionCut::Through("turn".into()),
         };
         assert!(fork_at(&client, &json!({}), &source).await.is_none());
         let fork = next().await;
@@ -290,7 +292,7 @@ mod tests {
         {}
         let source = SessionFork {
             session_id: "original".into(),
-            last_turn_id: "turn".into(),
+            cut: SessionCut::Through("turn".into()),
         };
         let settings = json!({});
         let fork = fork_at(&client, &settings, &source);

@@ -78,6 +78,7 @@ impl ProviderDriver for ScriptedAgent {
         events
             .send(ProviderEvent::SessionBound {
                 turn_id: Some(request.run.id.to_string()),
+                before: None,
                 thread_id: request.thread.id.clone(),
                 run_id: request.run.id.clone(),
                 session_id: "scripted-session".into(),

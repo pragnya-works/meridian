@@ -56,6 +56,7 @@ fn the_agent_hears_once_what_was_taken_back_or_put_back() {
             thread_id: thread.id.clone(),
             session: AgentSession {
                 turn_id: None,
+                before: None,
                 provider_instance_id: "agent".into(),
                 session_id: "session".into(),
                 cwd: "/work".into(),

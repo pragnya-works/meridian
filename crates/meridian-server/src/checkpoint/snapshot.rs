@@ -1,4 +1,4 @@
-use super::elsewhere::{Inside, Origin, origin, real};
+use super::elsewhere::{Inside, Origin, origin, owner_git, real};
 use super::history::{Head, Record, Unrecorded};
 use super::patches::{display_path, join_patches, prefix_diff};
 use super::staging::{Base, UNTRACKED_FOLDERS, Unstaged, fit_patch};
@@ -7,6 +7,7 @@ use super::{
     private_folder,
 };
 use meridian_core::domain::CheckpointFile;
+use meridian_core::ids::RunId;
 use meridian_core::orchestration::CheckpointCapture;
 use meridian_core::revert::RepositorySnapshot;
 use std::path::{Path, PathBuf};
@@ -61,7 +62,13 @@ impl CheckpointStore {
         let untracked_folders = !workspace.join(".git").exists();
         let tree = self.write_tree(&base, &repositories, untracked_folders)?;
         let record = turn_record(&base, checkout)?;
-        let snapshot = commit_snapshot(&base, checkout, &tree, &nested, &record)?;
+        let mut snapshot = commit_snapshot(&base, checkout, &tree, &nested, &record)?;
+        let stale = matches!(checkout.stage, Stage::After { .. })
+            && depth > 0
+            && base.recorded_by_another(snapshot.parent.as_deref(), checkout.run_id)?;
+        if stale {
+            snapshot.parent = None;
+        }
         if matches!(checkout.stage, Stage::Before) || snapshot.unchanged {
             return Ok(CheckpointCapture {
                 commit_id: Some(snapshot.commit),
@@ -76,6 +83,7 @@ impl CheckpointStore {
             ),
             None => match checkout.since.and_then(|since| origin(workspace, since)) {
                 Some(Origin::Commit(commit)) => base.before_turn(&tree, &commit, self.limits)?,
+                None if stale => (snapshot.commit.clone(), base),
                 Some(Origin::Empty) | None => (EMPTY_TREE.to_owned(), base),
             },
         };
@@ -101,6 +109,11 @@ impl CheckpointStore {
             let nested_relative = &display_path(nested_path);
             let child_key = join_relative(key, nested_relative);
             let path = workspace.join(nested_path);
+            if owner_git(&path, &["rev-parse", "--git-dir"]).is_none() {
+                let folder = path.display();
+                tracing::warn!(%folder, "leaving out a repository Git cannot read");
+                continue;
+            }
             let child = self.capture_level(checkout, &path, &child_key, depth + 1, inside)?;
             nested.changed |= child.commit_id != child.parent_commit_id;
             nested
@@ -216,6 +229,16 @@ pub(super) fn changed_repositories(
         ..inner.clone()
     });
     own.into_iter().chain(inside).collect()
+}
+
+impl Base {
+    fn recorded_by_another(&self, commit: Option<&str>, run_id: &RunId) -> Result<bool, String> {
+        let Some(commit) = commit else {
+            return Ok(false);
+        };
+        let record = self.record(commit)?;
+        Ok(record.is_none_or(|record| record.run != run_id.as_str()))
+    }
 }
 
 pub(super) fn open_shadow(repo: &Path) -> Result<(), String> {

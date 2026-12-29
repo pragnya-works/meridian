@@ -7,6 +7,7 @@ use app::{App, git};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{RewindPhase, ThreadState};
+use meridian_core::handoff::SessionCut;
 use meridian_core::ids::{CommandId, RunId, ThreadId};
 use meridian_core::orchestration::{ForkPoint, OrchestrationCommand, Orchestrator, RewindFiles};
 use meridian_core::revert::{KeptReason, RevertStatus};
@@ -145,7 +146,7 @@ async fn a_rewound_turn_reaches_neither_the_agent_nor_search_until_it_is_undone(
     let forks = threaded.app.agent.forks.lock().unwrap().clone();
     let fork = forks.last().unwrap().as_ref().unwrap();
     assert_eq!(fork.session_id, "scripted-session");
-    assert_eq!(fork.last_turn_id, threaded.runs[0].to_string());
+    assert_eq!(fork.cut, SessionCut::Through(threaded.runs[0].to_string()));
     assert!(before >= 1, "the first session was closed");
     assert_eq!(threaded.app.agent.closed.lock().unwrap().len(), before + 1);
     let state = threaded.state().await;
@@ -471,7 +472,7 @@ async fn after_restart_the_first_replacement_uses_only_the_last_visible_position
     let [None, None, None, Some(position), None] = forks.as_slice() else {
         panic!("unexpected positions {forks:?}")
     };
-    assert_eq!(position.last_turn_id, runs[1].to_string());
+    assert_eq!(position.cut, SessionCut::Through(runs[1].to_string()));
     assert_eq!(position.session_id, "scripted-session");
     let resumed = app.agent.resumed.lock().unwrap();
     assert_eq!(resumed[3], None);
