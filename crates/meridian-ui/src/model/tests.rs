@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::{AppModel, ThreadStatus};
 use crate::client::{ClientCommand, ClientUpdate};
 use chrono::{Duration, TimeZone, Utc};

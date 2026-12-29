@@ -184,6 +184,21 @@ impl Run {
     }
 }
 
+const REPEATED_OUTPUT_BYTES: usize = 1024;
+
+fn shed(value: &mut Value, text: &str) {
+    match value {
+        Value::String(copy)
+            if copy.len() >= REPEATED_OUTPUT_BYTES && text.contains(copy.as_str()) =>
+        {
+            *value = Value::Null;
+        }
+        Value::Array(values) => values.iter_mut().for_each(|value| shed(value, text)),
+        Value::Object(fields) => fields.values_mut().for_each(|value| shed(value, text)),
+        _ => {}
+    }
+}
+
 const STOP_REQUESTED: &str = "stopRequested";
 const STOPPABLE: &str = "stoppable";
 const MESSAGEABLE: &str = "messageable";
@@ -235,6 +250,23 @@ impl TurnItem {
             }
         } else if let Some(Value::Object(fields)) = &mut self.payload {
             fields.remove(STOP_REQUESTED);
+        }
+    }
+
+    pub fn shed_repeated_output(&mut self) {
+        let (Some(text), Some(Value::Object(payload))) = (&self.text, &mut self.payload) else {
+            return;
+        };
+        if let Some(raw) = payload.get_mut("rawOutput") {
+            shed(raw, text);
+        }
+        let blocks = payload.get_mut("content").and_then(Value::as_array_mut);
+        for block in blocks.into_iter().flatten() {
+            if block["type"] == "content"
+                && let Some(repeated) = block.pointer_mut("/content/text")
+            {
+                shed(repeated, text);
+            }
         }
     }
 

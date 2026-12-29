@@ -255,30 +255,34 @@ where
                     result: result.map(drop),
                 });
             }
-            (pending, Err(message)) => {
-                notifier.send(ClientUpdate::Error(format!(
-                    "{}: {message}",
-                    pending.describe()
-                )));
-            }
-            (Pending::Projects(_), Ok(value)) => {
-                notifier.send(ClientUpdate::Projects(decode(value)?))
-            }
-            (Pending::Threads, Ok(value)) => notifier.send(ClientUpdate::Threads(decode(value)?)),
-            (Pending::Providers, Ok(value)) => {
-                notifier.send(ClientUpdate::Providers(decode(value)?));
-            }
-            (Pending::ProvidersChanged(provider_instance_id), Ok(value)) => {
-                notifier.send(ClientUpdate::Providers(decode(value)?));
-                notifier.send(ClientUpdate::ProviderChanged(provider_instance_id));
-            }
-            (Pending::Thread(thread_id, load_id), Ok(value)) => {
-                notifier.send(ClientUpdate::ThreadState {
-                    thread_id,
-                    load_id,
-                    state: Box::new(decode(value)?),
+            (Pending::Thread(thread_id, load_id), result) => {
+                notifier.send(match result.and_then(decode) {
+                    Ok(state) => ClientUpdate::ThreadState {
+                        thread_id,
+                        load_id,
+                        state: Box::new(state),
+                    },
+                    Err(message) => ClientUpdate::ThreadLoadFailed {
+                        thread_id,
+                        load_id,
+                        message,
+                    },
                 });
             }
+            (pending @ Pending::Projects(_), Ok(value)) => {
+                pending.deliver(value, ClientUpdate::Projects, notifier);
+            }
+            (pending @ Pending::Threads, Ok(value)) => {
+                pending.deliver(value, ClientUpdate::Threads, notifier);
+            }
+            (pending @ Pending::Providers, Ok(value)) => {
+                pending.deliver(value, ClientUpdate::Providers, notifier);
+            }
+            (ref pending @ Pending::ProvidersChanged(ref provider_instance_id), Ok(value)) => {
+                pending.deliver(value, ClientUpdate::Providers, notifier);
+                notifier.send(ClientUpdate::ProviderChanged(provider_instance_id.clone()));
+            }
+            (pending, Err(message)) => pending.report(&message, notifier),
             (Pending::ProjectCreated(project_id), Ok(_)) => {
                 self.call(
                     "project.list",
@@ -294,6 +298,25 @@ where
 }
 
 impl Pending {
+    fn deliver<T: serde::de::DeserializeOwned>(
+        &self,
+        value: Value,
+        update: impl FnOnce(T) -> ClientUpdate,
+        notifier: &Notifier,
+    ) {
+        match decode(value) {
+            Ok(decoded) => notifier.send(update(decoded)),
+            Err(message) => self.report(&message, notifier),
+        }
+    }
+
+    fn report(&self, message: &str, notifier: &Notifier) {
+        notifier.send(ClientUpdate::Error(format!(
+            "{}: {message}",
+            self.describe()
+        )));
+    }
+
     fn describe(&self) -> &'static str {
         match self {
             Self::Projects(_) => "project.list",

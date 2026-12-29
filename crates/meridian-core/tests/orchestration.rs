@@ -2,6 +2,8 @@
 mod archive;
 #[path = "orchestration/messages.rs"]
 mod messages;
+#[path = "orchestration/output.rs"]
+mod output;
 #[path = "orchestration/queue.rs"]
 mod queue;
 #[path = "orchestration/settings.rs"]

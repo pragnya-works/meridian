@@ -75,6 +75,21 @@ impl Shell {
                     terminal.observe(event);
                 }
             }
+            ClientUpdate::Connected => {
+                for (thread_id, terminal) in &mut self.view.terminals {
+                    if !terminal.running {
+                        continue;
+                    }
+                    terminal.reattach();
+                    let (rows, cols) = terminal.dimensions();
+                    self.outbox
+                        .push(ClientCommand::OpenTerminal(TerminalOpenInput {
+                            thread_id: thread_id.clone(),
+                            rows,
+                            cols,
+                        }));
+                }
+            }
             ClientUpdate::TerminalSyncRequired => {
                 for (thread_id, terminal) in &mut self.view.terminals {
                     if !terminal.running || !terminal.output_lost() {

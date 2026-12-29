@@ -4,7 +4,8 @@ use crate::client::ClientCommand;
 use crate::composer::{self, ComposerInput, SettingChange, TurnSettings};
 use crate::model::ConnectionState;
 use crate::timeline::{self, ForkControl, RewindControl, TimelineContext};
-use crate::{plan_dock, theme, widgets};
+use crate::widgets::{self, ButtonKind};
+use crate::{plan_dock, theme};
 use chrono::{DateTime, Utc};
 use egui::{CentralPanel, Frame, Id, Margin, Panel, RichText, Ui};
 use meridian_core::domain::{ModelSelection, RunStatus, Thread};
@@ -242,9 +243,15 @@ impl Shell {
         let can_rewind = self.can_rewind();
         CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
             let Some(state) = self.model.thread.as_ref() else {
-                ui.centered_and_justified(|ui| {
-                    widgets::spinner(ui, 18.0, theme::text_faint());
-                });
+                let Some(error) = self.model.load_error() else {
+                    ui.centered_and_justified(|ui| {
+                        widgets::spinner(ui, 18.0, theme::text_faint());
+                    });
+                    return;
+                };
+                if load_failed(ui, error) {
+                    self.outbox.extend(self.model.reload_thread());
+                }
                 return;
             };
             if state.turn_items.is_empty() && state.runtime_requests.is_empty() {
@@ -361,6 +368,28 @@ impl Shell {
             }
         });
     }
+}
+
+fn load_failed(ui: &mut Ui, error: &str) -> bool {
+    let mut retry = false;
+    column(ui, theme::COLUMN_WIDTH, |ui| {
+        ui.add_space(ui.available_height() / 3.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("Couldn’t open this thread")
+                    .font(theme::medium(14.0))
+                    .color(theme::text()),
+            );
+            ui.add_space(6.0);
+            let detail = RichText::new(error)
+                .font(theme::body(13.0))
+                .color(theme::text_muted());
+            ui.add(egui::Label::new(detail).wrap());
+            ui.add_space(14.0);
+            retry = widgets::button(ui, ButtonKind::Secondary, None, "Try again").clicked();
+        });
+    });
+    retry
 }
 
 fn update_for(thread: &Thread, change: SettingChange) -> UpdateThreadInput {

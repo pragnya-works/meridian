@@ -279,7 +279,7 @@ async fn greet(data_dir: &Path, hello: &Hello) -> Result<Option<Result<Link, Str
     };
     let (reader, writer) = stream.into_split();
     let mut link = Link {
-        lines: Lines::new(reader),
+        lines: Lines::from_host(reader),
         writer,
         server: None,
     };

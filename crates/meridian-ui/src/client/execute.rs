@@ -467,6 +467,7 @@ where
             ClientCommand::Refresh => self.refresh().await?,
             ClientCommand::Shutdown => return Ok(false),
         }
+        self.refuse_oversized(notifier).await?;
         Ok(true)
     }
 }

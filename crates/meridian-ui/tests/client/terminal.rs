@@ -40,7 +40,7 @@ fn terminal_screen(desktop: &Desktop) -> String {
     screen
 }
 
-fn terminal_key(desktop: &mut Desktop, key: egui::Key) {
+pub(super) fn terminal_key(desktop: &mut Desktop, key: egui::Key) {
     desktop.window.event(egui::Event::Key {
         key,
         physical_key: None,
@@ -51,12 +51,12 @@ fn terminal_key(desktop: &mut Desktop, key: egui::Key) {
     desktop.draw();
 }
 
-fn terminal_type(desktop: &mut Desktop, text: &str) {
+pub(super) fn terminal_type(desktop: &mut Desktop, text: &str) {
     desktop.window.event(egui::Event::Text(text.to_owned()));
     desktop.draw();
 }
 
-fn open_live_terminal(desktop: &mut Desktop) {
+pub(super) fn open_live_terminal(desktop: &mut Desktop) {
     desktop.click("Terminal");
     desktop.wait_until("a live shell prompt", |desktop| {
         desktop.window.query_by_label("Live").is_some()
@@ -64,7 +64,7 @@ fn open_live_terminal(desktop: &mut Desktop) {
     });
 }
 
-fn wait_for_terminal_text(desktop: &mut Desktop, needle: &str) {
+pub(super) fn wait_for_terminal_text(desktop: &mut Desktop, needle: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !terminal_screen(desktop).contains(needle) {
         let update = desktop

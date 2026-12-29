@@ -4,26 +4,40 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 
 const MAX_MESSAGE_BYTES: u64 = 16 * 1024 * 1024;
 
-pub(crate) struct Lines<R>(BufReader<R>);
+pub(crate) struct Lines<R> {
+    reader: BufReader<R>,
+    limit: u64,
+}
 
 impl<R: AsyncRead + Unpin> Lines<R> {
     pub(crate) fn new(reader: R) -> Self {
-        Self(BufReader::new(reader))
+        Self {
+            reader: BufReader::new(reader),
+            limit: MAX_MESSAGE_BYTES,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn from_host(reader: R) -> Self {
+        Self {
+            limit: u64::MAX,
+            ..Self::new(reader)
+        }
     }
 
     #[cfg(unix)]
     pub(crate) fn into_inner(self) -> BufReader<R> {
-        self.0
+        self.reader
     }
 
     pub(crate) async fn next(&mut self) -> std::io::Result<Option<Vec<u8>>> {
         loop {
             let mut line = Vec::new();
-            let read = (&mut self.0)
-                .take(MAX_MESSAGE_BYTES + 1)
+            let read = (&mut self.reader)
+                .take(self.limit.saturating_add(1))
                 .read_until(b'\n', &mut line)
                 .await?;
-            if read == 0 || read as u64 > MAX_MESSAGE_BYTES {
+            if read == 0 || read as u64 > self.limit {
                 return Ok(None);
             }
             if !line.trim_ascii().is_empty() {
@@ -55,4 +69,27 @@ pub(crate) fn failure(id: Value, code: i64, message: &str) -> Value {
 
 pub(crate) fn not_json() -> Value {
     failure(Value::Null, -32700, "parse error")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    async fn read(mut lines: Lines<&[u8]>) -> Option<usize> {
+        lines.next().await.unwrap().map(|line| line.len())
+    }
+
+    #[tokio::test]
+    async fn requests_are_bounded_and_replies_from_the_host_are_not() {
+        let limit = usize::try_from(MAX_MESSAGE_BYTES).unwrap();
+        let mut line = vec![b'x'; limit];
+        line[limit - 1] = b'\n';
+        assert_eq!(read(Lines::new(line.as_slice())).await, Some(limit));
+        line.insert(0, b'x');
+        assert_eq!(read(Lines::new(line.as_slice())).await, None);
+        assert_eq!(
+            read(Lines::from_host(line.as_slice())).await,
+            Some(limit + 1)
+        );
+    }
 }

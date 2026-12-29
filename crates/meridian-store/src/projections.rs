@@ -231,6 +231,10 @@ pub(super) fn load_thread(
         )?,
         rewound: Default::default(),
     };
+    state
+        .turn_items
+        .iter_mut()
+        .for_each(TurnItem::shed_repeated_output);
     state.settle_rewound();
     Ok(state)
 }

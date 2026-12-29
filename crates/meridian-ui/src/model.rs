@@ -1,15 +1,15 @@
+mod activity;
 mod catalogs;
 #[cfg(test)]
 mod tests;
 
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::timeline::{AgentControl, AgentDrafts};
+use activity::Activity;
 use catalogs::CatalogEntry;
 pub use catalogs::ModelCatalog;
-use meridian_core::domain::{
-    ForkOrigin, Project, ProviderRequestKind, RunStatus, Thread, ThreadState,
-};
-use meridian_core::ids::{ProjectId, RunId, RuntimeRequestId, ThreadId};
+use meridian_core::domain::{ForkOrigin, Project, RunStatus, Thread, ThreadState};
+use meridian_core::ids::{ProjectId, ThreadId};
 use meridian_core::orchestration::{DomainEvent, DomainEventKind};
 use meridian_provider::ProviderDescriptor;
 use std::collections::{HashMap, HashSet};
@@ -31,68 +31,6 @@ pub enum ThreadStatus {
     NeedsApproval,
 }
 
-#[derive(Default)]
-struct Activity {
-    active_runs: HashSet<RunId>,
-    open_requests: HashMap<RuntimeRequestId, ProviderRequestKind>,
-}
-
-impl Activity {
-    fn from_state(state: &ThreadState) -> Self {
-        Self {
-            active_runs: state
-                .runs
-                .iter()
-                .filter(|run| run.status.is_active())
-                .map(|run| run.id.clone())
-                .collect(),
-            open_requests: state
-                .runtime_requests
-                .iter()
-                .filter(|request| request.resolved_at.is_none())
-                .map(|request| (request.id.clone(), request.kind.clone()))
-                .collect(),
-        }
-    }
-
-    fn observe(&mut self, event: &DomainEvent) {
-        match &event.kind {
-            DomainEventKind::RunUpdated { run } => {
-                if run.status.is_active() {
-                    self.active_runs.insert(run.id.clone());
-                } else {
-                    self.active_runs.remove(&run.id);
-                }
-            }
-            DomainEventKind::RuntimeRequestUpdated { request } => {
-                if request.resolved_at.is_none() {
-                    self.open_requests
-                        .insert(request.id.clone(), request.kind.clone());
-                } else {
-                    self.open_requests.remove(&request.id);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn status(&self) -> ThreadStatus {
-        if self
-            .open_requests
-            .values()
-            .any(|kind| *kind == ProviderRequestKind::UserInput)
-        {
-            ThreadStatus::NeedsInput
-        } else if !self.open_requests.is_empty() {
-            ThreadStatus::NeedsApproval
-        } else if !self.active_runs.is_empty() {
-            ThreadStatus::Working
-        } else {
-            ThreadStatus::Idle
-        }
-    }
-}
-
 struct PendingLoad {
     thread_id: ThreadId,
     id: u64,
@@ -110,6 +48,7 @@ pub struct AppModel {
     pub errors: Vec<String>,
     models: HashMap<String, HashMap<Option<String>, CatalogEntry>>,
     loading: Option<PendingLoad>,
+    load_error: Option<String>,
     next_load_id: u64,
     activity: HashMap<ThreadId, Activity>,
     deleted: HashSet<ThreadId>,
@@ -130,6 +69,7 @@ impl Default for AppModel {
             errors: vec![],
             models: HashMap::new(),
             loading: None,
+            load_error: None,
             next_load_id: 1,
             activity: HashMap::new(),
             deleted: HashSet::new(),
@@ -147,8 +87,14 @@ impl AppModel {
     pub fn apply(&mut self, update: ClientUpdate) -> Vec<ClientCommand> {
         match update {
             ClientUpdate::Connected => {
+                let returning = self.connection == ConnectionState::Disconnected;
                 self.connection = ConnectionState::Connected;
                 self.listing = Some(HashMap::new());
+                if returning {
+                    self.activity.clear();
+                    self.models.clear();
+                    return self.reload_thread();
+                }
             }
             ClientUpdate::Disconnected => self.connection = ConnectionState::Disconnected,
             ClientUpdate::Error(error)
@@ -259,6 +205,11 @@ impl AppModel {
                 load_id,
                 state,
             } => self.finish_load(thread_id, load_id, *state),
+            ClientUpdate::ThreadLoadFailed {
+                thread_id,
+                load_id,
+                message,
+            } => self.fail_load(thread_id, load_id, message),
             ClientUpdate::Events(events) => {
                 for stored in events {
                     self.apply_event(stored.event);
@@ -267,9 +218,7 @@ impl AppModel {
             ClientUpdate::ResyncRequired => {
                 self.listing = Some(HashMap::new());
                 let mut commands = vec![ClientCommand::Refresh];
-                if let Some(thread_id) = self.selected_thread.clone() {
-                    commands.extend(self.begin_load(thread_id));
-                }
+                commands.extend(self.reload_thread());
                 return commands;
             }
         }
@@ -277,7 +226,7 @@ impl AppModel {
     }
 
     pub fn select_thread(&mut self, thread_id: ThreadId) -> Vec<ClientCommand> {
-        if self.selected_thread.as_ref() == Some(&thread_id) {
+        if self.selected_thread.as_ref() == Some(&thread_id) && self.load_error.is_none() {
             return vec![];
         }
         if let Some(thread) = self.threads.iter().find(|thread| thread.id == thread_id) {
@@ -292,6 +241,7 @@ impl AppModel {
         self.selected_thread = None;
         self.thread = None;
         self.loading = None;
+        self.load_error = None;
     }
 
     pub fn select_project(&mut self, project_id: ProjectId) {
@@ -328,6 +278,17 @@ impl AppModel {
 
     pub fn is_loading_thread(&self) -> bool {
         self.loading.is_some()
+    }
+
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
+
+    pub fn reload_thread(&mut self) -> Vec<ClientCommand> {
+        match self.selected_thread.clone() {
+            Some(thread_id) => self.begin_load(thread_id),
+            None => vec![],
+        }
     }
 
     pub fn thread_status(&self, thread_id: &ThreadId) -> ThreadStatus {
@@ -378,6 +339,7 @@ impl AppModel {
     fn begin_load(&mut self, thread_id: ThreadId) -> Vec<ClientCommand> {
         let load_id = self.next_load_id;
         self.next_load_id += 1;
+        self.load_error = None;
         self.loading = Some(PendingLoad {
             thread_id: thread_id.clone(),
             id: load_id,
@@ -402,6 +364,23 @@ impl AppModel {
         self.activity
             .insert(thread_id, Activity::from_state(&state));
         self.thread = Some(state);
+    }
+
+    fn fail_load(&mut self, thread_id: ThreadId, load_id: u64, message: String) {
+        let Some(pending) = self
+            .loading
+            .take_if(|pending| pending.id == load_id && pending.thread_id == thread_id)
+        else {
+            return;
+        };
+        if let Some(state) = &mut self.thread {
+            for event in &pending.events {
+                state.apply(event);
+            }
+            self.push_error(format!("Couldn’t reload the thread: {message}"));
+        } else {
+            self.load_error = Some(message);
+        }
     }
 
     fn apply_event(&mut self, event: DomainEvent) {

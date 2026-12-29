@@ -311,3 +311,36 @@ async fn a_request_that_the_owner_took_with_it_is_not_repeated() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn a_thread_larger_than_the_request_limit_is_read_back_through_the_relay() {
+    const MESSAGES: usize = 3;
+    const MESSAGE_BYTES: usize = 3 * 1024 * 1024;
+    const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Arc::new(HeldProvider::default());
+            let (_runtime, running) = host(dir.path(), provider.clone()).await;
+            let mut client = Client::connect(dir.path()).await;
+            let thread = client.start_work(&provider).await;
+            let thread_id = thread["threadId"].clone();
+            for _ in 0..MESSAGES {
+                let text = "x".repeat(MESSAGE_BYTES);
+                let message = json!({"threadId": thread_id, "text": text});
+                client.tool("meridian_message_send", message).await;
+            }
+
+            let read = json!({"threadId": thread_id});
+            let state = client.tool("meridian_thread_read", read).await;
+
+            let bytes = state.to_string().len();
+            assert!(bytes > MESSAGES * MESSAGE_BYTES);
+            assert!(
+                2 * bytes > REQUEST_LIMIT,
+                "the reply carries the thread twice"
+            );
+            assert!(!running.is_finished());
+        })
+        .await;
+}

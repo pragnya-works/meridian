@@ -140,6 +140,11 @@ pub enum ClientUpdate {
     ResyncRequired,
     ProviderChanged(String),
     Disconnected,
+    ThreadLoadFailed {
+        thread_id: ThreadId,
+        load_id: u64,
+        message: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
