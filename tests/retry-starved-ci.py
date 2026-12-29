@@ -1,139 +1,227 @@
-import json
-import os
-from pathlib import Path
-import subprocess
-import sys
-import tempfile
+#!/usr/bin/env python3
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/retry-starved-ci.py"
+import contextlib
+import importlib.util
+import io
+import os
+import re
+import subprocess
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("retry", ROOT / "scripts/retry-starved-ci.py")
+retry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(retry)
+
 REPO = "example/meridian"
-SHA = "c914fd5a8b0c1d2e3f405162738495a6b7c8d9e0"
 STARVED = "The job was not acquired by Runner of type hosted even after multiple attempts"
 SUPERSEDED = "Canceling since a higher priority waiting request for ci-macos-package exists"
 
-GITHUB = """\
-import json
-from pathlib import Path
-import re
-import sys
 
-state_file = Path(__file__).with_name("state.json")
-state = json.loads(state_file.read_text())
-assert sys.argv[1:3] == ["api", "--method"], sys.argv
-method, path = sys.argv[3], sys.argv[4]
-repo = "example/meridian"
+def job(name, conclusion, steps=(), annotation=""):
+    return {"name": name, "conclusion": conclusion, "steps": list(steps), "annotation": annotation}
 
 
-def attempt(number):
-    return state["attempts"][number - 1]
+def ran(name, conclusion):
+    return job(name, conclusion, [{"name": "Set up job", "conclusion": "success"}])
 
 
-def run(number, status):
-    return {"id": 7, "run_number": 40, "workflow_id": 3, "event": "push",
-            "run_attempt": number, "status": status,
-            "conclusion": attempt(number)["conclusion"] if status == "completed" else None,
-            "head_sha": state["sha"], "head_branch": "main",
-            "head_repository": {"full_name": repo}}
+def lost(name):
+    return job(name, "cancelled", annotation=STARVED)
 
 
-def reply(value):
-    print(json.dumps(value))
-    state_file.write_text(json.dumps(state))
-    sys.exit(0)
+SUMMARY = job("rust", "failure", [{"name": "Verify required CI results", "conclusion": "failure"}])
+LOST_PACKAGE = [ran("workspace", "success"), lost("macos-package"), SUMMARY, job("publish", "skipped")]
+LOST_TESTS = [lost("workspace"), job("macos-package", "skipped"), SUMMARY]
 
 
-current = state["current"]
-if method == "POST":
-    assert path == f"repos/{repo}/actions/runs/7/rerun-failed-jobs", path
-    assert run(current, "completed")["status"] == "completed"
-    assert current < len(state["attempts"]), "re-ran past the last fixture attempt"
-    state["current"] = current + 1
-    state["lag"] = 2
-    state["reruns"] += 1
-    reply({})
-if path == f"repos/{repo}/actions/runs/7":
-    lag = state["lag"]
-    state["lag"] = max(lag - 1, 0)
-    reply(run(current - 1, "completed") if lag == 2 else run(current, "in_progress" if lag else "completed"))
-if match := re.fullmatch(rf"repos/{repo}/actions/runs/7/attempts/(\\d+)/jobs\\?per_page=100", path):
-    reply({"jobs": attempt(int(match[1]))["jobs"]})
-if match := re.fullmatch(rf"repos/{repo}/check-runs/(\\d+)/annotations", path):
-    job = next(job for a in state["attempts"] for job in a["jobs"] if job["id"] == int(match[1]))
-    reply([{"annotation_level": "failure", "message": job["annotation"]}])
-if path == f"repos/{repo}/actions/workflows/3/runs?branch=main&event=push&per_page=100&page=1":
-    newest = state["newest"]
-    reply({"workflow_runs": [{"id": newest, "run_number": 40 + (newest != 7)}]})
-if path == f"repos/{repo}/actions/runs/8/jobs?per_page=100":
-    reply({"jobs": [{"name": "macos-package", "conclusion": state["package"]}]})
-if path == f"repos/{repo}/git/ref/heads/main":
-    if state["tip"] is None:
-        print("gh: Not Found (HTTP 404)", file=sys.stderr)
-        sys.exit(1)
-    reply({"object": {"sha": state["tip"]}})
-raise AssertionError(path)
-"""
+class GitHub:
+    def __init__(self, runs, open_heads=(), branches=("main",), raced=(), denied=()):
+        self.runs = runs
+        self.open_heads = open_heads
+        self.branches = branches
+        self.raced = raced
+        self.denied = denied
+        self.rerun = []
+        self.jobs = {}
+        for run in runs:
+            self.jobs[run["id"]] = [{**listed, "id": run["id"] * 1000 + index}
+                                    for index, listed in enumerate(run["jobs"])]
+
+    def find(self, identifier):
+        return next(run for run in self.runs if run["id"] == int(identifier))
+
+    def api(self, path, method="GET"):
+        url = urlsplit(path.removeprefix(f"repos/{REPO}/"))
+        query = {key: value[0] for key, value in parse_qs(url.query).items()}
+        parts = url.path.split("/")
+        if method == "POST":
+            assert parts[-1] == "rerun-failed-jobs", path
+            run = self.find(parts[2])
+            if run["id"] in self.denied:
+                raise subprocess.CalledProcessError(1, "gh")
+            if run["id"] in self.raced:
+                run.update(status="queued", run_attempt=run["run_attempt"] + 1)
+                raise subprocess.CalledProcessError(1, "gh")
+            self.rerun.append(run["id"])
+            return None
+        if parts[:2] == ["actions", "workflows"]:
+            assert query["created"].startswith(">="), path
+            listed = [run for run in self.runs if run["workflow"] == parts[2]]
+            return {"workflow_runs": self.page(listed, query)}
+        if parts[-1] == "jobs":
+            assert int(parts[4]) == self.find(parts[2])["run_attempt"], path
+            return {"jobs": self.page(self.jobs[int(parts[2])], query)}
+        if parts[-1] == "annotations":
+            listed = [each for jobs in self.jobs.values() for each in jobs]
+            return [{"message": each["annotation"]} for each in listed if each["id"] == int(parts[1])]
+        if parts[0] == "pulls":
+            owner, branch = query["head"].split(":", 1)
+            return [{"head": {"sha": sha}} for named, sha in self.open_heads
+                    if named == f"{owner}:{branch}"]
+        if "matching-refs" in parts:
+            prefix = "/".join(parts[parts.index("heads") + 1:])
+            return [{"ref": f"refs/heads/{name}"} for name in self.branches if name.startswith(prefix)]
+        if parts[:2] == ["actions", "runs"]:
+            return self.find(parts[2])
+        raise AssertionError(path)
+
+    @staticmethod
+    def page(items, query):
+        size, number = int(query["per_page"]), int(query["page"])
+        return items[(number - 1) * size:number * size]
 
 
-def job(identifier, name, conclusion, ran=True, annotation=""):
-    steps = [{"name": "Set up job", "conclusion": conclusion}] if ran else []
-    return {"id": identifier, "name": name, "conclusion": conclusion, "steps": steps, "annotation": annotation}
+def run(identifier, jobs, **changes):
+    now = datetime.now(timezone.utc)
+    ago = changes.pop("ago", timedelta(minutes=1))
+    return {
+        "id": identifier, "workflow": "ci.yml", "event": "push", "status": "completed",
+        "conclusion": "failure", "run_attempt": 1, "head_branch": "main",
+        "head_sha": f"{identifier:040x}", "head_repository": {"full_name": REPO},
+        "updated_at": (now - ago).strftime("%Y-%m-%dT%H:%M:%SZ"), "jobs": jobs, **changes,
+    }
 
 
-def starved_attempt(base):
-    return {"conclusion": "failure", "jobs": [
-        job(base + 1, "rust", "success"),
-        job(base + 2, "workspace", "success"),
-        job(base + 3, "macos-package", "cancelled", False, STARVED),
-        job(base + 4, "web", "skipped", False),
-        job(base + 5, "publish", "skipped", False),
-    ]}
+def pull(identifier, jobs, **changes):
+    return run(identifier, jobs, **{"event": "pull_request", "head_branch": "feat/x", **changes})
 
 
-PASSED = {"conclusion": "success", "jobs": [job(900, "rust", "success")]}
+class RetryTests(unittest.TestCase):
+    def sweep(self, runs, expected, said="", code=0, **github):
+        fake = GitHub(runs, **github)
+        printed = io.StringIO()
+        with (mock.patch.object(retry, "api", fake.api),
+              mock.patch.dict(os.environ, {"GH_REPO": REPO}),
+              contextlib.redirect_stdout(printed), self.assertRaises(SystemExit) as ended):
+            retry.main()
+        self.assertEqual(fake.rerun, expected, printed.getvalue())
+        self.assertIn(said, printed.getvalue())
+        self.assertEqual(int(ended.exception.code), code)
+
+    def test_every_starved_job_is_retried(self):
+        self.sweep([run(1, LOST_PACKAGE)], [1], "started attempt 2")
+        self.sweep([run(1, LOST_TESTS)], [1])
+        self.sweep([run(1, LOST_PACKAGE, conclusion="cancelled")], [1])
+        self.sweep([run(1, [lost("trend")], workflow="rustdoctor.yml", event="schedule")], [1])
+
+    def test_a_job_that_ran_and_failed_is_never_retried(self):
+        failed = [ran("workspace", "failure"), lost("macos-package"), SUMMARY]
+        self.sweep([run(1, failed)], [], "ended otherwise: workspace")
+        self.sweep([run(1, [ran("rust", "failure"), lost("macos-package")])], [], "ended otherwise: rust")
+        requeued = {**ran("workspace", "failure"), "annotation": STARVED}
+        self.sweep([run(1, [requeued, SUMMARY])], [], "ended otherwise: workspace")
+        replaced = job("macos-package", "cancelled", annotation=SUPERSEDED)
+        self.sweep([run(1, [replaced, SUMMARY])], [], "ended otherwise: macos-package")
+
+    def test_other_endings_are_left_alone(self):
+        self.sweep([run(1, [ran("rust", "success")], conclusion="success")], [], "ended as success")
+        self.sweep([run(1, [], conclusion="startup_failure")], [], "ended as startup_failure")
+        self.sweep([run(1, [ran("rust", "success")])], [], "no job failed")
+
+    def test_retries_slow_down_but_do_not_stop(self):
+        minutes = lambda count: timedelta(minutes=count)
+        self.sweep([run(1, LOST_PACKAGE, run_attempt=3)], [1])
+        self.sweep([run(1, LOST_PACKAGE, run_attempt=4, ago=minutes(59))], [], "next attempt is due")
+        self.sweep([run(1, LOST_PACKAGE, run_attempt=4, ago=minutes(61))], [1], "started attempt 5")
+        self.sweep([run(1, LOST_PACKAGE, run_attempt=49, ago=minutes(61))], [1])
+        self.sweep([run(1, LOST_PACKAGE, run_attempt=50, ago=minutes(61))], [], "no more than 50")
+
+    def test_only_the_newest_build_of_main_is_recovered(self):
+        passed = run(3, [ran("macos-package", "success")], conclusion="success")
+        self.sweep([passed, run(2, LOST_PACKAGE)], [])
+        self.sweep([run(3, LOST_PACKAGE), run(2, LOST_PACKAGE)], [3])
+        without_build = run(3, [job("macos-package", "skipped")], conclusion="success")
+        self.sweep([without_build, run(2, LOST_PACKAGE), run(1, LOST_PACKAGE)], [2])
+
+    def test_an_older_run_never_competes_with_one_still_going(self):
+        for status in ("queued", "in_progress"):
+            going = run(3, [], status=status, conclusion=None)
+            self.sweep([going, run(2, LOST_PACKAGE)], [])
+        going = pull(3, [], status="in_progress", conclusion=None)
+        self.sweep([going, pull(2, LOST_TESTS)], [], open_heads=[("example:feat/x", f"{2:040x}")])
+
+    def test_a_pull_request_is_retried_only_while_it_is_open_at_that_commit(self):
+        starved = pull(5, LOST_TESTS)
+        kept = {"branches": ("main", "feat/x")}
+        self.sweep([starved], [5], open_heads=[("example:feat/x", f"{5:040x}")])
+        self.sweep([starved], [], "nothing open needs", **kept)
+        self.sweep([starved], [], open_heads=[("example:feat/x", "f" * 40)], **kept)
+        self.sweep([starved], [], open_heads=[("fork:feat/x", f"{5:040x}")], **kept)
+        self.sweep([pull(6, LOST_TESTS), starved], [6], open_heads=[("example:feat/x", f"{6:040x}")])
+
+    def test_forks_and_equal_branch_names_are_kept_apart(self):
+        fork = pull(6, LOST_TESTS, head_repository={"full_name": "fork/meridian"})
+        heads = [("fork:feat/x", f"{6:040x}"), ("example:feat/x", f"{5:040x}")]
+        self.sweep([fork, pull(5, LOST_TESTS)], [6, 5], open_heads=heads)
+        gone = pull(6, LOST_TESTS, head_repository=None)
+        self.sweep([gone, pull(5, LOST_TESTS)], [5], open_heads=heads)
+
+    def test_a_deleted_branch_is_not_mistaken_for_a_longer_name(self):
+        manual = run(1, LOST_PACKAGE, event="workflow_dispatch", head_branch="fix")
+        self.sweep([manual], [], "nothing open needs", branches=("fix-more",))
+        self.sweep([manual], [1], branches=("fix", "fix-more"))
+
+    def test_a_retry_someone_else_started_is_fine_but_a_refusal_is_not(self):
+        self.sweep([run(1, LOST_PACKAGE)], [], "was already re-run", raced=[1])
+        other = pull(2, LOST_TESTS)
+        self.sweep([run(3, LOST_PACKAGE), other], [2], "could not be checked", code=1,
+                   denied=[3], open_heads=[("example:feat/x", f"{2:040x}")])
+
+    def test_long_histories_are_read_to_the_end(self):
+        busy = [pull(1000 + n, LOST_TESTS, head_branch=f"b{n}") for n in range(100)]
+        many = [ran(f"job {n}", "success") for n in range(100)]
+        self.sweep([*busy, run(1, [*many, *LOST_PACKAGE])], [1])
 
 
-def check(name, attempts, expected_reruns, reason, tip=SHA, newest=7, package="success"):
-    with tempfile.TemporaryDirectory() as temporary:
-        root = Path(temporary)
-        state = {"package": package, "attempts": attempts, "current": 1, "lag": 0, "reruns": 0, "sha": SHA, "tip": tip, "newest": newest}
-        (root / "state.json").write_text(json.dumps(state))
-        stub = root / "gh"
-        stub.write_text(f"#!{sys.executable}\n" + GITHUB)
-        stub.chmod(0o755)
-        env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", GH_REPO=REPO, CI_RETRY_POLL_SECONDS="0")
-        result = subprocess.run([sys.executable, str(SCRIPT), "7"], env=env,
-                                capture_output=True, text=True, timeout=10)
-        assert result.returncode == 0, (name, result.stdout, result.stderr)
-        reruns = json.loads((root / "state.json").read_text())["reruns"]
-        assert reruns == expected_reruns, (name, reruns, result.stdout)
-        assert reason in result.stdout, (name, result.stdout)
-        print(f"{name}: passed")
+class WorkflowTests(unittest.TestCase):
+    def text(self, name):
+        return (ROOT / ".github/workflows" / name).read_text()
+
+    def test_every_workflow_that_needs_a_mac_is_recovered(self):
+        folder = ROOT / ".github/workflows"
+        needing = {path.name for path in folder.glob("*.yml") if "macos-15" in path.read_text()}
+        self.assertEqual(needing, set(retry.WORKFLOWS))
+        followup = self.text("ci-followup.yml")
+        watched = re.search(r"workflows: \[(.+)\]", followup)[1].split(", ")
+        names = {self.text(name).split("\n", 1)[0].removeprefix("name: ") for name in needing}
+        self.assertEqual(set(watched), names)
+        self.assertRegex(followup, r"- cron: ")
+
+    def test_retries_change_machines_except_where_apple_silicon_is_the_point(self):
+        section = lambda text, name: text.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0]
+        ci = self.text("ci.yml")
+        for text, name in [(ci, "workspace"), (self.text("rustdoctor.yml"), "trend")]:
+            chosen = re.search(r"runs-on: >-\n((?: {6}.+\n)+)", section(text, name))[1]
+            digits = set(re.findall(r"endsWith\(github\.run_attempt, '(\d)'\)", chosen))
+            self.assertEqual(digits, set("02468"), name)
+            self.assertIn("&& 'macos-15-intel' || 'macos-15'", chosen)
+        self.assertIn("runs-on: macos-15\n", section(ci, "macos-package"))
 
 
 if __name__ == "__main__":
-    check("passed run", [PASSED], 0, "the run passed")
-    check("starved package recovers", [starved_attempt(0), PASSED], 1, "the run passed")
-    check("starved twice then recovers", [starved_attempt(0), starved_attempt(10), PASSED], 2, "the run passed")
-    check("starvation persists", [starved_attempt(10 * n) for n in range(4)], 3, "no runner for 4 attempts")
-    reported = starved_attempt(0)
-    reported["jobs"][0] = job(1, "rust", "failure")
-    reported["jobs"][0]["steps"].append({"name": "Verify required CI results", "conclusion": "failure"})
-    check("summary reports runner starvation", [reported, PASSED], 1, "the run passed")
-    check("newer web push leaves release eligible", [reported, PASSED], 1, "the run passed",
-          newest=8, package="skipped")
-    reported["jobs"][1] = job(2, "workspace", "failure")
-    check("summary cannot hide a test failure", [reported, PASSED], 0, "ended otherwise: workspace")
-    real = starved_attempt(0)
-    real["jobs"][0] = job(1, "rust", "failure")
-    check("real failure stays red", [real, PASSED], 0, "ended otherwise: rust")
-    late = starved_attempt(0)
-    late["jobs"][0] = job(1, "rust", "failure", annotation=STARVED)
-    check("requeued job that ran stays red", [late, PASSED], 0, "ended otherwise: rust")
-    superseded = starved_attempt(0)
-    superseded["jobs"][2] = job(3, "macos-package", "cancelled", False, SUPERSEDED)
-    check("other cancel stays red", [superseded, PASSED], 0, "ended otherwise: macos-package")
-    check("newer ci run supersedes", [starved_attempt(0), PASSED], 0, "a newer ci run on main supersedes c914fd5",
-          tip="f" * 40, newest=8)
-    check("newer commit without a ci run still retries", [starved_attempt(0), PASSED], 1, "the run passed", tip="f" * 40)
-    check("deleted branch", [starved_attempt(0), PASSED], 0, "main no longer exists", tip=None)
-    check("starved then real failure", [starved_attempt(0), real], 1, "ended otherwise: rust")
+    unittest.main()

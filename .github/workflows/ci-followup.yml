@@ -2,8 +2,11 @@ name: ci-followup
 
 on:
   workflow_run:
-    workflows: [ci]
+    workflows: [ci, rust-doctor]
     types: [completed]
+  schedule:
+    - cron: '23,53 * * * *'
+  workflow_dispatch:
 
 permissions:
   actions: write
@@ -12,13 +15,13 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ci-followup-${{ github.event.workflow_run.id }}
+  group: ci-followup
   cancel-in-progress: false
 
 jobs:
   followup:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -32,9 +35,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: python3 scripts/prune-ci-caches.py
       - name: Re-run jobs that never got a runner
-        if: ${{ !cancelled() && (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') }}
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-        run: python3 scripts/retry-starved-ci.py "$RUN_ID"
+        run: python3 scripts/retry-starved-ci.py
