@@ -48,7 +48,7 @@ pub struct AppModel {
     pub errors: Vec<String>,
     models: HashMap<String, HashMap<Option<String>, CatalogEntry>>,
     loading: Option<PendingLoad>,
-    refreshing: HashMap<ThreadId, Vec<DomainEvent>>,
+    refreshing: HashMap<ThreadId, PendingLoad>,
     load_error: Option<String>,
     next_load_id: u64,
     activity: HashMap<ThreadId, Activity>,
@@ -206,9 +206,11 @@ impl AppModel {
                 load_id,
                 state,
             } => self.finish_load(thread_id, load_id, *state),
-            ClientUpdate::ThreadActivity { thread_id, state } => {
-                self.finish_activity(thread_id, &state);
-            }
+            ClientUpdate::ThreadActivity {
+                thread_id,
+                load_id,
+                state,
+            } => self.finish_activity(thread_id, load_id, &state),
             ClientUpdate::ThreadLoadFailed {
                 thread_id,
                 load_id,
@@ -396,8 +398,10 @@ impl AppModel {
         if self.deleted.contains(&event.thread_id) {
             return;
         }
-        if let Some(missed) = self.refreshing.get_mut(&event.thread_id) {
-            missed.push(event.clone());
+        if let Some(pending) = self.refreshing.get_mut(&event.thread_id)
+            && Activity::follows(&event)
+        {
+            pending.events.push(event.clone());
         }
         if let Some(seen) = &mut self.listing {
             *seen.entry(event.thread_id.clone()).or_default() |= matches!(

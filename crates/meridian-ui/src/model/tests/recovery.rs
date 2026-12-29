@@ -107,44 +107,70 @@ fn reconnecting_reloads_the_open_thread_and_drops_what_may_have_changed() {
     assert!(model.models("replay").is_none());
 }
 
-fn activity_of(fixture: &Fixture, state: ThreadState) -> ClientUpdate {
+fn activity_of(fixture: &Fixture, load_id: u64, state: ThreadState) -> ClientUpdate {
     ClientUpdate::ThreadActivity {
         thread_id: fixture.thread_id(),
+        load_id,
         state: Box::new(state),
     }
 }
 
-#[test]
-fn busy_threads_in_the_background_are_asked_again_after_a_gap() {
-    let mut background = Fixture::new();
+fn asked_about(commands: &[ClientCommand], wanted: &ThreadId) -> u64 {
+    match commands {
+        [.., ClientCommand::LoadActivity { thread_id, load_id }] if thread_id == wanted => *load_id,
+        other => panic!("{wanted:?} was not asked about: {other:?}"),
+    }
+}
+
+fn busy_in_background(fixture: &mut Fixture) -> (AppModel, u64) {
     let mut idle = Fixture::new();
     let mut model = AppModel::default();
-    model.apply(ClientUpdate::Events(background.create("go")));
+    model.apply(ClientUpdate::Events(fixture.create("go")));
     model.apply(ClientUpdate::Events(idle.create("go")));
     model.apply(ClientUpdate::Events(idle.finish()));
-    let thread_id = background.thread_id();
-    let running = background.state.clone();
-    let asks = |commands: &[ClientCommand]| matches!(commands, [.., ClientCommand::LoadActivity { thread_id: asked }] if *asked == thread_id);
-
     model.apply(ClientUpdate::Disconnected);
     let commands = model.apply(ClientUpdate::Connected);
-    assert!(commands.len() == 1 && asks(&commands), "{commands:?}");
-    assert_eq!(model.thread_status(&thread_id), ThreadStatus::Working);
-
-    let finished = background.finish();
-    model.apply(ClientUpdate::Events(finished));
-    model.apply(activity_of(&background, running.clone()));
+    assert_eq!(commands.len(), 1, "only the busy thread: {commands:?}");
+    let load_id = asked_about(&commands, &fixture.thread_id());
     assert_eq!(
-        model.thread_status(&thread_id),
-        ThreadStatus::Idle,
-        "what arrived while asking wins over the older answer"
+        model.thread_status(&fixture.thread_id()),
+        ThreadStatus::Working
     );
+    (model, load_id)
+}
 
-    model.apply(activity_of(&background, running));
+#[test]
+fn only_the_newest_answer_about_a_background_thread_counts() {
+    let mut background = Fixture::new();
+    let (mut model, first) = busy_in_background(&mut background);
+    let thread_id = background.thread_id();
+    let running = background.state.clone();
+    let second = asked_about(&model.apply(ClientUpdate::ResyncRequired), &thread_id);
+    assert_ne!(second, first);
+    background.finish();
+
+    model.apply(activity_of(&background, first, running.clone()));
+    model.apply(activity_of(&background, second, background.state.clone()));
+    assert_eq!(model.thread_status(&thread_id), ThreadStatus::Idle);
+
+    model.apply(activity_of(&background, second, running));
     assert_eq!(
         model.thread_status(&thread_id),
         ThreadStatus::Idle,
         "an answer nobody waits for is ignored"
     );
     assert_eq!(model.apply(ClientUpdate::ResyncRequired).len(), 1);
+}
+
+#[test]
+fn what_arrives_while_asking_wins_over_an_older_answer() {
+    let mut background = Fixture::new();
+    let (mut model, load_id) = busy_in_background(&mut background);
+    let thread_id = background.thread_id();
+    let running = background.state.clone();
+
+    model.apply(ClientUpdate::Events(background.finish()));
+    model.apply(activity_of(&background, load_id, running));
+
+    assert_eq!(model.thread_status(&thread_id), ThreadStatus::Idle);
 }

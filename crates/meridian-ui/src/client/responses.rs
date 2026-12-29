@@ -25,7 +25,7 @@ pub(super) enum Pending {
     Obsolete,
     Models(String, Option<String>),
     Thread(ThreadId, u64),
-    Activity(ThreadId),
+    Activity(ThreadId, u64),
     WorkspaceBranch(String),
     Folders(String),
     Search(String),
@@ -269,14 +269,15 @@ where
                     notifier.send(ClientUpdate::ProviderChanged(provider_instance_id.clone()));
                 }
             }
-            (ref pending @ Pending::Activity(ref thread_id), Ok(value)) => {
+            (ref pending @ Pending::Activity(ref thread_id, load_id), Ok(value)) => {
                 let update = |state| ClientUpdate::ThreadActivity {
                     thread_id: thread_id.clone(),
+                    load_id,
                     state: Box::new(state),
                 };
                 pending.deliver(value, update, notifier);
             }
-            (Pending::Activity(_), Err(_)) => {}
+            (Pending::Activity(..), Err(_)) => {}
             (pending, Err(message)) => pending.report(message, notifier),
             (Pending::ProjectCreated(project_id), Ok(_)) => {
                 self.call(
@@ -343,7 +344,7 @@ impl Pending {
             Self::AgentProbe => "provider.probeAgent",
             Self::Obsolete => "obsolete request",
             Self::Models(..) => "provider.models",
-            Self::Thread(..) | Self::Activity(_) => "thread.get",
+            Self::Thread(..) | Self::Activity(..) => "thread.get",
             Self::WorkspaceBranch(_) => "workspace.branch",
             Self::Folders(_) => "workspace.folders",
             Self::Search(_) => "search messages",

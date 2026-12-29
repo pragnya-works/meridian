@@ -185,11 +185,11 @@ where
                 )
                 .await?;
             }
-            ClientCommand::LoadActivity { thread_id } => {
+            ClientCommand::LoadActivity { thread_id, load_id } => {
                 self.call(
                     "thread.get",
                     json!({ "thread_id": thread_id }),
-                    Pending::Activity(thread_id),
+                    Pending::Activity(thread_id, load_id),
                 )
                 .await?;
             }

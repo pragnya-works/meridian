@@ -142,6 +142,7 @@ pub enum ClientUpdate {
     Disconnected,
     ThreadActivity {
         thread_id: ThreadId,
+        load_id: u64,
         state: Box<ThreadState>,
     },
     ThreadLoadFailed {
@@ -238,6 +239,7 @@ pub enum ClientCommand {
     },
     LoadActivity {
         thread_id: ThreadId,
+        load_id: u64,
     },
     LoadThread {
         thread_id: ThreadId,

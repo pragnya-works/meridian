@@ -1,4 +1,4 @@
-use super::{AppModel, ThreadStatus};
+use super::{AppModel, PendingLoad, ThreadStatus};
 use crate::client::ClientCommand;
 use meridian_core::domain::{ProviderRequestKind, ThreadState};
 use meridian_core::ids::{RunId, RuntimeRequestId, ThreadId};
@@ -27,6 +27,13 @@ impl Activity {
                 .map(|request| (request.id.clone(), request.kind.clone()))
                 .collect(),
         }
+    }
+
+    pub(super) fn follows(event: &DomainEvent) -> bool {
+        matches!(
+            event.kind,
+            DomainEventKind::RunUpdated { .. } | DomainEventKind::RuntimeRequestUpdated { .. }
+        )
     }
 
     pub(super) fn observe(&mut self, event: &DomainEvent) {
@@ -69,28 +76,52 @@ impl Activity {
 
 impl AppModel {
     pub(super) fn catch_up(&mut self) -> Vec<ClientCommand> {
+        let selected = self.selected_thread.as_ref();
+        let busy = self
+            .activity
+            .iter()
+            .filter(|(thread_id, activity)| {
+                activity.status() != ThreadStatus::Idle && selected != Some(*thread_id)
+            })
+            .map(|(thread_id, _)| thread_id.clone())
+            .collect::<Vec<_>>();
         let mut commands = vec![];
-        for (thread_id, activity) in &self.activity {
-            if activity.status() != ThreadStatus::Idle
-                && self.selected_thread.as_ref() != Some(thread_id)
-            {
-                self.refreshing.insert(thread_id.clone(), vec![]);
-                commands.push(ClientCommand::LoadActivity {
-                    thread_id: thread_id.clone(),
-                });
-            }
+        for thread_id in busy {
+            let load_id = self.next_load_id;
+            self.next_load_id += 1;
+            let pending = PendingLoad {
+                thread_id: thread_id.clone(),
+                id: load_id,
+                events: vec![],
+            };
+            self.refreshing.insert(thread_id.clone(), pending);
+            commands.push(ClientCommand::LoadActivity { thread_id, load_id });
         }
         commands.extend(self.reload_thread());
         commands
     }
 
-    pub(super) fn finish_activity(&mut self, thread_id: ThreadId, state: &ThreadState) {
-        let Some(missed) = self.refreshing.remove(&thread_id) else {
+    pub(super) fn finish_activity(
+        &mut self,
+        thread_id: ThreadId,
+        load_id: u64,
+        state: &ThreadState,
+    ) {
+        if self
+            .refreshing
+            .get(&thread_id)
+            .is_none_or(|pending| pending.id != load_id)
+        {
             return;
-        };
+        }
         let mut activity = Activity::from_state(state);
-        for event in &missed {
-            activity.observe(event);
+        for event in self
+            .refreshing
+            .remove(&thread_id)
+            .into_iter()
+            .flat_map(|pending| pending.events)
+        {
+            activity.observe(&event);
         }
         self.activity.insert(thread_id, activity);
     }
