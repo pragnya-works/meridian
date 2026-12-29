@@ -229,8 +229,8 @@ fn a_discarded_neighbour_does_not_taint_the_real_turn() {
 #[test]
 fn a_neighbour_still_being_recorded_counts_as_sharing_the_folder() {
     let mut case = Case::new();
+    let (project, other, run) = (ProjectId::new(), ThreadId::new(), RunId::new());
     case.turn(|case| {
-        let (project, other, run) = (ProjectId::new(), ThreadId::new(), RunId::new());
         case.store.announce(&Turn {
             project_id: &project,
             workspace_root: case.app.to_str().unwrap(),
@@ -241,5 +241,8 @@ fn a_neighbour_still_being_recorded_counts_as_sharing_the_folder() {
         });
         case.write("a.txt", "agent\n");
     });
+    let early = case.store.preview_revert(case.workspace(), &case.turns);
+    assert!(early.is_err(), "the neighbour may still be writing");
+    case.store.discard_baseline(&project, &other, &run);
     assert_eq!(case.preview(0).warnings, [RevertWarning::SharedFolder]);
 }
