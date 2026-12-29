@@ -126,7 +126,7 @@ fn revision_picker(ui: &mut Ui, revisions: &[&Revision], index: &mut usize) {
         });
 }
 
-pub(crate) fn changed_files(ui: &mut Ui, changes: &TurnChanges, titled: bool) -> Option<String> {
+pub(crate) fn changed_files(ui: &mut Ui, changes: &TurnChanges) -> Option<String> {
     if changes.files.is_empty() {
         gaps(ui, changes);
         if !changes.taken_back.is_empty() {
@@ -145,15 +145,15 @@ pub(crate) fn changed_files(ui: &mut Ui, changes: &TurnChanges, titled: bool) ->
         );
         return None;
     }
-    if titled {
-        band(ui, META, theme::surface(), true, |ui| {
-            let files = match changes.files.len() {
+    band(ui, META, theme::surface(), true, |ui| {
+        ui.add(
+            Label::new(quiet(match changes.files.len() {
                 1 => "1 file changed while the agent was working".into(),
                 count => format!("{count} files changed while the agent was working"),
-            };
-            ui.add(Label::new(quiet(files)).truncate());
-        });
-    }
+            }))
+            .truncate(),
+        );
+    });
     gaps(ui, changes);
     let mut selection = None;
     ScrollArea::vertical()

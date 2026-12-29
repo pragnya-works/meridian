@@ -68,14 +68,18 @@ fn a_worktree_thread_ships_from_review_to_pull_request_in_the_desktop() {
     let branch = format!("meridian/{thread_id}");
 
     desktop.click(Role::Button, "Changed files");
-    desktop.wait_until("the header naming the thread's branch", |desktop| {
-        desktop.shows(&branch)
+    desktop.wait_until("the uncommitted count", |desktop| {
+        desktop.has(Role::Tab, "Pending, 1 file")
     });
-    desktop.pick_scope("Not committed · 1 file");
+    assert!(desktop.has(Role::Tab, "Agent"));
+    assert!(
+        desktop.shows(&branch),
+        "the header names the thread's branch"
+    );
+    desktop.click(Role::Tab, "Pending, 1 file");
     desktop.wait_until("the uncommitted file", |desktop| {
         desktop.has(Role::CheckBox, "Include feature.txt")
     });
-    assert!(desktop.shows("1 file"));
     assert!(
         !desktop.enabled("Commit 1 file"),
         "a commit needs a message"
@@ -104,19 +108,17 @@ fn a_worktree_thread_ships_from_review_to_pull_request_in_the_desktop() {
         "the drafted message is the commit's"
     );
     desktop.wait_until("a clean working tree", |desktop| {
-        desktop.shows("Working tree clean")
+        desktop.shows("Working tree clean") && desktop.has(Role::Tab, "Done, 1 file")
     });
     assert!(desktop.shows(&format!("Committed {}", &sha[..7])));
 
-    desktop.open_scope("Committed · 1 file");
-    assert!(desktop.paints("Saved in Git, but not in main yet"));
-    desktop.click(Role::Button, "Committed · 1 file");
+    desktop.click(Role::Tab, "Done, 1 file");
     desktop.wait_until("the branch comparison", |desktop| {
-        desktop.has(Role::Button, "feature.txt")
+        desktop.shows("1 file saved in Git on this branch, but not in main yet")
     });
     desktop.click(Role::Button, "feature.txt");
     desktop.wait_until("the branch diff of the file", |desktop| {
-        desktop.shows("Committed · vs origin/main")
+        desktop.shows("Done · vs origin/main")
     });
     desktop.click(Role::Button, "Back to changed files");
 
@@ -175,7 +177,10 @@ fn a_rejected_push_stays_on_screen_with_what_to_do_next() {
     } = fixture();
     let branch = format!("meridian/{thread_id}");
     desktop.click(Role::Button, "Changed files");
-    desktop.pick_scope("Not committed · 1 file");
+    desktop.wait_until("the uncommitted count", |desktop| {
+        desktop.has(Role::Tab, "Pending, 1 file")
+    });
+    desktop.click(Role::Tab, "Pending, 1 file");
     desktop.wait_until("the commit message box", |desktop| {
         desktop.has(Role::MultilineTextInput, "Commit message")
     });
@@ -294,7 +299,10 @@ fn a_commit_on_the_default_branch_asks_first_in_the_desktop() {
     } = fixture_isolated(false);
 
     desktop.click(Role::Button, "Changed files");
-    desktop.pick_scope("Not committed · 1 file");
+    desktop.wait_until("the uncommitted count", |desktop| {
+        desktop.has(Role::Tab, "Pending, 1 file")
+    });
+    desktop.click(Role::Tab, "Pending, 1 file");
     desktop.wait_until("the uncommitted file", |desktop| {
         desktop.has(Role::CheckBox, "Include feature.txt")
     });

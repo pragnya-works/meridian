@@ -14,7 +14,7 @@ use egui::{
     Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Sense, Ui, Vec2, pos2, vec2,
 };
 use meridian_core::domain::{InteractionMode, RuntimeMode, Thread};
-use trigger::{Shown, trigger, trigger_as};
+use trigger::trigger;
 pub(crate) use trigger::{popover, popover_id};
 pub(crate) use turn_menu::show as agent_and_model;
 
@@ -128,7 +128,6 @@ pub(crate) fn provider_mark(id: &str) -> PickerMark {
 }
 
 enum Leading {
-    Bare,
     Mark(PickerMark),
     Caution(PickerMark),
 }
@@ -136,23 +135,16 @@ enum Leading {
 impl Leading {
     fn width(&self) -> f32 {
         match self {
-            Self::Bare => 0.0,
             Self::Mark(_) | Self::Caution(_) => widgets::ICON_INLINE + 6.0,
         }
     }
 
     fn paint(self, ui: &mut Ui, rect: Rect, color: Color32) {
         match self {
-            Self::Bare => {}
             Self::Mark(mark) => mark.paint_quiet(ui, rect, color),
             Self::Caution(mark) => mark.paint(ui, rect, theme::warning()),
         }
     }
-}
-
-pub(crate) fn plain_trigger(ui: &mut Ui, name: &str, text: &str) -> Response {
-    let reads = Shown::spoken(name, text);
-    trigger_as(ui, Leading::Bare, reads, Some(LABEL_WIDTH), true)
 }
 
 fn brain_fill(index: usize, count: usize) -> f32 {

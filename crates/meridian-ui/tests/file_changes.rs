@@ -423,7 +423,7 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
         notes.as_str(),
     ];
     desktop.wait_until("every file of the first turn", |desktop| {
-        desktop.window.query_by_label("7 files").is_some()
+        desktop.has(Role::Tab, "Agent, 7 files")
     });
     let mut expected = first_turn.map(str::to_owned).to_vec();
     expected.sort();
@@ -443,7 +443,7 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
     desktop.send("two");
     desktop.settle(2);
     desktop.wait_until("the second turn's files", |desktop| {
-        desktop.window.query_by_label("10 files").is_some()
+        desktop.has(Role::Tab, "Agent, 10 files")
     });
     let mut expected = first_turn
         .iter()
@@ -467,14 +467,14 @@ fn the_turns_list_shows_every_file_a_turn_changed_and_survives_a_restart() {
     desktop.settle(2);
     desktop.click(Role::Button, "Changed files");
     desktop.wait_until("the list after a restart", |desktop| {
-        desktop.window.query_by_label("10 files").is_some()
+        desktop.has(Role::Tab, "Agent, 10 files")
     });
     assert_eq!(desktop.listed(), expected);
 
     desktop.send("worktree");
     desktop.settle(3);
     desktop.wait_until("the worktree's files", |desktop| {
-        desktop.window.query_by_label("12 files").is_some()
+        desktop.has(Role::Tab, "Agent, 12 files")
     });
     let fix = root.canonicalize().unwrap().with_file_name("fix");
     for path in ["README.md", "src/fix.rs"] {
