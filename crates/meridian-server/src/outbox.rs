@@ -347,7 +347,7 @@ impl OutboxWorker {
         let Some(thread) = state.thread.clone() else {
             return Ok(());
         };
-        let never_ran = state.runs.iter().any(|run| {
+        let never_ran = state.every_run().any(|run| {
             run.id == run_id && run.started_at.is_none() && run.status != RunStatus::Completed
         });
         if never_ran {

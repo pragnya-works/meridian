@@ -96,6 +96,11 @@ impl Thread {
     }
 
     pub fn finish(&mut self, run_id: &RunId, files: &[&str]) {
+        self.end(run_id);
+        self.record(run_id, files);
+    }
+
+    pub fn end(&mut self, run_id: &RunId) {
         self.apply(OrchestrationCommand::ProviderTurnFinished {
             command_id: CommandId::new(),
             thread_id: self.id.clone(),
@@ -103,6 +108,9 @@ impl Thread {
             status: TerminalRunStatus::Completed,
             error: None,
         });
+    }
+
+    pub fn record(&mut self, run_id: &RunId, files: &[&str]) {
         self.apply(OrchestrationCommand::CheckpointCaptured {
             command_id: CommandId::new(),
             thread_id: self.id.clone(),
@@ -164,8 +172,8 @@ impl Thread {
         });
     }
 
-    pub fn bind(&mut self, run_id: &RunId) {
-        self.apply(OrchestrationCommand::ProviderSessionBound {
+    pub fn bind_command(&self, run_id: &RunId) -> OrchestrationCommand {
+        OrchestrationCommand::ProviderSessionBound {
             command_id: CommandId::new(),
             thread_id: self.id.clone(),
             session: AgentSession {
@@ -174,7 +182,11 @@ impl Thread {
                 cwd: "/work".into(),
                 run_id: run_id.clone(),
             },
-        });
+        }
+    }
+
+    pub fn bind(&mut self, run_id: &RunId) {
+        self.apply(self.bind_command(run_id));
         let thread = self.state.thread.as_mut().unwrap();
         thread.context_usage = Some(ContextUsage::new(10, Some(100)));
     }

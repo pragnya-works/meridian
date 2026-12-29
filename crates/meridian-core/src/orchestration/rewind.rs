@@ -118,6 +118,7 @@ fn forget_agent(thread: &Thread) -> Thread {
     Thread {
         agent_session: None,
         context_usage: None,
+        queue_paused: false,
         ..thread.clone()
     }
 }

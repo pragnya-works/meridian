@@ -223,6 +223,31 @@ fn an_automatic_title_is_free_to_change_after_its_turns_are_hidden() {
 }
 
 #[test]
+fn a_snapshot_that_arrives_after_its_turn_was_hidden_is_still_recorded() {
+    let mut thread = Thread::new();
+    thread.turn(&["a.txt"]);
+    let last = thread.send();
+    thread.start(&last);
+    thread.end(&last);
+    thread.rewind(&last);
+    thread.record(&last, &["b.txt"]);
+    assert_eq!(thread.state.checkpoints.len(), 1);
+    assert_eq!(thread.state.rewound.checkpoints.len(), 1);
+    thread.undo_rewind();
+    let start = thread.state.rewind_files_start(&last).unwrap();
+    assert_eq!(start.files[0].path, "b.txt");
+}
+
+#[test]
+fn a_late_word_from_the_old_agent_cannot_bring_its_memory_back() {
+    let (mut thread, runs) = three_turns();
+    thread.rewind(&runs[1]);
+    let late = thread.bind_command(&runs[2]);
+    assert_eq!(thread.decide(&late), Err(CommandRejection::RunMissing));
+    assert_eq!(thread.state.thread.as_ref().unwrap().agent_session, None);
+}
+
+#[test]
 fn a_client_that_replays_the_events_sees_the_same_thread() {
     let (mut thread, runs) = three_turns();
     thread.rewind(&runs[1]);
