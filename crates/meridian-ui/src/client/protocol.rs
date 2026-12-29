@@ -140,6 +140,10 @@ pub enum ClientUpdate {
     ResyncRequired,
     ProviderChanged(String),
     Disconnected,
+    ThreadActivity {
+        thread_id: ThreadId,
+        state: Box<ThreadState>,
+    },
     ThreadLoadFailed {
         thread_id: ThreadId,
         load_id: u64,
@@ -230,6 +234,9 @@ pub enum ClientCommand {
     RewindThread(ThreadRewindInput),
     UndoRewind {
         rewind_id: CommandId,
+        thread_id: ThreadId,
+    },
+    LoadActivity {
         thread_id: ThreadId,
     },
     LoadThread {

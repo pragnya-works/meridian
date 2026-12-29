@@ -41,8 +41,13 @@ pub(super) async fn client_worker(
         let (lost, error) = match attempted {
             Ok(socket) => {
                 let since = Instant::now();
-                let replay = std::mem::take(&mut deferred);
-                let ended = session(socket, private_connection, replay, &mut commands, &notifier);
+                let ended = session(
+                    socket,
+                    private_connection,
+                    &mut deferred,
+                    &mut commands,
+                    &notifier,
+                );
                 let Err(error) = ended.await else { break };
                 if since.elapsed() >= STEADY {
                     retry = FIRST_RETRY;
@@ -87,7 +92,7 @@ async fn connect(server_url: &str, master_token: &str) -> Result<Socket, String>
 async fn session(
     socket: Socket,
     private_connection: bool,
-    deferred: Vec<ClientCommand>,
+    deferred: &mut Vec<ClientCommand>,
     commands: &mut tokio_mpsc::UnboundedReceiver<ClientCommand>,
     notifier: &Notifier,
 ) -> Result<(), String> {
@@ -95,11 +100,12 @@ async fn session(
     let mut connection = Connection::new(sink);
     notifier.send(ClientUpdate::Connected);
     connection.refresh().await?;
-    for command in deferred {
+    for command in deferred.iter() {
         connection
-            .execute(command, private_connection, notifier)
+            .execute(command.clone(), private_connection, notifier)
             .await?;
     }
+    deferred.clear();
 
     loop {
         tokio::select! {

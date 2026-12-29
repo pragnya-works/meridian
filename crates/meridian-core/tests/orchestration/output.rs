@@ -62,7 +62,7 @@ fn a_tool_call_keeps_one_copy_of_its_output() {
                 {"type": "diff", "path": "a.rs", "oldText": body, "newText": body},
                 text_block(&elsewhere),
             ],
-            "rawOutput": {"message": text, "output": body, "exitCode": 0, "parts": [text, "ok"]},
+            "rawOutput": {"message": text, "output": body, "exitCode": 0},
         }),
     );
 
@@ -70,7 +70,6 @@ fn a_tool_call_keeps_one_copy_of_its_output() {
     let payload = item.payload.unwrap();
     assert_eq!(payload["rawOutput"]["message"], Value::Null);
     assert_eq!(payload["rawOutput"]["output"], Value::Null);
-    assert_eq!(payload["rawOutput"]["parts"], json!([null, "ok"]));
     assert_eq!(payload["rawOutput"]["exitCode"], 0);
     assert_eq!(payload["content"][0]["content"]["text"], Value::Null);
     assert_eq!(payload["content"][0]["content"]["type"], "text");
@@ -133,7 +132,7 @@ fn a_later_update_is_trimmed_against_the_text_the_item_already_has() {
 #[test]
 fn trimming_an_already_trimmed_item_changes_nothing() {
     let text = "x".repeat(4_000);
-    let mut item = record(Some(&text), json!({"rawOutput": [text, {"log": text}]}));
+    let mut item = record(Some(&text), json!({"rawOutput": {"log": text}}));
     let once = item.clone();
     item.shed_repeated_output();
     assert_eq!(item, once);

@@ -1,6 +1,7 @@
-use super::ThreadStatus;
+use super::{AppModel, ThreadStatus};
+use crate::client::ClientCommand;
 use meridian_core::domain::{ProviderRequestKind, ThreadState};
-use meridian_core::ids::{RunId, RuntimeRequestId};
+use meridian_core::ids::{RunId, RuntimeRequestId, ThreadId};
 use meridian_core::orchestration::{DomainEvent, DomainEventKind};
 use std::collections::{HashMap, HashSet};
 
@@ -63,5 +64,34 @@ impl Activity {
         } else {
             ThreadStatus::Idle
         }
+    }
+}
+
+impl AppModel {
+    pub(super) fn catch_up(&mut self) -> Vec<ClientCommand> {
+        let mut commands = vec![];
+        for (thread_id, activity) in &self.activity {
+            if activity.status() != ThreadStatus::Idle
+                && self.selected_thread.as_ref() != Some(thread_id)
+            {
+                self.refreshing.insert(thread_id.clone(), vec![]);
+                commands.push(ClientCommand::LoadActivity {
+                    thread_id: thread_id.clone(),
+                });
+            }
+        }
+        commands.extend(self.reload_thread());
+        commands
+    }
+
+    pub(super) fn finish_activity(&mut self, thread_id: ThreadId, state: &ThreadState) {
+        let Some(missed) = self.refreshing.remove(&thread_id) else {
+            return;
+        };
+        let mut activity = Activity::from_state(state);
+        for event in &missed {
+            activity.observe(event);
+        }
+        self.activity.insert(thread_id, activity);
     }
 }

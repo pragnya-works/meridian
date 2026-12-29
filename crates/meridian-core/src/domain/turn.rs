@@ -187,15 +187,9 @@ impl Run {
 const REPEATED_OUTPUT_BYTES: usize = 1024;
 
 fn shed(value: &mut Value, text: &str) {
-    match value {
-        Value::String(copy)
-            if copy.len() >= REPEATED_OUTPUT_BYTES && text.contains(copy.as_str()) =>
-        {
-            *value = Value::Null;
-        }
-        Value::Array(values) => values.iter_mut().for_each(|value| shed(value, text)),
-        Value::Object(fields) => fields.values_mut().for_each(|value| shed(value, text)),
-        _ => {}
+    let repeats = |copy: &str| copy.len() >= REPEATED_OUTPUT_BYTES && text.contains(copy);
+    if value.as_str().is_some_and(repeats) {
+        *value = Value::Null;
     }
 }
 
@@ -257,8 +251,12 @@ impl TurnItem {
         let (Some(text), Some(Value::Object(payload))) = (&self.text, &mut self.payload) else {
             return;
         };
-        if let Some(raw) = payload.get_mut("rawOutput") {
-            shed(raw, text);
+        match payload.get_mut("rawOutput") {
+            Some(Value::Object(fields)) => {
+                fields.values_mut().for_each(|value| shed(value, text));
+            }
+            Some(raw) => shed(raw, text),
+            None => {}
         }
         let blocks = payload.get_mut("content").and_then(Value::as_array_mut);
         for block in blocks.into_iter().flatten() {

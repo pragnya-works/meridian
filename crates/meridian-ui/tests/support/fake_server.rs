@@ -34,11 +34,11 @@ pub async fn serve() -> (String, mpsc::UnboundedReceiver<Request>) {
 }
 
 async fn connection(mut stream: TcpStream, requests: mpsc::UnboundedSender<Request>) {
-    let mut start = [0; 4];
-    while stream.peek(&mut start).await.unwrap() < start.len() {
-        tokio::task::yield_now().await;
+    let mut start = [0; 1];
+    if stream.peek(&mut start).await.unwrap() == 0 {
+        return;
     }
-    if &start == b"POST" {
+    if start == *b"P" {
         let mut head = Vec::new();
         while !head.ends_with(b"\r\n\r\n") {
             head.push(stream.read_u8().await.unwrap());

@@ -48,6 +48,7 @@ pub struct AppModel {
     pub errors: Vec<String>,
     models: HashMap<String, HashMap<Option<String>, CatalogEntry>>,
     loading: Option<PendingLoad>,
+    refreshing: HashMap<ThreadId, Vec<DomainEvent>>,
     load_error: Option<String>,
     next_load_id: u64,
     activity: HashMap<ThreadId, Activity>,
@@ -69,6 +70,7 @@ impl Default for AppModel {
             errors: vec![],
             models: HashMap::new(),
             loading: None,
+            refreshing: HashMap::new(),
             load_error: None,
             next_load_id: 1,
             activity: HashMap::new(),
@@ -91,9 +93,8 @@ impl AppModel {
                 self.connection = ConnectionState::Connected;
                 self.listing = Some(HashMap::new());
                 if returning {
-                    self.activity.clear();
                     self.models.clear();
-                    return self.reload_thread();
+                    return self.catch_up();
                 }
             }
             ClientUpdate::Disconnected => self.connection = ConnectionState::Disconnected,
@@ -205,6 +206,9 @@ impl AppModel {
                 load_id,
                 state,
             } => self.finish_load(thread_id, load_id, *state),
+            ClientUpdate::ThreadActivity { thread_id, state } => {
+                self.finish_activity(thread_id, &state);
+            }
             ClientUpdate::ThreadLoadFailed {
                 thread_id,
                 load_id,
@@ -218,7 +222,7 @@ impl AppModel {
             ClientUpdate::ResyncRequired => {
                 self.listing = Some(HashMap::new());
                 let mut commands = vec![ClientCommand::Refresh];
-                commands.extend(self.reload_thread());
+                commands.extend(self.catch_up());
                 return commands;
             }
         }
@@ -377,10 +381,11 @@ impl AppModel {
             for event in &pending.events {
                 state.apply(event);
             }
-            self.push_error(format!("Couldn’t reload the thread: {message}"));
-        } else {
-            self.load_error = Some(message);
+            self.push_error(format!(
+                "Couldn’t reload the thread. Select it again to retry. {message}"
+            ));
         }
+        self.load_error = Some(message);
     }
 
     fn apply_event(&mut self, event: DomainEvent) {
@@ -390,6 +395,9 @@ impl AppModel {
         }
         if self.deleted.contains(&event.thread_id) {
             return;
+        }
+        if let Some(missed) = self.refreshing.get_mut(&event.thread_id) {
+            missed.push(event.clone());
         }
         if let Some(seen) = &mut self.listing {
             *seen.entry(event.thread_id.clone()).or_default() |= matches!(
@@ -423,6 +431,7 @@ impl AppModel {
     fn forget_thread(&mut self, thread_id: ThreadId) {
         self.threads.retain(|thread| thread.id != thread_id);
         self.activity.remove(&thread_id);
+        self.refreshing.remove(&thread_id);
         if self.selected_thread.as_ref() == Some(&thread_id) {
             self.clear_thread_selection();
         }

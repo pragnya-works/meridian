@@ -1,10 +1,10 @@
 #[cfg(test)]
 mod api_key_gate_tests;
+#[cfg(test)]
+mod connection_tests;
 mod endpoints;
 mod execute;
 mod git;
-#[cfg(test)]
-mod limit_tests;
 mod offline;
 mod protocol;
 mod receive;

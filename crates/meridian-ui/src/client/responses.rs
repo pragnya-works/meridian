@@ -25,6 +25,7 @@ pub(super) enum Pending {
     Obsolete,
     Models(String, Option<String>),
     Thread(ThreadId, u64),
+    Activity(ThreadId),
     WorkspaceBranch(String),
     Folders(String),
     Search(String),
@@ -181,21 +182,6 @@ where
                 let result = result.and_then(decode);
                 notifier.send(ClientUpdate::MessagesFound { query, result });
             }
-            (
-                Pending::ProjectCreated(project_id) | Pending::Projects(Some(project_id)),
-                Err(message),
-            ) => {
-                notifier.send(ClientUpdate::ProjectCreationFailed {
-                    project_id,
-                    message,
-                });
-            }
-            (Pending::ProjectDeleted(project_id), Err(message)) => {
-                notifier.send(ClientUpdate::ProjectDeletionFailed {
-                    project_id,
-                    message,
-                });
-            }
             (Pending::ProjectDeleted(project_id), Ok(_)) => {
                 notifier.send(ClientUpdate::ProjectDeleted(project_id));
                 self.call("project.list", json!({}), Pending::Projects(None))
@@ -279,10 +265,19 @@ where
                 pending.deliver(value, ClientUpdate::Providers, notifier);
             }
             (ref pending @ Pending::ProvidersChanged(ref provider_instance_id), Ok(value)) => {
-                pending.deliver(value, ClientUpdate::Providers, notifier);
-                notifier.send(ClientUpdate::ProviderChanged(provider_instance_id.clone()));
+                if pending.deliver(value, ClientUpdate::Providers, notifier) {
+                    notifier.send(ClientUpdate::ProviderChanged(provider_instance_id.clone()));
+                }
             }
-            (pending, Err(message)) => pending.report(&message, notifier),
+            (ref pending @ Pending::Activity(ref thread_id), Ok(value)) => {
+                let update = |state| ClientUpdate::ThreadActivity {
+                    thread_id: thread_id.clone(),
+                    state: Box::new(state),
+                };
+                pending.deliver(value, update, notifier);
+            }
+            (Pending::Activity(_), Err(_)) => {}
+            (pending, Err(message)) => pending.report(message, notifier),
             (Pending::ProjectCreated(project_id), Ok(_)) => {
                 self.call(
                     "project.list",
@@ -303,18 +298,33 @@ impl Pending {
         value: Value,
         update: impl FnOnce(T) -> ClientUpdate,
         notifier: &Notifier,
-    ) {
+    ) -> bool {
         match decode(value) {
-            Ok(decoded) => notifier.send(update(decoded)),
-            Err(message) => self.report(&message, notifier),
+            Ok(decoded) => {
+                notifier.send(update(decoded));
+                true
+            }
+            Err(message) => {
+                self.report(message, notifier);
+                false
+            }
         }
     }
 
-    fn report(&self, message: &str, notifier: &Notifier) {
-        notifier.send(ClientUpdate::Error(format!(
-            "{}: {message}",
-            self.describe()
-        )));
+    fn report(&self, message: String, notifier: &Notifier) {
+        notifier.send(match self {
+            Self::ProjectCreated(project_id) | Self::Projects(Some(project_id)) => {
+                ClientUpdate::ProjectCreationFailed {
+                    project_id: project_id.clone(),
+                    message,
+                }
+            }
+            Self::ProjectDeleted(project_id) => ClientUpdate::ProjectDeletionFailed {
+                project_id: project_id.clone(),
+                message,
+            },
+            _ => ClientUpdate::Error(format!("{}: {message}", self.describe())),
+        });
     }
 
     fn describe(&self) -> &'static str {
@@ -333,7 +343,7 @@ impl Pending {
             Self::AgentProbe => "provider.probeAgent",
             Self::Obsolete => "obsolete request",
             Self::Models(..) => "provider.models",
-            Self::Thread(..) => "thread.get",
+            Self::Thread(..) | Self::Activity(_) => "thread.get",
             Self::WorkspaceBranch(_) => "workspace.branch",
             Self::Folders(_) => "workspace.folders",
             Self::Search(_) => "search messages",

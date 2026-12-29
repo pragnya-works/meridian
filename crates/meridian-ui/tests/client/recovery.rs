@@ -155,6 +155,20 @@ fn work_done_offline_is_answered_and_terminals_follow_the_reconnect() {
         live.orchestration.terminal_input(input).is_err(),
         "the terminal closed offline is closed on the server too"
     );
+    disconnect(&mut live.desktop, &proxy);
+    live.desktop.click("Terminal");
+    until(
+        &mut live.desktop,
+        "the offline open to be refused",
+        |update| matches!(update, ClientUpdate::TerminalOpened { result: Err(_), .. }),
+    );
+    proxy.restore();
+    until(
+        &mut live.desktop,
+        "the waiting terminal to open",
+        |update| matches!(update, ClientUpdate::TerminalOpened { result: Ok(_), .. }),
+    );
+    live.desktop.window.get_by_label("Live");
     drop(live.desktop);
     live.runtime.block_on(live.server.shutdown()).unwrap();
 }
