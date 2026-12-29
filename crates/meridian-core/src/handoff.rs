@@ -70,17 +70,35 @@ pub fn conversation(
         .as_ref()
         .is_some_and(|thread| thread.forked_from.is_some())
         || state.runs.iter().any(Run::is_inherited);
+    let rewound = !state.rewound.is_empty();
+    let left_behind =
+        state.rewound.checkpoints.iter().any(|checkpoint| {
+            !checkpoint.files.is_empty() && state.reverted_by(checkpoint).is_none()
+        });
     let restored = if forked {
         "The user branched this conversation off another one, so your session does not have it. \
          These are the earlier turns, oldest first. The files were not rewound with it and may \
          hold changes made after these turns. A path in the record may point into the original \
          conversation's folder; use the matching file in your current working directory instead."
+    } else if rewound && left_behind {
+        "The user rewound this conversation to an earlier message, so your session does not \
+         have it. These are the earlier turns, oldest first. The files may still hold changes \
+         made by the turns that were removed."
     } else {
         "Meridian is restoring this conversation from its own record because your session does \
          not have it. These are the earlier turns, oldest first."
     };
-    let history =
-        transcript(state, run_id, Since::Start, budget, files).map(|body| wrap(restored, &body));
+    let history = transcript(state, run_id, Since::Start, budget, files)
+        .map(|body| wrap(restored, &body))
+        .or_else(|| {
+            left_behind.then(|| {
+                format!(
+                    "{OPEN}\nThe user rewound this conversation to its start. The files may \
+                     still hold changes made by the turns that were removed, so check them before \
+                     relying on them.\n{CLOSE}"
+                )
+            })
+        });
     Conversation {
         session_id: session.map(|session| session.session_id.clone()),
         history: tell(history, None),

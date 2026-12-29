@@ -6,8 +6,10 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use meridian_core::domain::{
     Checkpoint, CheckpointFile, CheckpointStatus, RewindPhase, ThreadState,
 };
-use meridian_core::ids::{CheckpointId, CommandId, RunId, ThreadId};
-use meridian_core::orchestration::{OrchestrationCommand, Orchestrator, RewindFiles};
+use meridian_core::ids::{CheckpointId, CommandId, MessageId, RunId, ThreadId};
+use meridian_core::orchestration::{
+    OrchestrationCommand, Orchestrator, RewindFiles, TerminalRunStatus,
+};
 use meridian_ui::client::{ClientCommand, ClientUpdate};
 
 fn changed_files(state: &mut ThreadState, turn: usize) {
@@ -113,12 +115,12 @@ fn rewinding_a_message_puts_it_back_in_the_composer_and_undo_takes_it_out() {
         matches!(&commands[..], [ClientCommand::UndoRewind { .. }]),
         "{commands:?}"
     );
-    assert_eq!(composer(&stage), "", "the untouched message leaves again");
     let command = OrchestrationCommand::ThreadRewindUndo {
         command_id: CommandId::new(),
         thread_id: stage.thread.id.clone(),
     };
     carry_out(&mut stage, command);
+    assert_eq!(composer(&stage), "", "the untouched message leaves again");
     stage.window.get_by_label("second answer");
     assert!(
         stage
@@ -245,4 +247,72 @@ fn files_on_their_way_hold_back_undo_and_say_so() {
     stage.window.get_by_label("second answer");
     let rewind = state(&mut stage).thread.clone().unwrap().rewind.unwrap();
     assert_eq!(rewind.phase, RewindPhase::RevertingFiles);
+}
+
+#[test]
+fn rewinding_further_swaps_the_untouched_message_for_the_earlier_one() {
+    let mut stage = Stage::new();
+    let (first, second) = (stage.runs[0].clone(), stage.runs[1].clone());
+    choose(&mut stage, "Rewind conversation");
+    server_rewinds(&mut stage, &second);
+    assert_eq!(composer(&stage), "two");
+    choose(&mut stage, "Rewind conversation");
+    server_rewinds(&mut stage, &first);
+    assert_eq!(composer(&stage), "one");
+}
+
+#[test]
+fn a_refused_undo_keeps_the_message_in_the_composer() {
+    let mut stage = Stage::new();
+    let second = stage.runs[1].clone();
+    choose(&mut stage, "Rewind conversation");
+    server_rewinds(&mut stage, &second);
+    stage.click_last("Undo rewind");
+    assert_eq!(
+        composer(&stage),
+        "two",
+        "nothing moves until the server does"
+    );
+}
+
+#[test]
+fn queued_messages_that_never_ran_are_not_counted_as_turns() {
+    let mut stage = Stage::with(|shell, _| {
+        let state = shell.model.thread.as_mut().unwrap();
+        super::forks::turn(state, "three", None);
+        let working = state.runs.last().unwrap().id.clone();
+        let thread_id = state.thread.as_ref().unwrap().id.clone();
+        for command in [OrchestrationCommand::MessageDispatch {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            message_id: MessageId::new(),
+            text: "never".into(),
+            attachments: vec![],
+            output_schema: None,
+        }] {
+            let decision = Orchestrator::decide(state, &command, now()).unwrap();
+            decision.events.iter().for_each(|event| state.apply(event));
+        }
+        let queued = state.runs.last().unwrap().id.clone();
+        for command in [
+            OrchestrationCommand::RunCancelQueued {
+                command_id: CommandId::new(),
+                thread_id: thread_id.clone(),
+                run_id: queued,
+            },
+            OrchestrationCommand::ProviderTurnFinished {
+                command_id: CommandId::new(),
+                thread_id,
+                run_id: working,
+                status: TerminalRunStatus::Completed,
+                error: None,
+            },
+        ] {
+            let decision = Orchestrator::decide(state, &command, now()).unwrap();
+            decision.events.iter().for_each(|event| state.apply(event));
+        }
+    });
+    let second = stage.runs[1].clone();
+    server_rewinds(&mut stage, &second);
+    stage.window.get_by_label_contains("Rewound past 2 turns");
 }

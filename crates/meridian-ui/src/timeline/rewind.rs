@@ -81,7 +81,7 @@ pub(crate) fn banner(ui: &mut Ui, state: &ThreadState, ready: bool) -> bool {
                 .runs
                 .iter()
                 .filter(|run| run.rewound_by() == Some(rewind.id.as_str()))
-                .filter(|run| run.steered_into().is_none())
+                .filter(|run| run.steered_into().is_none() && run.started_at.is_some())
                 .count();
             match turns {
                 1 => "Rewound past 1 turn. Send a message to keep it this way.".to_owned(),

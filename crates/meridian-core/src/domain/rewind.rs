@@ -109,6 +109,11 @@ impl ThreadState {
         );
     }
 
+    pub fn without_rewound(mut self) -> Self {
+        self.rewound = Rewound::default();
+        self
+    }
+
     pub fn every_run(&self) -> impl Iterator<Item = &Run> + Clone {
         self.runs.iter().chain(&self.rewound.runs)
     }

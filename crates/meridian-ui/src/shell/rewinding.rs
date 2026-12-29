@@ -19,6 +19,13 @@ pub(super) struct HandedBack {
     thread_id: ThreadId,
     text: String,
     files: usize,
+    undoing: bool,
+}
+
+impl HandedBack {
+    fn untouched(&self, draft: &Draft) -> bool {
+        draft.text == self.text && (draft.is_preparing() || draft.files.len() == self.files)
+    }
 }
 
 impl Shell {
@@ -64,18 +71,34 @@ impl Shell {
         self.outbox.push(ClientCommand::UndoRewind {
             thread_id: thread_id.clone(),
         });
-        let Some(handed) = self
-            .view
-            .handed_back
-            .take_if(|handed| handed.thread_id == *thread_id)
-        else {
+        if let Some(handed) = &mut self.view.handed_back
+            && handed.thread_id == *thread_id
+        {
+            handed.undoing = true;
+        }
+    }
+
+    fn take_back_undone_message(&mut self) {
+        let Some(state) = self.model.thread.as_ref() else {
             return;
         };
-        let key = ComposerKey::Thread(handed.thread_id);
-        let untouched = self.view.composers.get(&key).is_some_and(|draft| {
-            draft.text == handed.text && (draft.is_preparing() || draft.files.len() == handed.files)
-        });
-        if untouched {
+        let undone = |handed: &mut HandedBack| {
+            handed.undoing
+                && state
+                    .thread
+                    .as_ref()
+                    .is_some_and(|thread| thread.id == handed.thread_id && thread.rewind.is_none())
+        };
+        let Some(handed) = self.view.handed_back.take_if(undone) else {
+            return;
+        };
+        let key = ComposerKey::Thread(handed.thread_id.clone());
+        if self
+            .view
+            .composers
+            .get(&key)
+            .is_some_and(|draft| handed.untouched(draft))
+        {
             self.view.composers.remove(&key);
         }
     }
@@ -102,6 +125,7 @@ impl Shell {
     }
 
     pub(super) fn hand_back_rewound_message(&mut self, context: &egui::Context) {
+        self.take_back_undone_message();
         let Some(rewinding) = &self.view.rewinding else {
             return;
         };
@@ -131,7 +155,14 @@ impl Shell {
             .and_then(|run| run.trigger_message_id.as_ref())
             .and_then(|id| state.rewound.messages.iter().find(|m| m.id == *id));
         let key = ComposerKey::Thread(rewinding.thread_id.clone());
-        let free = self.view.composers.get(&key).is_none_or(Draft::is_empty);
+        let handed = self
+            .view
+            .handed_back
+            .as_ref()
+            .filter(|handed| handed.thread_id == rewinding.thread_id);
+        let free = self.view.composers.get(&key).is_none_or(|draft| {
+            draft.is_empty() || handed.is_some_and(|handed| handed.untouched(draft))
+        });
         if let Some(message) = message.filter(|_| free) {
             let files = (!message.attachments.is_empty())
                 .then(|| self.preview_jobs.reopen(context, message, &self.image_jobs));
@@ -139,6 +170,7 @@ impl Shell {
                 thread_id: rewinding.thread_id.clone(),
                 text: message.text.clone(),
                 files: message.attachments.len(),
+                undoing: false,
             });
             let draft = Draft::reopened(message.text.clone(), files);
             self.view.composers.insert(key, draft);

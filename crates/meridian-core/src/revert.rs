@@ -179,7 +179,7 @@ impl ThreadState {
         &self,
         checkpoint: &Checkpoint,
     ) -> impl Iterator<Item = (&Checkpoint, &FileRevert)> {
-        self.checkpoints.iter().filter_map(move |start| {
+        self.every_checkpoint().filter_map(move |start| {
             let revert = start.revert_in_effect()?;
             let covers = start.id == checkpoint.id
                 || (start.ordinal < checkpoint.ordinal

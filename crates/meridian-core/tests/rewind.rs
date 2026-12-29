@@ -4,6 +4,7 @@ mod files;
 mod thread;
 
 use meridian_core::domain::{RewindPhase, RunStatus, ThreadState};
+use meridian_core::handoff::conversation;
 use meridian_core::ids::{CommandId, RunId};
 use meridian_core::orchestration::{
     CommandRejection, EffectIntent, OrchestrationCommand, Orchestrator,
@@ -245,6 +246,39 @@ fn a_late_word_from_the_old_agent_cannot_bring_its_memory_back() {
     let late = thread.bind_command(&runs[2]);
     assert_eq!(thread.decide(&late), Err(CommandRejection::RunMissing));
     assert_eq!(thread.state.thread.as_ref().unwrap().agent_session, None);
+}
+
+#[test]
+fn a_new_session_is_told_when_removed_turns_left_files_behind() {
+    let told = |thread: &mut Thread| {
+        let next = thread.send();
+        let cwd = "/work";
+        let files = Default::default();
+        conversation(&thread.state, &next, "agent", cwd, &files).history
+    };
+    let (mut thread, runs) = three_turns();
+    thread.rewind(&runs[1]);
+    let history = told(&mut thread).unwrap();
+    assert!(history.contains("rewound this conversation"), "{history}");
+    assert!(history.contains("may still hold"), "{history}");
+
+    let (mut thread, runs) = three_turns();
+    thread.rewind(&runs[0]);
+    let history = told(&mut thread).unwrap();
+    assert!(history.contains("may still hold"), "{history}");
+
+    let (mut thread, runs) = three_turns();
+    let checkpoint = thread.state.checkpoints[0].id.clone();
+    thread.request_revert(&checkpoint);
+    thread.settle(&checkpoint, Thread::finished(&["1.txt"]));
+    thread.rewind(&runs[0]);
+    let history = told(&mut thread);
+    assert!(
+        history
+            .as_deref()
+            .is_none_or(|text| !text.contains("may still hold")),
+        "{history:?}"
+    );
 }
 
 #[test]

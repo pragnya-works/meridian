@@ -125,7 +125,7 @@ impl McpServer {
             .load_thread(thread_id)
             .await
             .map_err(|error| error.to_string())?;
-        serde_json::to_value(state).map_err(|error| error.to_string())
+        serde_json::to_value(state.without_rewound()).map_err(|error| error.to_string())
     }
 
     async fn message_send(&self, arguments: Value) -> Result<Value, String> {
@@ -190,7 +190,7 @@ impl McpServer {
             "threadId": thread_id,
             "messageId": message_id,
             "completed": true,
-            "thread": state,
+            "thread": state.without_rewound(),
         }))
     }
 
