@@ -8,6 +8,8 @@ mod fork;
 mod ordering;
 #[path = "store/outbox.rs"]
 mod outbox;
+#[path = "store/rewind.rs"]
+mod rewind;
 #[path = "store/streamed.rs"]
 mod streamed;
 
@@ -327,4 +329,61 @@ async fn the_text_of_an_item_is_kept_once() {
         .text
         .clone();
     assert_eq!(text.as_deref(), Some("write durable state"));
+}
+
+#[tokio::test]
+async fn a_legacy_writer_cannot_erase_a_rewind_but_an_explicit_undo_can() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("state.sqlite");
+    let id = ThreadId::new();
+    let store = Store::open(&database).await.unwrap();
+    let append = async |command: OrchestrationCommand| {
+        let state = store.load_thread(id.clone()).await.unwrap();
+        let decision = Orchestrator::decide(&state, &command, now()).unwrap();
+        store.append_command(command, decision).await.unwrap();
+    };
+    append(create_command(id.clone())).await;
+    let run = store.load_thread(id.clone()).await.unwrap().runs[0]
+        .id
+        .clone();
+    append(OrchestrationCommand::ProviderTurnFinished {
+        command_id: CommandId::new(),
+        thread_id: id.clone(),
+        run_id: run.clone(),
+        status: meridian_core::orchestration::TerminalRunStatus::Completed,
+        error: None,
+    })
+    .await;
+    let rewind_id = CommandId::new();
+    append(OrchestrationCommand::ThreadRewind {
+        command_id: rewind_id.clone(),
+        thread_id: id.clone(),
+        run_id: run,
+        files: None,
+    })
+    .await;
+    let path = database.clone();
+    tokio::task::spawn_blocking(move || {
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let error = connection.execute("UPDATE projection_threads SET title='legacy',payload_json=json_remove(payload_json,'$.rewind')", []).unwrap_err();
+        assert!(error.to_string().contains("supports thread rewind"),"{error}");
+    }).await.unwrap();
+    let saved = store.load_thread(id.clone()).await.unwrap();
+    assert_eq!(saved.rewound.runs.len(), 1);
+    assert_eq!(saved.thread.unwrap().rewind.unwrap().id, rewind_id);
+    append(OrchestrationCommand::ThreadRewindUndo {
+        command_id: CommandId::new(),
+        thread_id: id.clone(),
+        rewind_id,
+    })
+    .await;
+    drop(store);
+    let reopened = Store::open(database)
+        .await
+        .unwrap()
+        .load_thread(id)
+        .await
+        .unwrap();
+    assert_eq!(reopened.runs.len(), 1);
+    assert!(reopened.thread.unwrap().rewind.is_none());
 }

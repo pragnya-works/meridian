@@ -6,8 +6,15 @@ use egui::{
     ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 use meridian_core::domain::{Checkpoint, ThreadState};
-use meridian_core::ids::{CheckpointId, ThreadId};
-use meridian_core::revert::{FileChange, KeptFile, KeptReason, PlannedFile, RevertPreview};
+use meridian_core::ids::{CheckpointId, RunId, ThreadId};
+use meridian_core::orchestration::RewindFiles;
+use meridian_core::revert::{FileChange, KeptFile, PlannedFile, RevertPreview};
+use meridian_server::transport::ThreadRewindInput;
+
+mod wording;
+
+pub(crate) use wording::reason;
+use wording::{confirmation, lost_connection, summary, title, warnings};
 
 const WIDTH: f32 = 520.0;
 const ROW: f32 = 32.0;
@@ -15,6 +22,7 @@ const VISIBLE_ROWS: f32 = 8.5;
 const VISIBLE_KEPT_ROWS: f32 = 3.5;
 const FEWEST_ROWS: f32 = 2.5;
 const INSET: f32 = 12.0;
+const NOTE: f32 = 28.0;
 
 fn visible_rows(ui: &Ui, most: f32, rest: f32) -> f32 {
     let room = ui.ctx().content_rect().height() - rest;
@@ -24,6 +32,7 @@ fn visible_rows(ui: &Ui, most: f32, rest: f32) -> f32 {
 pub struct RevertDialog {
     thread_id: ThreadId,
     checkpoint_id: CheckpointId,
+    rewind: Option<RunId>,
     expected: usize,
     review: Review,
 }
@@ -43,11 +52,57 @@ impl RevertDialog {
         let dialog = Self {
             thread_id: checkpoint.thread_id.clone(),
             checkpoint_id: checkpoint.id.clone(),
+            rewind: None,
             expected: checkpoint.files.len(),
             review: Review::Loading,
         };
         commands.push(dialog.load());
         dialog
+    }
+
+    pub(crate) fn open_for_rewind(
+        checkpoint: &Checkpoint,
+        run_id: &RunId,
+        commands: &mut Vec<ClientCommand>,
+    ) -> Self {
+        Self {
+            rewind: Some(run_id.clone()),
+            ..Self::open(checkpoint, commands)
+        }
+    }
+
+    fn confirmed(&self, preview: &RevertPreview) -> ClientCommand {
+        let (thread_id, checkpoint_id) = (self.thread_id.clone(), self.checkpoint_id.clone());
+        let plan = preview.plan.clone();
+        match &self.rewind {
+            None => ClientCommand::RevertFiles {
+                thread_id,
+                checkpoint_id,
+                plan,
+            },
+            Some(run_id) => ClientCommand::RewindThread(ThreadRewindInput {
+                thread_id,
+                run_id: run_id.clone(),
+                files: (!preview.files.is_empty()).then_some(RewindFiles {
+                    checkpoint_id,
+                    plan,
+                }),
+            }),
+        }
+    }
+
+    fn requested(&mut self, result: &Result<(), String>) -> bool {
+        let Review::Ready { pending, error, .. } = &mut self.review else {
+            return true;
+        };
+        match result {
+            Ok(()) => false,
+            Err(message) => {
+                *pending = false;
+                *error = Some(message.clone());
+                true
+            }
+        }
     }
 
     fn load(&self) -> ClientCommand {
@@ -75,17 +130,13 @@ impl RevertDialog {
             ClientUpdate::RevertRequested {
                 checkpoint_id,
                 result,
-            } if *checkpoint_id == self.checkpoint_id => {
-                let Review::Ready { pending, error, .. } = &mut self.review else {
-                    return true;
-                };
-                match result {
-                    Ok(()) => return false,
-                    Err(message) => {
-                        *pending = false;
-                        *error = Some(message.clone());
-                    }
-                }
+            } if *checkpoint_id == self.checkpoint_id && self.rewind.is_none() => {
+                return self.requested(result);
+            }
+            ClientUpdate::ThreadRewound { thread_id, result }
+                if *thread_id == self.thread_id && self.rewind.is_some() =>
+            {
+                return self.requested(result);
             }
             ClientUpdate::Disconnected => match &mut self.review {
                 Review::Loading => {
@@ -93,11 +144,7 @@ impl RevertDialog {
                 }
                 Review::Ready { pending, error, .. } if *pending => {
                     *pending = false;
-                    *error = Some(
-                        "Connection lost before the revert was confirmed. The turn’s card shows \
-                         whether it happened."
-                            .to_owned(),
-                    );
+                    *error = Some(lost_connection(self.rewind.is_some()).to_owned());
                 }
                 _ => {}
             },
@@ -127,34 +174,36 @@ impl RevertDialog {
             ui.set_width(ui.ctx().content_rect().width().min(WIDTH) - 48.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(
-                RichText::new("Revert file changes?")
+                RichText::new(title(self.rewind.is_some()))
                     .font(theme::medium(17.0))
                     .color(theme::text_strong()),
             );
             ui.add_space(8.0);
-            self.body(ui);
+            ScrollArea::vertical()
+                .id_salt("revert-body")
+                .auto_shrink([false, true])
+                .max_height((ui.ctx().content_rect().height() - 156.0).max(ROW))
+                .show(ui, |ui| self.body(ui));
             ui.add_space(20.0);
             self.buttons(ui, connected)
         });
         let answer = modal.inner;
-        match (&mut self.review, answer) {
-            (
-                Review::Ready {
+        match answer {
+            Some(Answer::Go) => {
+                if let Review::Ready {
                     preview,
-                    pending,
-                    error,
-                },
-                Some(Answer::Go),
-            ) if !*pending => {
-                *pending = true;
-                *error = None;
-                outbox.push(ClientCommand::RevertFiles {
-                    thread_id: self.thread_id.clone(),
-                    checkpoint_id: self.checkpoint_id.clone(),
-                    plan: preview.plan.clone(),
-                });
+                    pending: false,
+                    ..
+                } = &self.review
+                {
+                    outbox.push(self.confirmed(preview));
+                    if let Review::Ready { pending, error, .. } = &mut self.review {
+                        *pending = true;
+                        *error = None;
+                    }
+                }
             }
-            (_, Some(Answer::Retry)) => {
+            Some(Answer::Retry) => {
                 self.review = Review::Loading;
                 outbox.push(self.load());
             }
@@ -172,14 +221,17 @@ impl RevertDialog {
             }
             Review::Unavailable(message) => paragraph(ui, message, theme::text()),
             Review::Ready { preview, error, .. } => {
-                paragraph(ui, &summary(preview), theme::text_muted());
+                let summary = summary(preview, self.rewind.is_some());
+                paragraph(ui, &summary, theme::text_muted());
+                let notes = warnings(preview);
+                let noted = NOTE * notes.len() as f32;
                 if !preview.files.is_empty() {
                     ui.add_space(16.0);
                     let kept = match preview.kept.len() {
                         0 => 0.0,
                         count => 40.0 + ROW * (count as f32).min(VISIBLE_KEPT_ROWS),
                     };
-                    let rows = visible_rows(ui, VISIBLE_ROWS, 320.0 + kept);
+                    let rows = visible_rows(ui, VISIBLE_ROWS, 320.0 + kept + noted);
                     list(ui, "files", rows, preview.files.len(), |ui, index| {
                         planned_row(ui, &preview.files[index]);
                     });
@@ -192,14 +244,14 @@ impl RevertDialog {
                             .color(theme::text_muted()),
                     );
                     ui.add_space(8.0);
-                    let rows = visible_rows(ui, VISIBLE_KEPT_ROWS, 400.0);
+                    let rows = visible_rows(ui, VISIBLE_KEPT_ROWS, 340.0 + noted);
                     list(ui, "kept", rows, preview.kept.len(), |ui, index| {
                         kept_row(ui, &preview.kept[index]);
                     });
                 }
-                for warning in warnings(preview) {
-                    ui.add_space(12.0);
-                    callout(ui, theme::warning(), &warning);
+                for note in notes {
+                    ui.add_space(8.0);
+                    callout(ui, theme::warning(), &note);
                 }
                 if let Some(error) = error {
                     ui.add_space(12.0);
@@ -214,22 +266,24 @@ impl RevertDialog {
         ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let mut answer = None;
+            let rewinding = self.rewind.is_some();
             let (label, primary, enabled, can_close) = match &self.review {
-                Review::Loading => ("Revert".to_owned(), Some(Answer::Go), false, true),
+                Review::Loading => (
+                    confirmation(rewinding, None, false),
+                    Some(Answer::Go),
+                    false,
+                    true,
+                ),
                 Review::Unavailable(_) => {
                     ("Try again".to_owned(), Some(Answer::Retry), connected, true)
                 }
-                Review::Ready { preview, .. } if preview.files.is_empty() => {
+                Review::Ready { preview, .. } if preview.files.is_empty() && !rewinding => {
                     (String::new(), None, false, true)
                 }
                 Review::Ready {
                     preview, pending, ..
                 } => {
-                    let label = match (pending, preview.files.len()) {
-                        (true, _) => "Reverting…".to_owned(),
-                        (false, 1) => "Revert 1 file".to_owned(),
-                        (false, count) => format!("Revert {count} files"),
-                    };
+                    let label = confirmation(rewinding, Some(preview.files.len()), *pending);
                     (label, Some(Answer::Go), connected && !pending, !pending)
                 }
             };
@@ -268,53 +322,6 @@ enum Answer {
     Go,
     Retry,
     Close,
-}
-
-pub(crate) fn reason(reason: &KeptReason) -> &str {
-    match reason {
-        KeptReason::ContentNotRecorded => "Contents not recorded",
-        KeptReason::NotRecorded => "No earlier version",
-        KeptReason::ChangedSince => "Changed since",
-        KeptReason::Failed { message } => message,
-    }
-}
-
-fn summary(preview: &RevertPreview) -> String {
-    if preview.files.is_empty() {
-        return if preview.kept.is_empty() {
-            "The files are already as they were before this turn.".to_owned()
-        } else {
-            "None of these files can be put back.".to_owned()
-        };
-    }
-    let scope = match preview.turns {
-        0 | 1 => "Takes back this turn.".to_owned(),
-        2 => "Takes back this turn and the next.".to_owned(),
-        turns => format!("Takes back this turn and the {} after it.", turns - 1),
-    };
-    format!("{scope} The chat stays, and you can undo this.")
-}
-
-fn warnings(preview: &RevertPreview) -> Vec<String> {
-    let edited = preview.files.iter().filter(|file| file.edited).count();
-    let mut warnings = Vec::new();
-    match edited {
-        0 => {}
-        1 => warnings.push("1 file was also edited outside these turns. That goes too.".to_owned()),
-        count => warnings.push(format!(
-            "{count} files were also edited outside these turns. That goes too."
-        )),
-    }
-    match preview.unrecorded_turns {
-        0 => {}
-        1 => {
-            warnings.push("The changes of 1 turn were not recorded. What it did stays.".to_owned())
-        }
-        count => warnings.push(format!(
-            "The changes of {count} turns were not recorded. What they did stays."
-        )),
-    }
-    warnings
 }
 
 fn paragraph(ui: &mut Ui, text: &str, color: Color32) {

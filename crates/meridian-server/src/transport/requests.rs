@@ -4,9 +4,10 @@ use crate::git::DiffScope;
 use crate::input::DispatchMessageInput;
 use meridian_core::domain::PermissionDecision;
 use meridian_core::ids::{
-    CheckpointId, GitOperationId, ProjectId, RunId, RuntimeRequestId, ThreadId, TurnItemId,
+    CheckpointId, CommandId, GitOperationId, ProjectId, RunId, RuntimeRequestId, ThreadId,
+    TurnItemId,
 };
-use meridian_core::orchestration::ForkPoint;
+use meridian_core::orchestration::{ForkPoint, RewindFiles};
 use meridian_core::user_input::Answers;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,20 @@ pub struct ThreadForkInput {
     pub thread_id: ThreadId,
     pub fork_id: ThreadId,
     pub point: ForkPoint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadUndoRewindInput {
+    pub thread_id: ThreadId,
+    pub rewind_id: CommandId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadRewindInput {
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<RewindFiles>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

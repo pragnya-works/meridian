@@ -39,14 +39,80 @@ pub enum KeptReason {
     ContentNotRecorded,
     NotRecorded,
     ChangedSince,
+    HistoryChanged,
+    PresentBefore,
     Failed { message: String },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RevertWarning {
+    CommitsStay,
+    Unchecked,
+    SharedFolder,
+    Interrupted,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredKeptFile", into = "StoredKeptFile")]
 pub struct KeptFile {
     pub path: String,
-    #[serde(flatten)]
     pub reason: KeptReason,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredKeptFile {
+    path: String,
+    #[serde(flatten)]
+    reason: KeptReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protection: Option<Protection>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Protection {
+    HistoryChanged,
+    PresentBefore,
+}
+
+impl From<KeptFile> for StoredKeptFile {
+    fn from(file: KeptFile) -> Self {
+        let (reason, protection) = match file.reason {
+            KeptReason::HistoryChanged => (
+                KeptReason::Failed {
+                    message: "Git state changed".into(),
+                },
+                Some(Protection::HistoryChanged),
+            ),
+            KeptReason::PresentBefore => (
+                KeptReason::Failed {
+                    message: "Was here before the turn".into(),
+                },
+                Some(Protection::PresentBefore),
+            ),
+            reason => (reason, None),
+        };
+        Self {
+            path: file.path,
+            reason,
+            protection,
+        }
+    }
+}
+
+impl From<StoredKeptFile> for KeptFile {
+    fn from(file: StoredKeptFile) -> Self {
+        let reason = match file.protection {
+            Some(Protection::HistoryChanged) => KeptReason::HistoryChanged,
+            Some(Protection::PresentBefore) => KeptReason::PresentBefore,
+            None => file.reason,
+        };
+        Self {
+            path: file.path,
+            reason,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +168,8 @@ pub struct RevertPreview {
     pub kept: Vec<KeptFile>,
     #[serde(default)]
     pub unrecorded_turns: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<RevertWarning>,
 }
 
 impl Checkpoint {
@@ -166,7 +234,7 @@ impl ThreadState {
         &self,
         checkpoint: &Checkpoint,
     ) -> impl Iterator<Item = (&Checkpoint, &FileRevert)> {
-        self.checkpoints.iter().filter_map(move |start| {
+        self.every_checkpoint().filter_map(move |start| {
             let revert = start.revert_in_effect()?;
             let covers = start.id == checkpoint.id
                 || (start.ordinal < checkpoint.ordinal
@@ -176,8 +244,7 @@ impl ThreadState {
     }
 
     pub fn is_reverting(&self) -> bool {
-        self.checkpoints
-            .iter()
+        self.every_checkpoint()
             .filter_map(|checkpoint| checkpoint.revert.as_ref())
             .any(|revert| revert.status.is_running())
     }

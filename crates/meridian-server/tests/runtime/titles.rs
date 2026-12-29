@@ -3,7 +3,10 @@ use super::{replay_runtime, selection, wait_for_run_status};
 use meridian_core::domain::{InteractionMode, RunStatus, RuntimeMode};
 use meridian_core::ids::{MessageId, ProjectId, RunId, ThreadId};
 use meridian_core::orchestration::{DomainEventKind, MessageInput};
-use meridian_provider::{ProviderRegistry, ReplayProvider};
+use meridian_provider::{
+    IsolatedPrompt, ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent,
+    ProviderRegistry, ProviderTurnRequest, ReplayProvider,
+};
 use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime};
 use meridian_store::{Store, StoredEvent};
 use std::sync::Arc;
@@ -277,4 +280,76 @@ async fn invalid_generated_titles_are_dropped_and_later_checkpoints_recover() {
     let thread = state.thread.unwrap();
     assert_eq!(thread.title_state.generated_revision, 3);
     assert_eq!(thread.title, "Replay: recover with a clean title");
+}
+
+struct HeldFirstTitle {
+    replay: ReplayProvider,
+    calls: AtomicUsize,
+    asked: tokio::sync::Notify,
+    release_first: tokio::sync::Notify,
+    release_next: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl ProviderDriver for HeldFirstTitle {
+    fn instance_id(&self) -> &str {
+        "replay"
+    }
+
+    fn descriptor(&self) -> ProviderDescriptor {
+        self.replay.descriptor()
+    }
+
+    async fn start_turn(
+        &self,
+        request: ProviderTurnRequest,
+        events: tokio::sync::mpsc::Sender<ProviderEvent>,
+    ) -> Result<(), ProviderError> {
+        self.replay.start_turn(request, events).await
+    }
+
+    async fn answer_isolated_prompt(
+        &self,
+        _request: IsolatedPrompt,
+    ) -> Result<Option<String>, ProviderError> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) > 0 {
+            self.release_next.notified().await;
+            return Ok(Some("Title from bravo".to_owned()));
+        }
+        self.asked.notify_one();
+        self.release_first.notified().await;
+        Ok(Some("Title from alpha".to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn a_title_asked_for_before_a_rewind_is_not_applied_afterwards() {
+    let provider = Arc::new(HeldFirstTitle {
+        replay: ReplayProvider::default(),
+        calls: AtomicUsize::new(0),
+        asked: Default::default(),
+        release_first: Default::default(),
+        release_next: Default::default(),
+    });
+    let store = Store::open_in_memory().await.unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(provider.clone());
+    let runtime = Runtime::new(store, providers).await.unwrap();
+    let mut events = runtime.subscribe_events();
+    let (thread_id, first_run) = create_title_probe_thread(&runtime, "alpha").await;
+    wait_for_run_status(&mut events, &first_run, RunStatus::Completed).await;
+    timeout(Duration::from_secs(5), provider.asked.notified())
+        .await
+        .expect("no title was asked for");
+    runtime
+        .rewind_thread(thread_id.clone(), first_run, None)
+        .await
+        .unwrap();
+    dispatch_and_wait(&runtime, &mut events, &thread_id, "bravo").await;
+    provider.release_first.notify_one();
+    let stale = wait_for_thread_title(&mut events, &thread_id, "Title from alpha");
+    let stale = timeout(Duration::from_secs(2), stale).await;
+    assert!(stale.is_err(), "a removed message named the thread");
+    provider.release_next.notify_one();
+    wait_for_thread_title(&mut events, &thread_id, "Title from bravo").await;
 }

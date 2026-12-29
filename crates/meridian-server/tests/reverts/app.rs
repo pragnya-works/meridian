@@ -14,6 +14,7 @@ use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInpu
 use meridian_store::Store;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::fs;
 use tokio::sync::Notify;
@@ -21,9 +22,14 @@ use tokio::time::{Duration, timeout};
 
 #[derive(Default)]
 pub(super) struct ScriptedAgent {
+    pub(super) cursors: AtomicBool,
     pub(super) told: Mutex<Vec<Option<String>>>,
     pub(super) working: Notify,
     pub(super) release: Notify,
+    pub(super) forks: Mutex<Vec<Option<meridian_core::handoff::SessionFork>>>,
+    pub(super) resumed: Mutex<Vec<Option<String>>>,
+    pub(super) closed: Mutex<Vec<ThreadId>>,
+    pub(super) on_close: Notify,
 }
 
 #[async_trait]
@@ -41,6 +47,12 @@ impl ProviderDriver for ScriptedAgent {
         }
     }
 
+    async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
+        self.closed.lock().unwrap().push(thread_id);
+        self.on_close.notify_one();
+        Ok(())
+    }
+
     async fn start_turn(
         &self,
         request: ProviderTurnRequest,
@@ -48,6 +60,11 @@ impl ProviderDriver for ScriptedAgent {
     ) -> Result<(), ProviderError> {
         let told = request.conversation.history.clone();
         self.told.lock().unwrap().push(told);
+        self.forks.lock().unwrap().push(request.conversation.fork);
+        let resumed = request.conversation.session_id.clone();
+        let cursors = self.cursors.load(Ordering::SeqCst);
+        let before = (cursors && resumed.is_some()).then(|| format!("before:{}", request.run.id));
+        self.resumed.lock().unwrap().push(resumed);
         let folder = request
             .thread
             .worktree_path
@@ -55,6 +72,23 @@ impl ProviderDriver for ScriptedAgent {
             .unwrap_or(request.workspace_root);
         let work: serde_json::Map<String, Value> =
             serde_json::from_str(&request.prompt.text).unwrap();
+        events
+            .send(ProviderEvent::TurnStarted {
+                thread_id: request.thread.id.clone(),
+                run_id: request.run.id.clone(),
+            })
+            .await
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
+        events
+            .send(ProviderEvent::SessionBound {
+                turn_id: (!cursors).then(|| request.run.id.to_string()),
+                before,
+                thread_id: request.thread.id.clone(),
+                run_id: request.run.id.clone(),
+                session_id: "scripted-session".into(),
+            })
+            .await
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
         for (path, content) in &work {
             let path = Path::new(&folder).join(path);
             match content {

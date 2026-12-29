@@ -6,6 +6,7 @@ mod isolated;
 mod launch;
 mod opencode;
 mod prompting;
+mod reopen;
 mod settings;
 mod subagents;
 mod tool_calls;
@@ -190,25 +191,28 @@ impl AcpProvider {
         let cwd = turn_cwd(request);
         let mut current = self.sessions.open(&key).await;
         let profile = self.profile();
+        let fork = request.conversation.fork.as_ref();
         let mut resume = request
             .conversation
             .session_id
             .clone()
+            .filter(|_| fork.is_none())
             .map(|id| (id, Holds::Reopened));
         if let Some(session) = current.as_ref() {
             let same_profile = Arc::ptr_eq(&session.profile, &profile);
             let same_cwd = session.cwd == cwd;
-            if same_profile && same_cwd && session.client.close_reason().is_none() {
+            if fork.is_none() && same_profile && same_cwd && session.client.close_reason().is_none()
+            {
                 return Ok(session.clone());
             }
             let _turn = session.turn_lock.lock().await;
             let _ = session.child.lock().await.kill().await;
-            if same_cwd {
+            if same_cwd && fork.is_none() {
                 resume = Some((session.session_id.clone(), session.memory.reopened()));
             }
         }
         let servers = profile.mcp_servers(&request.tool_servers);
-        let session = Arc::new(profile.open_session(cwd, servers, resume).await?);
+        let session = Arc::new(profile.open_session(cwd, servers, resume, fork).await?);
         *current = Some(session.clone());
         Ok(session)
     }

@@ -1,5 +1,6 @@
 use super::forking::Forking;
 use super::launcher;
+use super::rewinding::{HandedBack, Rewinding};
 use super::side_panel::AgentsPanel;
 use crate::add_project::ProjectAdds;
 use crate::composer::{Draft, TurnSettings};
@@ -55,6 +56,8 @@ pub struct ViewState {
     pub(super) revert: Option<RevertDialog>,
     pub(super) focus_composer: bool,
     pub(super) forking: Option<Forking>,
+    pub(super) rewinding: HashMap<ThreadId, Rewinding>,
+    pub(super) handed_back: HashMap<ThreadId, HandedBack>,
     pub(crate) adds: ProjectAdds,
     pub(super) custom_model: Option<CustomModelDialog>,
     pub(super) settings: Option<Settings>,

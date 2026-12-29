@@ -116,6 +116,7 @@ pub(super) fn create_thread(
         last_provider_instance_id: None,
         agent_session: None,
         forked_from: None,
+        rewind: None,
     };
     let mut decision = CommandDecision::default();
     decision.events.push(DomainEvent::new(

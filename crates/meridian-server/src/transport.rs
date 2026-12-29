@@ -19,7 +19,8 @@ pub use requests::{
     GitDraftCommitInput, GitPullRequestInput, GitPushInput, MessageSearchInput,
     PermissionResolveInput, ProjectDeleteInput, ProviderModelsInput, RevertInput,
     RunInterruptInput, SteerMessageInput, SteerQueuedRunInput, SubAgentInput, SubAgentMessageInput,
-    ThreadForkInput, ThreadGetInput, UserInputResolveInput, UserInputResponse, WithAttachments,
+    ThreadForkInput, ThreadGetInput, ThreadRewindInput, UserInputResolveInput, UserInputResponse,
+    WithAttachments,
 };
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;

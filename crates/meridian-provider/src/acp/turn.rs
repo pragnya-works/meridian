@@ -24,6 +24,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 
+const BEFORE_MESSAGE: &str = "before:";
+
 pub(super) struct TurnState {
     pub(super) binding: Binding,
     pub(super) session: Arc<AcpSession>,
@@ -224,6 +226,15 @@ impl TurnState {
         }
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("config_option_update" | "current_mode_update") => Ok(()),
+            Some("cursor_update") => {
+                let cursor = update["cursorId"].as_str();
+                if let Some(cursor) = cursor.filter(|id| id.starts_with(BEFORE_MESSAGE))
+                    && update["capabilities"]["fork"].is_object()
+                {
+                    self.binding.starts_after(cursor);
+                }
+                Ok(())
+            }
             Some("usage_update") => {
                 let Some(used) = update.get("used").and_then(Value::as_u64) else {
                     return Ok(());

@@ -24,6 +24,7 @@ impl Shell {
         self.view.queue_edit.observe(&update);
         self.view.agent_drafts.observe(&update);
         self.observe_fork(&update);
+        self.observe_rewind(&update);
         if let Some(dialog) = &mut self.view.delete_project
             && dialog.apply(&update)
         {
@@ -247,6 +248,7 @@ impl Shell {
         self.view.delete.take_if(|id| id == thread_id);
         self.view.terminals.remove(thread_id);
         self.view.agent_drafts.forget(thread_id);
+        self.forget_rewind(thread_id);
     }
 
     fn forget_project_view(&mut self, project_id: &ProjectId) {

@@ -55,6 +55,8 @@ fn the_agent_hears_once_what_was_taken_back_or_put_back() {
             command_id: CommandId::new(),
             thread_id: thread.id.clone(),
             session: AgentSession {
+                turn_id: None,
+                before: None,
                 provider_instance_id: "agent".into(),
                 session_id: "session".into(),
                 cwd: "/work".into(),
@@ -193,4 +195,45 @@ fn a_file_counts_as_taken_back_unless_the_revert_left_it() {
     assert_eq!(taken(&thread), reverted, "until the undo is done");
     thread.apply(thread.settled(&turns[1], finished(&["a.txt", "c.txt"])));
     assert_eq!(taken(&thread), [vec![], vec![], vec![]] as [Vec<String>; 3]);
+}
+
+#[derive(serde::Deserialize)]
+struct OlderKeptFile {
+    path: String,
+    #[serde(flatten)]
+    reason: OlderKeptReason,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+enum OlderKeptReason {
+    ContentNotRecorded,
+    NotRecorded,
+    ChangedSince,
+    Failed { message: String },
+}
+
+#[test]
+fn kept_files_round_trip_and_older_clients_get_a_readable_failure_reason() {
+    for reason in [KeptReason::HistoryChanged, KeptReason::PresentBefore] {
+        let file = KeptFile {
+            path: "file".into(),
+            reason,
+        };
+        let stored = serde_json::to_value(&file).unwrap();
+        assert_eq!(
+            serde_json::from_value::<KeptFile>(stored.clone()).unwrap(),
+            file
+        );
+        let older = serde_json::from_value::<OlderKeptFile>(stored).unwrap();
+        assert_eq!(older.path, "file");
+        assert!(matches!(older.reason, OlderKeptReason::Failed { message } if !message.is_empty()));
+    }
+    let saved_before = serde_json::json!({"path": "file", "reason": "changed-since"});
+    assert_eq!(
+        serde_json::from_value::<KeptFile>(saved_before)
+            .unwrap()
+            .reason,
+        KeptReason::ChangedSince
+    );
 }

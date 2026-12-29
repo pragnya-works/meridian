@@ -61,11 +61,17 @@ pub(super) fn search_messages(
     let snapshot = connection.unchecked_transaction()?;
     let mut statement = snapshot.prepare(
         "SELECT message.thread_id,message.message_id,message.role,message.text,message.status,
-                copy.origin_id,source.thread_id IS NOT NULL AND source.archived_at IS NULL
+                copy.origin_id,
+                source.thread_id IS NOT NULL AND source.archived_at IS NULL
+                  AND original_turn.run_id IS NULL
            FROM projection_messages message
            LEFT JOIN message_origins copy ON copy.message_id=message.message_id
            LEFT JOIN projection_messages original ON original.message_id=copy.origin_id
            LEFT JOIN projection_threads source ON source.thread_id=original.thread_id
+           LEFT JOIN projection_runs original_turn ON original_turn.run_id=original.run_id
+                 AND json_extract(original_turn.payload_json,'$.metadata.rewound') IS NOT NULL
+          WHERE NOT EXISTS (SELECT 1 FROM projection_runs turn WHERE turn.run_id=message.run_id
+                  AND json_extract(turn.payload_json,'$.metadata.rewound') IS NOT NULL)
           ORDER BY message.rowid DESC",
     )?;
     let mut shown_copies = HashSet::new();

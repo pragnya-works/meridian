@@ -1,11 +1,13 @@
-use super::elsewhere::{Inside, Origin, origin, real};
+use super::elsewhere::{Inside, Origin, origin, owner_git, real};
+use super::history::{Head, Record, Unrecorded};
 use super::patches::{display_path, join_patches, prefix_diff};
 use super::staging::{Base, UNTRACKED_FOLDERS, Unstaged, fit_patch};
 use super::{
-    Checkout, CheckpointStore, EMPTY_TREE, GC, UNUSED_INDEX, index_path, join_relative,
+    Checkout, CheckpointStore, EMPTY_TREE, GC, Stage, UNUSED_INDEX, index_path, join_relative,
     private_folder,
 };
 use meridian_core::domain::CheckpointFile;
+use meridian_core::ids::RunId;
 use meridian_core::orchestration::CheckpointCapture;
 use meridian_core::revert::RepositorySnapshot;
 use std::path::{Path, PathBuf};
@@ -59,8 +61,15 @@ impl CheckpointStore {
         base.isolate()?;
         let untracked_folders = !workspace.join(".git").exists();
         let tree = self.write_tree(&base, &repositories, untracked_folders)?;
-        let snapshot = commit_snapshot(&base, checkout, &tree, &nested)?;
-        if !checkout.summarize || snapshot.unchanged {
+        let record = turn_record(&base, checkout)?;
+        let mut snapshot = commit_snapshot(&base, checkout, &tree, &nested, &record)?;
+        let stale = matches!(checkout.stage, Stage::After { .. })
+            && depth > 0
+            && base.recorded_by_another(snapshot.parent.as_deref(), checkout.run_id)?;
+        if stale {
+            snapshot.parent = None;
+        }
+        if matches!(checkout.stage, Stage::Before) || snapshot.unchanged {
             return Ok(CheckpointCapture {
                 commit_id: Some(snapshot.commit),
                 parent_commit_id: snapshot.parent,
@@ -74,6 +83,7 @@ impl CheckpointStore {
             ),
             None => match checkout.since.and_then(|since| origin(workspace, since)) {
                 Some(Origin::Commit(commit)) => base.before_turn(&tree, &commit, self.limits)?,
+                None if stale => (snapshot.commit.clone(), base),
                 Some(Origin::Empty) | None => (EMPTY_TREE.to_owned(), base),
             },
         };
@@ -99,6 +109,11 @@ impl CheckpointStore {
             let nested_relative = &display_path(nested_path);
             let child_key = join_relative(key, nested_relative);
             let path = workspace.join(nested_path);
+            if owner_git(&path, &["rev-parse", "--git-dir"]).is_none() {
+                let folder = path.display();
+                tracing::warn!(%folder, "leaving out a repository Git cannot read");
+                continue;
+            }
             let child = self.capture_level(checkout, &path, &child_key, depth + 1, inside)?;
             nested.changed |= child.commit_id != child.parent_commit_id;
             nested
@@ -216,6 +231,16 @@ pub(super) fn changed_repositories(
     own.into_iter().chain(inside).collect()
 }
 
+impl Base {
+    fn recorded_by_another(&self, commit: Option<&str>, run_id: &RunId) -> Result<bool, String> {
+        let Some(commit) = commit else {
+            return Ok(false);
+        };
+        let record = self.record(commit)?;
+        Ok(record.is_none_or(|record| record.run != run_id.as_str()))
+    }
+}
+
 pub(super) fn open_shadow(repo: &Path) -> Result<(), String> {
     if let Some(parent) = repo.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -232,11 +257,53 @@ pub(super) fn open_shadow(repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn turn_record(base: &Base, checkout: &Checkout<'_>) -> Result<Record, String> {
+    let mut record = Record {
+        run: checkout.run_id.as_str().to_owned(),
+        ..Record::default()
+    };
+    let Stage::After {
+        shared,
+        interrupted,
+    } = checkout.stage
+    else {
+        record.head = Head::read(&base.workspace);
+        if record.head.is_none()
+            && base
+                .workspace
+                .join(".git")
+                .try_exists()
+                .map_err(|error| error.to_string())?
+        {
+            return Err("Could not read the repository before the turn.".into());
+        }
+        record.unrecorded = Some(Unrecorded::of(base)?);
+        return Ok(record);
+    };
+    record.shared = shared;
+    let parent = ["rev-parse", "--verify", &checkout.reference];
+    let started = base
+        .git_optional_stdout(&parent, false)?
+        .map(|parent| base.record(&parent))
+        .transpose()?
+        .flatten()
+        .filter(|started| started.unrecorded.is_some() && started.run == record.run);
+    record.head = Head::read(&base.workspace);
+    if let Some(started) = started {
+        record.interrupted = interrupted;
+        record.moved = started
+            .head
+            .is_some_and(|head| head.moved(&base.workspace, record.head.as_ref()));
+    }
+    Ok(record)
+}
+
 pub(super) fn commit_snapshot(
     base: &Base,
     checkout: &Checkout<'_>,
     tree: &str,
     nested: &Nested,
+    record: &Record,
 ) -> Result<Snapshot, String> {
     let reference = &checkout.reference;
     let parent = base.git_optional_stdout(&["rev-parse", "--verify", reference], false)?;
@@ -247,7 +314,9 @@ pub(super) fn commit_snapshot(
     } else {
         false
     };
-    if same_tree
+    let keeps_parent = matches!(checkout.stage, Stage::After { .. }) && !record.moved;
+    if keeps_parent
+        && same_tree
         && !nested.changed
         && let Some(commit) = parent.clone()
     {
@@ -262,12 +331,14 @@ pub(super) fn commit_snapshot(
         message.push_str("\n\nNested checkpoint refs:\n");
         message.push_str(&nested.state.join("\n"));
     }
+    let message = record.message(&message)?;
     let mut args = vec!["commit-tree", tree];
     if let Some(parent) = parent.as_deref() {
         args.extend(["-p", parent]);
     }
-    args.extend(["-m", &message]);
-    let commit = base.git_stdout(&args, false)?;
+    args.extend(["-F", "-"]);
+    let commit = base.git_bytes(&args, Some(message.as_bytes()), false)?;
+    let commit = String::from_utf8_lossy(&commit).trim().to_owned();
     let _ = std::fs::remove_file(base.repo.join(format!("{reference}.lock")));
     base.git(&["update-ref", reference, &commit], false)?;
     Ok(Snapshot {

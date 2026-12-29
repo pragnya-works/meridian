@@ -53,6 +53,11 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_command_receipts_thread ON command_receipts(thread_id, completed_at);
 
+        CREATE TABLE IF NOT EXISTS command_fingerprints (
+          command_id TEXT PRIMARY KEY REFERENCES command_receipts(command_id) ON DELETE CASCADE,
+          fingerprint TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS attachment_blobs (
           sha256 TEXT PRIMARY KEY,
           size INTEGER NOT NULL CHECK (size = length(content)),
@@ -133,6 +138,14 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         CREATE INDEX IF NOT EXISTS idx_projection_threads_archived ON projection_threads(archived_at, thread_id)
           WHERE archived_at IS NOT NULL;
 
+        CREATE TRIGGER IF NOT EXISTS preserve_active_rewind
+        BEFORE UPDATE OF payload_json ON projection_threads
+        WHEN json_type(OLD.payload_json,'$.rewind') = 'object'
+          AND json_type(NEW.payload_json,'$.rewind') IS NULL
+        BEGIN
+          SELECT RAISE(ABORT, 'Use a version of Meridian that supports thread rewind.');
+        END;
+
         CREATE TABLE IF NOT EXISTS projection_messages (
           message_id TEXT PRIMARY KEY,
           thread_id TEXT NOT NULL,
@@ -162,6 +175,18 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         CREATE INDEX IF NOT EXISTS idx_projection_runs_thread ON projection_runs(thread_id, ordinal);
         CREATE INDEX IF NOT EXISTS idx_projection_runs_trigger ON projection_runs(trigger_message_id);
         CREATE INDEX IF NOT EXISTS idx_projection_runs_active ON projection_runs(thread_id, status) WHERE completed_at IS NULL;
+
+        CREATE TRIGGER IF NOT EXISTS preserve_rewound_turns
+        BEFORE INSERT ON projection_runs
+        WHEN json_extract(NEW.payload_json,'$.metadata.after_rewind') IS NULL
+          AND NOT EXISTS (SELECT 1 FROM projection_runs WHERE run_id = NEW.run_id)
+          AND EXISTS (
+            SELECT 1 FROM projection_threads
+            WHERE thread_id = NEW.thread_id AND json_type(payload_json,'$.rewind') = 'object'
+          )
+        BEGIN
+          SELECT RAISE(ABORT, 'Use a version of Meridian that supports thread rewind.');
+        END;
 
         CREATE TABLE IF NOT EXISTS projection_turn_items (
           item_id TEXT PRIMARY KEY,

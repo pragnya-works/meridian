@@ -59,6 +59,8 @@ pub(crate) struct Binding {
     thread_id: ThreadId,
     run_id: RunId,
     open: bool,
+    turn_id: Option<String>,
+    before: Option<String>,
 }
 
 impl Binding {
@@ -67,6 +69,26 @@ impl Binding {
             thread_id: thread_id.clone(),
             run_id: run_id.clone(),
             open: preamble.confirms,
+            turn_id: None,
+            before: None,
+        }
+    }
+
+    pub fn position(&mut self, turn_id: &str) {
+        if let Some(previous) = self.turn_id.as_deref() {
+            if previous == turn_id {
+                return;
+            }
+            self.open = true;
+        } else if !self.open {
+            return;
+        }
+        self.turn_id = Some(turn_id.to_owned());
+    }
+
+    pub fn starts_after(&mut self, cursor: &str) {
+        if self.open {
+            self.before.get_or_insert_with(|| cursor.to_owned());
         }
     }
 
@@ -83,6 +105,8 @@ impl Binding {
         memory.confirm();
         events
             .send(ProviderEvent::SessionBound {
+                turn_id: self.turn_id.clone(),
+                before: self.before.clone(),
                 thread_id: self.thread_id.clone(),
                 run_id: self.run_id.clone(),
                 session_id: session_id.to_owned(),

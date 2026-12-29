@@ -32,6 +32,8 @@ fn a_fork_keeps_the_settings_but_not_what_belongs_to_the_original() {
     let run = chat.turn("one");
     let state = chat.state.thread.as_mut().unwrap();
     state.agent_session = Some(AgentSession {
+        turn_id: None,
+        before: None,
         provider_instance_id: "codex".into(),
         session_id: "session".into(),
         cwd: "/worktrees/original".into(),

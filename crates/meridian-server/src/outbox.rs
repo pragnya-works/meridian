@@ -105,7 +105,9 @@ impl OutboxWorker {
             .await
             && !matches!(
                 settle_error,
-                RuntimeError::CommandRejected(CommandRejection::RunAlreadyTerminal)
+                RuntimeError::CommandRejected(
+                    CommandRejection::RunAlreadyTerminal | CommandRejection::RunMissing
+                )
             )
         {
             tracing::warn!(error = %settle_error, "failed to settle provider turn");
@@ -347,6 +349,19 @@ impl OutboxWorker {
         let Some(thread) = state.thread.clone() else {
             return Ok(());
         };
+        if !state
+            .every_run()
+            .any(|run| run.id == run_id && run.started_at.is_some())
+        {
+            if let Some(snapshots) = workspace_effects.capture() {
+                tokio::task::spawn_blocking(move || {
+                    snapshots.discard_baseline(&thread.project_id, &thread.id, &run_id)
+                })
+                .await
+                .map_err(|_| RuntimeError::WorkerStopped)?;
+            }
+            return Ok(());
+        }
         let project = store
             .get_project(thread.project_id.clone())
             .await?

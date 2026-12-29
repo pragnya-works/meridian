@@ -11,6 +11,7 @@ use crate::widgets::{self, Icon};
 use crate::{context_usage, pickers, theme};
 pub use draft::Draft;
 use draft::paste_image_event;
+use egui::text::{CCursor, CCursorRange};
 use egui::{
     Align, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText, Sense,
     Stroke, Ui, Vec2,
@@ -205,6 +206,7 @@ pub fn show(
                 ));
                 if input.request_focus {
                     response.request_focus();
+                    caret_to_end(ui.ctx(), id, &input.draft.text);
                 }
             });
         Frame::new()
@@ -295,6 +297,13 @@ pub fn show(
         output.submit = Some(draft);
     }
     output
+}
+
+fn caret_to_end(context: &egui::Context, id: egui::Id, text: &str) {
+    let mut state = egui::TextEdit::load_state(context, id).unwrap_or_default();
+    let end = CCursor::new(text.chars().count());
+    state.cursor.set_char_range(Some(CCursorRange::one(end)));
+    state.store(context, id);
 }
 
 pub(crate) enum RoundGlyph {

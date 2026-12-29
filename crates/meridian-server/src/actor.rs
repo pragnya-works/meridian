@@ -210,6 +210,18 @@ impl RuntimeActor {
             Ok(prepared) => prepared,
             Err(rejection) => {
                 self.live.keep(thread_id, thread, Instant::now());
+                if matches!(
+                    command,
+                    OrchestrationCommand::ThreadRewind { .. }
+                        | OrchestrationCommand::ThreadRewindUndo { .. }
+                ) && let Some(receipt) = self.store.receipt(command).await?
+                {
+                    return Ok(AcceptedCommand {
+                        duplicate: true,
+                        first_sequence: receipt.first_sequence,
+                        last_sequence: receipt.last_sequence,
+                    });
+                }
                 return Err(rejection.into());
             }
         };

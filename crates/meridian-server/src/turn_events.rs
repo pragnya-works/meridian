@@ -98,6 +98,8 @@ pub(crate) fn provider_event_command(
 ) -> Option<OrchestrationCommand> {
     match event {
         ProviderEvent::SessionBound {
+            turn_id,
+            before,
             thread_id,
             run_id,
             session_id,
@@ -105,6 +107,8 @@ pub(crate) fn provider_event_command(
             command_id: CommandId::new(),
             thread_id,
             session: AgentSession {
+                turn_id,
+                before,
                 provider_instance_id: origin.provider_instance_id.clone(),
                 session_id,
                 cwd: origin.cwd.clone(),

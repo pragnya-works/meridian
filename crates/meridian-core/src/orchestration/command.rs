@@ -1,6 +1,7 @@
 use super::MessageInput;
 use super::events::{SteerOutcome, SubAgentMessageOutcome, TerminalRunStatus};
 use super::fork::ForkPoint;
+use super::rewind::RewindFiles;
 use crate::domain::{
     AgentSession, AssistantStreamTiming, Attachment, CheckpointCapture, ContextUsage,
     InteractionMode, ModelSelection, PermissionDecision, ProviderRequestKind, RuntimeMode,
@@ -76,6 +77,18 @@ pub enum OrchestrationCommand {
         command_id: CommandId,
         thread_id: ThreadId,
         project_id: ProjectId,
+    },
+    ThreadRewind {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<RewindFiles>,
+    },
+    ThreadRewindUndo {
+        rewind_id: CommandId,
+        command_id: CommandId,
+        thread_id: ThreadId,
     },
     ThreadFork {
         command_id: CommandId,
@@ -343,6 +356,8 @@ impl OrchestrationCommand {
             | Self::ThreadDelete { command_id, .. }
             | Self::ProjectThreadDelete { command_id, .. }
             | Self::ThreadFork { command_id, .. }
+            | Self::ThreadRewind { command_id, .. }
+            | Self::ThreadRewindUndo { command_id, .. }
             | Self::MessageDispatch { command_id, .. }
             | Self::MessageSteer { command_id, .. }
             | Self::RunInterrupt { command_id, .. }
@@ -387,6 +402,8 @@ impl OrchestrationCommand {
             | Self::ThreadDelete { thread_id, .. }
             | Self::ProjectThreadDelete { thread_id, .. }
             | Self::ThreadFork { thread_id, .. }
+            | Self::ThreadRewind { thread_id, .. }
+            | Self::ThreadRewindUndo { thread_id, .. }
             | Self::MessageDispatch { thread_id, .. }
             | Self::MessageSteer { thread_id, .. }
             | Self::RunInterrupt { thread_id, .. }
@@ -434,6 +451,8 @@ impl OrchestrationCommand {
             Self::ThreadDelete { .. } => "thread.delete",
             Self::ProjectThreadDelete { .. } => "project.delete-thread",
             Self::ThreadFork { .. } => "thread.fork",
+            Self::ThreadRewind { .. } => "thread.rewind",
+            Self::ThreadRewindUndo { .. } => "thread.undo-rewind",
             Self::MessageDispatch { .. } => "message.dispatch",
             Self::MessageSteer { .. } => "message.steer",
             Self::RunInterrupt { .. } => "run.interrupt",

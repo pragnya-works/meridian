@@ -1,10 +1,12 @@
 use super::decision::{CommandDecision, CommandRejection};
 use super::events::{DomainEvent, DomainEventKind, EffectIntent};
-use super::existing_thread;
+use super::{existing_thread, rewind};
 use crate::domain::{Checkpoint, RunStatus, ThreadState};
 use crate::git::GitAction;
 use crate::ids::{CheckpointId, ThreadId};
-use crate::revert::{FileRevert, KeptFile, RepositorySnapshot, RevertResult, RevertStatus};
+use crate::revert::{
+    FileRevert, KeptFile, KeptReason, RepositorySnapshot, RevertResult, RevertStatus,
+};
 use chrono::{DateTime, Utc};
 
 #[derive(Clone, Copy)]
@@ -17,6 +19,14 @@ pub(super) struct Target<'a> {
 
 impl<'a> Target<'a> {
     fn checkpoint(&self) -> Result<&'a Checkpoint, CommandRejection> {
+        existing_thread(self.state, self.thread_id)?;
+        self.state
+            .every_checkpoint()
+            .find(|checkpoint| checkpoint.id == *self.checkpoint_id)
+            .ok_or(CommandRejection::CheckpointMissing)
+    }
+
+    fn visible(&self) -> Result<&'a Checkpoint, CommandRejection> {
         existing_thread(self.state, self.thread_id)?;
         self.state
             .checkpoints
@@ -85,7 +95,7 @@ impl<'a> Target<'a> {
 }
 
 pub(super) fn request(target: Target<'_>, plan: &str) -> Result<CommandDecision, CommandRejection> {
-    let checkpoint = target.checkpoint()?;
+    let checkpoint = target.visible()?;
     if checkpoint.revert.as_ref().is_some_and(|revert| {
         revert.plan == plan
             && matches!(
@@ -96,7 +106,7 @@ pub(super) fn request(target: Target<'_>, plan: &str) -> Result<CommandDecision,
         return Ok(CommandDecision::default());
     }
     target.writable()?;
-    if !checkpoint.can_revert() {
+    if !target.state.can_revert_from(checkpoint) {
         return Err(CommandRejection::NothingToRevert);
     }
     if target.state.reverted_by(checkpoint).is_some() {
@@ -118,6 +128,19 @@ pub(super) fn request(target: Target<'_>, plan: &str) -> Result<CommandDecision,
 }
 
 pub(super) fn undo(target: Target<'_>) -> Result<CommandDecision, CommandRejection> {
+    target.visible()?;
+    undo_revert(target)
+}
+
+pub(super) fn undo_rewind(target: Target<'_>) -> Result<CommandDecision, CommandRejection> {
+    let checkpoint = target.checkpoint()?;
+    if checkpoint.revert.as_ref().map(|revert| revert.status) != Some(RevertStatus::Reverted) {
+        return Err(CommandRejection::NothingToUndo);
+    }
+    undo_revert(target)
+}
+
+fn undo_revert(target: Target<'_>) -> Result<CommandDecision, CommandRejection> {
     let checkpoint = target.checkpoint()?;
     let Some(revert) = &checkpoint.revert else {
         return Err(CommandRejection::NothingToUndo);
@@ -189,5 +212,25 @@ pub(super) fn settled(
         }
     }
     revert.updated_at = target.now;
-    Ok(target.decide(revert, false))
+    let wanted = if undoing {
+        RevertStatus::Undone
+    } else {
+        RevertStatus::Reverted
+    };
+    let only_edited = matches!(
+        result,
+        RevertResult::Finished { files, kept }
+            if files.is_empty()
+                && !kept.is_empty()
+                && kept.iter().all(|file| file.reason == KeptReason::ChangedSince)
+    );
+    let reached = revert.status == wanted || (undoing && only_edited);
+    let mut decision = target.decide(revert, false);
+    let turn = rewind::Turn {
+        state: target.state,
+        thread_id: target.thread_id,
+        now: target.now,
+    };
+    rewind::files_settled(turn, target.checkpoint_id, reached, &mut decision);
+    Ok(decision)
 }

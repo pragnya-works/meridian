@@ -73,13 +73,11 @@ impl Runtime {
 
 fn turns_from(state: &ThreadState, start: &CheckpointId) -> Vec<Checkpoint> {
     let first = state
-        .checkpoints
-        .iter()
+        .every_checkpoint()
         .find(|checkpoint| checkpoint.id == *start)
         .map_or(u32::MAX, |checkpoint| checkpoint.ordinal);
     let mut turns = state
-        .checkpoints
-        .iter()
+        .every_checkpoint()
         .filter(|checkpoint| checkpoint.ordinal >= first)
         .cloned()
         .collect::<Vec<_>>();
@@ -146,8 +144,7 @@ pub(crate) async fn execute(
 ) -> RuntimeResult<()> {
     let state = store.load_thread(thread_id.clone()).await?;
     let Some(revert) = state
-        .checkpoints
-        .iter()
+        .every_checkpoint()
         .find(|checkpoint| checkpoint.id == checkpoint_id)
         .and_then(|checkpoint| checkpoint.revert.clone())
         .filter(|revert| revert.status.is_running())

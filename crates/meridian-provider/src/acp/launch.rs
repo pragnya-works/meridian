@@ -4,7 +4,7 @@ use super::settings::{select_model, settle};
 use super::wire::{auth_hint, last_lines};
 use super::{AcpProviderConfig, AcpSession, TurnSink, opencode};
 use crate::ProviderError;
-use crate::continuity::{Holds, SessionMemory};
+use crate::continuity::SessionMemory;
 use crate::driver::{ModelOption, ProviderChanges};
 use crate::inbox::refuse;
 use meridian_acp::{
@@ -17,8 +17,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Child;
 use tokio::sync::Mutex;
-
-const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) struct LaunchProfile {
     pub(super) config: AcpProviderConfig,
@@ -49,8 +47,9 @@ pub(super) struct Connection {
 }
 
 pub(super) struct Launched {
-    inner: AcpSession,
-    loads_sessions: bool,
+    pub(super) inner: AcpSession,
+    pub(super) loads_sessions: bool,
+    pub(super) forks_sessions: bool,
     pub(super) auth_hint: String,
 }
 
@@ -249,58 +248,10 @@ impl LaunchProfile {
         ))
     }
 
-    pub(super) async fn open_session(
-        self: &Arc<Self>,
-        cwd: String,
-        mcp_servers: Value,
-        resume: Option<(String, Holds)>,
-    ) -> Result<AcpSession, ProviderError> {
-        let mut session = self.launch(cwd.clone(), mcp_servers.clone()).await?;
-        if let Some((id, holds)) = resume
-            && session.loads_sessions
-        {
-            match self.load_session(&mut session.inner, &id, holds).await {
-                Ok(()) => return Ok(session.inner),
-                Err(error) => {
-                    tracing::warn!(%error, "ACP session/load failed; starting a new session");
-                    let _ = session.inner.child.lock().await.kill().await;
-                    session = self.launch(cwd, mcp_servers).await?;
-                }
-            }
-        }
-        self.create_session(session).await
-    }
-
-    async fn load_session(
+    pub(super) async fn create_session(
         &self,
-        session: &mut AcpSession,
-        id: &str,
-        holds: Holds,
-    ) -> Result<(), ProviderError> {
-        session.live.update(id, |discovery| {
-            discovery.chosen = true;
-            false
-        });
-        let load = session.client.session_load(
-            id,
-            &session.cwd,
-            session.mcp_servers.clone(),
-            session_meta(),
-        );
-        let loaded = tokio::time::timeout(LOAD_TIMEOUT, load)
-            .await
-            .map_err(|_| session.failure("session/load failed", "timed out"))?
-            .map_err(|error| session.failure("session/load failed", error))?;
-        session.session_id = id.to_owned();
-        session.memory = SessionMemory::new(holds);
-        session.live.update(id, |discovery| {
-            discovery.apply_session(&loaded.value, loaded.seq)
-        });
-        settle(&session.live, &session.session_id).await;
-        Ok(())
-    }
-
-    async fn create_session(&self, launched: Launched) -> Result<AcpSession, ProviderError> {
+        launched: Launched,
+    ) -> Result<AcpSession, ProviderError> {
         let Launched {
             inner: mut session,
             auth_hint,
@@ -330,6 +281,9 @@ impl LaunchProfile {
         let init = &connection.init;
         let loads_sessions =
             init.pointer("/agentCapabilities/loadSession") == Some(&Value::Bool(true));
+        let forks_sessions = init
+            .pointer("/agentCapabilities/sessionCapabilities/fork")
+            .is_some_and(Value::is_object);
         let auth_hint = auth_hint(init);
         let mut session = AcpSession {
             profile: self.clone(),
@@ -366,6 +320,7 @@ impl LaunchProfile {
         Ok(Launched {
             inner: session,
             loads_sessions,
+            forks_sessions,
             auth_hint,
         })
     }
@@ -380,6 +335,7 @@ fn client_capabilities() -> ClientCapabilities {
         terminal: false,
         elicitation: Some(Default::default()),
         subagents: Some(Default::default()),
+        session: Some(Default::default()),
         meta: Some(json!({ (opencode::CAPABILITY): true })),
     }
 }

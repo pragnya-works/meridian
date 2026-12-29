@@ -2,8 +2,8 @@ use crate::attachments::SelectedAttachment;
 use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
 use meridian_core::git::PullRequestDraft;
 use meridian_core::ids::{
-    CheckpointId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
-    TurnItemId,
+    CheckpointId, CommandId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId,
+    ThreadId, TurnItemId,
 };
 use meridian_core::revert::RevertPreview;
 use meridian_provider::agents::{AgentDraft, AgentInventory, AgentProbe, AgentProbeInput};
@@ -14,7 +14,7 @@ use meridian_server::terminal::{
     TerminalCloseInput, TerminalEvent, TerminalInput, TerminalOpenInput, TerminalResizeInput,
     TerminalSnapshot,
 };
-use meridian_server::transport::{ThreadForkInput, UserInputResolveInput};
+use meridian_server::transport::{ThreadForkInput, ThreadRewindInput, UserInputResolveInput};
 use meridian_server::workspace_files::folders::FolderListing;
 use meridian_server::{CreateThreadInput, UpdateThreadInput};
 use meridian_store::{MessageMatches, StoredEvent};
@@ -46,6 +46,10 @@ pub struct DecodedImage {
 pub enum ClientUpdate {
     Connected,
     Error(String),
+    ThreadRewound {
+        thread_id: ThreadId,
+        result: Result<(), String>,
+    },
     ThreadForked {
         fork_id: ThreadId,
         result: Result<(), String>,
@@ -218,6 +222,11 @@ pub enum ClientCommand {
         thread_id: ThreadId,
     },
     ForkThread(ThreadForkInput),
+    RewindThread(ThreadRewindInput),
+    UndoRewind {
+        rewind_id: CommandId,
+        thread_id: ThreadId,
+    },
     LoadThread {
         thread_id: ThreadId,
         load_id: u64,

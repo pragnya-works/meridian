@@ -139,6 +139,8 @@ fn bound(
         command_id: CommandId::new(),
         thread_id: thread_id.clone(),
         session: AgentSession {
+            turn_id: None,
+            before: None,
             provider_instance_id: provider.into(),
             session_id: session_id.into(),
             cwd: "/work".into(),

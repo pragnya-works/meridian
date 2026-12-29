@@ -1,7 +1,6 @@
 use super::CheckpointCapture;
 use super::decision::{CommandDecision, CommandRejection};
 use super::events::{DomainEvent, DomainEventKind};
-use super::turns::find_run;
 use crate::domain::{Checkpoint, CheckpointStatus, ThreadState};
 use crate::ids::{CheckpointId, RunId, ThreadId};
 use chrono::{DateTime, Utc};
@@ -13,7 +12,10 @@ pub(super) fn record_checkpoint(
     capture: &CheckpointCapture,
     now: DateTime<Utc>,
 ) -> Result<CommandDecision, CommandRejection> {
-    find_run(state, thread_id, run_id)?;
+    state
+        .every_run()
+        .find(|run| run.thread_id == *thread_id && run.id == *run_id)
+        .ok_or(CommandRejection::RunMissing)?;
     let status = if capture.error.is_some() {
         CheckpointStatus::Failed
     } else {

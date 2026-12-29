@@ -197,7 +197,7 @@ pub(super) fn load_thread(
     connection: &Connection,
     thread_id: &ThreadId,
 ) -> StoreResult<ThreadState> {
-    Ok(ThreadState {
+    let mut state = ThreadState {
         thread: get_thread(connection, thread_id)?,
         messages: rows(
             connection,
@@ -229,7 +229,10 @@ pub(super) fn load_thread(
             "SELECT payload_json FROM projection_git_operations WHERE thread_id=?1 ORDER BY created_at,operation_id",
             thread_id,
         )?,
-    })
+        rewound: Default::default(),
+    };
+    state.settle_rewound();
+    Ok(state)
 }
 
 fn rows<T: DeserializeOwned>(

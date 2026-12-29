@@ -3,7 +3,8 @@ use crate::input::{CreateThreadInput, DispatchMessageInput, UpdateThreadInput};
 use crate::transport::dispatch::{answer, reply};
 use crate::transport::requests::{
     EventsAfterInput, MessageSearchInput, SteerMessageInput, SubAgentInput, SubAgentMessageInput,
-    ThreadForkInput, ThreadGetInput, WithAttachments, decode, decode_submission,
+    ThreadForkInput, ThreadGetInput, ThreadRewindInput, ThreadUndoRewindInput, WithAttachments,
+    decode, decode_submission,
 };
 use crate::transport::wire::WireError;
 use meridian_core::search::MAX_QUERY_BYTES;
@@ -62,6 +63,18 @@ pub(super) async fn dispatch_conversation(
         "thread.fork" => {
             reply(decode(params), |input: ThreadForkInput| {
                 runtime.fork_thread(input.thread_id, input.fork_id, input.point)
+            })
+            .await
+        }
+        "thread.rewind" => {
+            reply(decode(params), |input: ThreadRewindInput| {
+                runtime.rewind_thread(input.thread_id, input.run_id, input.files)
+            })
+            .await
+        }
+        "thread.undo-rewind" => {
+            reply(decode(params), |input: ThreadUndoRewindInput| {
+                runtime.undo_rewind(input.thread_id, input.rewind_id)
             })
             .await
         }

@@ -45,6 +45,13 @@ impl Blobs {
     }
 
     pub(super) fn read(&mut self, id: &str) -> Result<Vec<u8>, String> {
+        self.object(id, " blob ")
+    }
+
+    pub(super) fn object(&mut self, id: &str, kind: &str) -> Result<Vec<u8>, String> {
+        if !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("Invalid snapshot id.".into());
+        }
         let gone = || "the snapshot of this file is no longer there".to_owned();
         writeln!(self.input, "{id}")
             .and_then(|()| self.input.flush())
@@ -53,7 +60,7 @@ impl Blobs {
         self.output.read_line(&mut header).map_err(|_| gone())?;
         let size = header
             .trim_end()
-            .split_once(" blob ")
+            .split_once(kind)
             .and_then(|(_, size)| size.parse::<u64>().ok())
             .ok_or_else(gone)?;
         let mut content = Vec::new();
@@ -157,10 +164,11 @@ impl Target {
         })
     }
 
-    fn holds(&self, entry: Option<&Entry>, blobs: &mut Blobs) -> Result<bool, KeptReason> {
-        let failed = |error: std::io::Error| KeptReason::Failed {
-            message: error.to_string(),
-        };
+    pub(super) fn holds(
+        &self,
+        entry: Option<&Entry>,
+        blobs: &mut Blobs,
+    ) -> Result<bool, KeptReason> {
         let now = self.on_disk().map_err(failed)?;
         let Some(entry) = entry else {
             return Ok(matches!(now, OnDisk::Absent));
@@ -185,25 +193,34 @@ impl Target {
         from: Option<&Entry>,
         to: Option<&Entry>,
         blobs: &mut Blobs,
+        may_write: impl Fn() -> bool,
     ) -> Result<(), KeptReason> {
         if self.holds(to, blobs)? {
             return Ok(());
         }
+        if !may_write() {
+            return Err(KeptReason::HistoryChanged);
+        }
         if !self.holds(from, blobs)? {
             return Err(KeptReason::ChangedSince);
         }
-        let written = match to {
-            None => self.remove(),
+        match to {
+            None if !may_write() => Err(KeptReason::HistoryChanged),
+            None => self.remove().map_err(failed),
             Some(entry) => {
                 let content = blobs
                     .read(&entry.id)
                     .map_err(|message| KeptReason::Failed { message })?;
-                self.write(entry, &content)
+                self.write(entry, &content, may_write)
             }
-        };
-        written.map_err(|error| KeptReason::Failed {
-            message: error.to_string(),
-        })
+        }
+    }
+
+    pub(super) fn scratch(&self, entry: &Entry) -> PathBuf {
+        let relative = self.relative.to_string_lossy();
+        let name = super::stable_key(&format!("{relative}\0{}", entry.id));
+        self.path()
+            .with_file_name(format!(".meridian-revert-{name}"))
     }
 
     fn remove(&self) -> std::io::Result<()> {
@@ -218,7 +235,7 @@ impl Target {
         Ok(())
     }
 
-    fn make_folder(&self) -> std::io::Result<PathBuf> {
+    fn make_folder(&self) -> std::io::Result<()> {
         let mut folder = self.root.clone();
         for part in self.relative.parent().into_iter().flat_map(Path::iter) {
             folder.push(part);
@@ -234,23 +251,53 @@ impl Target {
                 Err(error) => return Err(error),
             }
         }
-        Ok(folder)
+        Ok(())
     }
 
-    fn write(&self, entry: &Entry, content: &[u8]) -> std::io::Result<()> {
-        let path = self.path();
-        let folder = self.make_folder()?;
-        let scratch = folder.join(format!(".meridian-revert-{}", entry.id));
-        match std::fs::remove_file(&scratch) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            _ => {}
+    fn write(
+        &self,
+        entry: &Entry,
+        content: &[u8],
+        may_write: impl Fn() -> bool,
+    ) -> Result<(), KeptReason> {
+        self.make_folder().map_err(failed)?;
+        let (path, scratch) = (self.path(), self.scratch(entry));
+        if cut_off(&scratch, entry, content) {
+            std::fs::remove_file(&scratch).map_err(failed)?;
         }
-        let swapped =
-            create(&scratch, &path, entry, content).and_then(|()| std::fs::rename(&scratch, &path));
+        if let Err(error) = create(&scratch, &path, entry, content) {
+            if error.kind() != ErrorKind::AlreadyExists {
+                let _ = std::fs::remove_file(&scratch);
+            }
+            return Err(failed(error));
+        }
+        let swapped = if may_write() {
+            std::fs::rename(&scratch, &path).map_err(failed)
+        } else {
+            Err(KeptReason::HistoryChanged)
+        };
         if swapped.is_err() {
             let _ = std::fs::remove_file(&scratch);
         }
         swapped
+    }
+}
+
+fn cut_off(scratch: &Path, entry: &Entry, content: &[u8]) -> bool {
+    let Ok(metadata) = std::fs::symlink_metadata(scratch) else {
+        return false;
+    };
+    if entry.mode == LINK {
+        std::fs::read_link(scratch).is_ok_and(|to| to == *path_from_bytes(content))
+    } else {
+        metadata.is_file()
+            && std::fs::read(scratch).is_ok_and(|written| content.starts_with(&written))
+    }
+}
+
+fn failed(error: std::io::Error) -> KeptReason {
+    KeptReason::Failed {
+        message: error.to_string(),
     }
 }
 

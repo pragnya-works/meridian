@@ -110,24 +110,15 @@ fn captures_files_inside_nested_git_repositories() {
     let store = CheckpointStore::new(temp.path().join("checkpoints"));
     let project = ProjectId::new();
     let thread = ThreadId::new();
-    let first = store.capture_baseline(&turn(
-        &project,
-        workspace.to_str().unwrap(),
-        &thread,
-        &RunId::new(),
-    ));
+    let run = RunId::new();
+    let first = store.capture_baseline(&turn(&project, workspace.to_str().unwrap(), &thread, &run));
     assert_eq!(first.error, None);
     assert!(first.commit_id.is_some());
     assert!(first.files.is_empty());
     assert!(first.diff.is_none());
 
     std::fs::write(nested.join("lib.rs"), "one\ntwo\n").unwrap();
-    let second = store.capture(&turn(
-        &project,
-        workspace.to_str().unwrap(),
-        &thread,
-        &RunId::new(),
-    ));
+    let second = store.capture(&turn(&project, workspace.to_str().unwrap(), &thread, &run));
     assert_eq!(second.error, None);
     assert!(
         second

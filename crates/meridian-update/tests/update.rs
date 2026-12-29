@@ -87,6 +87,45 @@ fn marker(bundle: &Path) -> Vec<u8> {
     std::fs::read(bundle.join("Contents/Resources/release-marker")).unwrap_or_default()
 }
 
+fn release_image(app: &Path, scratch: &Path) -> PathBuf {
+    let writable = scratch.join("writable.dmg");
+    let volume = scratch.join("volume");
+    let dmg = scratch.join("release.dmg");
+    std::fs::create_dir(&volume).unwrap();
+    run(Command::new("hdiutil")
+        .args([
+            "create", "-size", "16m", "-fs", "HFS+", "-volname", "Meridian",
+        ])
+        .arg(&writable));
+    run(Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-noverify", "-mountpoint"])
+        .arg(&volume)
+        .arg(&writable));
+    let copied = Command::new("ditto")
+        .arg(app)
+        .arg(volume.join("Meridian.app"))
+        .status();
+    run(Command::new("hdiutil")
+        .args(["detach", "-force"])
+        .arg(&volume));
+    assert!(copied.unwrap().success(), "fixture copy failed");
+    run(Command::new("hdiutil")
+        .arg("convert")
+        .arg(&writable)
+        .args(["-format", "UDZO", "-o"])
+        .arg(&dmg));
+    dmg
+}
+
+fn run(command: &mut Command) {
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "fixture {command:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn signed_release(secret: &sign::SecretKey, build: u64) -> (Vec<u8>, String) {
     let scratch = tempfile::tempdir().unwrap();
     let contents = scratch.path().join("contents");
@@ -95,24 +134,7 @@ fn signed_release(secret: &sign::SecretKey, build: u64) -> (Vec<u8>, String) {
         build,
         format!("release {build}").as_bytes(),
     );
-    let dmg = scratch.path().join("release.dmg");
-    let output = Command::new("hdiutil")
-        .arg("create")
-        .arg("-volname")
-        .arg("Meridian")
-        .arg("-srcfolder")
-        .arg(&contents)
-        .arg("-ov")
-        .arg("-format")
-        .arg("UDZO")
-        .arg(&dmg)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "fixture dmg failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let dmg = release_image(&contents.join("Meridian.app"), scratch.path());
     let bytes = std::fs::read(&dmg).unwrap();
     let signature = meridian_update::manifest::encode_signature(&sign::sign(secret, &bytes));
     (bytes, signature)

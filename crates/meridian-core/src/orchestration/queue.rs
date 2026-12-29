@@ -144,6 +144,10 @@ pub(super) fn settle_followup(
     }
     if let Some(item) = user_item(state, &run.id) {
         let mut item = item.clone();
+        if let Some(message_id) = &run.trigger_message_id {
+            item.payload
+                .get_or_insert_with(|| serde_json::json!({"message_id":message_id}));
+        }
         item.status = item_status;
         item.run_id = Some(destination.clone());
         item.updated_at = now;
@@ -204,7 +208,7 @@ pub(super) fn queued_user_turn(
         created_at: now,
         updated_at: now,
     };
-    let run = Run {
+    let mut run = Run {
         id: run_id,
         thread_id,
         ordinal: state.next_run_ordinal(),
@@ -217,6 +221,14 @@ pub(super) fn queued_user_turn(
         error: None,
         metadata: Default::default(),
     };
+    if state
+        .thread
+        .as_ref()
+        .is_some_and(|thread| thread.rewind.is_some())
+    {
+        run.metadata
+            .insert(Run::AFTER_REWIND.into(), serde_json::Value::Bool(true));
+    }
     (message, item, run)
 }
 

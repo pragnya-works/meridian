@@ -36,6 +36,13 @@ impl ProviderDriver for WritingAgent {
         request: ProviderTurnRequest,
         events: tokio::sync::mpsc::Sender<ProviderEvent>,
     ) -> Result<(), ProviderError> {
+        events
+            .send(ProviderEvent::TurnStarted {
+                thread_id: request.thread.id.clone(),
+                run_id: request.run.id.clone(),
+            })
+            .await
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
         let folder = Path::new(&request.workspace_root);
         for name in ["a.txt", "new.txt"] {
             let file = folder.join(name);
@@ -53,7 +60,12 @@ impl ProviderDriver for WritingAgent {
     }
 }
 
-fn until(window: &mut Window, client: &UiClient, what: &str, done: impl Fn(&Window) -> bool) {
+pub(super) fn until(
+    window: &mut Window,
+    client: &UiClient,
+    what: &str,
+    done: impl Fn(&Window) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         window.run_steps(2);

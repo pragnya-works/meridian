@@ -28,6 +28,8 @@ pub enum StoreError {
     RuntimeAlreadyRunning,
     #[error("thread already exists")]
     ThreadExists,
+    #[error("command ID is already in use for a different operation")]
+    CommandIdConflict,
     #[error("message ID is already in use")]
     MessageIdConflict,
     #[error("attachment storage is full (1 GiB per Meridian database)")]
@@ -71,6 +73,10 @@ pub(super) enum StoreRequest {
         decision: Box<CommandDecision>,
         files: Vec<Vec<u8>>,
         reply: oneshot::Sender<StoreResult<AppendOutcome>>,
+    },
+    Receipt {
+        command: Box<OrchestrationCommand>,
+        reply: oneshot::Sender<StoreResult<Option<AppendOutcome>>>,
     },
     LoadThread {
         thread_id: ThreadId,

@@ -75,8 +75,7 @@ fn deletion(
         project_id: thread.project_id.clone(),
         worktree_path: thread.worktree_path.clone(),
         attachment_message_ids: state
-            .messages
-            .iter()
+            .every_message()
             .filter(|message| !message.attachments.is_empty())
             .map(|message| message.id.clone())
             .collect(),

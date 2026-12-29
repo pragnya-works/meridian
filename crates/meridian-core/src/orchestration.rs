@@ -11,6 +11,7 @@ mod queue;
 mod records;
 mod requests;
 mod reverts;
+mod rewind;
 mod sub_agents;
 mod threads;
 mod turns;
@@ -32,8 +33,10 @@ use queue::{
     cancel_waiting_run, edit_queued_run, push_user_turn, queue_state_event, queued_user_turn,
     steer_queued_run,
 };
+pub(crate) use records::put;
 pub use records::{Record, find};
 use requests::{close_user_input, resolve_permission, resolve_user_input};
+pub use rewind::RewindFiles;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use threads::{
@@ -76,6 +79,11 @@ impl Orchestrator {
             state,
             thread_id,
             checkpoint_id,
+            now,
+        };
+        let turn = |thread_id| rewind::Turn {
+            state,
+            thread_id,
             now,
         };
         match command {
@@ -185,6 +193,9 @@ impl Orchestrator {
                 if text.trim().is_empty() && attachments.is_empty() {
                     return Err(CommandRejection::EmptyMessage);
                 }
+                if state.is_rewinding() {
+                    return Err(CommandRejection::RewindInFlight);
+                }
 
                 let (message, item, run) = queued_user_turn(
                     state,
@@ -208,6 +219,7 @@ impl Orchestrator {
                     });
                 }
                 push_user_turn(&mut decision, message, item, run, now);
+                rewind::keep(turn(thread_id), &mut decision);
                 Ok(decision)
             }
             OrchestrationCommand::RunInterrupt {
@@ -363,6 +375,17 @@ impl Orchestrator {
                 plan,
                 ..
             } => reverts::request(revert_of(thread_id, checkpoint_id), plan),
+            OrchestrationCommand::ThreadRewind {
+                command_id,
+                thread_id,
+                run_id,
+                files,
+            } => rewind::rewind(turn(thread_id), command_id, run_id, files.as_ref()),
+            OrchestrationCommand::ThreadRewindUndo {
+                thread_id,
+                rewind_id,
+                ..
+            } => rewind::undo(turn(thread_id), rewind_id),
             OrchestrationCommand::CheckpointRevertUndo {
                 thread_id,
                 checkpoint_id,

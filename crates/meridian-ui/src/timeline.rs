@@ -6,6 +6,7 @@ mod forks;
 mod messages;
 mod rail;
 mod request;
+mod rewind;
 mod sheet;
 mod status;
 mod sub_agent_composer;
@@ -32,14 +33,16 @@ use egui_commonmark::CommonMarkCache;
 pub(crate) use forks::origin as fork_origin;
 pub use forks::{ForkAction, ForkControl};
 use meridian_core::domain::{
-    Checkpoint, CheckpointStatus, ForkOrigin, ProviderRequestKind, Run, RunStatus, RuntimeRequest,
-    ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
+    Checkpoint, CheckpointStatus, ForkOrigin, Message, ProviderRequestKind, Run, RunStatus,
+    RuntimeRequest, ThreadState, TurnItem, TurnItemKind, TurnItemStatus,
 };
 use meridian_core::ids::{MessageId, RunId, TurnItemId};
 use messages::{ReplyPlace, assistant_message, copy_message, reasoning, user_entry};
 use rail::{CONTINUATION_GAP, bring_into_view, connect, entry_gap, gap};
+pub(crate) use rewind::banner as rewound_banner;
+pub use rewind::{RewindAction, RewindControl};
 use status::{plan, show_outcome, show_working};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 pub use sub_agent_composer::{Control as AgentControl, Drafts as AgentDrafts};
 use subagent::SubAgents;
 pub(crate) use subagent::{asker, label as asker_label};
@@ -57,6 +60,7 @@ pub struct TimelineContext<'a> {
     pub control: AgentControl<'a>,
     pub revert: &'a mut Option<RevertDialog>,
     pub forks: ForkControl<'a>,
+    pub rewind: RewindControl,
     pub jump_to: Option<MessageId>,
     pub now: DateTime<Utc>,
     pub motion: theme::Motion,
@@ -174,6 +178,7 @@ fn entries(state: &ThreadState) -> (Vec<Entry<'_>>, SubAgents<'_>) {
     }
     for checkpoint in &state.checkpoints {
         if checkpoint.status == CheckpointStatus::Completed
+            && checkpoint.revert.is_none()
             && checkpoint.files.is_empty()
             && checkpoint::diff_text(checkpoint).is_empty()
         {
@@ -216,6 +221,29 @@ fn place_origin<'a>(state: &'a ThreadState, entries: &mut Vec<Entry<'a>>) {
     entries.insert(index, Entry::Origin(origin));
 }
 
+#[derive(Default)]
+struct Lookup<'a> {
+    branch_points: HashSet<&'a TurnItemId>,
+    messages: HashMap<&'a str, &'a Message>,
+    runs_opened_by: HashMap<&'a MessageId, &'a RunId>,
+}
+
+impl<'a> Lookup<'a> {
+    fn of(state: &'a ThreadState, branch_points: HashSet<&'a TurnItemId>) -> Self {
+        let messages = state.messages.iter();
+        let opened = state.runs.iter().rev();
+        Self {
+            branch_points,
+            messages: messages
+                .map(|message| (message.id.as_str(), message))
+                .collect(),
+            runs_opened_by: opened
+                .filter_map(|run| Some((run.trigger_message_id.as_ref()?, &run.id)))
+                .collect(),
+        }
+    }
+}
+
 fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) {
     let pinned = plan_dock::visible_plan_id(state, cx.now);
     let (entries, agents) = entries(state);
@@ -223,8 +251,8 @@ fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) 
         .into_iter()
         .filter(|entry| !matches!(entry, Entry::Item(item) if pinned.as_ref() == Some(&item.id)))
         .collect::<Vec<_>>();
-    let points = forks::branch_points(state);
-    let rail = show_rows(ui, &entries, &points, state, &agents, cx);
+    let lookup = Lookup::of(state, forks::branch_points(state));
+    let rail = show_rows(ui, &entries, &lookup, state, &agents, cx);
     if let Some(run) = state.active_run().filter(|run| {
         run.status != RunStatus::Queued
             || !state
@@ -254,7 +282,7 @@ fn show_entries(ui: &mut Ui, state: &ThreadState, cx: &mut TimelineContext<'_>) 
 fn show_rows(
     ui: &mut Ui,
     entries: &[Entry<'_>],
-    points: &HashSet<&TurnItemId>,
+    lookup: &Lookup<'_>,
     state: &ThreadState,
     agents: &SubAgents<'_>,
     cx: &mut TimelineContext<'_>,
@@ -288,8 +316,7 @@ fn show_rows(
         let node = match entry {
             Entry::Item(item) => {
                 let rest = &entries[index..];
-                let branches = points.contains(&item.id);
-                let node = show_item(ui, item, (rest, branches), state, agents, cx);
+                let node = show_item(ui, item, (rest, lookup), state, agents, cx);
                 if cx
                     .jump_to
                     .as_ref()
@@ -354,12 +381,13 @@ fn reply_place(item: &TurnItem, rest: &[Entry<'_>], ends_turn: bool) -> ReplyPla
 fn show_item(
     ui: &mut Ui,
     item: &TurnItem,
-    (rest, branches): (&[Entry<'_>], bool),
+    (rest, lookup): (&[Entry<'_>], &Lookup<'_>),
     state: &ThreadState,
     agents: &SubAgents<'_>,
     cx: &mut TimelineContext<'_>,
 ) -> Option<Rect> {
     let text = item.text.as_deref().unwrap_or("");
+    let branches = lookup.branch_points.contains(&item.id);
     match item.kind {
         TurnItemKind::Reasoning => return Some(reasoning(ui, item, cx)),
         TurnItemKind::ToolCall | TurnItemKind::CommandOutput => {
@@ -371,7 +399,7 @@ fn show_item(
         TurnItemKind::UserMessage if item.is_sub_agent_message() => {
             sub_agent_message::show(ui, item, state, cx);
         }
-        TurnItemKind::UserMessage => user_entry(ui, item, branches, state, cx),
+        TurnItemKind::UserMessage => user_entry(ui, item, lookup, state, cx),
         TurnItemKind::AssistantMessage => {
             let place = reply_place(item, rest, branches);
             assistant_message(ui, item, text, (place, branches), state, cx);

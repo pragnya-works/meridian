@@ -2,6 +2,7 @@ mod patch;
 mod paths;
 mod stand_ins;
 
+use super::elsewhere::owner_git;
 pub(super) use patch::fit_patch;
 use patch::{MAX_PATCH_READ, Patch};
 use paths::path_bytes;
@@ -93,9 +94,12 @@ impl Base {
         let Some(output) = command.output().ok().filter(|o| o.status.success()) else {
             return Vec::new();
         };
-        let paths = records(&output.stdout).collect::<Vec<_>>();
+        let mut paths = records(&output.stdout).collect::<Vec<_>>();
         if paths.contains(&b"./".as_slice()) {
-            return Vec::new();
+            if owner_git(&self.workspace, &["check-ignore", "-q", "--", "."]).is_some() {
+                return Vec::new();
+            }
+            paths.retain(|path| *path != b"./");
         }
         let mut patterns = Vec::new();
         for path in paths {

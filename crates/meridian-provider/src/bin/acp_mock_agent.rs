@@ -10,6 +10,12 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 const SESSION: &str = "mock-session";
+static FORKED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static CURSORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn session() -> &'static str {
+    FORKED.get().map_or(SESSION, String::as_str)
+}
 
 fn write(value: Value) {
     let mut stdout = io::stdout().lock();
@@ -20,7 +26,7 @@ fn write(value: Value) {
 
 fn update(update: Value) {
     write(json!({"jsonrpc":"2.0","method":"session/update","params":{
-        "sessionId": SESSION,
+        "sessionId": session(),
         "update": update
     }}));
 }
@@ -34,7 +40,30 @@ fn finish(prompt_id: &Value, stop_reason: &str) {
 }
 
 fn session_store() -> Option<std::path::PathBuf> {
-    std::env::var_os("MOCK_SESSION_STORE").map(|dir| std::path::Path::new(&dir).join(SESSION))
+    std::env::var_os("MOCK_SESSION_STORE").map(|dir| std::path::Path::new(&dir).join(session()))
+}
+
+fn fork_session(id: Value, params: &Value) {
+    let source = session_store().and_then(|store| std::fs::read_to_string(store).ok());
+    let cursor = params["cursorId"].as_str().unwrap_or_default();
+    let kept = cursor
+        .strip_prefix("before:")
+        .and_then(|count| count.parse::<usize>().ok());
+    let fails = std::env::var_os("MOCK_FORK_FAILS").is_some();
+    let (Some(source), Some(kept), false) = (source, kept, fails) else {
+        write(json!({"jsonrpc":"2.0","id":id,
+            "error":{"code":-32602,"message":"no such cursor"}}));
+        return;
+    };
+    let forked = FORKED.get_or_init(|| format!("{SESSION}-fork"));
+    let memory = source
+        .split_inclusive('\u{1e}')
+        .take(kept)
+        .collect::<String>();
+    if let Some(store) = session_store() {
+        std::fs::write(store, memory).ok();
+    }
+    write(json!({"jsonrpc":"2.0","id":id,"result":{"sessionId": forked}}));
 }
 
 fn load_session(id: Value) {
@@ -59,6 +88,11 @@ fn remember(id: &Value, params: &Value) -> bool {
         return true;
     }
     let mut memory = std::fs::read_to_string(&store).unwrap_or_default();
+    if CURSORS.load(std::sync::atomic::Ordering::Relaxed) {
+        let cursor = format!("before:{}", memory.matches('\u{1e}').count());
+        update(json!({"sessionUpdate":"cursor_update","cursorId":cursor,
+            "capabilities":{"fork":{}}}));
+    }
     memory.push_str(text);
     memory.push('\u{1e}');
     std::fs::write(&store, &memory).ok();
@@ -116,9 +150,12 @@ pub fn main() {
         }
         match method {
             "session/load" => load_session(id.unwrap_or(Value::Null)),
+            "session/fork" => fork_session(id.unwrap_or(Value::Null), &params),
             "initialize" => {
                 agent.forms = params["clientCapabilities"]["elicitation"]["form"].is_object();
                 agent.follows_sub_agents = params["clientCapabilities"]["subagents"].is_object();
+                let cursors = params["clientCapabilities"]["session"]["cursors"].is_object();
+                CURSORS.store(cursors, std::sync::atomic::Ordering::Relaxed);
                 let name = if agent.opencode || as_opencode.is_some() {
                     "OpenCode"
                 } else {
@@ -127,7 +164,8 @@ pub fn main() {
                 eprintln!("mock agent initializing");
                 write(json!({"jsonrpc":"2.0","id":id,"result":{
                     "protocolVersion":1,
-                    "agentCapabilities":{"loadSession":session_store().is_some(),"promptCapabilities":{"image":std::env::var_os("MOCK_IMAGE_INPUT").is_some()}},
+                    "agentCapabilities":{"loadSession":session_store().is_some(),
+                        "sessionCapabilities":{"fork":{}},"promptCapabilities":{"image":std::env::var_os("MOCK_IMAGE_INPUT").is_some()}},
                     "authMethods":[],
                     "agentInfo":{"name":name,"version":"0.2.0"},
                     "_meta":{"steering":{"supported":agent.steering}}

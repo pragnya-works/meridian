@@ -325,6 +325,34 @@ impl Server {
                     "approvalPolicy": params["approvalPolicy"], "cwd": params["cwd"]
                 }}));
             }
+            "thread/fork" => {
+                let mode = |name| std::env::var_os(name).is_some();
+                if params["threadId"] != "thr-9"
+                    || params["lastTurnId"] != "turn-2"
+                    || mode("MOCK_FORK_FAILS")
+                {
+                    write(json!({"id":id,"error":{"code":-32600,"message":"turn not found"}}));
+                    return;
+                }
+                let thread = if mode("MOCK_FORK_ORIGINAL") {
+                    "thr-9"
+                } else {
+                    "forked-9"
+                };
+                let status = if mode("MOCK_FORK_RUNNING") {
+                    "inProgress"
+                } else {
+                    "completed"
+                };
+                let mut turns = vec![json!({"id":"turn-2","status":status})];
+                if mode("MOCK_FORK_EXTRA") {
+                    turns.push(json!({"id":"turn-3","status":"completed"}));
+                }
+                if mode("MOCK_FORK_EMPTY") {
+                    turns.clear();
+                }
+                write(json!({"id":id,"result":{"thread":{"id":thread,"turns":turns}}}));
+            }
             "thread/resume" if std::env::var_os("MOCK_RESUME_FAILS").is_some() => write(
                 json!({ "id": id, "error": { "code": -32600, "message": "no rollout found" } }),
             ),

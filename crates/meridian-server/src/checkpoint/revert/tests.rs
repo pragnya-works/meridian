@@ -1,8 +1,11 @@
 mod collisions;
+mod history;
+mod provenance;
 mod refusals;
 mod repositories;
 #[cfg(unix)]
 mod unix;
+mod writes;
 
 use super::super::Turn;
 use super::super::evidence::Evidence;
@@ -11,6 +14,7 @@ use super::*;
 use chrono::Utc;
 use meridian_core::domain::{CheckpointStatus, TurnItem, TurnItemKind, TurnItemStatus};
 use meridian_core::ids::{CheckpointId, TurnItemId};
+use meridian_core::orchestration::CheckpointCapture;
 use meridian_core::revert::FileChange::{self, Delete, Recreate, Restore};
 use meridian_core::revert::{FileRevert, RevertStatus};
 use std::process::Command;
@@ -51,7 +55,10 @@ impl Case {
     }
 
     fn plain() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        Self::plain_in(tempfile::tempdir().unwrap())
+    }
+
+    fn plain_in(temp: tempfile::TempDir) -> Self {
         let home = real(temp.path());
         let app = home.join("app");
         let case = Self {
@@ -129,10 +136,14 @@ impl Case {
         assert_eq!(baseline.error, None);
         work(self);
         let capture = self.store.capture(&turn);
+        self.record(run, capture)
+    }
+
+    fn record(&mut self, run: RunId, capture: CheckpointCapture) -> &Checkpoint {
         let turn = Checkpoint {
             id: CheckpointId::new(),
             thread_id: self.thread.clone(),
-            run_id: run.clone(),
+            run_id: run,
             ordinal: self.turns.len() as u32 + 1,
             status: if capture.error.is_some() {
                 CheckpointStatus::Failed
@@ -198,6 +209,19 @@ impl Case {
             .undo_revert(self.workspace(), &self.turns[from], &repositories)
             .unwrap()
     }
+}
+
+fn linked_worktree(temp: tempfile::TempDir, ignored: &str) -> Case {
+    let case = Case::plain_in(temp);
+    std::fs::remove_dir_all(&case.app).unwrap();
+    let main = case.home.join("main");
+    write_file(&main, ".gitignore", ignored);
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "start"]);
+    let app = case.app.to_str().unwrap();
+    git(&main, &["worktree", "add", "-q", app]);
+    case
 }
 
 fn files(preview: &RevertPreview) -> Vec<(&str, FileChange, bool)> {

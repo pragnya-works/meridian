@@ -161,6 +161,7 @@ fn forked(
         context_usage: None,
         agent_session: None,
         forked_from: Some(origin),
+        rewind: None,
         ..source.clone()
     }
 }
@@ -228,6 +229,8 @@ impl<'a> Copy<'a> {
             .zip(1..)
             .map(|(run, ordinal)| {
                 let mut metadata = run.metadata.clone();
+                metadata.remove(Run::SESSION_POSITION);
+                metadata.remove(Run::AFTER_REWIND);
                 metadata.insert(Run::INHERITED.to_owned(), Value::Bool(true));
                 if let Some(target) = metadata.get_mut(Run::STEERED_INTO)
                     && let Some(copied) = run

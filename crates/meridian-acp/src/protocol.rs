@@ -22,12 +22,22 @@ pub struct ClientCapabilities {
     pub elicitation: Option<ElicitationCapabilities>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<SubagentCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionCapabilities>,
     #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentCapabilities {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCapabilities {
+    pub cursors: CursorCapabilities,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CursorCapabilities {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ElicitationCapabilities {

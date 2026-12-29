@@ -44,6 +44,7 @@ fn codex(env: &[&str]) -> CodexProvider {
 
 fn record(session_id: Option<&str>) -> Conversation {
     Conversation {
+        fork: None,
         session_id: session_id.map(str::to_owned),
         history: Some("<history: we picked teal>".to_owned()),
         missed: None,
@@ -81,6 +82,7 @@ fn request(thread_id: &ThreadId, prompt: &str, conversation: Conversation) -> Pr
             last_provider_instance_id: None,
             agent_session: None,
             forked_from: None,
+            rewind: None,
         },
         run: Run {
             id: run_id.clone(),
@@ -118,6 +120,8 @@ struct Turn {
     result: Result<(), ProviderError>,
     reply: String,
     bound: Vec<String>,
+    positions: Vec<String>,
+    cuts: Vec<String>,
 }
 
 async fn turn(provider: &dyn ProviderDriver, request: ProviderTurnRequest) -> Turn {
@@ -130,10 +134,21 @@ async fn turn(provider: &dyn ProviderDriver, request: ProviderTurnRequest) -> Tu
     .expect("turn timed out");
     let mut reply = String::new();
     let mut bound = Vec::new();
+    let mut positions = Vec::new();
+    let mut cuts = Vec::new();
     while let Ok(event) = received.try_recv() {
         match event {
             ProviderEvent::AssistantDelta { text, .. } => reply.push_str(&text),
-            ProviderEvent::SessionBound { session_id, .. } => bound.push(session_id),
+            ProviderEvent::SessionBound {
+                session_id,
+                turn_id,
+                before,
+                ..
+            } => {
+                bound.push(session_id);
+                positions.extend(turn_id);
+                cuts.extend(before);
+            }
             _ => {}
         }
     }
@@ -141,6 +156,8 @@ async fn turn(provider: &dyn ProviderDriver, request: ProviderTurnRequest) -> Tu
         result,
         reply,
         bound,
+        positions,
+        cuts,
     }
 }
 
@@ -309,4 +326,93 @@ async fn a_codex_thread_that_cannot_resume_is_replaced_and_told_the_history() {
 
     let second = say(&provider, &thread, "again", record(Some("thr-1"))).await;
     assert!(!second.reply.contains("<history:"), "{}", second.reply);
+}
+
+fn rewound() -> Conversation {
+    let mut request = record(None);
+    request.fork = Some(meridian_core::handoff::SessionFork {
+        session_id: "thr-9".into(),
+        cut: meridian_core::handoff::SessionCut::Through("turn-2".into()),
+    });
+    request.catch_up = Some("check the files again".into());
+    request
+}
+
+#[tokio::test]
+async fn rewind_forks_at_the_retained_turn_even_if_the_original_is_open() {
+    let provider = codex(&[]);
+    let thread = ThreadId::new();
+    let original = say(&provider, &thread, "removed", record(Some("thr-9"))).await;
+    assert_eq!(original.bound, ["thr-9"]);
+    assert_eq!(original.positions, ["turn-1"]);
+    let next = say(&provider, &thread, "continue", rewound()).await;
+    next.result.unwrap();
+    assert_eq!(next.bound, ["forked-9"]);
+    assert_eq!(next.positions, ["turn-2"]);
+    assert!(next.reply.contains("check the files again"));
+    assert!(!next.reply.contains("we picked teal"));
+    let further = say(&provider, &thread, "again", record(Some("forked-9"))).await;
+    assert_eq!(further.bound, ["forked-9"]);
+    assert_eq!(further.positions, ["turn-3"]);
+}
+
+#[tokio::test]
+async fn invalid_or_unsupported_forks_get_only_the_visible_transcript_in_a_new_thread() {
+    for problem in [
+        "MOCK_FORK_FAILS",
+        "MOCK_FORK_EXTRA",
+        "MOCK_FORK_ORIGINAL",
+        "MOCK_FORK_RUNNING",
+        "MOCK_FORK_EMPTY",
+    ] {
+        let next = say(&codex(&[problem]), &ThreadId::new(), "continue", rewound()).await;
+        next.result.unwrap();
+        assert_eq!(next.bound, ["thr-1"], "{problem}");
+        assert!(next.reply.contains("we picked teal"), "{problem}");
+        assert!(!next.reply.contains("check the files again"), "{problem}");
+    }
+}
+
+fn cut_before(session_id: &str, cursor: &str) -> Conversation {
+    let mut request = record(None);
+    request.fork = Some(meridian_core::handoff::SessionFork {
+        session_id: session_id.into(),
+        cut: meridian_core::handoff::SessionCut::Before(cursor.into()),
+    });
+    request
+}
+
+#[tokio::test]
+async fn an_acp_rewind_forks_the_agents_own_session_before_the_removed_message() {
+    for fails in [false, true] {
+        let store = tempfile::tempdir().unwrap();
+        let mut env = vec![("MOCK_SESSION_STORE", store.path())];
+        if fails {
+            env.push(("MOCK_FORK_FAILS", store.path()));
+        }
+        let provider = acp(&env);
+        let thread = ThreadId::new();
+        let kept = say(&provider, &thread, "APPLE recall", Conversation::default()).await;
+        assert_eq!(kept.cuts, ["before:0"]);
+        let gone = say(
+            &provider,
+            &thread,
+            "BANANA recall",
+            record(Some(&kept.bound[0])),
+        )
+        .await;
+        assert_eq!(gone.cuts, ["before:1"]);
+        let cut = cut_before(&kept.bound[0], &gone.cuts[0]);
+        let next = say(&provider, &thread, "CHERRY recall", cut).await;
+        next.result.unwrap();
+        assert!(!next.reply.contains("BANANA"), "{}", next.reply);
+        if fails {
+            assert!(next.reply.contains("we picked teal"), "{}", next.reply);
+            assert_eq!(next.bound, ["mock-session"]);
+        } else {
+            assert!(next.reply.contains("APPLE"), "{}", next.reply);
+            assert!(!next.reply.contains("we picked teal"), "{}", next.reply);
+            assert_eq!(next.bound, ["mock-session-fork"]);
+        }
+    }
 }

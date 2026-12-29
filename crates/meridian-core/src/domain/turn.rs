@@ -167,6 +167,9 @@ pub struct TurnItem {
 impl Run {
     pub const INHERITED: &str = "inherited";
     pub const STEERED_INTO: &str = "steered_into";
+    pub(crate) const SESSION_POSITION: &str = "session_position";
+    pub(crate) const AFTER_REWIND: &str = "after_rewind";
+    pub const REWOUND: &str = "rewound";
 
     pub fn is_inherited(&self) -> bool {
         self.metadata.contains_key(Self::INHERITED)
@@ -174,6 +177,10 @@ impl Run {
 
     pub fn steered_into(&self) -> Option<&str> {
         self.metadata.get(Self::STEERED_INTO)?.as_str()
+    }
+
+    pub fn rewound_by(&self) -> Option<&str> {
+        self.metadata.get(Self::REWOUND)?.as_str()
     }
 }
 

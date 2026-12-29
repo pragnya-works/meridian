@@ -6,6 +6,7 @@ use crate::revert;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::ops::{Bound, RangeBounds};
 use std::path::PathBuf;
 
 const DEFAULT_BUDGET: usize = 64 * 1024;
@@ -24,11 +25,86 @@ const CLOSE: &str = "</meridian-history>";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Conversation {
+    pub fork: Option<SessionFork>,
     pub session_id: Option<String>,
     pub history: Option<String>,
     pub missed: Option<String>,
     pub catch_up: Option<String>,
     pub files: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionFork {
+    pub session_id: String,
+    pub cut: SessionCut,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionCut {
+    Before(String),
+    Through(String),
+}
+
+fn rewind_source(
+    state: &ThreadState,
+    run_id: &RunId,
+    provider: &str,
+    cwd: &str,
+) -> Option<SessionFork> {
+    let index = state.runs.iter().position(|run| run.id == *run_id)?;
+    let next = &state.runs[index];
+    if next.metadata.get(Run::AFTER_REWIND) != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let prior = state.runs[..index].iter().rev().find(|run| {
+        let unsent = run.status == RunStatus::Cancelled && run.started_at.is_none();
+        run.steered_into().is_none() && !unsent
+    })?;
+    if prior.is_inherited() {
+        return None;
+    }
+    let position = |run: &Run| {
+        let saved = run.metadata.get(Run::SESSION_POSITION)?;
+        let session: crate::domain::AgentSession = serde_json::from_value(saved.clone()).ok()?;
+        let ours = session.run_id == run.id
+            && session.provider_instance_id == provider
+            && session.cwd == cwd
+            && !session.session_id.is_empty();
+        ours.then_some(session)
+    };
+    let held = position(prior);
+    let since_prior = (
+        Bound::Excluded(prior.ordinal),
+        Bound::Excluded(next.ordinal),
+    );
+    let removed = state
+        .rewound
+        .runs
+        .iter()
+        .filter(|run| since_prior.contains(&run.ordinal))
+        .filter(|run| run.steered_into().is_none() && run.started_at.is_some())
+        .min_by_key(|run| run.ordinal)
+        .and_then(position);
+    if let Some(session) = removed
+        && held
+            .as_ref()
+            .is_some_and(|held| held.session_id == session.session_id)
+        && let Some(cursor) = session.before.filter(|cursor| !cursor.is_empty())
+    {
+        return Some(SessionFork {
+            session_id: session.session_id,
+            cut: SessionCut::Before(cursor),
+        });
+    }
+    if prior.status != RunStatus::Completed {
+        return None;
+    }
+    let session = held?;
+    let turn_id = session.turn_id.filter(|id| !id.is_empty())?;
+    Some(SessionFork {
+        session_id: session.session_id,
+        cut: SessionCut::Through(turn_id),
+    })
 }
 
 pub type MessageFiles = BTreeMap<MessageId, Vec<PathBuf>>;
@@ -70,18 +146,41 @@ pub fn conversation(
         .as_ref()
         .is_some_and(|thread| thread.forked_from.is_some())
         || state.runs.iter().any(Run::is_inherited);
+    let left_behind = state.rewound.checkpoints.iter().any(|checkpoint| {
+        checkpoint.error.is_some()
+            || state.files_taken_back(checkpoint).count() != checkpoint.files.len()
+    });
     let restored = if forked {
         "The user branched this conversation off another one, so your session does not have it. \
          These are the earlier turns, oldest first. The files were not rewound with it and may \
          hold changes made after these turns. A path in the record may point into the original \
          conversation's folder; use the matching file in your current working directory instead."
+    } else if left_behind {
+        "The user rewound this conversation to an earlier message, so your session does not \
+         have it. These are the earlier turns, oldest first. The files may still hold changes \
+         made by the turns that were removed."
     } else {
         "Meridian is restoring this conversation from its own record because your session does \
          not have it. These are the earlier turns, oldest first."
     };
-    let history =
-        transcript(state, run_id, Since::Start, budget, files).map(|body| wrap(restored, &body));
+    let history = transcript(state, run_id, Since::Start, budget, files)
+        .map(|body| wrap(restored, &body))
+        .or_else(|| {
+            left_behind.then(|| {
+                format!(
+                    "{OPEN}\nThe user rewound this conversation to its start. The files may \
+                     still hold changes made by the turns that were removed, so check them before \
+                     relying on them.\n{CLOSE}"
+                )
+            })
+        });
+    let fork = rewind_source(state, run_id, provider_instance_id, cwd);
+    let notice = fork.as_ref().and_then(|_| {
+        let warning = left_behind.then(||format!("{OPEN}\nThe user rewound this conversation. Files may still hold changes from removed turns. Read them again before relying on them.\n{CLOSE}"));
+        tell(warning,None)
+    });
     Conversation {
+        fork,
         session_id: session.map(|session| session.session_id.clone()),
         history: tell(history, None),
         missed: session.and_then(|session| {
@@ -95,17 +194,19 @@ pub fn conversation(
             });
             tell(missed, answered)
         }),
-        catch_up: session.and_then(|session| {
-            let since = Since::LastHeld(&session.run_id);
-            let cut_off = transcript(state, run_id, since, budget, files).map(|body| {
-                wrap(
-                    "Your session may be missing the end of this conversation, which was cut \
+        catch_up: session
+            .and_then(|session| {
+                let since = Since::LastHeld(&session.run_id);
+                let cut_off = transcript(state, run_id, since, budget, files).map(|body| {
+                    wrap(
+                        "Your session may be missing the end of this conversation, which was cut \
                      off. This is Meridian's record of it.",
-                    &body,
-                )
-            });
-            tell(cut_off, answered)
-        }),
+                        &body,
+                    )
+                });
+                tell(cut_off, answered)
+            })
+            .or(notice),
         files: files.values().flatten().cloned().collect(),
     }
 }

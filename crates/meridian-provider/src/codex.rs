@@ -171,12 +171,11 @@ impl ProviderDriver for CodexProvider {
             && !thread.server.closed()
         {
             thread.server.router.forget(&thread.codex_id);
-            let unsubscribe = thread
-                .server
-                .client
-                .request("thread/unsubscribe", json!({ "threadId": thread.codex_id }));
-            if let Err(error) = unsubscribe.await {
-                tracing::debug!(%error, "codex thread/unsubscribe failed");
+            for method in ["thread/backgroundTerminals/clean", "thread/unsubscribe"] {
+                let released = json!({ "threadId": thread.codex_id });
+                if let Err(error) = thread.server.client.request(method, released).await {
+                    tracing::debug!(%error, method, "codex thread release failed");
+                }
             }
         }
         let mut running = self.server.lock().await;

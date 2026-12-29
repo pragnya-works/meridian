@@ -1,13 +1,16 @@
 mod changes;
+mod checkout;
+mod guard;
 mod planning;
 #[cfg(test)]
 mod tests;
 
 use super::elsewhere::real;
 use super::files::{Blobs, Entry, Target};
+use super::history::{Head, Record};
 use super::snapshot::{Nested, commit_snapshot};
 use super::staging::{Base, is_stand_in};
-use super::{Checkout, CheckpointStore, join_relative, locked};
+use super::{Checkout, CheckpointStore, Stage, join_relative, locked};
 use changes::changes;
 use meridian_core::domain::Checkpoint;
 use meridian_core::ids::{ProjectId, RunId, ThreadId};
@@ -38,11 +41,21 @@ struct Wanted {
     target: Option<Entry>,
     last: Option<Entry>,
     edited: bool,
+    since: usize,
+    before: String,
+}
+
+#[derive(Clone)]
+struct TurnSnapshot {
+    index: usize,
+    before: String,
+    after: String,
 }
 
 struct Work {
     key: String,
     files: BTreeMap<Vec<u8>, Wanted>,
+    turns: Vec<TurnSnapshot>,
 }
 
 struct Site {
@@ -53,6 +66,7 @@ struct Site {
 }
 
 struct PlannedSite {
+    head: Option<Head>,
     site: Site,
     path: String,
     key: String,
@@ -92,7 +106,11 @@ impl CheckpointStore {
             );
         }
         let Some(start) = turns.first().filter(|_| !current.sites.is_empty()) else {
-            return Err("The files are already as they were before this turn.".to_owned());
+            return Err(if current.preview.kept.is_empty() {
+                "The files are already as they were before this turn.".to_owned()
+            } else {
+                "None of these files can be put back safely.".to_owned()
+            });
         };
         let repositories = current
             .sites
@@ -150,10 +168,12 @@ impl CheckpointStore {
         let mut applied = Applied::default();
         for (repository, store, changes) in work {
             let opened = folder_of(workspace.root, &repository.path).and_then(|root| {
-                Blobs::open(store.command(&["cat-file", "--batch"], false))
-                    .map(|blobs| (root, blobs))
+                Blobs::open(store.command(&["cat-file", "--batch"], false)).and_then(|blobs| {
+                    checkout::Watch::observe(&store, &repository.before, &root)
+                        .map(|watch| (root, blobs, watch))
+                })
             });
-            let (root, mut blobs) = match opened {
+            let (root, mut blobs, watch) = match opened {
                 Ok(opened) => opened,
                 Err(message) => {
                     applied.kept.extend(changes.iter().map(|change| {
@@ -171,9 +191,12 @@ impl CheckpointStore {
                 changes.iter().partition(|change| change.after.is_none());
             for change in gone.into_iter().chain(written) {
                 let result = match Target::new(&root, &change.path) {
-                    Some(target) => {
-                        target.replace(change.before.as_ref(), change.after.as_ref(), &mut blobs)
-                    }
+                    Some(target) => target.replace(
+                        change.before.as_ref(),
+                        change.after.as_ref(),
+                        &mut blobs,
+                        || watch.may_write(),
+                    ),
                     None => Err(KeptReason::NotRecorded),
                 };
                 match result {
@@ -250,11 +273,25 @@ fn commit_both(
         reference: planned.site.reference,
         root: &planned.site.root,
         since: None,
-        summarize: false,
+        stage: Stage::Before,
+    };
+    if Head::read(&planned.site.base.workspace) != planned.head {
+        return Err("The checkout changed. Review it again.".into());
+    }
+    let record = Record {
+        run: run_id.as_str().to_owned(),
+        head: planned.head,
+        ..Record::default()
     };
     let commit = |tree: &str| {
-        commit_snapshot(&planned.site.base, &checkout, tree, &Nested::default())
-            .map(|snapshot| snapshot.commit)
+        commit_snapshot(
+            &planned.site.base,
+            &checkout,
+            tree,
+            &Nested::default(),
+            &record,
+        )
+        .map(|snapshot| snapshot.commit)
     };
     Ok(RepositorySnapshot {
         before: commit(&planned.now)?,
