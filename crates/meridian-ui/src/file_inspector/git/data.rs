@@ -88,9 +88,9 @@ impl Diff {
     pub(super) fn new(diff: GitDiff) -> Self {
         let source = Source::revision(diff.scope);
         let (label, detail) = match diff.scope {
-            DiffScope::Uncommitted => ("Not committed", "vs HEAD".to_owned()),
+            DiffScope::Uncommitted => ("Pending", "vs HEAD".to_owned()),
             DiffScope::Branch => (
-                "Committed",
+                "Done",
                 format!("vs {}", diff.against.as_deref().unwrap_or("base")),
             ),
         };
