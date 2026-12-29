@@ -170,6 +170,18 @@ where
                 let pending = Pending::Fork(input.fork_id.clone());
                 self.call("thread.fork", encode(input)?, pending).await?;
             }
+            ClientCommand::RewindThread(input) => {
+                let pending = Pending::Rewind(input.thread_id.clone());
+                self.call("thread.rewind", encode(input)?, pending).await?;
+            }
+            ClientCommand::UndoRewind { thread_id } => {
+                self.call(
+                    "thread.undo-rewind",
+                    json!({ "thread_id": thread_id }),
+                    Pending::Ack("undo rewind"),
+                )
+                .await?;
+            }
             ClientCommand::LoadThread { thread_id, load_id } => {
                 self.call(
                     "thread.get",

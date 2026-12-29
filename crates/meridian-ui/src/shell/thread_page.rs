@@ -3,7 +3,7 @@ use super::{HEADER_HEIGHT, Shell, column};
 use crate::client::ClientCommand;
 use crate::composer::{self, ComposerInput, SettingChange, TurnSettings};
 use crate::model::ConnectionState;
-use crate::timeline::{self, ForkControl, TimelineContext};
+use crate::timeline::{self, ForkControl, RewindControl, TimelineContext};
 use crate::{plan_dock, theme, widgets};
 use chrono::{DateTime, Utc};
 use egui::{CentralPanel, Frame, Id, Margin, Panel, RichText, Ui};
@@ -78,7 +78,8 @@ impl Shell {
                 .and_then(|thread| thread.context_usage);
             let active = state.active_run();
             let active_run = active.map(|run| run.id.clone());
-            let can_submit = self.model.connection == ConnectionState::Connected;
+            let can_submit =
+                self.model.connection == ConnectionState::Connected && !state.is_rewinding();
             let can_stop = can_submit
                 && active.is_some_and(|run| {
                     matches!(
@@ -121,8 +122,11 @@ impl Shell {
             let branch =
                 self.workspace_branch(ui, &thread.project_id, Some(thread_id), cwd.as_deref());
             let column_top = ui.cursor().top();
+            let can_rewind = self.can_rewind();
+            let mut undo_rewind = false;
             let output = column(ui, theme::COLUMN_WIDTH, |ui| {
                 if let Some(state) = self.model.thread.as_ref() {
+                    undo_rewind = timeline::rewound_banner(ui, state, can_rewind);
                     if let Some(preview) = composer::show_queue(
                         ui,
                         state,
@@ -182,7 +186,11 @@ impl Shell {
                         thread, change,
                     ))));
             }
+            if undo_rewind {
+                self.undo_rewind(thread_id);
+            }
             if let Some(draft) = output.submit {
+                self.forget_rewind(thread_id);
                 let message_id = MessageId::new();
                 let text = draft.text.clone();
                 let files = draft.files.clone();
@@ -230,6 +238,7 @@ impl Shell {
 
         let root = self.thread_root(summary);
         let can_fork = self.can_fork();
+        let can_rewind = self.can_rewind();
         CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
             let Some(state) = self.model.thread.as_ref() else {
                 ui.centered_and_justified(|ui| {
@@ -268,6 +277,7 @@ impl Shell {
                 .filter(|_| !self.view.inspector.is_open(thread_id));
             let mut agent = shown_agent.clone();
             let mut fork = None;
+            let mut rewind = None;
             let end_id = Id::unique(("timeline-end", thread_id));
             let viewport_height = ui.available_height();
             let mut transcript = egui::ScrollArea::vertical()
@@ -302,12 +312,14 @@ impl Shell {
                                 control,
                                 revert: &mut self.view.revert,
                                 forks: ForkControl::new(&self.model.threads, can_fork),
+                                rewind: RewindControl::new(can_rewind),
                                 jump_to: self.view.jump_to.take(),
                                 now,
                                 motion: self.motion,
                             };
                             timeline::show(ui, state, &mut cx);
                             fork = cx.forks.action;
+                            rewind = cx.rewind.action;
                         });
                         ui.add_space(transcript_padding);
                     })
@@ -332,6 +344,10 @@ impl Shell {
             }
             if let Some(action) = fork {
                 self.act_on_fork(action, ui.ctx());
+                ui.ctx().request_repaint();
+            }
+            if let Some(action) = rewind {
+                self.act_on_rewind(action);
                 ui.ctx().request_repaint();
             }
             if let Some(selection) = file_selection {

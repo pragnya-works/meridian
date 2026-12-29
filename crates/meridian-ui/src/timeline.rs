@@ -6,6 +6,7 @@ mod forks;
 mod messages;
 mod rail;
 mod request;
+mod rewind;
 mod sheet;
 mod status;
 mod sub_agent_composer;
@@ -38,6 +39,8 @@ use meridian_core::domain::{
 use meridian_core::ids::{MessageId, RunId, TurnItemId};
 use messages::{ReplyPlace, assistant_message, copy_message, reasoning, user_entry};
 use rail::{CONTINUATION_GAP, bring_into_view, connect, entry_gap, gap};
+pub(crate) use rewind::banner as rewound_banner;
+pub use rewind::{RewindAction, RewindControl};
 use status::{plan, show_outcome, show_working};
 use std::collections::HashSet;
 pub use sub_agent_composer::{Control as AgentControl, Drafts as AgentDrafts};
@@ -57,6 +60,7 @@ pub struct TimelineContext<'a> {
     pub control: AgentControl<'a>,
     pub revert: &'a mut Option<RevertDialog>,
     pub forks: ForkControl<'a>,
+    pub rewind: RewindControl,
     pub jump_to: Option<MessageId>,
     pub now: DateTime<Utc>,
     pub motion: theme::Motion,

@@ -11,13 +11,54 @@ pub(crate) fn reason(reason: &KeptReason) -> &str {
     }
 }
 
-pub(super) fn summary(preview: &RevertPreview) -> String {
+pub(super) fn title(rewinding: bool) -> &'static str {
+    if rewinding {
+        "Rewind conversation and files?"
+    } else {
+        "Revert file changes?"
+    }
+}
+
+pub(super) fn confirmation(rewinding: bool, files: Option<usize>, pending: bool) -> String {
+    let Some(files) = files else {
+        return if rewinding { "Rewind" } else { "Revert" }.to_owned();
+    };
+    match (rewinding, pending, files) {
+        (true, true, _) => "Rewinding…".to_owned(),
+        (true, false, 0) => "Rewind conversation only".to_owned(),
+        (true, false, 1) => "Rewind and revert 1 file".to_owned(),
+        (true, false, count) => format!("Rewind and revert {count} files"),
+        (false, true, _) => "Reverting…".to_owned(),
+        (false, false, 1) => "Revert 1 file".to_owned(),
+        (false, false, count) => format!("Revert {count} files"),
+    }
+}
+
+pub(super) fn lost_connection(rewinding: bool) -> &'static str {
+    if rewinding {
+        "Connection lost before the rewind was confirmed. The thread shows whether it happened."
+    } else {
+        "Connection lost before the revert was confirmed. The turn’s card shows whether it happened."
+    }
+}
+
+pub(super) fn summary(preview: &RevertPreview, rewinding: bool) -> String {
     if preview.files.is_empty() {
-        return if preview.kept.is_empty() {
-            "The files are already as they were before this turn.".to_owned()
+        let nothing = if preview.kept.is_empty() {
+            "The files are already as they were before this turn."
         } else {
-            "None of these files can be put back.".to_owned()
+            "None of these files can be put back."
         };
+        return if rewinding {
+            format!("{nothing} You can still rewind the conversation.")
+        } else {
+            nothing.to_owned()
+        };
+    }
+    if rewinding {
+        return "The chat goes back to before this message, and these files with it. You can \
+                undo until you send another message."
+            .to_owned();
     }
     let scope = match preview.turns {
         0 | 1 => "Takes back this turn.".to_owned(),

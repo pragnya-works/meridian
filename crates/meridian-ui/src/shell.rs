@@ -5,6 +5,7 @@ mod forking;
 mod header;
 mod launcher;
 mod projects;
+mod rewinding;
 mod side_panel;
 #[cfg(test)]
 mod tests;
@@ -180,6 +181,7 @@ impl Shell {
         let now = self.clock.unwrap_or_else(Utc::now);
         self.return_keyboard(&context);
         self.give_up_on_a_lost_fork(&context);
+        self.hand_back_rewound_message(&context);
         let presses = self.palette_keys(&context);
         if self.view.preview.is_none()
             && context.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::N))

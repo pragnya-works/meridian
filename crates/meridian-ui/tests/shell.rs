@@ -18,6 +18,8 @@ mod inspector;
 mod queue;
 #[path = "shell/reasoning.rs"]
 mod reasoning;
+#[path = "shell/rewind.rs"]
+mod rewind;
 #[path = "shell/sidebar.rs"]
 mod sidebar;
 mod support;

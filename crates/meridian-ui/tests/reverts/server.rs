@@ -53,7 +53,12 @@ impl ProviderDriver for WritingAgent {
     }
 }
 
-fn until(window: &mut Window, client: &UiClient, what: &str, done: impl Fn(&Window) -> bool) {
+pub(super) fn until(
+    window: &mut Window,
+    client: &UiClient,
+    what: &str,
+    done: impl Fn(&Window) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         window.run_steps(2);

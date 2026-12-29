@@ -162,7 +162,8 @@ impl AppModel {
                 result: Err(error), ..
             } => self.push_error(format!("Couldn’t branch the thread: {error}")),
             ClientUpdate::MessageSent { result: Ok(()), .. }
-            | ClientUpdate::ThreadForked { result: Ok(()), .. } => {}
+            | ClientUpdate::ThreadForked { result: Ok(()), .. }
+            | ClientUpdate::ThreadRewound { .. } => {}
             ClientUpdate::TerminalOpened { .. }
             | ClientUpdate::Terminal(_)
             | ClientUpdate::TerminalSyncRequired

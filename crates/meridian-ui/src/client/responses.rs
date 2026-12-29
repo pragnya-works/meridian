@@ -32,6 +32,7 @@ pub(super) enum Pending {
     ProjectCreated(ProjectId),
     ProjectDeleted(ProjectId),
     Fork(ThreadId),
+    Rewind(ThreadId),
     Submit(MessageId),
     UserInput(RuntimeRequestId),
     QueueEdit(RunId),
@@ -131,6 +132,15 @@ where
             (Pending::Fork(fork_id), result) => {
                 notifier.send(ClientUpdate::ThreadForked {
                     fork_id,
+                    result: result.map(drop),
+                });
+            }
+            (Pending::Rewind(thread_id), result) => {
+                if let Err(message) = &result {
+                    notifier.send(ClientUpdate::Error(format!("rewind: {message}")));
+                }
+                notifier.send(ClientUpdate::ThreadRewound {
+                    thread_id,
                     result: result.map(drop),
                 });
             }
@@ -311,6 +321,7 @@ impl Pending {
             Self::ProjectCreated(_) => "project.create",
             Self::ProjectDeleted(_) => "project.delete",
             Self::Fork(_) => "branch thread",
+            Self::Rewind(_) => "rewind",
             Self::Submit(_) => "send message",
             Self::UserInput(_) => "answer question",
             Self::QueueEdit(_) => "edit queued message",
