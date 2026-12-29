@@ -1,12 +1,15 @@
-use super::{Change, Site, Work};
-use crate::checkpoint::files::{Blobs, Target};
-use crate::checkpoint::history::{Head, Unrecorded};
+use super::{Site, Work};
+use crate::checkpoint::elsewhere::owner_git;
+use crate::checkpoint::files::Blobs;
+use crate::checkpoint::history::{Head, Record, Unrecorded};
 use crate::checkpoint::staging::Base;
 use meridian_core::revert::{KeptReason, RevertWarning};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(super) struct Guard {
+    pub(super) now: Option<Head>,
+    sensitive: bool,
     blocked_through: Option<usize>,
     unrecorded: BTreeMap<String, Option<Unrecorded>>,
 }
@@ -17,17 +20,20 @@ impl Guard {
         site: &Site,
         work: &Work,
         warnings: &mut BTreeSet<RevertWarning>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let folder = &site.base.workspace;
         let now = Head::read(folder);
-        let turns = work
-            .turns
-            .iter()
-            .map(|turn| (turn, store.record(&turn.before), store.record(&turn.after)))
-            .collect::<Vec<_>>();
+        let mut batch = Blobs::open(store.command(&["cat-file", "--batch"], false))?;
+        let mut read = |id: &str| -> Result<Option<Record>, String> {
+            let data = batch.object(id, " commit ")?;
+            Record::parse(&String::from_utf8_lossy(&data))
+        };
         let mut blocked_through = None;
         let mut unrecorded = BTreeMap::new();
-        for (position, (turn, started, ended)) in turns.iter().enumerate() {
+        let mut next = now.clone();
+        for (position, turn) in work.turns.iter().enumerate().rev() {
+            let started = read(&turn.before)?;
+            let ended = read(&turn.after)?;
             if let Some(ended) = ended {
                 if ended.shared {
                     warnings.insert(RevertWarning::SharedFolder);
@@ -35,18 +41,11 @@ impl Guard {
                 if ended.interrupted {
                     warnings.insert(RevertWarning::Interrupted);
                 }
-                let followed =
-                    ended
-                        .head
-                        .as_ref()
-                        .is_none_or(|then| match turns.get(position + 1) {
-                            Some((_, next, _)) => next
-                                .as_ref()
-                                .and_then(|next| next.head.as_ref())
-                                .is_none_or(|next| next.continues(folder, then)),
-                            None => stands_on(folder, now.as_ref(), then),
-                        });
-                if ended.moved || !followed {
+                let followed = ended.head.as_ref().is_none_or(|then| {
+                    next.as_ref()
+                        .is_some_and(|next| next.continues(folder, then))
+                });
+                if blocked_through.is_none() && (ended.moved || !followed) {
                     blocked_through = Some(turn.index);
                 }
             }
@@ -56,27 +55,27 @@ impl Guard {
             {
                 warnings.insert(RevertWarning::Unchecked);
             }
-            let started_at = started
-                .as_ref()
-                .and_then(|started| started.head.as_ref())
-                .and_then(|head| head.commit.as_ref());
+            next = started.as_ref().and_then(|start| start.head.clone());
             if position == 0
-                && started_at.is_some()
-                && started_at != now.as_ref().and_then(|now| now.commit.as_ref())
+                && next.is_some()
+                && next.as_ref().and_then(|head| head.commit.as_ref())
+                    != now.as_ref().and_then(|now| now.commit.as_ref())
             {
                 warnings.insert(RevertWarning::CommitsStay);
             }
             unrecorded.insert(
                 turn.before.clone(),
-                started
-                    .as_ref()
-                    .and_then(|started| started.unrecorded.clone()),
+                started.and_then(|start| start.unrecorded),
             );
         }
-        Self {
+        let sensitive = folder.join(".git/HEAD").is_file()
+            && matches!(folder.join(".git/head").try_exists(), Ok(false));
+        Ok(Self {
+            now,
+            sensitive,
             blocked_through,
             unrecorded,
-        }
+        })
     }
 
     pub(super) fn refuses(
@@ -94,23 +93,47 @@ impl Guard {
                 .unrecorded
                 .get(before)
                 .and_then(Option::as_ref)
-                .is_some_and(|unrecorded| unrecorded.covers(file));
+                .is_some_and(|unrecorded| unrecorded.covers(file, self.sensitive));
         present_before.then_some(KeptReason::PresentBefore)
     }
 }
 
-pub(super) fn may_write(store: &Base, commit: &str, folder: &Path) -> bool {
-    store
-        .record(commit)
-        .and_then(|record| record.head)
-        .is_none_or(|then| stands_on(folder, Head::read(folder).as_ref(), &then))
+pub(super) enum Checkout {
+    Plain,
+    Watching(std::path::PathBuf, Vec<u8>),
+    Changed,
 }
 
-pub(super) fn holds_already(root: &Path, change: &Change, blobs: &mut Blobs) -> bool {
-    Target::new(root, &change.path)
-        .is_some_and(|target| target.holds(change.after.as_ref(), blobs) == Ok(true))
-}
+impl Checkout {
+    pub(super) fn observe(store: &Base, commit: &str, folder: &Path) -> Result<Self, String> {
+        let Some(then) = store.record(commit)?.and_then(|record| record.head) else {
+            return Ok(Self::Plain);
+        };
+        let Some(dir) = owner_git(folder, &["rev-parse", "--absolute-git-dir"]) else {
+            return Ok(Self::Changed);
+        };
+        let dir = Path::new(
+            std::str::from_utf8(&dir)
+                .map_err(|e| e.to_string())?
+                .trim_end_matches('\n'),
+        )
+        .to_owned();
+        let head = std::fs::read(dir.join("HEAD")).map_err(|e| e.to_string())?;
+        if Head::read(folder).is_some_and(|now| now.continues(folder, &then)) {
+            Ok(Self::Watching(dir, head))
+        } else {
+            Ok(Self::Changed)
+        }
+    }
 
-fn stands_on(folder: &Path, now: Option<&Head>, then: &Head) -> bool {
-    now.is_some_and(|now| !now.unfinished && now.continues(folder, then))
+    pub(super) fn may_write(&self) -> bool {
+        match self {
+            Self::Plain => true,
+            Self::Changed => false,
+            Self::Watching(dir, head) => {
+                matches!(dir.join("index.lock").try_exists(), Ok(false))
+                    && std::fs::read(dir.join("HEAD")).is_ok_and(|now| now == *head)
+            }
+        }
+    }
 }

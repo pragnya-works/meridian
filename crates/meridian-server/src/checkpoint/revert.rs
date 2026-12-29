@@ -65,6 +65,7 @@ struct Site {
 }
 
 struct PlannedSite {
+    head: Option<Head>,
     site: Site,
     path: String,
     key: String,
@@ -166,10 +167,12 @@ impl CheckpointStore {
         let mut applied = Applied::default();
         for (repository, store, changes) in work {
             let opened = folder_of(workspace.root, &repository.path).and_then(|root| {
-                Blobs::open(store.command(&["cat-file", "--batch"], false))
-                    .map(|blobs| (root, blobs))
+                Blobs::open(store.command(&["cat-file", "--batch"], false)).and_then(|blobs| {
+                    guard::Checkout::observe(&store, &repository.before, &root)
+                        .map(|watch| (root, blobs, watch))
+                })
             });
-            let (root, mut blobs) = match opened {
+            let (root, mut blobs, watch) = match opened {
                 Ok(opened) => opened,
                 Err(message) => {
                     applied.kept.extend(changes.iter().map(|change| {
@@ -183,23 +186,13 @@ impl CheckpointStore {
                     continue;
                 }
             };
-            if !guard::may_write(&store, &repository.before, &root) {
-                for change in &changes {
-                    if guard::holds_already(&root, change, &mut blobs) {
-                        applied.files.push(shown(&repository.path, &change.path));
-                    } else {
-                        let reason = KeptReason::HistoryChanged;
-                        applied
-                            .kept
-                            .push(kept(&repository.path, &change.path, reason));
-                    }
-                }
-                continue;
-            }
             let (gone, written): (Vec<_>, Vec<_>) =
                 changes.iter().partition(|change| change.after.is_none());
             for change in gone.into_iter().chain(written) {
                 let result = match Target::new(&root, &change.path) {
+                    Some(target) if !watch.may_write() => target
+                        .holds(change.after.as_ref(), &mut blobs)
+                        .and_then(|held| held.then_some(()).ok_or(KeptReason::HistoryChanged)),
                     Some(target) => {
                         target.replace(change.before.as_ref(), change.after.as_ref(), &mut blobs)
                     }
@@ -281,9 +274,12 @@ fn commit_both(
         since: None,
         stage: Stage::Before,
     };
+    if Head::read(&planned.site.base.workspace) != planned.head {
+        return Err("The checkout changed. Review it again.".into());
+    }
     let record = Record {
         run: run_id.as_str().to_owned(),
-        head: Head::read(&planned.site.base.workspace),
+        head: planned.head,
         ..Record::default()
     };
     let commit = |tree: &str| {

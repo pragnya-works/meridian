@@ -45,6 +45,13 @@ impl Blobs {
     }
 
     pub(super) fn read(&mut self, id: &str) -> Result<Vec<u8>, String> {
+        self.object(id, " blob ")
+    }
+
+    pub(super) fn object(&mut self, id: &str, kind: &str) -> Result<Vec<u8>, String> {
+        if !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("Invalid snapshot id.".into());
+        }
         let gone = || "the snapshot of this file is no longer there".to_owned();
         writeln!(self.input, "{id}")
             .and_then(|()| self.input.flush())
@@ -53,7 +60,7 @@ impl Blobs {
         self.output.read_line(&mut header).map_err(|_| gone())?;
         let size = header
             .trim_end()
-            .split_once(" blob ")
+            .split_once(kind)
             .and_then(|(_, size)| size.parse::<u64>().ok())
             .ok_or_else(gone)?;
         let mut content = Vec::new();

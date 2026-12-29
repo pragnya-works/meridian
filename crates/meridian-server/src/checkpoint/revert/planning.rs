@@ -47,7 +47,8 @@ impl CheckpointStore {
             let changes = match self.site(workspace, &path, &work.key) {
                 Ok(site) => {
                     let store = Base::bare(&self.repository(workspace.project_id, &work.key));
-                    let guard = Guard::of(&store, &site, &work, &mut warnings);
+                    let guard = Guard::of(&store, &site, &work, &mut warnings)?;
+                    serde_json::to_writer(&mut identity, &guard.now).map_err(|e| e.to_string())?;
                     self.plan_site(site, &path, work, &guard, &mut plan)?
                 }
                 Err(message) => {
@@ -73,6 +74,7 @@ impl CheckpointStore {
             identity.extend_from_slice(file.path.as_bytes());
             identity.push(0);
         }
+        serde_json::to_writer(&mut identity, &plan.preview).map_err(|e| e.to_string())?;
         let store = Base::bare(&self.repository(workspace.project_id, ""));
         open_shadow(&store.repo)?;
         let id = store.git_bytes(&["hash-object", "--stdin"], Some(&identity), false)?;
@@ -107,7 +109,7 @@ impl CheckpointStore {
                 let store = Base::bare(&self.repository(workspace.project_id, &snapshot.key));
                 let changes = changes(&store, &snapshot.before, &snapshot.after)
                     .map_err(|_| "The snapshots of these turns are no longer there.".to_owned())?;
-                if turn.is_some() && !changes.is_empty() {
+                if turn.is_some() {
                     recorded
                         .entry(snapshot.path.clone())
                         .or_default()
@@ -241,6 +243,7 @@ impl CheckpointStore {
         plan.sites.push(PlannedSite {
             path: path.to_owned(),
             key: work.key,
+            head: guard.now.clone(),
             site,
             now,
             reverted,

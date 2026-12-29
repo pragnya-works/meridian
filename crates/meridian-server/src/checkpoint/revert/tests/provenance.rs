@@ -41,6 +41,8 @@ fn a_folder_that_stops_being_ignored_is_not_deleted() {
     case.write("cache/deep/built.bin", "mine\n");
     case.turn(|case| case.write(".gitignore", "\n"));
     assert_eq!(present_before(&case.preview(0)), ["cache/deep/built.bin"]);
+    case.revert(0);
+    assert_eq!(case.read("cache/deep/built.bin"), "mine\n");
 }
 
 #[test]
@@ -58,11 +60,17 @@ fn a_file_the_turn_created_under_a_rule_it_removed_is_deleted() {
 fn dependencies_survive_the_agent_making_a_plain_folder_a_repository() {
     let mut case = Case::plain();
     case.write("node_modules/p/index.js", "installed before\n");
-    case.turn(|case| drop(git(&case.app, &["init", "-q"])));
+    case.turn(|case| {
+        git(&case.app, &["init", "-q"]);
+        case.write("a.txt", "agent\n");
+    });
     assert_eq!(
         present_before(&case.preview(0)),
         ["node_modules/p/index.js"]
     );
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "one\n");
+    assert_eq!(case.read("node_modules/p/index.js"), "installed before\n");
 }
 
 #[test]
@@ -81,6 +89,13 @@ fn removing_a_nested_repository_folder_does_not_delete_what_was_in_it() {
         ["vendor/lib/code.rs", "vendor/lib/draft.rs"]
     );
     assert_eq!(files(&preview), []);
+    assert!(
+        case.store
+            .revert(case.workspace(), &case.turns, &preview.plan, |_, _| Ok(()))
+            .is_err()
+    );
+    assert_eq!(case.read("vendor/lib/code.rs"), "committed\n");
+    assert_eq!(case.read("vendor/lib/draft.rs"), "not committed\n");
 }
 
 #[test]

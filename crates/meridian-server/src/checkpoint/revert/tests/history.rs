@@ -159,7 +159,13 @@ fn a_new_branch_an_amend_a_cherry_pick_and_a_git_revert_are_the_agents_own() {
         git(&case.app, &["revert", "--no-edit", "HEAD"]);
     });
     assert_eq!(left_alone(&case.preview(0)), [""; 0]);
+    let head = git(&case.app, &["rev-parse", "feature"]);
     case.revert(0);
+    assert_eq!(
+        git(&case.app, &["branch", "--show-current"]).trim(),
+        "feature"
+    );
+    assert_eq!(git(&case.app, &["rev-parse", "HEAD"]), head);
     assert_eq!(case.read("b.txt"), "one\n");
 }
 
@@ -186,6 +192,7 @@ fn a_first_commit_in_an_empty_repository_is_the_agents_own() {
         git(&case.app, &["commit", "-qm", "first"]);
         case.write("a.txt", "two\n");
     });
+    assert_eq!(case.preview(0).warnings, [RevertWarning::CommitsStay]);
     case.revert(0);
     assert_eq!(case.read("a.txt"), "one\n");
 }
@@ -195,10 +202,12 @@ fn committing_the_agents_work_afterwards_keeps_it_revertible() {
     let mut case = Case::new();
     case.turn(|case| case.write("a.txt", "two\n"));
     git(&case.app, &["commit", "-qam", "keep it"]);
+    let head = git(&case.app, &["rev-parse", "HEAD"]);
     let preview = case.preview(0);
     assert_eq!(preview.warnings, [RevertWarning::CommitsStay]);
     case.revert(0);
     assert_eq!(case.read("a.txt"), "one\n");
+    assert_eq!(git(&case.app, &["rev-parse", "HEAD"]), head);
 }
 
 #[test]
@@ -265,6 +274,9 @@ fn a_branch_change_in_one_nested_repository_spares_the_others() {
     let preview = case.preview(0);
     assert_eq!(files(&preview), [("a.txt", Restore, false)]);
     assert_eq!(left_alone(&preview), ["vendor/lib/code.rs"]);
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "one\n");
+    assert_eq!(case.read("vendor/lib/code.rs"), "other\n");
 }
 
 #[test]
@@ -381,4 +393,64 @@ fn a_new_folder_inside_a_repository_is_still_watched() {
     case.turn(|case| drop(git(&case.app, &["stash", "pop", "-q"])));
     refused(&mut case);
     assert_eq!(case.read("notes.txt"), "stashed by the user\n");
+}
+
+#[test]
+fn switching_at_the_same_commit_invalidates_a_review_and_blocks_undo() {
+    let mut case = Case::new();
+    case.turn(|case| case.write("a.txt", "agent\n"));
+    let plan = case.preview(0).plan;
+    git(&case.app, &["switch", "-qc", "other"]);
+    refused(&mut case);
+    assert!(
+        case.store
+            .revert(case.workspace(), &case.turns, &plan, |_, _| Ok(()))
+            .unwrap_err()
+            .contains("Review it again")
+    );
+    git(&case.app, &["switch", "-q", "main"]);
+    case.revert(0);
+    git(&case.app, &["switch", "-q", "other"]);
+    assert_eq!(case.undo(0).kept[0].reason, KeptReason::HistoryChanged);
+    assert_eq!(case.read("a.txt"), "one\n");
+}
+
+#[test]
+fn conflicting_stash_pop_keeps_the_conflict_even_with_the_stash_still_present() {
+    let mut case = Case::new();
+    case.write("a.txt", "user\n");
+    git(&case.app, &["stash", "push", "-q"]);
+    commit(&case, "a.txt", "different\n");
+    case.turn(|case| {
+        let mut pop = Command::new("git");
+        for key in crate::git::SCRUBBED_ENV {
+            pop.env_remove(key);
+        }
+        assert!(
+            !pop.current_dir(&case.app)
+                .args(["stash", "pop", "-q"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    });
+    refused(&mut case);
+    assert!(case.read("a.txt").contains("user"));
+}
+
+#[test]
+fn an_unrelated_commit_after_review_requires_another_review() {
+    let mut case = Case::new();
+    case.turn(|case| case.write("a.txt", "agent\n"));
+    let plan = case.preview(0).plan;
+    commit(&case, "b.txt", "user\n");
+    assert!(
+        case.store
+            .revert(case.workspace(), &case.turns, &plan, |_, _| Ok(()))
+            .unwrap_err()
+            .contains("Review it again")
+    );
+    assert_eq!(case.read("a.txt"), "agent\n");
+    assert_eq!(case.preview(0).warnings, [RevertWarning::CommitsStay]);
 }

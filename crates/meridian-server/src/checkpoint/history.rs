@@ -45,6 +45,10 @@ pub(super) struct Record {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Head {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stash: Option<String>,
     pub commit: Option<String>,
     pub reflog: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -64,20 +68,21 @@ impl Record {
         Ok(format!("{subject}\n\n{TRAILER}{record}\n"))
     }
 
-    fn parse(commit: &str) -> Option<Self> {
-        let record = commit
+    pub(super) fn parse(commit: &str) -> Result<Option<Self>, String> {
+        commit
             .lines()
             .rev()
-            .find_map(|line| line.strip_prefix(TRAILER))?;
-        serde_json::from_str(record).ok()
+            .find_map(|line| line.strip_prefix(TRAILER))
+            .map(|record| {
+                serde_json::from_str(record).map_err(|_| "Invalid snapshot history.".to_owned())
+            })
+            .transpose()
     }
 }
 
 impl Base {
-    pub(super) fn record(&self, commit: &str) -> Option<Record> {
-        let commit = self
-            .git_bytes(&["cat-file", "commit", commit], None, false)
-            .ok()?;
+    pub(super) fn record(&self, commit: &str) -> Result<Option<Record>, String> {
+        let commit = self.git_bytes(&["cat-file", "commit", commit], None, false)?;
         Record::parse(&String::from_utf8_lossy(&commit))
     }
 }
@@ -104,10 +109,14 @@ impl Head {
         });
         let git_dir = PathBuf::from(git_dir);
         Some(Self {
+            branch: line(folder, &["symbolic-ref", "-q", "HEAD"]),
+            stash: None,
             commit: named("HEAD"),
             reflog: reflog(folder, "HEAD", "1").into_iter().next(),
             stashes,
-            unfinished: UNFINISHED.iter().any(|name| git_dir.join(name).exists()),
+            unfinished: UNFINISHED.iter().any(|name| git_dir.join(name).exists())
+                || owner_git(folder, &["ls-files", "-u", "-z"])
+                    .is_none_or(|files| !files.is_empty()),
         })
     }
 
@@ -115,7 +124,7 @@ impl Head {
         let Some(now) = now else {
             return true;
         };
-        if now.unfinished || !now.keeps_stashes_of(self) {
+        if self.unfinished || now.unfinished || !now.keeps_stashes_of(self) {
             return true;
         }
         if now.commit == self.commit {
@@ -126,18 +135,26 @@ impl Head {
     }
 
     pub(super) fn continues(&self, folder: &Path, then: &Self) -> bool {
-        self.keeps_stashes_of(then)
+        !self.unfinished
+            && !then.unfinished
+            && (then.branch.is_none() || self.branch == then.branch)
+            && self.keeps_stashes_of(then)
             && then.commit.as_ref().is_none_or(|commit| {
                 self.commit.as_ref().is_some_and(|own| {
-                    let args = ["merge-base", "--is-ancestor", commit, own];
-                    owner_git(folder, &args).is_some()
+                    own == commit
+                        || (owner_git(folder, &["merge-base", "--is-ancestor", commit, own])
+                            .is_some()
+                            && then.made_since(folder).contains(own))
                 })
             })
     }
 
     fn keeps_stashes_of(&self, then: &Self) -> bool {
         let kept = self.stashes.iter().collect::<HashSet<_>>();
-        then.stashes.iter().all(|stash| kept.contains(stash))
+        then.stashes
+            .iter()
+            .chain(&then.stash)
+            .all(|stash| kept.contains(stash))
     }
 
     fn made_since(&self, folder: &Path) -> HashSet<String> {
@@ -174,6 +191,12 @@ impl Unrecorded {
             "--no-empty-directory",
         ];
         let listed = base.git_bytes(&args, None, true)?;
+        if listed.len() > LISTED_BYTES
+            || records(&listed).count() > LISTED_PATHS
+            || std::str::from_utf8(&listed).is_err()
+        {
+            return Ok(Self::TooMany);
+        }
         let (folders, files): (Vec<_>, Vec<_>) = records(&listed)
             .map(|path| String::from_utf8_lossy(path).into_owned())
             .partition(|path| path.ends_with('/'));
@@ -185,14 +208,15 @@ impl Unrecorded {
                 || base.workspace.join(folder).join(".git").exists()
         });
         paths.extend(files);
+        let mut bytes = paths.iter().map(String::len).sum::<usize>();
         for folders in open.chunks(FOLDERS_AT_ONCE) {
-            paths.extend(inside(
-                base,
-                folders,
-                LISTED_PATHS.saturating_sub(paths.len()),
-            )?);
+            let found = inside(base, folders, LISTED_PATHS.saturating_sub(paths.len()))?;
+            bytes += found.iter().map(String::len).sum::<usize>();
+            if bytes > LISTED_BYTES || paths.len() + found.len() > LISTED_PATHS {
+                return Ok(Self::TooMany);
+            }
+            paths.extend(found);
         }
-        let bytes = paths.iter().map(String::len).sum::<usize>();
         Ok(if paths.len() > LISTED_PATHS || bytes > LISTED_BYTES {
             Self::TooMany
         } else {
@@ -200,13 +224,19 @@ impl Unrecorded {
         })
     }
 
-    pub(super) fn covers(&self, path: &[u8]) -> bool {
-        let path = String::from_utf8_lossy(path).to_lowercase();
+    pub(super) fn covers(&self, path: &[u8], sensitive: bool) -> bool {
+        let path = String::from_utf8_lossy(path);
+        let folded = (!sensitive).then(|| path.to_lowercase());
         match self {
             Self::TooMany => true,
             Self::Paths(paths) => paths.iter().any(|unrecorded| {
-                let unrecorded = unrecorded.to_lowercase();
-                path == unrecorded || (unrecorded.ends_with('/') && path.starts_with(&unrecorded))
+                let matches = |name: &str, prefix: &str| {
+                    name == prefix || (prefix.ends_with('/') && name.starts_with(prefix))
+                };
+                matches(&path, unrecorded)
+                    || folded
+                        .as_ref()
+                        .is_some_and(|name| matches(name, &unrecorded.to_lowercase()))
             }),
         }
     }
@@ -263,12 +293,13 @@ fn inside(base: &Base, folders: &[String], room: usize) -> Result<Vec<String>, S
     let mut args = vec!["ls-files", "-z", "--others", "--"];
     args.extend(pathspecs.iter().map(String::as_str));
     let listed = base.git_bytes(&args, None, true)?;
-    let files = records(&listed)
+    if listed.len() > LISTED_BYTES
+        || records(&listed).count() > room
+        || std::str::from_utf8(&listed).is_err()
+    {
+        return Ok(folders.to_vec());
+    }
+    Ok(records(&listed)
         .map(|path| String::from_utf8_lossy(path).into_owned())
-        .collect::<Vec<_>>();
-    Ok(if files.len() > room {
-        folders.to_vec()
-    } else {
-        files
-    })
+        .collect())
 }

@@ -237,7 +237,7 @@ pub(super) fn open_shadow(repo: &Path) -> Result<(), String> {
 fn turn_record(base: &Base, checkout: &Checkout<'_>) -> Result<Record, String> {
     let mut record = Record {
         run: checkout.run_id.as_str().to_owned(),
-        head: Head::read(&base.workspace),
+
         ..Record::default()
     };
     let Stage::After {
@@ -245,6 +245,16 @@ fn turn_record(base: &Base, checkout: &Checkout<'_>) -> Result<Record, String> {
         interrupted,
     } = checkout.stage
     else {
+        record.head = Head::read(&base.workspace);
+        if record.head.is_none()
+            && base
+                .workspace
+                .join(".git")
+                .try_exists()
+                .map_err(|error| error.to_string())?
+        {
+            return Err("Could not read the repository before the turn.".into());
+        }
         record.unrecorded = Some(Unrecorded::of(base)?);
         return Ok(record);
     };
@@ -252,8 +262,11 @@ fn turn_record(base: &Base, checkout: &Checkout<'_>) -> Result<Record, String> {
     let parent = ["rev-parse", "--verify", &checkout.reference];
     let started = base
         .git_optional_stdout(&parent, false)?
-        .and_then(|parent| base.record(&parent))
+        .map(|parent| base.record(&parent))
+        .transpose()?
+        .flatten()
         .filter(|started| started.unrecorded.is_some() && started.run == record.run);
+    record.head = Head::read(&base.workspace);
     if let Some(started) = started {
         record.interrupted = interrupted;
         record.moved = started
