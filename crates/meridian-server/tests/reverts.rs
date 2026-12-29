@@ -2,6 +2,8 @@
 
 #[path = "reverts/app.rs"]
 mod app;
+#[path = "reverts/safety.rs"]
+mod safety;
 
 use app::{App, git};
 use chrono::Utc;

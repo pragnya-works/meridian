@@ -347,6 +347,15 @@ impl OutboxWorker {
         let Some(thread) = state.thread.clone() else {
             return Ok(());
         };
+        let never_ran = state.runs.iter().any(|run| {
+            run.id == run_id && run.started_at.is_none() && run.status != RunStatus::Completed
+        });
+        if never_ran {
+            if let Some(snapshots) = workspace_effects.capture() {
+                snapshots.discard_baseline(&thread.id, &run_id);
+            }
+            return Ok(());
+        }
         let project = store
             .get_project(thread.project_id.clone())
             .await?

@@ -55,6 +55,13 @@ impl ProviderDriver for ScriptedAgent {
             .unwrap_or(request.workspace_root);
         let work: serde_json::Map<String, Value> =
             serde_json::from_str(&request.prompt.text).unwrap();
+        events
+            .send(ProviderEvent::TurnStarted {
+                thread_id: request.thread.id.clone(),
+                run_id: request.run.id.clone(),
+            })
+            .await
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
         for (path, content) in &work {
             let path = Path::new(&folder).join(path);
             match content {
