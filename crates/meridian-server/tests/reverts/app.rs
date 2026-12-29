@@ -14,6 +14,7 @@ use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInpu
 use meridian_store::Store;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::fs;
 use tokio::sync::Notify;
@@ -21,6 +22,7 @@ use tokio::time::{Duration, timeout};
 
 #[derive(Default)]
 pub(super) struct ScriptedAgent {
+    pub(super) cursors: AtomicBool,
     pub(super) told: Mutex<Vec<Option<String>>>,
     pub(super) working: Notify,
     pub(super) release: Notify,
@@ -60,6 +62,8 @@ impl ProviderDriver for ScriptedAgent {
         self.told.lock().unwrap().push(told);
         self.forks.lock().unwrap().push(request.conversation.fork);
         let resumed = request.conversation.session_id.clone();
+        let cursors = self.cursors.load(Ordering::SeqCst);
+        let before = (cursors && resumed.is_some()).then(|| format!("before:{}", request.run.id));
         self.resumed.lock().unwrap().push(resumed);
         let folder = request
             .thread
@@ -77,8 +81,8 @@ impl ProviderDriver for ScriptedAgent {
             .map_err(|_| ProviderError::EventConsumerStopped)?;
         events
             .send(ProviderEvent::SessionBound {
-                turn_id: Some(request.run.id.to_string()),
-                before: None,
+                turn_id: (!cursors).then(|| request.run.id.to_string()),
+                before,
                 thread_id: request.thread.id.clone(),
                 run_id: request.run.id.clone(),
                 session_id: "scripted-session".into(),

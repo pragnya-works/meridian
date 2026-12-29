@@ -2,6 +2,8 @@
 
 #[path = "reverts/app.rs"]
 mod app;
+#[path = "rewind/cursors.rs"]
+mod cursors;
 
 use app::{App, git};
 use chrono::Utc;
