@@ -282,17 +282,16 @@ fn queued_messages_that_never_ran_are_not_counted_as_turns() {
         super::forks::turn(state, "three", None);
         let working = state.runs.last().unwrap().id.clone();
         let thread_id = state.thread.as_ref().unwrap().id.clone();
-        for command in [OrchestrationCommand::MessageDispatch {
+        let message = OrchestrationCommand::MessageDispatch {
             command_id: CommandId::new(),
             thread_id: thread_id.clone(),
             message_id: MessageId::new(),
             text: "never".into(),
             attachments: vec![],
             output_schema: None,
-        }] {
-            let decision = Orchestrator::decide(state, &command, now()).unwrap();
-            decision.events.iter().for_each(|event| state.apply(event));
-        }
+        };
+        let decision = Orchestrator::decide(state, &message, now()).unwrap();
+        decision.events.iter().for_each(|event| state.apply(event));
         let queued = state.runs.last().unwrap().id.clone();
         for command in [
             OrchestrationCommand::RunCancelQueued {
