@@ -2,8 +2,8 @@ use crate::attachments::SelectedAttachment;
 use meridian_core::domain::{PermissionDecision, Project, Thread, ThreadState};
 use meridian_core::git::PullRequestDraft;
 use meridian_core::ids::{
-    CheckpointId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId,
-    TurnItemId,
+    CheckpointId, CommandId, GitOperationId, MessageId, ProjectId, RunId, RuntimeRequestId,
+    ThreadId, TurnItemId,
 };
 use meridian_core::revert::RevertPreview;
 use meridian_provider::agents::{AgentDraft, AgentInventory, AgentProbe, AgentProbeInput};
@@ -224,6 +224,7 @@ pub enum ClientCommand {
     ForkThread(ThreadForkInput),
     RewindThread(ThreadRewindInput),
     UndoRewind {
+        rewind_id: CommandId,
         thread_id: ThreadId,
     },
     LoadThread {

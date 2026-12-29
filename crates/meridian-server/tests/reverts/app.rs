@@ -26,6 +26,7 @@ pub(super) struct ScriptedAgent {
     pub(super) release: Notify,
     pub(super) resumed: Mutex<Vec<Option<String>>>,
     pub(super) closed: Mutex<Vec<ThreadId>>,
+    pub(super) on_close: Notify,
 }
 
 #[async_trait]
@@ -45,6 +46,7 @@ impl ProviderDriver for ScriptedAgent {
 
     async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
         self.closed.lock().unwrap().push(thread_id);
+        self.on_close.notify_one();
         Ok(())
     }
 

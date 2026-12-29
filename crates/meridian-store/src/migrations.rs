@@ -133,6 +133,14 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         CREATE INDEX IF NOT EXISTS idx_projection_threads_archived ON projection_threads(archived_at, thread_id)
           WHERE archived_at IS NOT NULL;
 
+        CREATE TRIGGER IF NOT EXISTS preserve_active_rewind
+        BEFORE UPDATE OF payload_json ON projection_threads
+        WHEN json_type(OLD.payload_json,'$.rewind') = 'object'
+          AND json_type(NEW.payload_json,'$.rewind') IS NULL
+        BEGIN
+          SELECT RAISE(ABORT, 'Use a version of Meridian that supports thread rewind.');
+        END;
+
         CREATE TABLE IF NOT EXISTS projection_messages (
           message_id TEXT PRIMARY KEY,
           thread_id TEXT NOT NULL,

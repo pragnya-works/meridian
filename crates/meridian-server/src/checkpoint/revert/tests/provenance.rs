@@ -202,3 +202,26 @@ fn an_ignored_file_beside_others_that_stops_being_ignored_is_not_deleted() {
     case.turn(|case| case.write(".gitignore", "\n"));
     assert_eq!(present_before(&case.preview(0)), ["logs/old.log"]);
 }
+
+#[test]
+fn a_discarded_neighbour_does_not_taint_the_real_turn() {
+    let mut case = Case::new();
+    case.turn(|case| {
+        let other = ThreadId::new();
+        let run = RunId::new();
+        let neighbour = Turn {
+            project_id: &case.project,
+            workspace_root: case.app.to_str().unwrap(),
+            thread_id: &other,
+            run_id: &run,
+            evidence: &Evidence::default(),
+            managed_worktrees: None,
+        };
+        assert_eq!(case.store.capture_baseline(&neighbour).error, None);
+        case.store.discard_baseline(&case.project, &other, &run);
+        case.write("a.txt", "agent\n");
+    });
+    assert_eq!(case.preview(0).warnings, []);
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "one\n");
+}

@@ -154,4 +154,74 @@ fn reverting_an_earlier_turn_later_is_still_allowed_and_sees_the_hidden_one() {
     let first = thread.state.checkpoints[0].id.clone();
     thread.request_revert(&first);
     assert!(thread.state.is_reverting());
+    thread.settle(&first, Thread::finished(&["1.txt", "2.txt", "3.txt"]));
+    for hidden in &thread.state.rewound.checkpoints {
+        assert_eq!(thread.state.reverted_by(hidden).unwrap().id, first);
+        assert_eq!(
+            thread.state.files_taken_back(hidden).collect::<Vec<_>>(),
+            [hidden.files[0].path.as_str()]
+        );
+    }
+}
+
+#[test]
+fn a_missing_failed_or_unusable_record_cannot_shift_the_restore_boundary() {
+    use meridian_core::domain::CheckpointStatus;
+    let (mut thread, runs) = three_turns();
+    let first = &runs[0];
+    thread.state.checkpoints[0].parent_commit_id = None;
+    assert!(thread.state.rewind_files_start(first).is_none());
+    thread.state.checkpoints[0].files.clear();
+    thread.state.checkpoints[0].status = CheckpointStatus::Failed;
+    assert!(thread.state.rewind_files_start(first).is_none());
+    thread.state.checkpoints.remove(0);
+    assert!(thread.state.rewind_files_start(first).is_none());
+    assert!(thread.state.rewind_files_start(&runs[1]).is_some());
+}
+
+#[test]
+fn direct_undo_is_for_visible_checkpoints_only() {
+    use meridian_core::orchestration::OrchestrationCommand;
+    let (mut thread, runs) = three_turns();
+    let turn = checkpoints(&thread)[1].clone();
+    with_files(&mut thread, &runs[1], &turn);
+    thread.settle(&turn, Thread::finished(&["2.txt", "3.txt"]));
+    let command = OrchestrationCommand::CheckpointRevertUndo {
+        command_id: meridian_core::ids::CommandId::new(),
+        thread_id: thread.id.clone(),
+        checkpoint_id: turn.clone(),
+    };
+    assert_eq!(
+        thread.decide(&command),
+        Err(CommandRejection::CheckpointMissing)
+    );
+    thread.state.rewound.checkpoints[0].revert = None;
+    let undo = thread.undo_command();
+    assert_eq!(thread.decide(&undo), Err(CommandRejection::NothingToUndo));
+    assert_eq!(shown(&thread.state), [1]);
+}
+
+#[test]
+fn a_successful_second_rewind_drops_the_old_undo_even_with_files() {
+    let (mut thread, runs) = three_turns();
+    thread.rewind(&runs[2]);
+    let turn = checkpoints(&thread)[1].clone();
+    with_files(&mut thread, &runs[1], &turn);
+    thread.settle(&turn, Thread::finished(&["2.txt", "3.txt"]));
+    assert!(
+        thread
+            .state
+            .thread
+            .as_ref()
+            .unwrap()
+            .rewind
+            .as_ref()
+            .unwrap()
+            .replaces
+            .is_none()
+    );
+    thread.undo_rewind();
+    thread.settle(&turn, Thread::finished(&["2.txt", "3.txt"]));
+    assert_eq!(shown(&thread.state), [1, 2]);
+    assert_eq!(hidden(&thread.state), [3]);
 }

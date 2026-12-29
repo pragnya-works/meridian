@@ -219,6 +219,13 @@ async fn start(
 fn rewinding_in_the_window_moves_the_chat_and_the_files_and_sending_keeps_it() {
     let mut desktop = Desktop::with_two_turns();
     desktop.rewind_second("Rewind conversation and files");
+    desktop.until("the first review", |window| {
+        has_button(window, "Rewind and revert 1 file")
+    });
+    click(&mut desktop.window, "Cancel");
+    assert!(desktop.exists("two.txt"));
+    assert_eq!(desktop.composer(), "");
+    desktop.rewind_second("Rewind conversation and files");
     desktop.until("the review", |window| {
         has_button(window, "Rewind and revert 1 file")
     });
@@ -235,6 +242,14 @@ fn rewinding_in_the_window_moves_the_chat_and_the_files_and_sending_keeps_it() {
         window.query_by_label("wrote two").is_some()
     });
     assert!(desktop.exists("two.txt"));
+    assert_eq!(
+        std::fs::read(desktop.folder.join("two.txt")).unwrap(),
+        b"agent\n"
+    );
+    assert_eq!(
+        std::fs::read(desktop.folder.join("one.txt")).unwrap(),
+        b"agent\n"
+    );
     assert_eq!(desktop.composer(), "");
 
     desktop.rewind_second("Rewind conversation");

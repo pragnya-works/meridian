@@ -34,6 +34,13 @@ impl ProviderDriver for WritingAgent {
         events: tokio::sync::mpsc::Sender<ProviderEvent>,
     ) -> Result<(), ProviderError> {
         let (thread_id, run_id) = (request.thread.id.clone(), request.run.id.clone());
+        events
+            .send(ProviderEvent::TurnStarted {
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+            })
+            .await
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
         let cwd = request
             .thread
             .worktree_path

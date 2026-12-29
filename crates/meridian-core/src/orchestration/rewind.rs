@@ -4,7 +4,6 @@ use super::{existing_thread, reverts};
 use crate::domain::{RewindPhase, Run, Thread, ThreadRewind, ThreadState};
 use crate::git::GitAction;
 use crate::ids::{CheckpointId, CommandId, RunId, ThreadId};
-use crate::revert::RevertStatus;
 use crate::title::completed_turns;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -72,19 +71,20 @@ impl<'a> Turn<'a> {
             return;
         };
         let tag = Value::String(rewind.id.as_str().to_owned());
+        let mut hidden = std::collections::HashSet::new();
         for run in self.state.runs_from(start) {
+            hidden.insert(run.id.as_str());
             let mut run = run.clone();
             run.metadata.insert(Run::REWOUND.to_owned(), tag.clone());
             decision.events.push(self.run_updated(run));
         }
-        let hidden = self.state.runs_from(start).map(|run| run.id.as_str());
-        let hidden = hidden.collect::<Vec<_>>();
         let kept = completed_turns(
             self.state
                 .runs
                 .iter()
                 .filter(|run| !hidden.contains(&run.id.as_str())),
         );
+        let title_before = thread.title_state.clone();
         let mut thread = forget_agent(thread);
         let titles = &mut thread.title_state;
         titles.scheduled_revision = titles.scheduled_revision.min(kept);
@@ -95,6 +95,7 @@ impl<'a> Turn<'a> {
         });
         thread.rewind = Some(ThreadRewind {
             phase: RewindPhase::Rewound,
+            title_before: Some(title_before),
             replaces: None,
             ..rewind
         });
@@ -109,6 +110,14 @@ impl<'a> Turn<'a> {
             decision.events.push(self.run_updated(run));
         }
         let mut thread = forget_agent(thread);
+        if let Some(previous) = thread
+            .rewind
+            .as_ref()
+            .and_then(|rewind| rewind.title_before.as_ref())
+        {
+            thread.title_state.scheduled_revision = previous.scheduled_revision;
+            thread.title_state.generated_revision = previous.generated_revision;
+        }
         thread.rewind = None;
         decision.events.push(self.thread_updated(thread));
     }
@@ -139,6 +148,7 @@ pub(super) fn rewind(
         run_id: start.id.clone(),
         phase: RewindPhase::Rewound,
         files: None,
+        title_before: None,
         replaces: None,
     };
     let Some(files) = files else {
@@ -163,27 +173,22 @@ pub(super) fn rewind(
     Ok(decision)
 }
 
-pub(super) fn undo(turn: Turn<'_>) -> Result<CommandDecision, CommandRejection> {
+pub(super) fn undo(
+    turn: Turn<'_>,
+    rewind_id: &CommandId,
+) -> Result<CommandDecision, CommandRejection> {
     let thread = turn.idle_thread()?;
     let rewind = thread
         .rewind
         .as_ref()
+        .filter(|rewind| rewind.id == *rewind_id)
         .ok_or(CommandRejection::NothingToUndoRewind)?;
-    let reverted = rewind.files.as_ref().filter(|id| {
-        turn.state.every_checkpoint().any(|checkpoint| {
-            checkpoint.id == **id
-                && checkpoint
-                    .revert
-                    .as_ref()
-                    .is_some_and(|revert| revert.status == RevertStatus::Reverted)
-        })
-    });
-    let Some(checkpoint_id) = reverted else {
+    let Some(checkpoint_id) = &rewind.files else {
         let mut decision = CommandDecision::default();
         turn.reveal(thread, &rewind.id, &mut decision);
         return Ok(decision);
     };
-    let mut decision = reverts::undo(turn.revert_of(checkpoint_id))?;
+    let mut decision = reverts::undo_rewind(turn.revert_of(checkpoint_id))?;
     let mut waiting = thread.clone();
     waiting.rewind = Some(ThreadRewind {
         phase: RewindPhase::RestoringFiles,

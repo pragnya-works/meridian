@@ -10,6 +10,8 @@ pub struct ThreadRewind {
     pub run_id: RunId,
     pub phase: RewindPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_before: Option<super::ThreadTitleState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<CheckpointId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<Box<ThreadRewind>>,
@@ -146,26 +148,50 @@ impl ThreadState {
     }
 
     pub fn runs_from<'a>(&'a self, start: &'a Run) -> impl Iterator<Item = &'a Run> {
-        self.runs.iter().filter(move |run| {
-            let turn = run
-                .steered_into()
-                .and_then(|target| find(&self.runs, target))
-                .unwrap_or(run);
-            turn.ordinal >= start.ordinal
-        })
+        let earlier = self
+            .runs
+            .iter()
+            .filter(|run| run.ordinal < start.ordinal)
+            .map(|run| run.id.as_str())
+            .collect::<HashSet<_>>();
+        self.runs
+            .iter()
+            .filter(move |run| !earlier.contains(run.steered_into().unwrap_or(run.id.as_str())))
     }
 
     pub fn rewind_files_start(&self, run_id: &RunId) -> Option<&Checkpoint> {
         let start = self.rewind_start(run_id)?;
-        let turns = self
-            .runs_from(start)
-            .map(|run| &run.id)
-            .collect::<HashSet<_>>();
-        self.checkpoints
+        let checkpoints = self
+            .checkpoints
             .iter()
-            .filter(|checkpoint| turns.contains(&checkpoint.run_id))
-            .filter(|checkpoint| checkpoint.can_revert() && self.reverted_by(checkpoint).is_none())
-            .min_by_key(|checkpoint| checkpoint.ordinal)
+            .map(|entry| (&entry.run_id, entry))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut candidates = Vec::new();
+        for run in self.runs_from(start) {
+            if run.steered_into().is_some() {
+                continue;
+            }
+            if run.is_inherited() {
+                return None;
+            }
+            let Some(&entry) = checkpoints.get(&run.id) else {
+                if run.started_at.is_some() {
+                    return None;
+                }
+                continue;
+            };
+            if entry.status != super::CheckpointStatus::Completed {
+                return None;
+            }
+            if entry.files.is_empty() || self.reverted_by(entry).is_some() {
+                continue;
+            }
+            if !entry.can_revert() {
+                return None;
+            }
+            candidates.push(entry);
+        }
+        candidates.into_iter().min_by_key(|entry| entry.ordinal)
     }
 }
 

@@ -256,6 +256,7 @@ impl Shell {
             self.view.delete_project = None;
         }
         let connected = self.model.connection == ConnectionState::Connected;
+        let before_review = self.outbox.len();
         if let Some(dialog) = &mut self.view.revert
             && !dialog.show(
                 &context,
@@ -265,6 +266,12 @@ impl Shell {
             )
         {
             self.view.revert = None;
+        }
+        if let Some(ClientCommand::RewindThread(input)) = self.outbox.get(before_review) {
+            self.view.rewinding.insert(
+                input.thread_id.clone(),
+                rewinding::Rewinding::requested(input),
+            );
         }
         self.show_palette(&context, &presses);
         self.toasts(&context);

@@ -70,17 +70,16 @@ pub fn conversation(
         .as_ref()
         .is_some_and(|thread| thread.forked_from.is_some())
         || state.runs.iter().any(Run::is_inherited);
-    let rewound = !state.rewound.is_empty();
-    let left_behind =
-        state.rewound.checkpoints.iter().any(|checkpoint| {
-            !checkpoint.files.is_empty() && state.reverted_by(checkpoint).is_none()
-        });
+    let left_behind = state.rewound.checkpoints.iter().any(|checkpoint| {
+        checkpoint.error.is_some()
+            || state.files_taken_back(checkpoint).count() != checkpoint.files.len()
+    });
     let restored = if forked {
         "The user branched this conversation off another one, so your session does not have it. \
          These are the earlier turns, oldest first. The files were not rewound with it and may \
          hold changes made after these turns. A path in the record may point into the original \
          conversation's folder; use the matching file in your current working directory instead."
-    } else if rewound && left_behind {
+    } else if left_behind {
         "The user rewound this conversation to an earlier message, so your session does not \
          have it. These are the earlier turns, oldest first. The files may still hold changes \
          made by the turns that were removed."

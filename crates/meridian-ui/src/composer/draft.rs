@@ -15,6 +15,7 @@ pub struct Draft {
     pub(super) error: Option<String>,
     pub(super) preparing_image: Option<mpsc::Receiver<ImageResult>>,
     pub(super) reopening: Option<Reopening>,
+    reopened_files: Vec<u64>,
 }
 
 impl Draft {
@@ -34,6 +35,15 @@ impl Draft {
                 .as_ref()
                 .map(|_| "Preparing pasted image…")
         }
+    }
+
+    pub(crate) fn has_original_files(&self) -> bool {
+        self.preparing_image.is_none()
+            && self
+                .files
+                .iter()
+                .map(SelectedAttachment::selection)
+                .eq(self.reopened_files.iter().copied())
     }
 
     pub(crate) fn reopened(text: String, files: Option<Reopening>) -> Self {
@@ -150,6 +160,7 @@ impl Draft {
         self.reopening = None;
         match reopened {
             Ok(files) => {
+                self.reopened_files = files.iter().map(SelectedAttachment::selection).collect();
                 self.files.splice(0..0, files);
                 if !self.within_limits() {
                     self.error = Some(LIMITS.into());

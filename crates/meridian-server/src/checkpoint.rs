@@ -72,10 +72,7 @@ impl CheckpointStore {
     pub fn capture(&self, turn: &Turn<'_>) -> CheckpointCapture {
         let lock = self.project_lock(turn.project_id);
         let _guard = locked(&lock);
-        let start = locked(&self.starts)
-            .remove(turn.thread_id)
-            .filter(|(run, _)| run == turn.run_id)
-            .map(|(_, start)| start);
+        let start = self.take_baseline(turn.thread_id, turn.run_id);
         let mut inside = Vec::new();
         let since = start.as_ref().map(|start| start.at);
         let stage = Stage::After {
@@ -126,20 +123,33 @@ impl CheckpointStore {
                 .recorded
                 .insert(repository.path, (repository.key, error));
         }
+        locked(&self.starts).insert(turn.thread_id.clone(), (turn.run_id.clone(), start));
+        capture
+    }
+
+    fn take_baseline(&self, thread_id: &ThreadId, run_id: &RunId) -> Option<Start> {
         let mut starts = locked(&self.starts);
-        for (thread, (_, other)) in starts.iter_mut() {
-            let overlaps =
-                other.root.starts_with(&start.root) || start.root.starts_with(&other.root);
-            if thread != turn.thread_id && overlaps {
+        if &starts.get(thread_id)?.0 != run_id {
+            return None;
+        }
+        let (_, mut start) = starts.remove(thread_id)?;
+        for (_, other) in starts.values_mut() {
+            if other.root.starts_with(&start.root) || start.root.starts_with(&other.root) {
                 other.shared = true;
                 start.shared = true;
             }
         }
-        starts.insert(turn.thread_id.clone(), (turn.run_id.clone(), start));
-        capture
+        Some(start)
     }
 
-    pub fn discard_baseline(&self, thread_id: &ThreadId, run_id: &RunId) {
+    pub(crate) fn discard_baseline(
+        &self,
+        project_id: &ProjectId,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+    ) {
+        let lock = self.project_lock(project_id);
+        let _guard = locked(&lock);
         let mut starts = locked(&self.starts);
         if starts.get(thread_id).is_some_and(|(run, _)| run == run_id) {
             starts.remove(thread_id);

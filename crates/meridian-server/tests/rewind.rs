@@ -86,7 +86,10 @@ impl Threaded {
     async fn undo(&self) -> ThreadState {
         self.app
             .runtime
-            .undo_rewind(self.thread.clone())
+            .undo_rewind(
+                self.thread.clone(),
+                self.state().await.thread.unwrap().rewind.unwrap().id,
+            )
             .await
             .unwrap();
         self.app.wait(&self.thread, still).await
@@ -111,6 +114,12 @@ async fn a_rewound_turn_reaches_neither_the_agent_nor_search_until_it_is_undone(
     assert_eq!(threaded.found(second).await, []);
     assert_eq!(threaded.app.read("b.txt").await, "third\n", "files stay");
 
+    timeout(
+        Duration::from_secs(20),
+        threaded.app.agent.on_close.notified(),
+    )
+    .await
+    .expect("first rewind did not close the session");
     let state = threaded.undo().await;
     assert_eq!(state.runs.len(), 3);
     assert!(state.rewound.is_empty());
@@ -118,9 +127,8 @@ async fn a_rewound_turn_reaches_neither_the_agent_nor_search_until_it_is_undone(
         threaded.found(second).await,
         std::slice::from_ref(&threaded.thread)
     );
-    threaded.rewind(&threaded.runs[1], None).await;
-
     let before = threaded.app.agent.closed.lock().unwrap().len();
+    threaded.rewind(&threaded.runs[1], None).await;
     threaded
         .app
         .turn(&threaded.thread, json!({"d.txt": "fourth\n"}))
@@ -134,7 +142,8 @@ async fn a_rewound_turn_reaches_neither_the_agent_nor_search_until_it_is_undone(
     );
     let resumed = threaded.app.agent.resumed.lock().unwrap().last().cloned();
     assert_eq!(resumed.unwrap(), None, "a fresh session, not the old one");
-    assert!(before >= 1, "the old session was closed first");
+    assert!(before >= 1, "the first session was closed");
+    assert_eq!(threaded.app.agent.closed.lock().unwrap().len(), before + 1);
     let state = threaded.state().await;
     assert_eq!(state.thread.unwrap().rewind, None);
 }
@@ -153,6 +162,7 @@ async fn files_and_conversation_go_back_together_and_come_back_together() {
     assert_eq!(state.runs.len(), 3);
     assert_eq!(threaded.app.read("a.txt").await, "second\n");
     assert_eq!(threaded.app.read("b.txt").await, "third\n");
+    assert_eq!(threaded.app.read("new.txt").await, "second\n");
     assert!(threaded.exists("new.txt").await);
 }
 
@@ -384,7 +394,63 @@ async fn clients_rewind_and_undo_over_the_websocket() {
     let state: ThreadState =
         serde_json::from_value(call("thread.get", whole.clone()).await).unwrap();
     assert_eq!((state.runs.len(), state.rewound.runs.len()), (1, 2));
-    call("thread.undo-rewind", whole.clone()).await;
+    let rewind_id = state.thread.unwrap().rewind.unwrap().id;
+    call(
+        "thread.undo-rewind",
+        json!({"thread_id":threaded.thread,"rewind_id":rewind_id}),
+    )
+    .await;
     let state: ThreadState = serde_json::from_value(call("thread.get", whole).await).unwrap();
     assert_eq!(state.runs.len(), 3);
+}
+
+#[tokio::test]
+async fn duplicate_rewind_after_restart_and_stale_undo_cannot_move_a_newer_rewind() {
+    let threaded = three_turns(false).await;
+    let Threaded { app, thread, runs } = threaded;
+    let old = CommandId::new();
+    let command = OrchestrationCommand::ThreadRewind {
+        command_id: old.clone(),
+        thread_id: thread.clone(),
+        run_id: runs[2].clone(),
+        files: None,
+    };
+    let accepted = app.runtime.submit(command.clone()).await.unwrap();
+    assert!(!accepted.duplicate);
+    let app = app.restart(true, async |_| {}).await;
+    let threaded = Threaded { app, thread, runs };
+    let newer = threaded.rewind(&threaded.runs[1], None).await;
+    let runtime = &threaded.app.runtime;
+    let duplicate = runtime.submit(command).await.unwrap();
+    assert!(duplicate.duplicate);
+    assert_eq!(duplicate.first_sequence, accepted.first_sequence);
+    assert_eq!(duplicate.last_sequence, accepted.last_sequence);
+    assert!(
+        runtime
+            .undo_rewind(threaded.thread.clone(), old)
+            .await
+            .is_err()
+    );
+    let hidden = &newer.rewound.checkpoints[0].id;
+    assert!(
+        runtime
+            .preview_revert(threaded.thread.clone(), hidden.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        runtime
+            .revert_files(threaded.thread.clone(), hidden.clone(), "old".into())
+            .await
+            .is_err()
+    );
+    assert!(
+        runtime
+            .undo_revert(threaded.thread.clone(), hidden.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(threaded.state().await, newer);
+    assert_eq!(threaded.undo().await.runs.len(), 2);
+    assert_eq!(threaded.app.read("b.txt").await, "third\n");
 }

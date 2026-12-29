@@ -237,7 +237,6 @@ pub(super) fn open_shadow(repo: &Path) -> Result<(), String> {
 fn turn_record(base: &Base, checkout: &Checkout<'_>) -> Result<Record, String> {
     let mut record = Record {
         run: checkout.run_id.as_str().to_owned(),
-
         ..Record::default()
     };
     let Stage::After {

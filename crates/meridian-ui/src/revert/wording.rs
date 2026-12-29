@@ -5,7 +5,7 @@ pub(crate) fn reason(reason: &KeptReason) -> &str {
         KeptReason::ContentNotRecorded => "Contents not recorded",
         KeptReason::NotRecorded => "No earlier version",
         KeptReason::ChangedSince => "Changed since",
-        KeptReason::HistoryChanged => "Branch history changed",
+        KeptReason::HistoryChanged => "Git state changed",
         KeptReason::PresentBefore => "Was here before the turn",
         KeptReason::Failed { message } => message,
     }
@@ -44,7 +44,9 @@ pub(super) fn lost_connection(rewinding: bool) -> &'static str {
 
 pub(super) fn summary(preview: &RevertPreview, rewinding: bool) -> String {
     if preview.files.is_empty() {
-        let nothing = if preview.kept.is_empty() {
+        let nothing = if preview.unrecorded_turns > 0 && preview.kept.is_empty() {
+            "There are no recorded changes to put back."
+        } else if preview.kept.is_empty() {
             "The files are already as they were before this turn."
         } else {
             "None of these files can be put back."
@@ -80,11 +82,10 @@ pub(super) fn warnings(preview: &RevertPreview) -> Vec<String> {
     }
     match preview.unrecorded_turns {
         0 => {}
-        1 => {
-            warnings.push("The changes of 1 turn were not recorded. What it did stays.".to_owned())
-        }
+        1 => warnings
+            .push("The changes from 1 turn were not recorded. What it did stays.".to_owned()),
         count => warnings.push(format!(
-            "The changes of {count} turns were not recorded. What they did stays."
+            "The changes from {count} turns were not recorded. What they did stays."
         )),
     }
     let history_changed = preview
@@ -92,10 +93,8 @@ pub(super) fn warnings(preview: &RevertPreview) -> Vec<String> {
         .iter()
         .any(|file| file.reason == KeptReason::HistoryChanged);
     if history_changed {
-        warnings.push(
-            "The branch was switched, merged, rebased or reset, so those files are left alone."
-                .to_owned(),
-        );
+        warnings
+            .push("Git state changed, so Meridian will leave the affected files alone.".to_owned());
     }
     warnings.extend(
         preview

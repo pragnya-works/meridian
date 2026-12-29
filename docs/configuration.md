@@ -134,6 +134,12 @@ Meridian records the files every turn changes, whichever tool the agent changed 
 - Some changes outside the folder show only when the agent reports them: files that are not in a Git repository, an unrelated repository in the first turn the agent goes there, and a worktree it deletes before the turn ends. The Agent list names folders where the agent ran commands that no snapshot covered.
 - Threads that share a folder and run at the same time each see the other's changes. Use **Worktree** to keep them apart.
 
+**Rewind to here** on your message hides that turn and the turns after it. A follow-up sent while the agent was working belongs to the turn that received it. You can rewind just the conversation, review the files to take back as well, or revert files alone. A missing or failed snapshot can prevent a file rewind. A conversation rewind leaves the files on disk.
+
+- The message returns to an empty composer. If you have a draft, clear it to see the returned message. **Undo rewind** leaves edited drafts alone.
+- Undo is available until you send a message or rewind again. Only the latest rewind can be undone. Hidden turns remain in the local database until the thread is deleted.
+- Keep the desktop and server on the same version. Older releases can show hidden messages and cannot undo a rewind. The database rejects updates that would discard an active rewind marker. Use a rewind-aware release to finish or undo it before downgrading.
+
 **Revert** on a turn's card takes back that turn's file changes and those of every later turn in the thread. A review lists each file first, and points out files that were also edited outside those turns.
 
 - Only files the turns changed are touched, each going back to how the first of those turns found it. Commits, branches, the Git index and the conversation stay as they are. The agent is told with your next message. **Changed files** stops listing what was taken back until you undo the revert.

@@ -126,5 +126,6 @@ async fn a_turn_cut_off_by_quitting_says_what_it_may_include() {
     assert_eq!(state.runs[1].status, RunStatus::Interrupted);
     let preview = app.preview(&thread, &state.checkpoints[1]).await;
     assert_eq!(preview.warnings, [RevertWarning::Interrupted]);
+    assert_eq!(preview.files.len(), 1);
     assert_eq!(preview.files[0].path, "b.txt");
 }

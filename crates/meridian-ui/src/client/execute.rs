@@ -174,11 +174,14 @@ where
                 let pending = Pending::Rewind(input.thread_id.clone());
                 self.call("thread.rewind", encode(input)?, pending).await?;
             }
-            ClientCommand::UndoRewind { thread_id } => {
+            ClientCommand::UndoRewind {
+                thread_id,
+                rewind_id,
+            } => {
                 self.call(
                     "thread.undo-rewind",
-                    json!({ "thread_id": thread_id }),
-                    Pending::Ack("undo rewind"),
+                    json!({ "thread_id": thread_id, "rewind_id": rewind_id }),
+                    Pending::Rewind(thread_id),
                 )
                 .await?;
             }

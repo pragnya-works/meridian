@@ -204,7 +204,7 @@ fn a_revert_is_reviewed_before_it_is_sent() {
     window.get_by_label("big.bin, Contents not recorded");
     window.get_by_label_contains("this turn and the 2 after it");
     window.get_by_label_contains("1 file was also edited outside these turns");
-    window.get_by_label_contains("The changes of 1 turn were not recorded");
+    window.get_by_label_contains("The changes from 1 turn were not recorded");
 
     click(&mut window, "Revert 3 files");
     let commands = window.state_mut().take_commands();
@@ -293,6 +293,19 @@ fn a_lost_connection_never_leaves_the_dialog_waiting() {
 }
 
 #[test]
+fn unrecorded_turns_never_promise_a_complete_restore() {
+    let mut plan = preview(&[]);
+    plan.unrecorded_turns = 1;
+    let window = reviewing(plan);
+    window.get_by_label_contains("no recorded changes to put back");
+    assert!(
+        window
+            .query_by_label_contains("already as they were")
+            .is_none()
+    );
+}
+
+#[test]
 fn nothing_to_revert_offers_only_to_close() {
     let mut window = reviewing(preview(&[]));
     window.get_by_label_contains("already as they were");
@@ -324,9 +337,9 @@ fn what_is_left_alone_and_why_is_said_and_the_buttons_stay_in_the_smallest_windo
     click(&mut window, "Revert");
     answer(&mut window, Ok(plan));
     window.run_steps(4);
-    window.get_by_label("moved.txt, Branch history changed");
+    window.get_by_label("moved.txt, Git state changed");
     window.get_by_label(".env, Was here before the turn");
-    window.get_by_label_contains("switched, merged, rebased or reset");
+    window.get_by_label_contains("Meridian will leave the affected files alone");
     window.get_by_label_contains("Commits made since this turn started");
     window.get_by_label_contains("recorded before Meridian tracked branches");
     window.get_by_label_contains("Another thread worked in this folder");
@@ -347,6 +360,11 @@ fn a_review_with_nothing_safe_to_put_back_offers_no_revert() {
     let window = reviewing(plan);
     window.get_by_label("None of these files can be put back.");
     assert!(window.query_by_label_contains("Revert 0").is_none());
+    assert!(!window.query_all_by_role(Role::Button).any(|node| {
+        node.accesskit_node()
+            .label()
+            .is_some_and(|text| text.starts_with("Revert "))
+    }));
     window.get_by_role_and_label(Role::Button, "Close");
 }
 

@@ -311,9 +311,15 @@ pub(super) fn user_entry(
         }
         let area = ui.min_rect().expand2(vec2(0.0, 28.0));
         let turn = item.run_id.as_ref().filter(|_| opens_turn);
-        let rewind = item
-            .run_id
-            .as_ref()
+        let rewind = message
+            .and_then(|message| {
+                state
+                    .runs
+                    .iter()
+                    .find(|run| run.trigger_message_id.as_ref() == Some(&message.id))
+            })
+            .map(|run| &run.id)
+            .or(item.run_id.as_ref())
             .filter(|_| !item.is_sub_agent_message());
         if !text.is_empty() || turn.is_some() || rewind.is_some() {
             message_actions(ui, area, item, state, (text, turn, rewind), cx);

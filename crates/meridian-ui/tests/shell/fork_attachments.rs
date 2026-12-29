@@ -118,16 +118,7 @@ fn a_file_dropped_as_the_attachments_arrive_is_kept_and_one_before_that_is_refus
             .is_none()
     );
 
-    let (arrived, arrival) = mpsc::channel();
-    let ui_thread = std::thread::current().id();
-    stage.window.ctx.set_request_repaint_callback(move |_| {
-        if std::thread::current().id() != ui_thread {
-            let _ = arrived.send(());
-        }
-    });
-    let answer = "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nabc";
-    request.get_mut().write_all(answer.as_bytes()).unwrap();
-    arrival.recv_timeout(WAIT).expect("the file never arrived");
+    answer_attachment(&mut stage, &mut request, true);
     drop_file(&mut stage);
     steps(&mut stage.window, 5);
     for name in ["a.txt", "dropped.txt"] {
@@ -135,4 +126,82 @@ fn a_file_dropped_as_the_attachments_arrive_is_kept_and_one_before_that_is_refus
         assert!(shown > 0, "{name}");
     }
     assert!(stage.window.query_by_label_contains(refused).is_none());
+}
+
+fn answer_attachment(stage: &mut Stage, request: &mut BufReader<TcpStream>, success: bool) {
+    let (arrived, arrival) = mpsc::channel();
+    let ui_thread = std::thread::current().id();
+    stage.window.ctx.set_request_repaint_callback(move |_| {
+        if std::thread::current().id() != ui_thread {
+            let _ = arrived.send(());
+        }
+    });
+    let answer = if success {
+        "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nabc"
+    } else {
+        "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    };
+    request.get_mut().write_all(answer.as_bytes()).unwrap();
+    arrival.recv_timeout(WAIT).expect("the file never arrived");
+}
+
+#[test]
+fn undo_preserves_a_replacement_attachment_and_clears_an_unchanged_failed_reopen() {
+    use super::rewind::{carry_out, choose, server_rewinds};
+    use meridian_core::orchestration::OrchestrationCommand;
+    for success in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let mut stage = with_attachment(&url);
+        let second = stage.runs[1].clone();
+        choose(&mut stage, "Rewind conversation");
+        server_rewinds(&mut stage, &second);
+        let mut request = silent_request(&listener);
+        answer_attachment(&mut stage, &mut request, success);
+        steps(&mut stage.window, 5);
+        let folder = tempfile::tempdir().unwrap();
+        if success {
+            stage.click_last("Remove a.txt");
+            let path = folder.path().join("replacement.txt");
+            std::fs::write(&path, "mine").unwrap();
+            stage
+                .window
+                .input_mut()
+                .dropped_files
+                .push(Arc::new(Dropped(path)));
+            steps(&mut stage.window, 5);
+            stage.window.get_by_label_contains("Remove replacement.txt");
+        } else {
+            stage
+                .window
+                .get_by_label_contains("Couldn’t bring the attachments along");
+        }
+        stage.click_last("Undo rewind");
+        let rewind_id = stage
+            .window
+            .state()
+            .model
+            .thread
+            .as_ref()
+            .unwrap()
+            .thread
+            .as_ref()
+            .unwrap()
+            .rewind
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let command = OrchestrationCommand::ThreadRewindUndo {
+            command_id: meridian_core::ids::CommandId::new(),
+            thread_id: stage.thread.id.clone(),
+            rewind_id,
+        };
+        carry_out(&mut stage, command);
+        if success {
+            stage.window.get_by_label_contains("Remove replacement.txt");
+        } else {
+            assert_eq!(stage.window.state().composer_text().unwrap_or_default(), "");
+        }
+    }
 }

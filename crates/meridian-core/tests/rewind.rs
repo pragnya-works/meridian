@@ -35,6 +35,12 @@ fn rewinding_hides_the_turn_and_everything_after_it_and_forgets_the_agent() {
     assert_eq!(shown(&thread.state), [1]);
     assert_eq!(hidden(&thread.state), [2, 3]);
     let state = &thread.state;
+    assert!(!state.rewound.is_empty());
+    let visible = state.clone().without_rewound();
+    assert!(visible.rewound.is_empty());
+    assert_eq!(visible.thread, state.thread);
+    assert_eq!(visible.runs, state.runs);
+    assert_eq!(visible.messages, state.messages);
     assert_eq!(state.messages.len(), 1);
     assert_eq!(state.turn_items.len(), 1);
     assert_eq!(state.checkpoints.len(), 1);
@@ -111,7 +117,24 @@ fn the_next_message_makes_a_rewind_final_and_never_reuses_a_hidden_place() {
 fn rewinding_again_before_sending_leaves_only_the_last_step_undoable() {
     let (mut thread, runs) = three_turns();
     thread.rewind(&runs[2]);
+    let stale = thread.undo_command();
     thread.rewind(&runs[0]);
+    assert_eq!(
+        thread.decide(&stale),
+        Err(CommandRejection::NothingToUndoRewind)
+    );
+    assert!(
+        thread
+            .state
+            .thread
+            .as_ref()
+            .unwrap()
+            .rewind
+            .as_ref()
+            .unwrap()
+            .replaces
+            .is_none()
+    );
     assert_eq!(hidden(&thread.state), [1, 2, 3]);
     thread.undo_rewind();
     assert_eq!(shown(&thread.state), [1, 2]);
@@ -127,6 +150,17 @@ fn a_message_steered_into_a_turn_rewinds_with_that_turn() {
     let steered = thread.steer(&working);
     thread.finish(&working, &[]);
     thread.turn(&[]);
+    let message = thread.state.runs[2].trigger_message_id.as_ref().unwrap();
+    let item = thread
+        .state
+        .turn_items
+        .iter()
+        .find(|item| item.text.as_deref() == Some("also"))
+        .unwrap();
+    assert_eq!(
+        item.payload.as_ref().unwrap()["message_id"],
+        message.as_str()
+    );
     thread.rewind(&steered);
     assert_eq!(shown(&thread.state), [1]);
     assert_eq!(hidden(&thread.state), [2, 3, 4]);
@@ -221,6 +255,9 @@ fn an_automatic_title_is_free_to_change_after_its_turns_are_hidden() {
     thread.rewind(&runs[1]);
     let title = &thread.state.thread.as_ref().unwrap().title_state;
     assert_eq!((title.scheduled_revision, title.generated_revision), (1, 1));
+    thread.undo_rewind();
+    let title = &thread.state.thread.as_ref().unwrap().title_state;
+    assert_eq!((title.scheduled_revision, title.generated_revision), (3, 3));
 }
 
 #[test]
@@ -304,7 +341,7 @@ fn a_client_that_replays_the_events_sees_the_same_thread() {
 }
 
 #[test]
-fn the_same_rewind_sent_twice_changes_nothing_more() {
+fn a_hidden_run_is_no_longer_a_valid_rewind_target() {
     let (mut thread, runs) = three_turns();
     let command = OrchestrationCommand::ThreadRewind {
         command_id: CommandId::new(),
@@ -316,6 +353,61 @@ fn the_same_rewind_sent_twice_changes_nothing_more() {
     assert_eq!(
         Orchestrator::decide(&thread.state, &command, thread.now),
         Err(CommandRejection::RunMissing),
-        "the store answers a repeated command from its receipt first"
+        "a second decision cannot hide the same run again"
     );
+}
+
+#[test]
+fn an_unknown_capture_cannot_attach_to_a_different_run() {
+    let (mut thread, _) = three_turns();
+    let command = OrchestrationCommand::CheckpointCaptured {
+        command_id: CommandId::new(),
+        thread_id: thread.id.clone(),
+        run_id: RunId::new(),
+        capture: Default::default(),
+    };
+    assert_eq!(thread.decide(&command), Err(CommandRejection::RunMissing));
+}
+
+#[test]
+fn a_completed_commit_allows_rewind_and_a_paused_queue_is_released() {
+    let (mut thread, runs) = three_turns();
+    thread.commit_in_flight();
+    thread.state.git_operations[0].status = meridian_core::git::GitOperationStatus::Succeeded;
+    thread.state.thread.as_mut().unwrap().queue_paused = true;
+    thread.rewind(&runs[1]);
+    assert!(!thread.state.thread.as_ref().unwrap().queue_paused);
+}
+
+#[test]
+fn no_file_warning_for_a_quiet_turn_but_kept_paths_still_need_one() {
+    use meridian_core::revert::{KeptFile, KeptReason, RevertResult};
+    let mut thread = Thread::new();
+    thread.turn(&[]);
+    let quiet = thread.turn(&[]);
+    thread.rewind(&quiet);
+    let next = thread.send();
+    let history = conversation(&thread.state, &next, "agent", "/work", &Default::default())
+        .history
+        .unwrap();
+    assert!(!history.contains("may still hold"));
+    let (mut thread, runs) = three_turns();
+    let first = thread.state.checkpoints[0].id.clone();
+    thread.request_revert(&first);
+    thread.settle(
+        &first,
+        RevertResult::Finished {
+            files: vec!["1.txt".into(), "3.txt".into()],
+            kept: vec![KeptFile {
+                path: "2.txt".into(),
+                reason: KeptReason::ChangedSince,
+            }],
+        },
+    );
+    thread.rewind(&runs[1]);
+    let next = thread.send();
+    let history = conversation(&thread.state, &next, "agent", "/work", &Default::default())
+        .history
+        .unwrap();
+    assert!(history.contains("may still hold"));
 }

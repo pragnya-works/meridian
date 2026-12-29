@@ -187,8 +187,13 @@ impl Thread {
 
     pub fn bind(&mut self, run_id: &RunId) {
         self.apply(self.bind_command(run_id));
-        let thread = self.state.thread.as_mut().unwrap();
-        thread.context_usage = Some(ContextUsage::new(10, Some(100)));
+        self.apply(OrchestrationCommand::ProviderContextUsage {
+            command_id: CommandId::new(),
+            thread_id: self.id.clone(),
+            run_id: run_id.clone(),
+            provider_instance_id: "agent".into(),
+            usage: ContextUsage::new(10, Some(100)),
+        });
     }
 
     pub fn rewind_command(
@@ -210,6 +215,14 @@ impl Thread {
 
     pub fn undo_command(&self) -> OrchestrationCommand {
         OrchestrationCommand::ThreadRewindUndo {
+            rewind_id: self
+                .state
+                .thread
+                .as_ref()
+                .unwrap()
+                .rewind
+                .as_ref()
+                .map_or_else(CommandId::new, |rewind| rewind.id.clone()),
             command_id: CommandId::new(),
             thread_id: self.id.clone(),
         }
@@ -305,6 +318,7 @@ impl Thread {
             .map(|copied| copied.message)
             .collect();
         state.turn_items = inherited.turn_items;
+        state.runtime_requests = inherited.runtime_requests;
         state.checkpoints = inherited.checkpoints;
         Thread {
             id: fork_id,

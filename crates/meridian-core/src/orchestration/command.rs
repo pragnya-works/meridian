@@ -86,6 +86,7 @@ pub enum OrchestrationCommand {
         files: Option<RewindFiles>,
     },
     ThreadRewindUndo {
+        rewind_id: CommandId,
         command_id: CommandId,
         thread_id: ThreadId,
     },

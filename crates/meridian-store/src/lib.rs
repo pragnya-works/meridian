@@ -109,6 +109,9 @@ impl Store {
                 } => {
                     let _ = reply.send(append_command(connection, &command, &decision, &files));
                 }
+                StoreRequest::Receipt { command, reply } => {
+                    let _ = reply.send(append::receipt(connection, &command));
+                }
                 StoreRequest::LoadThread { thread_id, reply } => {
                     let _ = reply.send(load_thread(connection, &thread_id));
                 }

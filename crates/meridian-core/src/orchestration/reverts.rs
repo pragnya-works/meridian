@@ -24,6 +24,15 @@ impl<'a> Target<'a> {
             .ok_or(CommandRejection::CheckpointMissing)
     }
 
+    fn visible(&self) -> Result<&'a Checkpoint, CommandRejection> {
+        existing_thread(self.state, self.thread_id)?;
+        self.state
+            .checkpoints
+            .iter()
+            .find(|checkpoint| checkpoint.id == *self.checkpoint_id)
+            .ok_or(CommandRejection::CheckpointMissing)
+    }
+
     fn writable(&self) -> Result<&'a Checkpoint, CommandRejection> {
         let checkpoint = self.checkpoint()?;
         let thread = existing_thread(self.state, self.thread_id)?;
@@ -84,7 +93,7 @@ impl<'a> Target<'a> {
 }
 
 pub(super) fn request(target: Target<'_>, plan: &str) -> Result<CommandDecision, CommandRejection> {
-    let checkpoint = target.checkpoint()?;
+    let checkpoint = target.visible()?;
     if checkpoint.revert.as_ref().is_some_and(|revert| {
         revert.plan == plan
             && matches!(
@@ -117,6 +126,19 @@ pub(super) fn request(target: Target<'_>, plan: &str) -> Result<CommandDecision,
 }
 
 pub(super) fn undo(target: Target<'_>) -> Result<CommandDecision, CommandRejection> {
+    target.visible()?;
+    undo_revert(target)
+}
+
+pub(super) fn undo_rewind(target: Target<'_>) -> Result<CommandDecision, CommandRejection> {
+    let checkpoint = target.checkpoint()?;
+    if checkpoint.revert.as_ref().map(|revert| revert.status) != Some(RevertStatus::Reverted) {
+        return Err(CommandRejection::NothingToUndo);
+    }
+    undo_revert(target)
+}
+
+fn undo_revert(target: Target<'_>) -> Result<CommandDecision, CommandRejection> {
     let checkpoint = target.checkpoint()?;
     let Some(revert) = &checkpoint.revert else {
         return Err(CommandRejection::NothingToUndo);

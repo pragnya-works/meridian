@@ -4,7 +4,7 @@ use super::projections::{
     create_thread_tx, upsert_checkpoint_tx, upsert_git_operation_tx, upsert_item_tx,
     upsert_message_tx, upsert_run_tx, upsert_runtime_request_tx, upsert_thread_tx,
 };
-use super::protocol::{AppendOutcome, StoreResult};
+use super::protocol::{AppendOutcome, StoreError, StoreResult};
 use super::streamed::replace_last_snapshot;
 use super::{command_thread_id, rfc3339};
 use chrono::Utc;
@@ -15,6 +15,42 @@ use meridian_core::orchestration::{
 };
 use rusqlite::{OptionalExtension, params};
 
+impl super::Store {
+    pub async fn receipt(
+        &self,
+        command: OrchestrationCommand,
+    ) -> StoreResult<Option<AppendOutcome>> {
+        self.send(|reply| super::StoreRequest::Receipt {
+            command: Box::new(command),
+            reply,
+        })
+        .await
+    }
+}
+
+pub(super) fn receipt(
+    connection: &rusqlite::Connection,
+    command: &OrchestrationCommand,
+) -> StoreResult<Option<AppendOutcome>> {
+    let saved = connection.query_row(
+            "SELECT first_sequence,last_sequence,thread_id,command_type FROM command_receipts WHERE command_id=?1",
+            params![command.command_id().as_str()],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?)),
+        ).optional()?;
+    let Some((first_sequence, last_sequence, thread, kind)) = saved else {
+        return Ok(None);
+    };
+    if thread != command.thread_id().as_str() || kind != command.command_type() {
+        return Err(StoreError::CommandIdConflict);
+    }
+    Ok(Some(AppendOutcome {
+        duplicate: true,
+        first_sequence,
+        last_sequence,
+        ..AppendOutcome::default()
+    }))
+}
+
 pub(super) fn append_command_tx(
     tx: &rusqlite::Transaction<'_>,
     command: &OrchestrationCommand,
@@ -22,20 +58,8 @@ pub(super) fn append_command_tx(
     files: &[Vec<u8>],
 ) -> StoreResult<AppendOutcome> {
     let command_id = command.command_id().to_string();
-    if let Some((first, last)) = tx
-        .query_row(
-            "SELECT first_sequence,last_sequence FROM command_receipts WHERE command_id=?1",
-            params![command_id],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-        )
-        .optional()?
-    {
-        return Ok(AppendOutcome {
-            duplicate: true,
-            first_sequence: first,
-            last_sequence: last,
-            ..AppendOutcome::default()
-        });
+    if let Some(saved) = receipt(tx, command)? {
+        return Ok(saved);
     }
 
     let mut first_sequence = 0_i64;

@@ -349,12 +349,16 @@ impl OutboxWorker {
         let Some(thread) = state.thread.clone() else {
             return Ok(());
         };
-        let never_ran = state.every_run().any(|run| {
-            run.id == run_id && run.started_at.is_none() && run.status != RunStatus::Completed
-        });
-        if never_ran {
+        if !state
+            .every_run()
+            .any(|run| run.id == run_id && run.started_at.is_some())
+        {
             if let Some(snapshots) = workspace_effects.capture() {
-                snapshots.discard_baseline(&thread.id, &run_id);
+                tokio::task::spawn_blocking(move || {
+                    snapshots.discard_baseline(&thread.project_id, &thread.id, &run_id)
+                })
+                .await
+                .map_err(|_| RuntimeError::WorkerStopped)?;
             }
             return Ok(());
         }

@@ -179,7 +179,11 @@ impl RevertDialog {
                     .color(theme::text_strong()),
             );
             ui.add_space(8.0);
-            self.body(ui);
+            ScrollArea::vertical()
+                .id_salt("revert-body")
+                .auto_shrink([false, true])
+                .max_height((ui.ctx().content_rect().height() - 156.0).max(ROW))
+                .show(ui, |ui| self.body(ui));
             ui.add_space(20.0);
             self.buttons(ui, connected)
         });
@@ -227,7 +231,7 @@ impl RevertDialog {
                         0 => 0.0,
                         count => 40.0 + ROW * (count as f32).min(VISIBLE_KEPT_ROWS),
                     };
-                    let rows = visible_rows(ui, VISIBLE_ROWS, 260.0 + kept + noted);
+                    let rows = visible_rows(ui, VISIBLE_ROWS, 320.0 + kept + noted);
                     list(ui, "files", rows, preview.files.len(), |ui, index| {
                         planned_row(ui, &preview.files[index]);
                     });

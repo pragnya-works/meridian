@@ -54,10 +54,65 @@ pub enum RevertWarning {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredKeptFile", into = "StoredKeptFile")]
 pub struct KeptFile {
     pub path: String,
-    #[serde(flatten)]
     pub reason: KeptReason,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredKeptFile {
+    path: String,
+    #[serde(flatten)]
+    reason: KeptReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protection: Option<Protection>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Protection {
+    HistoryChanged,
+    PresentBefore,
+}
+
+impl From<KeptFile> for StoredKeptFile {
+    fn from(file: KeptFile) -> Self {
+        let (reason, protection) = match file.reason {
+            KeptReason::HistoryChanged => (
+                KeptReason::Failed {
+                    message: "Git state changed".into(),
+                },
+                Some(Protection::HistoryChanged),
+            ),
+            KeptReason::PresentBefore => (
+                KeptReason::Failed {
+                    message: "Was here before the turn".into(),
+                },
+                Some(Protection::PresentBefore),
+            ),
+            reason => (reason, None),
+        };
+        Self {
+            path: file.path,
+            reason,
+            protection,
+        }
+    }
+}
+
+impl From<StoredKeptFile> for KeptFile {
+    fn from(file: StoredKeptFile) -> Self {
+        let reason = match file.protection {
+            Some(Protection::HistoryChanged) => KeptReason::HistoryChanged,
+            Some(Protection::PresentBefore) => KeptReason::PresentBefore,
+            None => file.reason,
+        };
+        Self {
+            path: file.path,
+            reason,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

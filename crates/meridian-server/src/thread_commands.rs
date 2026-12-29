@@ -100,8 +100,13 @@ impl Runtime {
         .await
     }
 
-    pub async fn undo_rewind(&self, thread_id: ThreadId) -> RuntimeResult<AcceptedCommand> {
+    pub async fn undo_rewind(
+        &self,
+        thread_id: ThreadId,
+        rewind_id: CommandId,
+    ) -> RuntimeResult<AcceptedCommand> {
         self.submit(OrchestrationCommand::ThreadRewindUndo {
+            rewind_id,
             command_id: CommandId::new(),
             thread_id,
         })

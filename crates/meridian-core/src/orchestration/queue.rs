@@ -144,6 +144,10 @@ pub(super) fn settle_followup(
     }
     if let Some(item) = user_item(state, &run.id) {
         let mut item = item.clone();
+        if let Some(message_id) = &run.trigger_message_id {
+            item.payload
+                .get_or_insert_with(|| serde_json::json!({"message_id":message_id}));
+        }
         item.status = item_status;
         item.run_id = Some(destination.clone());
         item.updated_at = now;

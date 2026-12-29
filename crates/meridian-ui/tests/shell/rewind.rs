@@ -41,7 +41,7 @@ fn state(stage: &mut Stage) -> &mut ThreadState {
     stage.window.state_mut().model.thread.as_mut().unwrap()
 }
 
-fn carry_out(stage: &mut Stage, command: OrchestrationCommand) {
+pub(super) fn carry_out(stage: &mut Stage, command: OrchestrationCommand) {
     let state = state(stage);
     let decision = Orchestrator::decide(state, &command, now()).unwrap();
     for event in &decision.events {
@@ -50,7 +50,7 @@ fn carry_out(stage: &mut Stage, command: OrchestrationCommand) {
     steps(&mut stage.window, 6);
 }
 
-fn server_rewinds(stage: &mut Stage, run_id: &RunId) {
+pub(super) fn server_rewinds(stage: &mut Stage, run_id: &RunId) {
     let command = OrchestrationCommand::ThreadRewind {
         command_id: CommandId::new(),
         thread_id: stage.thread.id.clone(),
@@ -73,7 +73,7 @@ fn asked(stage: &mut Stage) -> Vec<(ThreadId, RunId, Option<RewindFiles>)> {
         .collect()
 }
 
-fn choose(stage: &mut Stage, choice: &str) {
+pub(super) fn choose(stage: &mut Stage, choice: &str) {
     stage.click_last("Rewind to here");
     stage
         .window
@@ -115,7 +115,20 @@ fn rewinding_a_message_puts_it_back_in_the_composer_and_undo_takes_it_out() {
         matches!(&commands[..], [ClientCommand::UndoRewind { .. }]),
         "{commands:?}"
     );
+    let rewind_id = state(&mut stage)
+        .thread
+        .as_ref()
+        .unwrap()
+        .rewind
+        .as_ref()
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        matches!(&commands[..],[ClientCommand::UndoRewind{thread_id,rewind_id:id}] if thread_id == &stage.thread.id && id == &rewind_id)
+    );
     let command = OrchestrationCommand::ThreadRewindUndo {
+        rewind_id,
         command_id: CommandId::new(),
         thread_id: stage.thread.id.clone(),
     };
@@ -161,11 +174,26 @@ fn file_choices_need_file_changes_and_open_a_review_before_anything_moves() {
     });
     choose(&mut stage, "Rewind conversation and files");
     stage.window.get_by_label("Rewind conversation and files?");
+    assert_eq!(composer(&stage), "");
+    assert_eq!(state(&mut stage).runs.len(), 2);
     let commands = stage.window.state_mut().take_commands();
-    assert!(
-        matches!(&commands[..], [ClientCommand::PreviewRevert { .. }]),
-        "{commands:?}"
-    );
+    let [
+        ClientCommand::PreviewRevert {
+            thread_id,
+            checkpoint_id,
+        },
+    ] = &commands[..]
+    else {
+        panic!("expected one preview, got {commands:?}")
+    };
+    assert_eq!(thread_id, &stage.thread.id);
+    let second = stage.runs[1].clone();
+    let checkpoint = state(&mut stage)
+        .checkpoints
+        .iter()
+        .find(|entry| entry.run_id == second)
+        .unwrap();
+    assert_eq!(checkpoint_id, &checkpoint.id);
 }
 
 #[test]
@@ -259,6 +287,25 @@ fn rewinding_further_swaps_the_untouched_message_for_the_earlier_one() {
     choose(&mut stage, "Rewind conversation");
     server_rewinds(&mut stage, &first);
     assert_eq!(composer(&stage), "one");
+    let rewind_id = state(&mut stage)
+        .thread
+        .as_ref()
+        .unwrap()
+        .rewind
+        .as_ref()
+        .unwrap()
+        .id
+        .clone();
+    stage.click_last("Undo rewind");
+    let command = OrchestrationCommand::ThreadRewindUndo {
+        command_id: CommandId::new(),
+        thread_id: stage.thread.id.clone(),
+        rewind_id,
+    };
+    carry_out(&mut stage, command);
+    stage.window.get_by_label("first answer");
+    assert!(stage.window.query_by_label("second answer").is_none());
+    assert!(stage.window.query_by_label("Undo rewind").is_none());
 }
 
 #[test]
@@ -314,4 +361,70 @@ fn queued_messages_that_never_ran_are_not_counted_as_turns() {
     let second = stage.runs[1].clone();
     server_rewinds(&mut stage, &second);
     stage.window.get_by_label_contains("Rewound past 2 turns");
+}
+
+#[test]
+fn a_pending_rewind_blocks_duplicate_clicks_until_the_request_is_refused() {
+    let mut stage = Stage::new();
+    choose(&mut stage, "Rewind conversation");
+    assert_eq!(asked(&mut stage).len(), 1);
+    stage.click_last("Rewind to here");
+    assert!(stage.window.query_by_label("Rewind conversation").is_none());
+    assert!(asked(&mut stage).is_empty());
+    stage.apply(ClientUpdate::ThreadRewound {
+        thread_id: stage.thread.id.clone(),
+        result: Err("try again".into()),
+    });
+    choose(&mut stage, "Rewind conversation");
+    assert_eq!(asked(&mut stage).len(), 1);
+}
+
+#[test]
+fn selecting_a_steered_message_reopens_its_own_text() {
+    let mut stage = Stage::with(|shell, _| {
+        let state = shell.model.thread.as_mut().unwrap();
+        let target = super::forks::turn(state, "main", None);
+        let thread_id = state.thread.as_ref().unwrap().id.clone();
+        let mut apply = |command| {
+            let decision = Orchestrator::decide(state, &command, now()).unwrap();
+            for event in &decision.events {
+                state.apply(event);
+            }
+            state.runs.last().unwrap().id.clone()
+        };
+        let run_id = apply(OrchestrationCommand::MessageSteer {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            message_id: MessageId::new(),
+            target_run_id: target.clone(),
+            text: "also".into(),
+            attachments: vec![],
+        });
+        apply(OrchestrationCommand::ProviderSteerStarted {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+            target_run_id: target.clone(),
+        });
+        apply(OrchestrationCommand::ProviderSteerSettled {
+            command_id: CommandId::new(),
+            thread_id: thread_id.clone(),
+            run_id,
+            target_run_id: target.clone(),
+            outcome: meridian_core::orchestration::SteerOutcome::Delivered,
+        });
+        apply(OrchestrationCommand::ProviderTurnFinished {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id: target,
+            status: TerminalRunStatus::Completed,
+            error: None,
+        });
+    });
+    let selected = state(&mut stage).runs.last().unwrap().id.clone();
+    choose(&mut stage, "Rewind conversation");
+    assert_eq!(asked(&mut stage)[0].1, selected);
+    server_rewinds(&mut stage, &selected);
+    assert_eq!(composer(&stage), "also");
+    assert_eq!(state(&mut stage).runs.len(), 2);
 }

@@ -381,9 +381,11 @@ impl Orchestrator {
                 run_id,
                 files,
             } => rewind::rewind(turn(thread_id), command_id, run_id, files.as_ref()),
-            OrchestrationCommand::ThreadRewindUndo { thread_id, .. } => {
-                rewind::undo(turn(thread_id))
-            }
+            OrchestrationCommand::ThreadRewindUndo {
+                thread_id,
+                rewind_id,
+                ..
+            } => rewind::undo(turn(thread_id), rewind_id),
             OrchestrationCommand::CheckpointRevertUndo {
                 thread_id,
                 checkpoint_id,

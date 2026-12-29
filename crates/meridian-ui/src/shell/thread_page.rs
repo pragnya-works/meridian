@@ -78,8 +78,9 @@ impl Shell {
                 .and_then(|thread| thread.context_usage);
             let active = state.active_run();
             let active_run = active.map(|run| run.id.clone());
-            let can_submit =
-                self.model.connection == ConnectionState::Connected && !state.is_rewinding();
+            let can_submit = self.model.connection == ConnectionState::Connected
+                && !state.is_rewinding()
+                && !self.rewind_pending(thread_id);
             let can_stop = can_submit
                 && active.is_some_and(|run| {
                     matches!(
