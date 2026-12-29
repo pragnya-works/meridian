@@ -5,7 +5,7 @@ use super::input::{AcceptedCommand, CreateThreadInput, DispatchMessageInput, Upd
 use chrono::{DateTime, Utc};
 use meridian_core::domain::PermissionDecision;
 use meridian_core::ids::{CommandId, RunId, RuntimeRequestId, ThreadId};
-use meridian_core::orchestration::{ForkPoint, OrchestrationCommand};
+use meridian_core::orchestration::{ForkPoint, OrchestrationCommand, RewindFiles};
 use meridian_core::user_input::Answers;
 
 impl Runtime {
@@ -81,6 +81,29 @@ impl Runtime {
             thread_id,
             fork_id,
             point,
+        })
+        .await
+    }
+
+    pub async fn rewind_thread(
+        &self,
+        thread_id: ThreadId,
+        run_id: RunId,
+        files: Option<RewindFiles>,
+    ) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::ThreadRewind {
+            command_id: CommandId::new(),
+            thread_id,
+            run_id,
+            files,
+        })
+        .await
+    }
+
+    pub async fn undo_rewind(&self, thread_id: ThreadId) -> RuntimeResult<AcceptedCommand> {
+        self.submit(OrchestrationCommand::ThreadRewindUndo {
+            command_id: CommandId::new(),
+            thread_id,
         })
         .await
     }

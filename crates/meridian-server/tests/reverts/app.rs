@@ -24,6 +24,8 @@ pub(super) struct ScriptedAgent {
     pub(super) told: Mutex<Vec<Option<String>>>,
     pub(super) working: Notify,
     pub(super) release: Notify,
+    pub(super) resumed: Mutex<Vec<Option<String>>>,
+    pub(super) closed: Mutex<Vec<ThreadId>>,
 }
 
 #[async_trait]
@@ -41,6 +43,11 @@ impl ProviderDriver for ScriptedAgent {
         }
     }
 
+    async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
+        self.closed.lock().unwrap().push(thread_id);
+        Ok(())
+    }
+
     async fn start_turn(
         &self,
         request: ProviderTurnRequest,
@@ -48,6 +55,8 @@ impl ProviderDriver for ScriptedAgent {
     ) -> Result<(), ProviderError> {
         let told = request.conversation.history.clone();
         self.told.lock().unwrap().push(told);
+        let resumed = request.conversation.session_id.clone();
+        self.resumed.lock().unwrap().push(resumed);
         let folder = request
             .thread
             .worktree_path
@@ -59,6 +68,14 @@ impl ProviderDriver for ScriptedAgent {
             .send(ProviderEvent::TurnStarted {
                 thread_id: request.thread.id.clone(),
                 run_id: request.run.id.clone(),
+            })
+            .await
+            .map_err(|_| ProviderError::EventConsumerStopped)?;
+        events
+            .send(ProviderEvent::SessionBound {
+                thread_id: request.thread.id.clone(),
+                run_id: request.run.id.clone(),
+                session_id: "scripted-session".into(),
             })
             .await
             .map_err(|_| ProviderError::EventConsumerStopped)?;
