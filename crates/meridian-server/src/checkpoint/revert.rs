@@ -1,4 +1,5 @@
 mod changes;
+mod checkout;
 mod guard;
 mod planning;
 #[cfg(test)]
@@ -168,7 +169,7 @@ impl CheckpointStore {
         for (repository, store, changes) in work {
             let opened = folder_of(workspace.root, &repository.path).and_then(|root| {
                 Blobs::open(store.command(&["cat-file", "--batch"], false)).and_then(|blobs| {
-                    guard::Checkout::observe(&store, &repository.before, &root)
+                    checkout::Watch::observe(&store, &repository.before, &root)
                         .map(|watch| (root, blobs, watch))
                 })
             });
@@ -190,12 +191,12 @@ impl CheckpointStore {
                 changes.iter().partition(|change| change.after.is_none());
             for change in gone.into_iter().chain(written) {
                 let result = match Target::new(&root, &change.path) {
-                    Some(target) if !watch.may_write() => target
-                        .holds(change.after.as_ref(), &mut blobs)
-                        .and_then(|held| held.then_some(()).ok_or(KeptReason::HistoryChanged)),
-                    Some(target) => {
-                        target.replace(change.before.as_ref(), change.after.as_ref(), &mut blobs)
-                    }
+                    Some(target) => target.replace(
+                        change.before.as_ref(),
+                        change.after.as_ref(),
+                        &mut blobs,
+                        || watch.may_write(),
+                    ),
                     None => Err(KeptReason::NotRecorded),
                 };
                 match result {

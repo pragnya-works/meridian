@@ -20,7 +20,7 @@ const OWN_ACTIONS: [&str; 6] = [
     "cherry-pick: ",
     "revert: ",
 ];
-const UNFINISHED: [&str; 5] = [
+pub(super) const UNFINISHED: [&str; 5] = [
     "MERGE_HEAD",
     "CHERRY_PICK_HEAD",
     "REVERT_HEAD",
@@ -109,7 +109,7 @@ impl Head {
         });
         let git_dir = PathBuf::from(git_dir);
         Some(Self {
-            branch: line(folder, &["symbolic-ref", "-q", "HEAD"]),
+            branch: Some(line(folder, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default()),
             stash: None,
             commit: named("HEAD"),
             reflog: reflog(folder, "HEAD", "1").into_iter().next(),
@@ -191,15 +191,20 @@ impl Unrecorded {
             "--no-empty-directory",
         ];
         let listed = base.git_bytes(&args, None, true)?;
-        if listed.len() > LISTED_BYTES
-            || records(&listed).count() > LISTED_PATHS
-            || std::str::from_utf8(&listed).is_err()
-        {
+        if listed.len() > LISTED_BYTES || records(&listed).count() > LISTED_PATHS {
             return Ok(Self::TooMany);
         }
-        let (folders, files): (Vec<_>, Vec<_>) = records(&listed)
-            .map(|path| String::from_utf8_lossy(path).into_owned())
-            .partition(|path| path.ends_with('/'));
+        let mut folders = Vec::new();
+        let mut files = Vec::new();
+        for path in records(&listed) {
+            if path.ends_with(b"/")
+                && let Ok(folder) = std::str::from_utf8(path)
+            {
+                folders.push(folder.to_owned());
+            } else {
+                files.push(String::from_utf8_lossy(path).into_owned());
+            }
+        }
         let ignored = ignored(base, &folders);
         let (mut paths, open): (Vec<_>, Vec<_>) = folders.into_iter().partition(|folder| {
             let name = folder.trim_end_matches('/').rsplit('/').next();
@@ -293,10 +298,7 @@ fn inside(base: &Base, folders: &[String], room: usize) -> Result<Vec<String>, S
     let mut args = vec!["ls-files", "-z", "--others", "--"];
     args.extend(pathspecs.iter().map(String::as_str));
     let listed = base.git_bytes(&args, None, true)?;
-    if listed.len() > LISTED_BYTES
-        || records(&listed).count() > room
-        || std::str::from_utf8(&listed).is_err()
-    {
+    if listed.len() > LISTED_BYTES || records(&listed).count() > room {
         return Ok(folders.to_vec());
     }
     Ok(records(&listed)

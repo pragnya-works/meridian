@@ -44,10 +44,12 @@ impl CheckpointStore {
         let mut identity = Vec::new();
         let mut warnings = BTreeSet::new();
         for (path, work) in work {
-            let changes = match self.site(workspace, &path, &work.key) {
-                Ok(site) => {
-                    let store = Base::bare(&self.repository(workspace.project_id, &work.key));
-                    let guard = Guard::of(&store, &site, &work, &mut warnings)?;
+            let guarded = self.site(workspace, &path, &work.key).and_then(|site| {
+                let store = Base::bare(&self.repository(workspace.project_id, &work.key));
+                Guard::of(&store, &site, &work, &mut warnings).map(|guard| (site, guard))
+            });
+            let changes = match guarded {
+                Ok((site, guard)) => {
                     serde_json::to_writer(&mut identity, &guard.now).map_err(|e| e.to_string())?;
                     self.plan_site(site, &path, work, &guard, &mut plan)?
                 }

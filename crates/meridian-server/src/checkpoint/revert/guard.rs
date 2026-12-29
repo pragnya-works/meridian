@@ -1,11 +1,9 @@
 use super::{Site, Work};
-use crate::checkpoint::elsewhere::owner_git;
 use crate::checkpoint::files::Blobs;
 use crate::checkpoint::history::{Head, Record, Unrecorded};
 use crate::checkpoint::staging::Base;
 use meridian_core::revert::{KeptReason, RevertWarning};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 pub(super) struct Guard {
     pub(super) now: Option<Head>,
@@ -95,45 +93,5 @@ impl Guard {
                 .and_then(Option::as_ref)
                 .is_some_and(|unrecorded| unrecorded.covers(file, self.sensitive));
         present_before.then_some(KeptReason::PresentBefore)
-    }
-}
-
-pub(super) enum Checkout {
-    Plain,
-    Watching(std::path::PathBuf, Vec<u8>),
-    Changed,
-}
-
-impl Checkout {
-    pub(super) fn observe(store: &Base, commit: &str, folder: &Path) -> Result<Self, String> {
-        let Some(then) = store.record(commit)?.and_then(|record| record.head) else {
-            return Ok(Self::Plain);
-        };
-        let Some(dir) = owner_git(folder, &["rev-parse", "--absolute-git-dir"]) else {
-            return Ok(Self::Changed);
-        };
-        let dir = Path::new(
-            std::str::from_utf8(&dir)
-                .map_err(|e| e.to_string())?
-                .trim_end_matches('\n'),
-        )
-        .to_owned();
-        let head = std::fs::read(dir.join("HEAD")).map_err(|e| e.to_string())?;
-        if Head::read(folder).is_some_and(|now| now.continues(folder, &then)) {
-            Ok(Self::Watching(dir, head))
-        } else {
-            Ok(Self::Changed)
-        }
-    }
-
-    pub(super) fn may_write(&self) -> bool {
-        match self {
-            Self::Plain => true,
-            Self::Changed => false,
-            Self::Watching(dir, head) => {
-                matches!(dir.join("index.lock").try_exists(), Ok(false))
-                    && std::fs::read(dir.join("HEAD")).is_ok_and(|now| now == *head)
-            }
-        }
     }
 }

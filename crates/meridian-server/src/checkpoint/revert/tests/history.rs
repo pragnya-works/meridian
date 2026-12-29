@@ -454,3 +454,31 @@ fn an_unrelated_commit_after_review_requires_another_review() {
     assert_eq!(case.read("a.txt"), "agent\n");
     assert_eq!(case.preview(0).warnings, [RevertWarning::CommitsStay]);
 }
+
+#[test]
+fn a_fast_forward_after_the_watch_starts_stops_the_write() {
+    let mut case = Case::new();
+    git(&case.app, &["switch", "-qc", "later"]);
+    commit(&case, "b.txt", "published\n");
+    git(&case.app, &["switch", "-q", "main"]);
+    case.turn(|case| case.write("a.txt", "agent\n"));
+    let store = Base::bare(&case.store.repository(&case.project, ""));
+    let turn = &case.turns[0];
+    let before = turn.parent_commit_id.as_deref().unwrap();
+    let after = turn.commit_id.as_deref().unwrap();
+    let watch = checkout::Watch::observe(&store, after, &case.app).unwrap();
+    assert!(watch.may_write());
+    let mut blobs = Blobs::open(store.command(&["cat-file", "--batch"], false)).unwrap();
+    let change = changes(&store, after, before).unwrap().remove(0);
+    let target = Target::new(&case.app, &change.path).unwrap();
+    git(&case.app, &["merge", "--ff-only", "later"]);
+    let outcome = target.replace(
+        change.before.as_ref(),
+        change.after.as_ref(),
+        &mut blobs,
+        || watch.may_write(),
+    );
+    assert_eq!(outcome, Err(KeptReason::HistoryChanged));
+    assert_eq!(case.read("a.txt"), "agent\n");
+    assert_eq!(case.read("b.txt"), "published\n");
+}

@@ -129,3 +129,28 @@ fn a_name_that_is_not_text_is_restored() {
         "one\n"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_non_unicode_ignored_directory_protects_only_its_own_files() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut case = Case::new();
+    case.write(".gitignore", "cache*/\n");
+    let directory = case.app.join(std::ffi::OsStr::from_bytes(b"cache\xff"));
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(directory.join("old"), "private\n").unwrap();
+    case.turn(|case| {
+        case.write(".gitignore", "\n");
+        case.write("created.txt", "new\n");
+    });
+    let preview = case.preview(0);
+    assert!(
+        preview
+            .kept
+            .iter()
+            .any(|file| file.path.ends_with("/old") && file.reason == KeptReason::PresentBefore)
+    );
+    case.revert(0);
+    assert_eq!(std::fs::read(directory.join("old")).unwrap(), b"private\n");
+    assert!(!case.exists("created.txt"));
+}

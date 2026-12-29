@@ -249,7 +249,7 @@ impl Desktop {
                     && state
                         .runs
                         .iter()
-                        .all(|run| run.status == RunStatus::Completed)
+                        .all(|run| run.status == RunStatus::Completed && run.started_at.is_some())
                     && state.checkpoints.len() == runs
             })
         });

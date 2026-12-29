@@ -80,3 +80,28 @@ fn a_file_now_inside_another_repository_stays() {
     assert_eq!(files(&preview), []);
     assert_eq!(preview.kept[0].reason, KeptReason::NotRecorded);
 }
+
+#[test]
+fn a_corrupt_history_record_blocks_only_its_own_repository() {
+    let mut case = Case::new();
+    case.write("vendor/lib/x.txt", "one\n");
+    git(&case.app.join("vendor/lib"), &["init", "-q"]);
+    case.turn(|case| {
+        case.write("a.txt", "agent\n");
+        case.write("vendor/lib/x.txt", "keep\n");
+    });
+    let snapshot = &mut case.turns[0].repositories[0];
+    let store = Base::bare(&case.store.repository(&case.project, &snapshot.key));
+    let tree = format!("{}^{{tree}}", snapshot.after);
+    snapshot.after = store
+        .git_stdout(&["commit-tree", &tree, "-m", "Meridian-Record: {"], false)
+        .unwrap();
+    let preview = case.preview(0);
+    assert_eq!(files(&preview), [("a.txt", Restore, false)]);
+    assert_eq!(preview.kept.len(), 1);
+    assert_eq!(preview.kept[0].path, "vendor/lib/x.txt");
+    assert!(matches!(preview.kept[0].reason, KeptReason::Failed { .. }));
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "one\n");
+    assert_eq!(case.read("vendor/lib/x.txt"), "keep\n");
+}

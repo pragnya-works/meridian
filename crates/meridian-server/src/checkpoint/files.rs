@@ -196,20 +196,25 @@ impl Target {
         from: Option<&Entry>,
         to: Option<&Entry>,
         blobs: &mut Blobs,
+        may_write: impl Fn() -> bool,
     ) -> Result<(), KeptReason> {
         if self.holds(to, blobs)? {
             return Ok(());
+        }
+        if !may_write() {
+            return Err(KeptReason::HistoryChanged);
         }
         if !self.holds(from, blobs)? {
             return Err(KeptReason::ChangedSince);
         }
         let written = match to {
+            None if !may_write() => return Err(KeptReason::HistoryChanged),
             None => self.remove(),
             Some(entry) => {
                 let content = blobs
                     .read(&entry.id)
                     .map_err(|message| KeptReason::Failed { message })?;
-                self.write(entry, &content)
+                self.write(entry, &content, may_write)
             }
         };
         written.map_err(|error| KeptReason::Failed {
@@ -248,16 +253,29 @@ impl Target {
         Ok(folder)
     }
 
-    fn write(&self, entry: &Entry, content: &[u8]) -> std::io::Result<()> {
+    fn write(
+        &self,
+        entry: &Entry,
+        content: &[u8],
+        may_write: impl Fn() -> bool,
+    ) -> std::io::Result<()> {
         let path = self.path();
         let folder = self.make_folder()?;
-        let scratch = folder.join(format!(".meridian-revert-{}", entry.id));
-        match std::fs::remove_file(&scratch) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            _ => {}
+        let scratch = folder.join(format!(
+            ".meridian-revert-{}",
+            meridian_core::ids::CommandId::new()
+        ));
+        let swapped = create(&scratch, &path, entry, content).and_then(|()| {
+            if !may_write() {
+                return Err(std::io::Error::other(
+                    "Git state changed during the revert.",
+                ));
+            }
+            std::fs::rename(&scratch, &path)
+        });
+        if matches!(&swapped,Err(error) if error.kind()==ErrorKind::AlreadyExists) {
+            return swapped;
         }
-        let swapped =
-            create(&scratch, &path, entry, content).and_then(|()| std::fs::rename(&scratch, &path));
         if swapped.is_err() {
             let _ = std::fs::remove_file(&scratch);
         }

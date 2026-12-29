@@ -7,7 +7,7 @@ use crate::{turn_context, turn_snapshots};
 use meridian_core::domain::{ForkOrigin, RunStatus};
 use meridian_core::ids::{CommandId, MessageId, RunId, ThreadId};
 use meridian_core::orchestration::{CommandRejection, OrchestrationCommand, TerminalRunStatus};
-use meridian_provider::ProviderTurnRequest;
+use meridian_provider::{ProviderEvent, ProviderTurnRequest};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -210,6 +210,7 @@ impl OutboxWorker {
             let forwarder = tokio::spawn(async move {
                 let mut carry = None;
                 let mut finished = false;
+                let mut started = false;
                 loop {
                     let event = match carry.take() {
                         Some(event) => event,
@@ -218,6 +219,29 @@ impl OutboxWorker {
                             None => break,
                         },
                     };
+                    if !started {
+                        match &event {
+                            ProviderEvent::TurnStarted { .. } => started = true,
+                            ProviderEvent::TurnFinished { status, .. }
+                                if *status != TerminalRunStatus::Completed => {}
+                            _ => {
+                                started = true;
+                                if submit_command(
+                                    tx.clone(),
+                                    OrchestrationCommand::ProviderTurnStarted {
+                                        command_id: CommandId::new(),
+                                        thread_id: thread_id.clone(),
+                                        run_id: run_id.clone(),
+                                    },
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     let (event, next) = coalesce(event, &mut provider_rx);
                     carry = next;
                     let Some(command) = provider_event_command(event, &origin) else {
