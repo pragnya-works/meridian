@@ -20,23 +20,33 @@ impl Guard {
     ) -> Self {
         let folder = &site.base.workspace;
         let now = Head::read(folder);
+        let turns = work
+            .turns
+            .iter()
+            .map(|turn| (turn, store.record(&turn.before), store.record(&turn.after)))
+            .collect::<Vec<_>>();
         let mut blocked_through = None;
         let mut unrecorded = BTreeMap::new();
-        for (position, turn) in work.turns.iter().enumerate() {
-            let started = store.record(&turn.before);
-            let ended = store.record(&turn.after);
-            if let Some(ended) = &ended {
+        for (position, (turn, started, ended)) in turns.iter().enumerate() {
+            if let Some(ended) = ended {
                 if ended.shared {
                     warnings.insert(RevertWarning::SharedFolder);
                 }
                 if ended.interrupted {
                     warnings.insert(RevertWarning::Interrupted);
                 }
-                let left = ended
-                    .head
-                    .as_ref()
-                    .is_some_and(|then| !stands_on(folder, now.as_ref(), then));
-                if ended.moved || left {
+                let followed =
+                    ended
+                        .head
+                        .as_ref()
+                        .is_none_or(|then| match turns.get(position + 1) {
+                            Some((_, next, _)) => next
+                                .as_ref()
+                                .and_then(|next| next.head.as_ref())
+                                .is_none_or(|next| next.continues(folder, then)),
+                            None => stands_on(folder, now.as_ref(), then),
+                        });
+                if ended.moved || !followed {
                     blocked_through = Some(turn.index);
                 }
             }
@@ -58,7 +68,9 @@ impl Guard {
             }
             unrecorded.insert(
                 turn.before.clone(),
-                started.and_then(|started| started.unrecorded),
+                started
+                    .as_ref()
+                    .and_then(|started| started.unrecorded.clone()),
             );
         }
         Self {
@@ -100,5 +112,5 @@ pub(super) fn holds_already(root: &Path, change: &Change, blobs: &mut Blobs) -> 
 }
 
 fn stands_on(folder: &Path, now: Option<&Head>, then: &Head) -> bool {
-    now.is_some_and(|now| now.contains(folder, then))
+    now.is_some_and(|now| !now.unfinished && now.continues(folder, then))
 }

@@ -159,3 +159,31 @@ fn a_turn_recorded_without_history_is_pointed_out_and_still_reverts() {
     case.revert(0);
     assert_eq!(case.read("a.txt"), "one\n");
 }
+
+#[test]
+fn a_file_added_to_a_folder_that_was_empty_is_taken_back() {
+    let mut case = Case::new();
+    std::fs::create_dir(case.app.join("new")).unwrap();
+    case.turn(|case| case.write("new/main.rs", "agent\n"));
+    case.revert(0);
+    assert!(!case.exists("new/main.rs"));
+}
+
+#[test]
+fn a_file_added_beside_ignored_ones_is_taken_back() {
+    let mut case = ignoring("*.log\n");
+    case.write("logs/old.log", "mine\n");
+    case.turn(|case| case.write("logs/README.md", "agent\n"));
+    assert_eq!(present_before(&case.preview(0)), [""; 0]);
+    case.revert(0);
+    assert!(!case.exists("logs/README.md"));
+    assert!(case.exists("logs/old.log"));
+}
+
+#[test]
+fn an_ignored_file_beside_others_that_stops_being_ignored_is_not_deleted() {
+    let mut case = ignoring("*.log\n");
+    case.write("logs/old.log", "mine\n");
+    case.turn(|case| case.write(".gitignore", "\n"));
+    assert_eq!(present_before(&case.preview(0)), ["logs/old.log"]);
+}

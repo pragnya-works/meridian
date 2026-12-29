@@ -1,15 +1,17 @@
 use super::elsewhere::owner_git;
-use super::staging::{Base, records};
+use super::staging::{Base, UNTRACKED_FOLDERS, records};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 const TRAILER: &str = "Meridian-Record: ";
 const STASH: &str = "refs/stash";
+const FAST_FORWARDED: &str = "cherry-pick: fast-forward";
 const UNBORN: &str = "0000000000000000000000000000000000000000";
 const REFLOG_ENTRIES: &str = "1000";
 const LISTED_PATHS: usize = 16 * 1024;
 const LISTED_BYTES: usize = 1024 * 1024;
+const FOLDERS_AT_ONCE: usize = 500;
 const OWN_ACTIONS: [&str; 6] = [
     "commit: ",
     "commit (amend): ",
@@ -45,7 +47,8 @@ pub(super) struct Record {
 pub(super) struct Head {
     pub commit: Option<String>,
     pub reflog: Option<String>,
-    pub stash: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stashes: Vec<String>,
     pub unfinished: bool,
 }
 
@@ -84,11 +87,7 @@ impl Head {
         let checkout = ["rev-parse", "--is-inside-work-tree", "--absolute-git-dir"];
         let checkout = line(folder, &checkout)?;
         let (inside, git_dir) = checkout.split_once('\n')?;
-        if inside != "true" {
-            return None;
-        }
-        let tracked = || line(folder, &["rev-parse", "--verify", "-q", "HEAD:./"]).is_some();
-        if !folder.join(".git").exists() && !tracked() {
+        if inside != "true" || disowned(folder) {
             return None;
         }
         let refs = line(folder, &["show-ref", "--head", STASH]).unwrap_or_default();
@@ -98,20 +97,25 @@ impl Head {
                 .find(|(_, reference)| *reference == name)
                 .map(|(commit, _)| commit.to_owned())
         };
+        let stashes = named(STASH).map_or_else(Vec::new, |_| {
+            let entries = reflog(folder, STASH, REFLOG_ENTRIES);
+            let ids = entries.iter().filter_map(|entry| entry.split('\t').next());
+            ids.map(str::to_owned).collect()
+        });
         let git_dir = PathBuf::from(git_dir);
         Some(Self {
             commit: named("HEAD"),
             reflog: reflog(folder, "HEAD", "1").into_iter().next(),
-            stash: named(STASH),
+            stashes,
             unfinished: UNFINISHED.iter().any(|name| git_dir.join(name).exists()),
         })
     }
 
-    pub(super) fn moved(&self, folder: &Path) -> bool {
-        let Some(now) = Self::read(folder) else {
+    pub(super) fn moved(&self, folder: &Path, now: Option<&Self>) -> bool {
+        let Some(now) = now else {
             return true;
         };
-        if now.unfinished || self.stash_taken(folder, &now) {
+        if now.unfinished || !now.keeps_stashes_of(self) {
             return true;
         }
         if now.commit == self.commit {
@@ -121,22 +125,19 @@ impl Head {
         !self.made_since(folder).contains(commit)
     }
 
-    pub(super) fn contains(&self, folder: &Path, then: &Self) -> bool {
-        !self.unfinished
+    pub(super) fn continues(&self, folder: &Path, then: &Self) -> bool {
+        self.keeps_stashes_of(then)
             && then.commit.as_ref().is_none_or(|commit| {
-                self.commit.is_some()
-                    && owner_git(folder, &["merge-base", "--is-ancestor", commit, "HEAD"]).is_some()
+                self.commit.as_ref().is_some_and(|own| {
+                    let args = ["merge-base", "--is-ancestor", commit, own];
+                    owner_git(folder, &args).is_some()
+                })
             })
     }
 
-    fn stash_taken(&self, folder: &Path, now: &Self) -> bool {
-        let Some(stash) = &self.stash else {
-            return false;
-        };
-        now.stash.as_ref() != Some(stash)
-            && !reflog(folder, STASH, REFLOG_ENTRIES)
-                .iter()
-                .any(|entry| entry.starts_with(stash.as_str()))
+    fn keeps_stashes_of(&self, then: &Self) -> bool {
+        let kept = self.stashes.iter().collect::<HashSet<_>>();
+        then.stashes.iter().all(|stash| kept.contains(stash))
     }
 
     fn made_since(&self, folder: &Path) -> HashSet<String> {
@@ -152,7 +153,9 @@ impl Head {
             let (Some(commit), Some(action)) = (fields.next(), fields.nth(1)) else {
                 continue;
             };
-            if OWN_ACTIONS.iter().any(|own| action.starts_with(own)) && made.contains(&current) {
+            let own =
+                action != FAST_FORWARDED && OWN_ACTIONS.iter().any(|own| action.starts_with(own));
+            if own && made.contains(&current) {
                 made.insert(commit.to_owned());
             }
             current = commit.to_owned();
@@ -163,18 +166,38 @@ impl Head {
 
 impl Unrecorded {
     pub(super) fn of(base: &Base) -> Result<Self, String> {
-        let args = ["ls-files", "-z", "--others", "--directory"];
+        let args = [
+            "ls-files",
+            "-z",
+            "--others",
+            "--directory",
+            "--no-empty-directory",
+        ];
         let listed = base.git_bytes(&args, None, true)?;
-        let paths = records(&listed)
+        let (folders, files): (Vec<_>, Vec<_>) = records(&listed)
             .map(|path| String::from_utf8_lossy(path).into_owned())
-            .collect::<Vec<_>>();
-        Ok(
-            if paths.len() > LISTED_PATHS || listed.len() > LISTED_BYTES {
-                Self::TooMany
-            } else {
-                Self::Paths(paths)
-            },
-        )
+            .partition(|path| path.ends_with('/'));
+        let ignored = ignored(base, &folders);
+        let (mut paths, open): (Vec<_>, Vec<_>) = folders.into_iter().partition(|folder| {
+            let name = folder.trim_end_matches('/').rsplit('/').next();
+            ignored.contains(folder.as_str())
+                || name.is_some_and(|name| UNTRACKED_FOLDERS.contains(&name))
+                || base.workspace.join(folder).join(".git").exists()
+        });
+        paths.extend(files);
+        for folders in open.chunks(FOLDERS_AT_ONCE) {
+            paths.extend(inside(
+                base,
+                folders,
+                LISTED_PATHS.saturating_sub(paths.len()),
+            )?);
+        }
+        let bytes = paths.iter().map(String::len).sum::<usize>();
+        Ok(if paths.len() > LISTED_PATHS || bytes > LISTED_BYTES {
+            Self::TooMany
+        } else {
+            Self::Paths(paths)
+        })
     }
 
     pub(super) fn covers(&self, path: &[u8]) -> bool {
@@ -209,4 +232,43 @@ fn reflog(folder: &Path, reference: &str, count: &str) -> Vec<String> {
     line(folder, &args)
         .map(|entries| entries.lines().map(str::to_owned).collect())
         .unwrap_or_default()
+}
+
+fn disowned(folder: &Path) -> bool {
+    !folder.join(".git").exists() && owner_git(folder, &["check-ignore", "-q", "--", "."]).is_some()
+}
+
+fn ignored(base: &Base, folders: &[String]) -> HashSet<String> {
+    let checkout = base.workspace.join(".git").exists();
+    let mut ignored = HashSet::new();
+    for folders in folders.chunks(FOLDERS_AT_ONCE) {
+        let mut args = vec!["check-ignore", "--"];
+        args.extend(folders.iter().map(String::as_str));
+        let found = if checkout {
+            owner_git(&base.workspace, &args)
+        } else {
+            base.git_bytes(&args, None, true).ok()
+        };
+        let found = String::from_utf8_lossy(&found.unwrap_or_default()).into_owned();
+        ignored.extend(found.lines().map(str::to_owned));
+    }
+    ignored
+}
+
+fn inside(base: &Base, folders: &[String], room: usize) -> Result<Vec<String>, String> {
+    let pathspecs = folders
+        .iter()
+        .map(|folder| format!(":(literal){folder}"))
+        .collect::<Vec<_>>();
+    let mut args = vec!["ls-files", "-z", "--others", "--"];
+    args.extend(pathspecs.iter().map(String::as_str));
+    let listed = base.git_bytes(&args, None, true)?;
+    let files = records(&listed)
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect::<Vec<_>>();
+    Ok(if files.len() > room {
+        folders.to_vec()
+    } else {
+        files
+    })
 }

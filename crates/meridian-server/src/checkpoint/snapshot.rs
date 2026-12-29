@@ -256,7 +256,9 @@ fn turn_record(base: &Base, checkout: &Checkout<'_>) -> Result<Record, String> {
         .filter(|started| started.unrecorded.is_some() && started.run == record.run);
     if let Some(started) = started {
         record.interrupted = interrupted;
-        record.moved = started.head.is_some_and(|head| head.moved(&base.workspace));
+        record.moved = started
+            .head
+            .is_some_and(|head| head.moved(&base.workspace, record.head.as_ref()));
     }
     Ok(record)
 }

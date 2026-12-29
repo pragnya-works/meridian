@@ -311,3 +311,74 @@ fn a_revert_cut_off_does_not_finish_onto_another_branch() {
     assert_eq!(applied.kept[0].reason, KeptReason::HistoryChanged);
     assert_eq!(case.read("a.txt"), "two\n");
 }
+
+#[test]
+fn popping_an_older_stash_leaves_files_alone() {
+    let mut case = Case::new();
+    case.write("a.txt", "older stash\n");
+    git(&case.app, &["stash", "push", "-q"]);
+    case.write("b.txt", "newer stash\n");
+    git(&case.app, &["stash", "push", "-q"]);
+    case.turn(|case| drop(git(&case.app, &["stash", "pop", "-q", "stash@{1}"])));
+    refused(&mut case);
+    assert_eq!(case.read("a.txt"), "older stash\n");
+}
+
+#[test]
+fn popping_a_stash_between_two_turns_leaves_files_alone() {
+    let mut case = Case::new();
+    case.write("a.txt", "stashed\n");
+    git(&case.app, &["stash", "push", "-q"]);
+    case.turn(|case| case.write("b.txt", "first\n"));
+    git(&case.app, &["stash", "pop", "-q"]);
+    case.turn(|case| case.write("a.txt", "second\n"));
+    let preview = case.preview(0);
+    assert!(left_alone(&preview).contains(&"b.txt"), "{preview:?}");
+}
+
+#[test]
+fn switching_branches_between_two_turns_keeps_the_earlier_one() {
+    let mut case = Case::new();
+    git(&case.app, &["branch", "old"]);
+    commit(&case, "src/lib.rs", "main only\n");
+    case.turn(|case| case.write("a.txt", "first\n"));
+    git(&case.app, &["switch", "-q", "old"]);
+    case.turn(|case| case.write("b.txt", "second\n"));
+    let preview = case.preview(0);
+    assert_eq!(files(&preview), [("b.txt", Restore, false)]);
+    assert_eq!(left_alone(&preview), ["a.txt"]);
+}
+
+#[test]
+fn an_amend_in_a_later_turn_does_not_block_the_earlier_ones() {
+    let mut case = Case::new();
+    case.turn(|case| commit(case, "a.txt", "first\n"));
+    case.turn(|case| {
+        case.write("b.txt", "second\n");
+        git(&case.app, &["commit", "-qa", "--amend", "--no-edit"]);
+    });
+    assert_eq!(left_alone(&case.preview(0)), [""; 0]);
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "one\n");
+    assert_eq!(case.read("b.txt"), "one\n");
+}
+
+#[test]
+fn a_fast_forwarding_cherry_pick_is_not_the_turns_own_commit() {
+    let mut case = Case::new();
+    side_branch(&case);
+    case.turn(|case| drop(git(&case.app, &["cherry-pick", "--ff", "other"])));
+    refused(&mut case);
+}
+
+#[test]
+fn a_new_folder_inside_a_repository_is_still_watched() {
+    let mut case = Case::new();
+    case.app = case.app.join("pkg");
+    case.write("notes.txt", "stashed by the user\n");
+    git(&case.app, &["stash", "push", "-qu", "--", "."]);
+    case.write("kept.txt", "here\n");
+    case.turn(|case| drop(git(&case.app, &["stash", "pop", "-q"])));
+    refused(&mut case);
+    assert_eq!(case.read("notes.txt"), "stashed by the user\n");
+}
