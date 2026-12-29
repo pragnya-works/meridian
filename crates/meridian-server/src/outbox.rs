@@ -105,7 +105,9 @@ impl OutboxWorker {
             .await
             && !matches!(
                 settle_error,
-                RuntimeError::CommandRejected(CommandRejection::RunAlreadyTerminal)
+                RuntimeError::CommandRejected(
+                    CommandRejection::RunAlreadyTerminal | CommandRejection::RunMissing
+                )
             )
         {
             tracing::warn!(error = %settle_error, "failed to settle provider turn");

@@ -303,6 +303,46 @@ async fn a_rewind_cut_off_by_quitting_finishes_on_the_next_launch_and_survives_a
 }
 
 #[tokio::test]
+async fn a_removed_queued_message_does_not_stall_the_rewound_thread() {
+    let app = App::new().await;
+    let thread = app.thread(false).await;
+    app.send(&thread, json!({"a.txt": "two\n", "wait": true}))
+        .await;
+    app.agent.working.notified().await;
+    app.send(&thread, json!({"b.txt": "queued\n"})).await;
+    let state = app.runtime.load_thread(thread.clone()).await.unwrap();
+    let (first, queued) = (state.runs[0].id.clone(), state.runs[1].id.clone());
+    app.runtime
+        .cancel_queued_run(thread.clone(), queued)
+        .await
+        .unwrap();
+    let mut events = app.runtime.subscribe_events();
+    app.agent.release.notify_one();
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let state = app.runtime.load_thread(thread.clone()).await.unwrap();
+            if state.runs[0].status.is_terminal() {
+                break;
+            }
+            events.recv().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    app.runtime
+        .rewind_thread(thread.clone(), first, None)
+        .await
+        .unwrap();
+    app.send(&thread, json!({"c.txt": "after\n"})).await;
+    let state = app
+        .wait(&thread, |state| {
+            settled(state) && state.runs.len() == 1 && state.checkpoints.len() == 1
+        })
+        .await;
+    assert_eq!(state.checkpoints[0].files[0].path, "c.txt");
+}
+
+#[tokio::test]
 async fn clients_rewind_and_undo_over_the_websocket() {
     let threaded = three_turns(false).await;
     let config = TransportConfig {

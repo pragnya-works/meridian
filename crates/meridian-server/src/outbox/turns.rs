@@ -31,8 +31,7 @@ impl OutboxWorker {
         } = self;
         let state = store.load_thread(thread_id.clone()).await?;
         let mut run = state
-            .runs
-            .iter()
+            .every_run()
             .find(|run| run.id == run_id)
             .cloned()
             .ok_or(RuntimeError::RunMissing)?;
