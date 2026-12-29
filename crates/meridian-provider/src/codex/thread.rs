@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::time::{Instant, timeout_at};
 
 const RESUME_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -116,9 +117,11 @@ async fn fork_at(
     let mut params = settings.clone();
     params["threadId"] = json!(source.session_id);
     params["lastTurnId"] = json!(source.last_turn_id);
-    let pending = client.start_request("thread/fork", params).await.ok()?;
+    let deadline = Instant::now() + RESUME_TIMEOUT;
+    let asked = client.start_request("thread/fork", params);
+    let pending = timeout_at(deadline, asked).await.ok()?.ok()?;
     let mut reply = Box::pin(pending.response());
-    let Ok(answered) = tokio::time::timeout(RESUME_TIMEOUT, &mut reply).await else {
+    let Ok(answered) = timeout_at(deadline, &mut reply).await else {
         tracing::warn!("codex thread/fork timed out; starting a new thread");
         let (client, source) = (client.clone(), source.session_id.clone());
         tokio::spawn(async move {
@@ -273,5 +276,25 @@ mod tests {
         let release = next().await;
         assert_eq!(release["method"], "thread/unsubscribe");
         assert_eq!(release["params"]["threadId"], "late");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fork_that_cannot_even_be_sent_gives_up_too() {
+        let (ours, _stalled) = tokio::io::duplex(64);
+        let (reader, writer) = tokio::io::split(ours);
+        let (client, _events) = AcpClient::new(reader, writer);
+        let brief = Duration::from_secs(1);
+        while tokio::time::timeout(brief, client.notify("fill", json!({})))
+            .await
+            .is_ok()
+        {}
+        let source = SessionFork {
+            session_id: "original".into(),
+            last_turn_id: "turn".into(),
+        };
+        let settings = json!({});
+        let fork = fork_at(&client, &settings, &source);
+        let given_up = tokio::time::timeout(RESUME_TIMEOUT * 2, fork).await;
+        assert!(given_up.expect("the fork never gave up").is_none());
     }
 }

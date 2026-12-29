@@ -195,9 +195,6 @@ impl Target {
         blobs: &mut Blobs,
         may_write: impl Fn() -> bool,
     ) -> Result<(), KeptReason> {
-        if self.reachable().map_err(failed)? {
-            let _ = std::fs::remove_file(self.scratch());
-        }
         if self.holds(to, blobs)? {
             return Ok(());
         }
@@ -219,8 +216,9 @@ impl Target {
         }
     }
 
-    fn scratch(&self) -> PathBuf {
-        let name = super::stable_key(&self.relative.to_string_lossy());
+    pub(super) fn scratch(&self, entry: &Entry) -> PathBuf {
+        let relative = self.relative.to_string_lossy();
+        let name = super::stable_key(&format!("{relative}\0{}", entry.id));
         self.path()
             .with_file_name(format!(".meridian-revert-{name}"))
     }
@@ -263,16 +261,37 @@ impl Target {
         may_write: impl Fn() -> bool,
     ) -> Result<(), KeptReason> {
         self.make_folder().map_err(failed)?;
-        let (path, scratch) = (self.path(), self.scratch());
-        let swapped = match create(&scratch, &path, entry, content) {
-            Err(error) => Err(failed(error)),
-            Ok(()) if !may_write() => Err(KeptReason::HistoryChanged),
-            Ok(()) => std::fs::rename(&scratch, &path).map_err(failed),
+        let (path, scratch) = (self.path(), self.scratch(entry));
+        if cut_off(&scratch, entry, content) {
+            std::fs::remove_file(&scratch).map_err(failed)?;
+        }
+        if let Err(error) = create(&scratch, &path, entry, content) {
+            if error.kind() != ErrorKind::AlreadyExists {
+                let _ = std::fs::remove_file(&scratch);
+            }
+            return Err(failed(error));
+        }
+        let swapped = if may_write() {
+            std::fs::rename(&scratch, &path).map_err(failed)
+        } else {
+            Err(KeptReason::HistoryChanged)
         };
         if swapped.is_err() {
             let _ = std::fs::remove_file(&scratch);
         }
         swapped
+    }
+}
+
+fn cut_off(scratch: &Path, entry: &Entry, content: &[u8]) -> bool {
+    let Ok(metadata) = std::fs::symlink_metadata(scratch) else {
+        return false;
+    };
+    if entry.mode == LINK {
+        std::fs::read_link(scratch).is_ok_and(|to| to == *path_from_bytes(content))
+    } else {
+        metadata.is_file()
+            && std::fs::read(scratch).is_ok_and(|written| content.starts_with(&written))
     }
 }
 

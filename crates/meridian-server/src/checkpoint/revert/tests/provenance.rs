@@ -250,16 +250,20 @@ fn a_neighbour_still_being_recorded_counts_as_sharing_the_folder() {
 #[test]
 fn a_late_record_for_an_earlier_turn_leaves_the_newer_turns_snapshot_alone() {
     let mut case = Case::new();
+    let (project, thread, app) = (case.project.clone(), case.thread.clone(), case.app.clone());
+    let (run, evidence) = (RunId::new(), Evidence::default());
+    let earlier = Turn {
+        project_id: &project,
+        workspace_root: app.to_str().unwrap(),
+        thread_id: &thread,
+        run_id: &run,
+        evidence: &evidence,
+        managed_worktrees: None,
+    };
+    assert_eq!(case.store.capture_baseline(&earlier).error, None);
     case.turn(|case| {
         case.write("a.txt", "agent\n");
-        let late = case.store.capture(&Turn {
-            project_id: &case.project,
-            workspace_root: case.app.to_str().unwrap(),
-            thread_id: &case.thread,
-            run_id: &RunId::new(),
-            evidence: &Evidence::default(),
-            managed_worktrees: None,
-        });
+        let late = case.store.capture(&earlier);
         assert!(late.error.is_some() && late.commit_id.is_none());
     });
     case.revert(0);

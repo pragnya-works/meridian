@@ -1,5 +1,4 @@
 use super::*;
-use crate::checkpoint::stable_key;
 use meridian_core::revert::KeptReason;
 use std::cell::Cell;
 
@@ -45,13 +44,39 @@ fn a_history_change_after_the_new_content_is_staged_is_reported_as_one() {
     assert_eq!(scratch, 0);
 }
 
+fn scratch_for_the_revert(case: &Case) -> PathBuf {
+    let store = Base::bare(&case.store.repository(&case.project, ""));
+    let turn = &case.turns[0];
+    let before = turn.parent_commit_id.as_deref().unwrap();
+    let after = turn.commit_id.as_deref().unwrap();
+    let change = changes(&store, after, before).unwrap().remove(0);
+    let target = Target::new(&case.app, &change.path).unwrap();
+    target.scratch(change.after.as_ref().unwrap())
+}
+
 #[test]
 fn a_scratch_file_left_by_a_cut_off_revert_is_cleared_by_the_next() {
     let mut case = Case::new();
     case.turn(|case| case.write("a.txt", "agent\n"));
-    let name = format!(".meridian-revert-{}", stable_key("a.txt"));
-    case.write(&name, "half written");
-    case.revert(0);
+    let scratch = scratch_for_the_revert(&case);
+    std::fs::write(&scratch, "on").unwrap();
+    assert_eq!(case.revert(0).files, ["a.txt"]);
     assert_eq!(case.read("a.txt"), "one\n");
-    assert!(!case.exists(&name));
+    assert!(!scratch.exists());
+}
+
+#[test]
+fn a_file_that_only_has_the_scratch_name_is_left_as_it_was() {
+    let mut case = Case::new();
+    case.turn(|case| case.write("a.txt", "agent\n"));
+    let scratch = scratch_for_the_revert(&case);
+    std::fs::write(&scratch, "the user's own\n").unwrap();
+    let applied = case.revert(0);
+    assert_eq!(applied.files, [] as [&str; 0]);
+    assert!(matches!(applied.kept[0].reason, KeptReason::Failed { .. }));
+    assert_eq!(case.read("a.txt"), "agent\n");
+    assert_eq!(
+        std::fs::read_to_string(&scratch).unwrap(),
+        "the user's own\n"
+    );
 }
