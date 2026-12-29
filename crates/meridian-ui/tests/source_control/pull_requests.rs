@@ -19,10 +19,7 @@ fn a_pull_request_that_failed_reopens_with_what_was_sent() {
     } = fixture();
     let branch = format!("meridian/{thread_id}");
     desktop.click(Role::Button, "Changed files");
-    desktop.wait_until("the uncommitted count", |desktop| {
-        desktop.has(Role::Tab, "Uncommitted, 1 file")
-    });
-    desktop.click(Role::Tab, "Uncommitted, 1 file");
+    desktop.pick_scope("Not committed · 1 file");
     desktop.wait_until("the commit message box", |desktop| {
         desktop.has(Role::MultilineTextInput, "Commit message")
     });
@@ -112,10 +109,7 @@ fn new_commits_after_a_pull_request_can_open_another() {
         thread_id: _,
     } = fixture();
     desktop.click(Role::Button, "Changed files");
-    desktop.wait_until("the uncommitted count", |desktop| {
-        desktop.has(Role::Tab, "Uncommitted, 1 file")
-    });
-    desktop.click(Role::Tab, "Uncommitted, 1 file");
+    desktop.pick_scope("Not committed · 1 file");
     desktop.wait_until("the commit message box", |desktop| {
         desktop.has(Role::MultilineTextInput, "Commit message")
     });
@@ -194,10 +188,7 @@ fn new_commits_after_a_pull_request_can_open_another() {
 
 fn commit_agent_file(desktop: &mut Desktop) {
     desktop.click(Role::Button, "Changed files");
-    desktop.wait_until("the uncommitted count", |desktop| {
-        desktop.has(Role::Tab, "Uncommitted, 1 file")
-    });
-    desktop.click(Role::Tab, "Uncommitted, 1 file");
+    desktop.pick_scope("Not committed · 1 file");
     desktop.wait_until("the commit message box", |desktop| {
         desktop.has(Role::MultilineTextInput, "Commit message")
     });

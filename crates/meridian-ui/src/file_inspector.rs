@@ -311,13 +311,17 @@ impl Inspector {
         }
 
         let (Some(thread_id), Some(state)) = (self.thread.clone(), state) else {
-            if let Some(path) = view::changed_files(ui, &self.changes) {
+            if let Some(path) = view::changed_files(ui, &self.changes, true) {
                 self.select_turn_file(path);
                 ui.ctx().request_repaint();
             }
             return;
         };
-        git_view::tabs(ui, &mut self.git, self.changes.files.len());
+        if let Some(git_view::ListAction::ToggleAll) =
+            git_view::scope_bar(ui, &mut self.git, self.changes.files.len())
+        {
+            self.git.toggle_all();
+        }
         egui::Panel::bottom("git-dock")
             .show_separator_line(true)
             .frame(egui::Frame::new())
@@ -335,7 +339,7 @@ impl Inspector {
             });
         match self.git.source.scope() {
             None => {
-                if let Some(path) = view::changed_files(ui, &self.changes) {
+                if let Some(path) = view::changed_files(ui, &self.changes, false) {
                     self.select_turn_file(path);
                     ui.ctx().request_repaint();
                 }

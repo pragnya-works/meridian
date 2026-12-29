@@ -123,7 +123,7 @@ fn file_inspector_follows_tool_diffs_and_reply_links_over_the_real_connection() 
     desktop.click("View diff: notes.txt");
     desktop.window.get_by_label("after");
     desktop.click("Back to changed files");
-    desktop.window.get_by_label("2 files in this thread");
+    desktop.window.get_by_label("2 files");
     desktop.click("another.txt");
     desktop.window.get_by_label("new");
     desktop.window.set_size(egui::vec2(860.0, 560.0));

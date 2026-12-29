@@ -212,6 +212,12 @@ impl Desktop {
             .is_some()
     }
 
+    pub(super) fn paints(&self, wanted: &str) -> bool {
+        self.window.output().shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.job.text == wanted)
+        })
+    }
+
     pub(super) fn open_thread(&mut self, id: &ThreadId) {
         self.wait_until("the thread button in the sidebar", |desktop| {
             sidebar::has_thread(&desktop.window.state().model, id)
@@ -223,6 +229,16 @@ impl Desktop {
     pub(super) fn click(&mut self, role: Role, label: &str) {
         self.window.get_by_role_and_label(role, label).click();
         self.draw();
+    }
+
+    pub(super) fn open_scope(&mut self, item: &str) {
+        self.click(Role::Button, "Changes shown");
+        self.wait_until(item, |desktop| desktop.has(Role::Button, item));
+    }
+
+    pub(super) fn pick_scope(&mut self, item: &str) {
+        self.open_scope(item);
+        self.click(Role::Button, item);
     }
 
     pub(super) fn enabled(&self, label: &str) -> bool {
