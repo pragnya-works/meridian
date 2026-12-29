@@ -41,10 +41,10 @@ async fn refused(store: &Store, command: OrchestrationCommand) {
     );
 }
 
-fn fingerprints(database: &std::path::Path) -> i64 {
+fn rows(database: &std::path::Path, table: &str) -> i64 {
     rusqlite::Connection::open(database)
         .unwrap()
-        .query_row("SELECT COUNT(*) FROM command_fingerprints", [], |row| {
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
             row.get(0)
         })
         .unwrap()
@@ -104,6 +104,9 @@ async fn a_rewind_receipt_survives_a_restart_and_only_answers_the_same_request()
     assert!(replay.duplicate);
     refused(&store, undo(CommandId::new())).await;
 
+    append(&store, rewind(&CommandId::new(), &id, &run, None)).await;
+    let hidden = store.load_thread(id.clone()).await.unwrap().rewound;
+    assert_eq!((hidden.runs.len(), hidden.messages.len()), (1, 1));
     let thread = store.load_thread(id.clone()).await.unwrap().thread.unwrap();
     let delete = OrchestrationCommand::ProjectThreadDelete {
         command_id: CommandId::new(),
@@ -111,6 +114,14 @@ async fn a_rewind_receipt_survives_a_restart_and_only_answers_the_same_request()
         project_id: thread.project_id,
     };
     append(&store, delete).await;
+    let gone = store.load_thread(id).await.unwrap();
+    assert!(gone.rewound.is_empty() && gone.runs.is_empty());
     drop(store);
-    assert_eq!(fingerprints(&database), 0);
+    for table in [
+        "command_fingerprints",
+        "projection_runs",
+        "projection_messages",
+    ] {
+        assert_eq!(rows(&database, table), 0, "{table}");
+    }
 }
