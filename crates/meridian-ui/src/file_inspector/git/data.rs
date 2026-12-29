@@ -80,7 +80,6 @@ pub(crate) struct Diff {
     pub files: Vec<DiffFile>,
     pub against: Option<String>,
     pub truncated: bool,
-    pub commits: Option<u32>,
     pub revisions: Changes,
     pub(super) patch: String,
 }
@@ -89,9 +88,9 @@ impl Diff {
     pub(super) fn new(diff: GitDiff) -> Self {
         let source = Source::revision(diff.scope);
         let (label, detail) = match diff.scope {
-            DiffScope::Uncommitted => ("Uncommitted", "vs HEAD".to_owned()),
+            DiffScope::Uncommitted => ("Not committed", "vs HEAD".to_owned()),
             DiffScope::Branch => (
-                "Branch",
+                "Committed",
                 format!("vs {}", diff.against.as_deref().unwrap_or("base")),
             ),
         };
@@ -107,7 +106,6 @@ impl Diff {
             files: diff.files,
             against: diff.against,
             truncated: diff.truncated,
-            commits: diff.commits,
             revisions,
             patch: diff.patch,
         }
@@ -115,7 +113,6 @@ impl Diff {
 
     pub(super) fn shows(&self, diff: &GitDiff) -> bool {
         self.truncated == diff.truncated
-            && self.commits == diff.commits
             && self.against == diff.against
             && self.files == diff.files
             && self.patch == diff.patch

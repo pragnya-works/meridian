@@ -1,13 +1,11 @@
 use super::CHECKBOX;
 use crate::file_inspector::git::Git;
-use crate::file_inspector::view::{
-    INSET, META, ROW, TEXT_COLUMN, band, changes_label, path_parts, quiet, status,
-};
+use crate::file_inspector::view::{INSET, ROW, TEXT_COLUMN, changes_label, path_parts, status};
 use crate::theme;
 use crate::widgets::{self, Icon};
 use egui::{
-    Align, Color32, CornerRadius, Label, Layout, Rect, Response, Role, ScrollArea, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    Color32, CornerRadius, Rect, Response, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    WidgetInfo, pos2, vec2,
 };
 use meridian_server::git::{DiffFile, DiffScope, FileChange};
 
@@ -68,54 +66,6 @@ pub(crate) fn file_list(ui: &mut Ui, git: &Git, scope: DiffScope) -> Option<List
         return None;
     }
     let mut action = None;
-    let tally = diff.files.iter().fold(
-        crate::file_inspector::changes::Tally::default(),
-        |mut tally, file| {
-            tally.added += file.added as usize;
-            tally.removed += file.removed as usize;
-            tally
-        },
-    );
-    band(ui, META, theme::surface(), true, |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let summary = match scope {
-            DiffScope::Uncommitted => {
-                let included = git.included().len();
-                let all = diff.files.len();
-                let state = match included {
-                    0 => Check::Off,
-                    n if n == all => Check::On,
-                    _ => Check::Mixed,
-                };
-                if checkbox(ui, state, "Include every file").clicked() {
-                    action = Some(ListAction::ToggleAll);
-                }
-                if included == all {
-                    files_label(all)
-                } else {
-                    format!("{included} of {all} files")
-                }
-            }
-            DiffScope::Branch => {
-                let commits = diff.commits.unwrap_or_default();
-                let against = diff.against.as_deref().unwrap_or("base");
-                format!(
-                    "{} · {} ahead of {against}",
-                    files_label(diff.files.len()),
-                    plural(commits, "commit")
-                )
-            }
-        };
-        let summary = if diff.truncated {
-            format!("{summary} · patch cut at 2 MiB")
-        } else {
-            summary
-        };
-        ui.add(Label::new(quiet(summary)).truncate());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(Label::new(changes_label(tally)));
-        });
-    });
     ScrollArea::vertical()
         .id_salt(("git-files", scope_name(scope)))
         .auto_shrink([false, false])
@@ -144,10 +94,6 @@ fn scope_name(scope: DiffScope) -> &'static str {
         DiffScope::Uncommitted => "uncommitted",
         DiffScope::Branch => "branch",
     }
-}
-
-fn files_label(count: usize) -> String {
-    plural(count as u32, "file")
 }
 
 pub(super) fn plural(count: u32, noun: &str) -> String {

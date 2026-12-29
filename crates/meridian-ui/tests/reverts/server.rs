@@ -1,5 +1,4 @@
 use super::{Window, click, disabled, has_button};
-use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use meridian_core::domain::{InteractionMode, ModelSelection, RuntimeMode};
@@ -77,8 +76,8 @@ pub(super) fn until(
     }
 }
 
-fn turns_tab(window: &Window, label: &str) -> bool {
-    window.query_by_role_and_label(Role::Tab, label).is_some()
+fn counts_files(window: &Window, files: &str) -> bool {
+    window.query_by_label(files).is_some()
 }
 
 #[test]
@@ -161,7 +160,7 @@ fn clicking_revert_and_undo_changes_the_files_on_disk_and_in_the_panel() {
     until(&mut window, &client, "the turn's card", ready);
     click(&mut window, "Changed files");
     until(&mut window, &client, "the turn's files", |window| {
-        turns_tab(window, "Turns, 2 files")
+        counts_files(window, "2 files")
     });
     click(&mut window, "a.txt");
     let taken_back = "This thread’s changes to this file were taken back. Undo on the turn’s card puts them back.";
@@ -182,7 +181,7 @@ fn clicking_revert_and_undo_changes_the_files_on_disk_and_in_the_panel() {
     assert!(!folder.join("new.txt").exists());
     window.get_by_label(taken_back);
     click(&mut window, "Back to changed files");
-    assert!(turns_tab(&window, "Turns"));
+    assert!(!counts_files(&window, "2 files"));
     window.get_by_label("Changes reverted");
     assert!(!has_button(&window, "a.txt") && !has_button(&window, "new.txt"));
 
@@ -190,6 +189,6 @@ fn clicking_revert_and_undo_changes_the_files_on_disk_and_in_the_panel() {
     until(&mut window, &client, "the undo", ready);
     assert_eq!(read(), "agent\n");
     assert!(folder.join("new.txt").exists());
-    assert!(turns_tab(&window, "Turns, 2 files"));
+    assert!(counts_files(&window, "2 files"));
     assert!(has_button(&window, "a.txt") && has_button(&window, "new.txt"));
 }
