@@ -43,25 +43,32 @@ impl LiveThread {
     }
 
     fn held_for(&self, kind: &DomainEventKind) -> usize {
-        fn held<T: Record + Serialize>(records: &[T], changed: &T) -> usize {
-            find(records, changed.id()).map_or(0, footprint)
+        fn held<T: Record + Serialize>(shown: &[T], hidden: &[T], changed: &T) -> usize {
+            find(shown, changed.id())
+                .or_else(|| find(hidden, changed.id()))
+                .map_or(0, footprint)
         }
         let state = &self.state;
+        let rewound = &state.rewound;
         match kind {
             DomainEventKind::ThreadCreated { .. } | DomainEventKind::ThreadUpdated { .. } => {
                 state.thread.as_ref().map_or(0, footprint)
             }
-            DomainEventKind::MessageUpdated { message } => held(&state.messages, message),
-            DomainEventKind::RunUpdated { run } => held(&state.runs, run),
-            DomainEventKind::TurnItemUpdated { item } => held(&state.turn_items, item),
+            DomainEventKind::MessageUpdated { message } => {
+                held(&state.messages, &rewound.messages, message)
+            }
+            DomainEventKind::RunUpdated { run } => held(&state.runs, &rewound.runs, run),
+            DomainEventKind::TurnItemUpdated { item } => {
+                held(&state.turn_items, &rewound.turn_items, item)
+            }
             DomainEventKind::RuntimeRequestUpdated { request } => {
-                held(&state.runtime_requests, request)
+                held(&state.runtime_requests, &rewound.runtime_requests, request)
             }
             DomainEventKind::CheckpointUpdated { checkpoint } => {
-                held(&state.checkpoints, checkpoint)
+                held(&state.checkpoints, &rewound.checkpoints, checkpoint)
             }
             DomainEventKind::GitOperationUpdated { operation } => {
-                held(&state.git_operations, operation)
+                held(&state.git_operations, &[], operation)
             }
             DomainEventKind::ThreadDeleted => whole(state),
         }
@@ -90,6 +97,11 @@ fn whole(state: &ThreadState) -> usize {
         + all(&state.runtime_requests)
         + all(&state.checkpoints)
         + all(&state.git_operations)
+        + all(&state.rewound.runs)
+        + all(&state.rewound.messages)
+        + all(&state.rewound.turn_items)
+        + all(&state.rewound.runtime_requests)
+        + all(&state.rewound.checkpoints)
 }
 
 struct Kept {
