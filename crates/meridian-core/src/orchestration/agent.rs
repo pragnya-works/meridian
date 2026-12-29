@@ -69,7 +69,7 @@ pub(super) fn bind_session(
     session: &AgentSession,
     now: DateTime<Utc>,
 ) -> Result<CommandDecision, CommandRejection> {
-    find_run(state, thread_id, &session.run_id)?;
+    let run = find_run(state, thread_id, &session.run_id)?;
     let current = existing_thread(state, thread_id)?;
     if current.model_selection.provider_instance_id != session.provider_instance_id
         || current.agent_session.as_ref() == Some(session)
@@ -78,13 +78,27 @@ pub(super) fn bind_session(
     }
     let mut thread = current.clone();
     thread.agent_session = Some(session.clone());
-    Ok(CommandDecision {
-        events: vec![DomainEvent::new(
+    let mut events = vec![DomainEvent::new(
+        thread_id.clone(),
+        None,
+        now,
+        DomainEventKind::ThreadUpdated { thread },
+    )];
+    if session.turn_id.is_some() {
+        let mut run = run.clone();
+        run.metadata.insert(
+            crate::domain::Run::SESSION_POSITION.into(),
+            serde_json::json!(session),
+        );
+        events.push(DomainEvent::new(
             thread_id.clone(),
-            None,
+            Some(run.id.clone()),
             now,
-            DomainEventKind::ThreadUpdated { thread },
-        )],
+            DomainEventKind::RunUpdated { run },
+        ));
+    }
+    Ok(CommandDecision {
+        events,
         ..CommandDecision::default()
     })
 }

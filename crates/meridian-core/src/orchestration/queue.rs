@@ -208,7 +208,7 @@ pub(super) fn queued_user_turn(
         created_at: now,
         updated_at: now,
     };
-    let run = Run {
+    let mut run = Run {
         id: run_id,
         thread_id,
         ordinal: state.next_run_ordinal(),
@@ -221,6 +221,14 @@ pub(super) fn queued_user_turn(
         error: None,
         metadata: Default::default(),
     };
+    if state
+        .thread
+        .as_ref()
+        .is_some_and(|thread| thread.rewind.is_some())
+    {
+        run.metadata
+            .insert(Run::AFTER_REWIND.into(), serde_json::Value::Bool(true));
+    }
     (message, item, run)
 }
 

@@ -113,6 +113,7 @@ impl CodexTurn {
         if self.turn_id.is_some() {
             return;
         }
+        self.binding.position(turn_id);
         self.turn_id = Some(turn_id.to_owned());
         let interrupt = {
             let active = self
@@ -246,7 +247,7 @@ impl CodexTurn {
                     return Ok(());
                 }
                 if let Some(id) = id {
-                    self.turn_id.get_or_insert_with(|| id.to_owned());
+                    self.adopt_turn_id(id);
                 }
                 let stopped = *self.cancel.borrow();
                 let outcome = turn_outcome(turn, stopped, self.last_error.take());

@@ -102,14 +102,46 @@ impl Drop for TurnGuard {
     }
 }
 
+async fn fork_at(
+    server: &AppServer,
+    settings: &Value,
+    source: &meridian_core::handoff::SessionFork,
+) -> Option<(String, Value, Holds)> {
+    let mut params = settings.clone();
+    params["threadId"] = json!(source.session_id);
+    params["lastTurnId"] = json!(source.last_turn_id);
+    let reply = server.client.request("thread/fork", params);
+    let result = tokio::time::timeout(RESUME_TIMEOUT, reply)
+        .await
+        .ok()?
+        .ok()?;
+    let thread = &result["thread"];
+    let id = thread["id"].as_str()?;
+    if id.is_empty() || id == source.session_id {
+        return None;
+    }
+    let last = thread["turns"].as_array().and_then(|turns| turns.last());
+    if !last.is_some_and(|turn| turn["id"] == source.last_turn_id && turn["status"] == "completed")
+    {
+        let unsubscribe = server
+            .client
+            .request("thread/unsubscribe", json!({"threadId":id}));
+        let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, unsubscribe).await;
+        return None;
+    }
+    Some((id.to_owned(), result, Holds::Reopened))
+}
+
 impl CodexProvider {
     pub(super) async fn thread_for(
         &self,
         request: &ProviderTurnRequest,
     ) -> Result<Arc<CodexThread>, ProviderError> {
         let mut current = self.threads.open(&request.thread.id).await;
+        let fork = request.conversation.fork.as_ref();
         let previous = current.clone();
         if let Some(thread) = &previous
+            && fork.is_none()
             && !thread.server.closed()
         {
             return Ok(thread.clone());
@@ -136,8 +168,9 @@ impl CodexProvider {
                 .clone()
                 .map(|id| (id, Holds::Reopened)),
         };
-        let resumed = match resume {
-            Some((codex_id, holds)) => {
+        let resumed = match (fork, resume) {
+            (Some(source), _) => fork_at(&server, &settings, source).await,
+            (None, Some((codex_id, holds))) => {
                 let mut params = settings.clone();
                 params["threadId"] = json!(codex_id);
                 let reply = server.client.request("thread/resume", params);
@@ -153,7 +186,7 @@ impl CodexProvider {
                     }
                 }
             }
-            None => None,
+            (None, None) => None,
         };
         let (codex_id, response, holds) = match resumed {
             Some(resumed) => resumed,

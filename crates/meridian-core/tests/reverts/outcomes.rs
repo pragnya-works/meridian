@@ -55,6 +55,7 @@ fn the_agent_hears_once_what_was_taken_back_or_put_back() {
             command_id: CommandId::new(),
             thread_id: thread.id.clone(),
             session: AgentSession {
+                turn_id: None,
                 provider_instance_id: "agent".into(),
                 session_id: "session".into(),
                 cwd: "/work".into(),

@@ -1,3 +1,5 @@
+#[path = "rewind/continuity.rs"]
+mod continuity;
 #[path = "rewind/files.rs"]
 mod files;
 #[path = "rewind/thread.rs"]

@@ -177,6 +177,7 @@ impl Thread {
             command_id: CommandId::new(),
             thread_id: self.id.clone(),
             session: AgentSession {
+                turn_id: None,
                 provider_instance_id: "agent".into(),
                 session_id: "session".into(),
                 cwd: "/work".into(),

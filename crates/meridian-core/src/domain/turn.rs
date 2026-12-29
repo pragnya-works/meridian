@@ -167,6 +167,8 @@ pub struct TurnItem {
 impl Run {
     pub const INHERITED: &str = "inherited";
     pub const STEERED_INTO: &str = "steered_into";
+    pub(crate) const SESSION_POSITION: &str = "session_position";
+    pub(crate) const AFTER_REWIND: &str = "after_rewind";
     pub const REWOUND: &str = "rewound";
 
     pub fn is_inherited(&self) -> bool {

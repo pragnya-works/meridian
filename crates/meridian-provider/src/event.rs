@@ -16,6 +16,8 @@ pub enum ProviderEvent {
         run_id: RunId,
     },
     SessionBound {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
         thread_id: ThreadId,
         run_id: RunId,
         session_id: String,

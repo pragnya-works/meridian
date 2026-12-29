@@ -142,6 +142,10 @@ async fn a_rewound_turn_reaches_neither_the_agent_nor_search_until_it_is_undone(
     );
     let resumed = threaded.app.agent.resumed.lock().unwrap().last().cloned();
     assert_eq!(resumed.unwrap(), None, "a fresh session, not the old one");
+    let forks = threaded.app.agent.forks.lock().unwrap().clone();
+    let fork = forks.last().unwrap().as_ref().unwrap();
+    assert_eq!(fork.session_id, "scripted-session");
+    assert_eq!(fork.last_turn_id, threaded.runs[0].to_string());
     assert!(before >= 1, "the first session was closed");
     assert_eq!(threaded.app.agent.closed.lock().unwrap().len(), before + 1);
     let state = threaded.state().await;
@@ -453,4 +457,23 @@ async fn duplicate_rewind_after_restart_and_stale_undo_cannot_move_a_newer_rewin
     assert_eq!(threaded.state().await, newer);
     assert_eq!(threaded.undo().await.runs.len(), 2);
     assert_eq!(threaded.app.read("b.txt").await, "third\n");
+}
+
+#[tokio::test]
+async fn after_restart_the_first_replacement_uses_only_the_last_visible_position() {
+    let threaded = three_turns(false).await;
+    threaded.rewind(&threaded.runs[2], None).await;
+    let Threaded { app, thread, runs } = threaded;
+    let app = app.restart(true, async |_| {}).await;
+    app.turn(&thread, json!({"after.txt":"after"})).await;
+    app.turn(&thread, json!({"more.txt":"more"})).await;
+    let forks = app.agent.forks.lock().unwrap();
+    let [None, None, None, Some(position), None] = forks.as_slice() else {
+        panic!("unexpected positions {forks:?}")
+    };
+    assert_eq!(position.last_turn_id, runs[1].to_string());
+    assert_eq!(position.session_id, "scripted-session");
+    let resumed = app.agent.resumed.lock().unwrap();
+    assert_eq!(resumed[3], None);
+    assert_eq!(resumed[4].as_deref(), Some("scripted-session"));
 }

@@ -59,6 +59,7 @@ pub(crate) struct Binding {
     thread_id: ThreadId,
     run_id: RunId,
     open: bool,
+    turn_id: Option<String>,
 }
 
 impl Binding {
@@ -67,7 +68,20 @@ impl Binding {
             thread_id: thread_id.clone(),
             run_id: run_id.clone(),
             open: preamble.confirms,
+            turn_id: None,
         }
+    }
+
+    pub fn position(&mut self, turn_id: &str) {
+        if let Some(previous) = self.turn_id.as_deref() {
+            if previous == turn_id {
+                return;
+            }
+            self.open = true;
+        } else if !self.open {
+            return;
+        }
+        self.turn_id = Some(turn_id.to_owned());
     }
 
     pub async fn report(
@@ -83,6 +97,7 @@ impl Binding {
         memory.confirm();
         events
             .send(ProviderEvent::SessionBound {
+                turn_id: self.turn_id.clone(),
                 thread_id: self.thread_id.clone(),
                 run_id: self.run_id.clone(),
                 session_id: session_id.to_owned(),

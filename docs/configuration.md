@@ -138,6 +138,7 @@ Meridian records the files every turn changes, whichever tool the agent changed 
 
 - The message returns to an empty composer. If you have a draft, clear it to see the returned message. **Undo rewind** leaves edited drafts alone.
 - Undo is available until you send a message or rewind again. Only the latest rewind can be undone. Hidden turns remain in the local database until the thread is deleted.
+- On your next message, Meridian can ask Codex to fork its session at the last completed turn you kept. If the position is missing or Codex cannot confirm the fork, Meridian starts a new session with the visible conversation history. The original session stays intact.
 - Keep the desktop and server on the same version. Older releases can show hidden messages and cannot undo a rewind. The database rejects updates that would discard an active rewind marker. Use a rewind-aware release to finish or undo it before downgrading.
 
 **Revert** on a turn's card takes back that turn's file changes and those of every later turn in the thread. A review lists each file first, and points out files that were also edited outside those turns.

@@ -24,6 +24,7 @@ pub(super) struct ScriptedAgent {
     pub(super) told: Mutex<Vec<Option<String>>>,
     pub(super) working: Notify,
     pub(super) release: Notify,
+    pub(super) forks: Mutex<Vec<Option<meridian_core::handoff::SessionFork>>>,
     pub(super) resumed: Mutex<Vec<Option<String>>>,
     pub(super) closed: Mutex<Vec<ThreadId>>,
     pub(super) on_close: Notify,
@@ -57,6 +58,7 @@ impl ProviderDriver for ScriptedAgent {
     ) -> Result<(), ProviderError> {
         let told = request.conversation.history.clone();
         self.told.lock().unwrap().push(told);
+        self.forks.lock().unwrap().push(request.conversation.fork);
         let resumed = request.conversation.session_id.clone();
         self.resumed.lock().unwrap().push(resumed);
         let folder = request
@@ -75,6 +77,7 @@ impl ProviderDriver for ScriptedAgent {
             .map_err(|_| ProviderError::EventConsumerStopped)?;
         events
             .send(ProviderEvent::SessionBound {
+                turn_id: Some(request.run.id.to_string()),
                 thread_id: request.thread.id.clone(),
                 run_id: request.run.id.clone(),
                 session_id: "scripted-session".into(),

@@ -24,11 +24,55 @@ const CLOSE: &str = "</meridian-history>";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Conversation {
+    pub fork: Option<SessionFork>,
     pub session_id: Option<String>,
     pub history: Option<String>,
     pub missed: Option<String>,
     pub catch_up: Option<String>,
     pub files: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionFork {
+    pub session_id: String,
+    pub last_turn_id: String,
+}
+
+fn rewind_source(
+    state: &ThreadState,
+    run_id: &RunId,
+    provider: &str,
+    cwd: &str,
+) -> Option<SessionFork> {
+    let index = state.runs.iter().position(|run| run.id == *run_id)?;
+    if state.runs[index].metadata.get(Run::AFTER_REWIND) != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let prior = state.runs[..index]
+        .iter()
+        .rev()
+        .find(|run| run.steered_into().is_none())?;
+    if prior.is_inherited() || prior.status != RunStatus::Completed {
+        return None;
+    }
+    let saved = prior.metadata.get(Run::SESSION_POSITION)?;
+    let session: crate::domain::AgentSession = serde_json::from_value(saved.clone()).ok()?;
+    if (
+        &session.run_id,
+        session.provider_instance_id.as_str(),
+        session.cwd.as_str(),
+    ) != (&prior.id, provider, cwd)
+    {
+        return None;
+    }
+    let last_turn_id = session.turn_id.filter(|id| !id.is_empty())?;
+    if session.session_id.is_empty() {
+        return None;
+    }
+    Some(SessionFork {
+        session_id: session.session_id,
+        last_turn_id,
+    })
 }
 
 pub type MessageFiles = BTreeMap<MessageId, Vec<PathBuf>>;
@@ -98,7 +142,13 @@ pub fn conversation(
                 )
             })
         });
+    let fork = rewind_source(state, run_id, provider_instance_id, cwd);
+    let notice = fork.as_ref().and_then(|_| {
+        let warning = left_behind.then(||format!("{OPEN}\nThe user rewound this conversation. Files may still hold changes from removed turns. Read them again before relying on them.\n{CLOSE}"));
+        tell(warning,None)
+    });
     Conversation {
+        fork,
         session_id: session.map(|session| session.session_id.clone()),
         history: tell(history, None),
         missed: session.and_then(|session| {
@@ -112,17 +162,19 @@ pub fn conversation(
             });
             tell(missed, answered)
         }),
-        catch_up: session.and_then(|session| {
-            let since = Since::LastHeld(&session.run_id);
-            let cut_off = transcript(state, run_id, since, budget, files).map(|body| {
-                wrap(
-                    "Your session may be missing the end of this conversation, which was cut \
+        catch_up: session
+            .and_then(|session| {
+                let since = Since::LastHeld(&session.run_id);
+                let cut_off = transcript(state, run_id, since, budget, files).map(|body| {
+                    wrap(
+                        "Your session may be missing the end of this conversation, which was cut \
                      off. This is Meridian's record of it.",
-                    &body,
-                )
-            });
-            tell(cut_off, answered)
-        }),
+                        &body,
+                    )
+                });
+                tell(cut_off, answered)
+            })
+            .or(notice),
         files: files.values().flatten().cloned().collect(),
     }
 }
