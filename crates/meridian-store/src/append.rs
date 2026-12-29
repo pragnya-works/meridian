@@ -32,15 +32,27 @@ pub(super) fn receipt(
     connection: &rusqlite::Connection,
     command: &OrchestrationCommand,
 ) -> StoreResult<Option<AppendOutcome>> {
-    let saved = connection.query_row(
-            "SELECT first_sequence,last_sequence,thread_id,command_type FROM command_receipts WHERE command_id=?1",
+    let saved = connection
+        .query_row(
+            "SELECT first_sequence,last_sequence,thread_id,command_type,fingerprint
+             FROM command_receipts LEFT JOIN command_fingerprints USING (command_id)
+             WHERE command_id=?1",
             params![command.command_id().as_str()],
-            |row| Ok((row.get(0)?,row.get(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?)),
-        ).optional()?;
-    let Some((first_sequence, last_sequence, thread, kind)) = saved else {
+            |row| {
+                let sequences = (row.get(0)?, row.get(1)?);
+                let thread = row.get::<_, String>(2)?;
+                let kind = row.get::<_, String>(3)?;
+                Ok((sequences, thread, kind, row.get::<_, Option<String>>(4)?))
+            },
+        )
+        .optional()?;
+    let Some(((first_sequence, last_sequence), thread, kind, saved_fingerprint)) = saved else {
         return Ok(None);
     };
-    if thread != command.thread_id().as_str() || kind != command.command_type() {
+    if thread != command.thread_id().as_str()
+        || kind != command.command_type()
+        || saved_fingerprint != fingerprint(command)?
+    {
         return Err(StoreError::CommandIdConflict);
     }
     Ok(Some(AppendOutcome {
@@ -49,6 +61,15 @@ pub(super) fn receipt(
         last_sequence,
         ..AppendOutcome::default()
     }))
+}
+
+fn fingerprint(command: &OrchestrationCommand) -> StoreResult<Option<String>> {
+    let replayable = matches!(
+        command,
+        OrchestrationCommand::ThreadRewind { .. } | OrchestrationCommand::ThreadRewindUndo { .. }
+    );
+    let fingerprint = replayable.then(|| serde_json::to_string(command));
+    Ok(fingerprint.transpose()?)
 }
 
 pub(super) fn append_command_tx(
@@ -168,6 +189,12 @@ pub(super) fn append_command_tx(
             completed_at,
         ],
     )?;
+    if let Some(fingerprint) = fingerprint(command)? {
+        tx.execute(
+            "INSERT INTO command_fingerprints(command_id,fingerprint) VALUES (?1,?2)",
+            params![command_id, fingerprint],
+        )?;
+    }
     Ok(AppendOutcome {
         duplicate: false,
         first_sequence,

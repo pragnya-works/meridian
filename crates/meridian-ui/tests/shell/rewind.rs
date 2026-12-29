@@ -12,7 +12,7 @@ use meridian_core::orchestration::{
 };
 use meridian_ui::client::{ClientCommand, ClientUpdate};
 
-fn changed_files(state: &mut ThreadState, turn: usize) {
+pub(super) fn changed_files(state: &mut ThreadState, turn: usize) {
     let run = &state.runs[turn];
     state.checkpoints.push(Checkpoint {
         id: CheckpointId::new(),
@@ -37,7 +37,7 @@ fn changed_files(state: &mut ThreadState, turn: usize) {
     });
 }
 
-fn state(stage: &mut Stage) -> &mut ThreadState {
+pub(super) fn state(stage: &mut Stage) -> &mut ThreadState {
     stage.window.state_mut().model.thread.as_mut().unwrap()
 }
 
@@ -60,7 +60,7 @@ pub(super) fn server_rewinds(stage: &mut Stage, run_id: &RunId) {
     carry_out(stage, command);
 }
 
-fn asked(stage: &mut Stage) -> Vec<(ThreadId, RunId, Option<RewindFiles>)> {
+pub(super) fn asked(stage: &mut Stage) -> Vec<(ThreadId, RunId, Option<RewindFiles>)> {
     let commands = stage.window.state_mut().take_commands();
     commands
         .into_iter()
@@ -87,7 +87,7 @@ fn disabled(stage: &Stage, label: &str) -> bool {
     button.accesskit_node().is_disabled()
 }
 
-fn composer(stage: &Stage) -> String {
+pub(super) fn composer(stage: &Stage) -> String {
     let text = stage.window.state().composer_text();
     text.unwrap_or_default().to_owned()
 }

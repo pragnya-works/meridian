@@ -1,6 +1,7 @@
 use super::elsewhere::owner_git;
 use super::staging::{Base, UNTRACKED_FOLDERS, records};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -60,6 +61,11 @@ pub(super) struct Head {
 pub(super) enum Unrecorded {
     Paths(Vec<String>),
     TooMany,
+}
+
+pub(super) struct Cover {
+    folded: bool,
+    names: Option<HashSet<String>>,
 }
 
 impl Record {
@@ -229,21 +235,34 @@ impl Unrecorded {
         })
     }
 
-    pub(super) fn covers(&self, path: &[u8], sensitive: bool) -> bool {
+    pub(super) fn cover(self, sensitive: bool) -> Cover {
+        let folded = !sensitive;
+        let names = match self {
+            Self::TooMany => None,
+            Self::Paths(paths) if folded => {
+                Some(paths.iter().map(|path| path.to_lowercase()).collect())
+            }
+            Self::Paths(paths) => Some(paths.into_iter().collect()),
+        };
+        Cover { folded, names }
+    }
+}
+
+impl Cover {
+    pub(super) fn holds(&self, path: &[u8]) -> bool {
+        let Some(names) = &self.names else {
+            return true;
+        };
         let path = String::from_utf8_lossy(path);
-        let folded = (!sensitive).then(|| path.to_lowercase());
-        match self {
-            Self::TooMany => true,
-            Self::Paths(paths) => paths.iter().any(|unrecorded| {
-                let matches = |name: &str, prefix: &str| {
-                    name == prefix || (prefix.ends_with('/') && name.starts_with(prefix))
-                };
-                matches(&path, unrecorded)
-                    || folded
-                        .as_ref()
-                        .is_some_and(|name| matches(name, &unrecorded.to_lowercase()))
-            }),
-        }
+        let path = if self.folded {
+            Cow::Owned(path.to_lowercase())
+        } else {
+            path
+        };
+        names.contains(path.as_ref())
+            || path
+                .match_indices('/')
+                .any(|(at, _)| names.contains(&path[..=at]))
     }
 }
 

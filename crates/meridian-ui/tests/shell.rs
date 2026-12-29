@@ -20,6 +20,8 @@ mod queue;
 mod reasoning;
 #[path = "shell/rewind.rs"]
 mod rewind;
+#[path = "shell/rewind_recovery.rs"]
+mod rewind_recovery;
 #[path = "shell/sidebar.rs"]
 mod sidebar;
 mod support;

@@ -1,5 +1,5 @@
 use super::{Thread, hidden, shown, three_turns};
-use meridian_core::domain::RewindPhase;
+use meridian_core::domain::{Checkpoint, CheckpointStatus, RewindPhase};
 use meridian_core::ids::{CheckpointId, RunId};
 use meridian_core::orchestration::{CommandRejection, EffectIntent, ForkPoint, RewindFiles};
 use meridian_core::revert::{RevertResult, RevertStatus};
@@ -166,17 +166,32 @@ fn reverting_an_earlier_turn_later_is_still_allowed_and_sees_the_hidden_one() {
 
 #[test]
 fn a_missing_failed_or_unusable_record_cannot_shift_the_restore_boundary() {
-    use meridian_core::domain::CheckpointStatus;
+    let unusable: [fn(&mut Vec<Checkpoint>); 4] = [
+        |checkpoints| checkpoints[0].parent_commit_id = None,
+        |checkpoints| checkpoints[0].status = CheckpointStatus::Failed,
+        |checkpoints| {
+            checkpoints[0].status = CheckpointStatus::Failed;
+            checkpoints[0].files.clear();
+        },
+        |checkpoints| {
+            checkpoints.remove(0);
+        },
+    ];
+    for spoil in unusable {
+        let (mut thread, runs) = three_turns();
+        spoil(&mut thread.state.checkpoints);
+        assert!(thread.state.rewind_files_start(&runs[0]).is_none());
+        let later = thread.state.rewind_files_start(&runs[1]);
+        assert_eq!(later.map(|entry| &entry.run_id), Some(&runs[1]));
+    }
+}
+
+#[test]
+fn a_record_with_no_files_passes_the_restore_boundary_to_the_next_turn() {
     let (mut thread, runs) = three_turns();
-    let first = &runs[0];
-    thread.state.checkpoints[0].parent_commit_id = None;
-    assert!(thread.state.rewind_files_start(first).is_none());
     thread.state.checkpoints[0].files.clear();
-    thread.state.checkpoints[0].status = CheckpointStatus::Failed;
-    assert!(thread.state.rewind_files_start(first).is_none());
-    thread.state.checkpoints.remove(0);
-    assert!(thread.state.rewind_files_start(first).is_none());
-    assert!(thread.state.rewind_files_start(&runs[1]).is_some());
+    let next = thread.state.rewind_files_start(&runs[0]);
+    assert_eq!(next.map(|entry| &entry.run_id), Some(&runs[1]));
 }
 
 #[test]

@@ -1,15 +1,14 @@
 use super::{Site, Work};
 use crate::checkpoint::files::Blobs;
-use crate::checkpoint::history::{Head, Record, Unrecorded};
+use crate::checkpoint::history::{Cover, Head, Record};
 use crate::checkpoint::staging::Base;
 use meridian_core::revert::{KeptReason, RevertWarning};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Guard {
     pub(super) now: Option<Head>,
-    sensitive: bool,
     blocked_through: Option<usize>,
-    unrecorded: BTreeMap<String, Option<Unrecorded>>,
+    unrecorded: BTreeMap<String, Option<Cover>>,
 }
 
 impl Guard {
@@ -26,6 +25,8 @@ impl Guard {
             let data = batch.object(id, " commit ")?;
             Record::parse(&String::from_utf8_lossy(&data))
         };
+        let sensitive =
+            folder.join(".git").exists() && matches!(folder.join(".GIT").try_exists(), Ok(false));
         let mut blocked_through = None;
         let mut unrecorded = BTreeMap::new();
         let mut next = now.clone();
@@ -61,16 +62,14 @@ impl Guard {
             {
                 warnings.insert(RevertWarning::CommitsStay);
             }
+            let cover = started.and_then(|start| start.unrecorded);
             unrecorded.insert(
                 turn.before.clone(),
-                started.and_then(|start| start.unrecorded),
+                cover.map(|unrecorded| unrecorded.cover(sensitive)),
             );
         }
-        let sensitive = folder.join(".git/HEAD").is_file()
-            && matches!(folder.join(".git/head").try_exists(), Ok(false));
         Ok(Self {
             now,
-            sensitive,
             blocked_through,
             unrecorded,
         })
@@ -91,7 +90,7 @@ impl Guard {
                 .unrecorded
                 .get(before)
                 .and_then(Option::as_ref)
-                .is_some_and(|unrecorded| unrecorded.covers(file, self.sensitive));
+                .is_some_and(|unrecorded| unrecorded.holds(file));
         present_before.then_some(KeptReason::PresentBefore)
     }
 }

@@ -154,3 +154,68 @@ fn a_non_unicode_ignored_directory_protects_only_its_own_files() {
     assert_eq!(std::fs::read(directory.join("old")).unwrap(), b"private\n");
     assert!(!case.exists("created.txt"));
 }
+
+struct CaseSensitiveDisk {
+    home: tempfile::TempDir,
+}
+
+impl CaseSensitiveDisk {
+    fn new() -> Self {
+        let disk = Self {
+            home: tempfile::tempdir().unwrap(),
+        };
+        std::fs::create_dir(disk.path()).unwrap();
+        if cfg!(target_os = "macos") {
+            let image = disk.home.path().join("disk.dmg");
+            let image = image.to_str().unwrap();
+            let kind = "Case-sensitive APFS";
+            hdiutil(&["create", "-quiet", "-size", "40m", "-fs", kind, image]);
+            let at = disk.path();
+            let at = at.to_str().unwrap();
+            hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint", at, image]);
+        }
+        disk
+    }
+
+    fn path(&self) -> PathBuf {
+        self.home.path().join("volume")
+    }
+}
+
+impl Drop for CaseSensitiveDisk {
+    fn drop(&mut self) {
+        if cfg!(target_os = "macos") {
+            let _ = Command::new("hdiutil")
+                .args(["detach", "-quiet", "-force"])
+                .arg(self.path())
+                .status();
+        }
+    }
+}
+
+fn hdiutil(args: &[&str]) {
+    let status = Command::new("hdiutil").args(args).status().unwrap();
+    assert!(status.success(), "hdiutil {args:?}");
+}
+
+#[test]
+fn a_linked_worktree_tells_names_apart_where_the_disk_does() {
+    let disk = CaseSensitiveDisk::new();
+    let mut case = Case::plain_in(tempfile::tempdir_in(disk.path()).unwrap());
+    std::fs::remove_dir_all(&case.app).unwrap();
+    let main = case.home.join("main");
+    write_file(&main, ".gitignore", "Notes\n");
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "start"]);
+    git(
+        &main,
+        &["worktree", "add", "-q", case.app.to_str().unwrap()],
+    );
+    case.write("Notes", "mine\n");
+    case.turn(|case| case.write("notes", "agent\n"));
+    assert_eq!(files(&case.preview(0)), [("notes", Delete, false)]);
+    case.revert(0);
+    assert!(!case.exists("notes"));
+    assert_eq!(case.read("Notes"), "mine\n");
+}

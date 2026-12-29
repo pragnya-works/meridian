@@ -95,7 +95,12 @@ impl CheckpointStore {
     pub fn capture_baseline(&self, turn: &Turn<'_>) -> CheckpointCapture {
         let lock = self.project_lock(turn.project_id);
         let _guard = locked(&lock);
-        let mut start = Start {
+        self.announce(turn);
+        self.record_baseline(turn)
+    }
+
+    fn announce(&self, turn: &Turn<'_>) {
+        let start = Start {
             at: SystemTime::now(),
             root: real(Path::new(turn.workspace_root)),
             error: None,
@@ -103,14 +108,17 @@ impl CheckpointStore {
             skipped: HashSet::new(),
             shared: false,
         };
+        locked(&self.starts).insert(turn.thread_id.clone(), (turn.run_id.clone(), start));
+    }
+
+    fn record_baseline(&self, turn: &Turn<'_>) -> CheckpointCapture {
         let mut inside = Vec::new();
         let capture = match self.capture_own(turn, None, Stage::Before, &mut inside) {
             Ok(capture) => capture,
             Err(error) => failed(error),
         };
-        start.error.clone_from(&capture.error);
         let (repositories, skipped) = self.surroundings(turn, &inside).to_record();
-        start.skipped = skipped;
+        let mut recorded = HashMap::new();
         for repository in repositories {
             let error = self
                 .capture_repository(turn, &repository, None, Stage::Before)
@@ -119,11 +127,13 @@ impl CheckpointStore {
                 let folder = repository.path.display();
                 tracing::warn!(%folder, %error, "failed to record a repository before a turn");
             }
-            start
-                .recorded
-                .insert(repository.path, (repository.key, error));
+            recorded.insert(repository.path, (repository.key, error));
         }
-        locked(&self.starts).insert(turn.thread_id.clone(), (turn.run_id.clone(), start));
+        if let Some((_, start)) = locked(&self.starts).get_mut(turn.thread_id) {
+            start.error.clone_from(&capture.error);
+            start.skipped = skipped;
+            start.recorded = recorded;
+        }
         capture
     }
 

@@ -54,7 +54,10 @@ impl Case {
     }
 
     fn plain() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        Self::plain_in(tempfile::tempdir().unwrap())
+    }
+
+    fn plain_in(temp: tempfile::TempDir) -> Self {
         let home = real(temp.path());
         let app = home.join("app");
         let case = Self {

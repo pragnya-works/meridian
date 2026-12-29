@@ -12,11 +12,12 @@ use meridian_provider::{
 use meridian_server::transport::{TransportConfig, TransportHandle, serve};
 use meridian_server::{CreateProjectInput, CreateThreadInput, DispatchMessageInput, Runtime};
 use meridian_store::Store;
-use meridian_ui::client::UiClient;
+use meridian_ui::client::{ClientUpdate, UiClient};
 use meridian_ui::shell::Shell;
 use meridian_ui::theme::Motion;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Default)]
 struct NotingAgent {
@@ -146,6 +147,29 @@ impl Desktop {
         click(&mut self.window, choice);
     }
 
+    fn lose_the_answer(&mut self) {
+        for command in self.window.state_mut().take_commands() {
+            self.client.send(command);
+        }
+        let mut held = Vec::new();
+        loop {
+            let update = self.client.updates.recv_timeout(Duration::from_secs(20));
+            match update.expect("the server never answered") {
+                ClientUpdate::ThreadRewound { result, .. } => {
+                    result.unwrap();
+                    break;
+                }
+                update => held.push(update),
+            }
+        }
+        let shell = self.window.state_mut();
+        shell.apply(ClientUpdate::Disconnected);
+        shell.apply(ClientUpdate::Connected);
+        for update in held {
+            shell.apply(update);
+        }
+    }
+
     fn exists(&self, name: &str) -> bool {
         self.folder.join(name).exists()
     }
@@ -223,6 +247,9 @@ fn rewinding_in_the_window_moves_the_chat_and_the_files_and_sending_keeps_it() {
         has_button(window, "Rewind and revert 1 file")
     });
     click(&mut desktop.window, "Cancel");
+    desktop.until("the first review to close", |window| {
+        !has_button(window, "Rewind and revert 1 file")
+    });
     assert!(desktop.exists("two.txt"));
     assert_eq!(desktop.composer(), "");
     desktop.rewind_second("Rewind conversation and files");
@@ -267,4 +294,20 @@ fn rewinding_in_the_window_moves_the_chat_and_the_files_and_sending_keeps_it() {
         told.contains("one") && !told.contains("wrote two"),
         "{told}"
     );
+}
+
+#[test]
+fn an_answer_lost_after_the_server_saved_still_moves_the_message_both_ways() {
+    let mut desktop = Desktop::with_two_turns();
+    desktop.rewind_second("Rewind conversation");
+    desktop.lose_the_answer();
+    desktop.until("the rewind", |window| has_button(window, "Undo rewind"));
+    assert_eq!(desktop.composer(), "two");
+
+    click(&mut desktop.window, "Undo rewind");
+    desktop.lose_the_answer();
+    desktop.until("the undo", |window| {
+        window.query_by_label("wrote two").is_some()
+    });
+    assert_eq!(desktop.composer(), "");
 }

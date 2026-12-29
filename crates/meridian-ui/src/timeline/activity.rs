@@ -145,7 +145,8 @@ pub(super) fn show(
         for entry in group {
             if let Entry::Item(item) = entry {
                 gap(ui, RAIL_GAP);
-                let next = super::show_item(ui, item, (&[], false), state, agents, cx);
+                let next =
+                    super::show_item(ui, item, (&[], &Default::default()), state, agents, cx);
                 rail = connect(ui, rail, next);
             }
         }

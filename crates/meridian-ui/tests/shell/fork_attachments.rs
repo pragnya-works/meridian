@@ -162,6 +162,12 @@ fn undo_preserves_a_replacement_attachment_and_clears_an_unchanged_failed_reopen
         let folder = tempfile::tempdir().unwrap();
         if success {
             stage.click_last("Remove a.txt");
+            assert!(
+                stage
+                    .window
+                    .query_by_label_contains("Remove a.txt")
+                    .is_none()
+            );
             let path = folder.path().join("replacement.txt");
             std::fs::write(&path, "mine").unwrap();
             stage
@@ -200,6 +206,12 @@ fn undo_preserves_a_replacement_attachment_and_clears_an_unchanged_failed_reopen
         carry_out(&mut stage, command);
         if success {
             stage.window.get_by_label_contains("Remove replacement.txt");
+            assert!(
+                stage
+                    .window
+                    .query_by_label_contains("Remove a.txt")
+                    .is_none()
+            );
         } else {
             assert_eq!(stage.window.state().composer_text().unwrap_or_default(), "");
         }

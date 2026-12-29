@@ -196,6 +196,22 @@ fn a_file_counts_as_taken_back_unless_the_revert_left_it() {
     assert_eq!(taken(&thread), [vec![], vec![], vec![]] as [Vec<String>; 3]);
 }
 
+#[derive(serde::Deserialize)]
+struct OlderKeptFile {
+    path: String,
+    #[serde(flatten)]
+    reason: OlderKeptReason,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+enum OlderKeptReason {
+    ContentNotRecorded,
+    NotRecorded,
+    ChangedSince,
+    Failed { message: String },
+}
+
 #[test]
 fn kept_files_round_trip_and_older_clients_get_a_readable_failure_reason() {
     for reason in [KeptReason::HistoryChanged, KeptReason::PresentBefore] {
@@ -203,20 +219,20 @@ fn kept_files_round_trip_and_older_clients_get_a_readable_failure_reason() {
             path: "file".into(),
             reason,
         };
-        let mut stored = serde_json::to_value(&file).unwrap();
+        let stored = serde_json::to_value(&file).unwrap();
         assert_eq!(
             serde_json::from_value::<KeptFile>(stored.clone()).unwrap(),
             file
         );
-        assert_eq!(stored["reason"], "failed");
-        assert!(!stored["message"].as_str().unwrap().is_empty());
-        stored.as_object_mut().unwrap().remove("protection");
-        assert!(matches!(
-            serde_json::from_value::<KeptFile>(stored).unwrap().reason,
-            KeptReason::Failed { .. }
-        ));
-        let mut prior = serde_json::to_value(&file.reason).unwrap();
-        prior["path"] = "file".into();
-        assert_eq!(serde_json::from_value::<KeptFile>(prior).unwrap(), file);
+        let older = serde_json::from_value::<OlderKeptFile>(stored).unwrap();
+        assert_eq!(older.path, "file");
+        assert!(matches!(older.reason, OlderKeptReason::Failed { message } if !message.is_empty()));
     }
+    let saved_before = serde_json::json!({"path": "file", "reason": "changed-since"});
+    assert_eq!(
+        serde_json::from_value::<KeptFile>(saved_before)
+            .unwrap()
+            .reason,
+        KeptReason::ChangedSince
+    );
 }

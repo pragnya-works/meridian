@@ -12,21 +12,35 @@ use meridian_core::orchestration::DomainEventKind;
 use meridian_core::revert::RevertStatus;
 use meridian_server::transport::ThreadRewindInput;
 
-pub(super) enum Rewinding {
-    Requested(RunId, Option<CheckpointId>),
-    WaitingForDraft(RunId),
-    Undoing(CommandId),
+enum Ask {
+    Rewind(RunId, Option<CheckpointId>),
+    Draft(RunId),
+    Undo(CommandId, Option<CheckpointId>),
+}
+
+pub(super) struct Rewinding {
+    ask: Ask,
+    answer_lost: bool,
 }
 
 impl Rewinding {
     pub(super) fn requested(input: &ThreadRewindInput) -> Self {
-        Self::Requested(
+        let checkpoint = input.files.as_ref();
+        Self::sent(Ask::Rewind(
             input.run_id.clone(),
-            input
-                .files
-                .as_ref()
-                .map(|files| files.checkpoint_id.clone()),
-        )
+            checkpoint.map(|files| files.checkpoint_id.clone()),
+        ))
+    }
+
+    fn sent(ask: Ask) -> Self {
+        Self {
+            ask,
+            answer_lost: false,
+        }
+    }
+
+    fn holds_actions(&self) -> bool {
+        !self.answer_lost && !matches!(self.ask, Ask::Draft(_))
     }
 }
 
@@ -44,10 +58,10 @@ impl HandedBack {
 
 impl Shell {
     pub(super) fn rewind_pending(&self, id: &ThreadId) -> bool {
-        matches!(
-            self.view.rewinding.get(id),
-            Some(Rewinding::Requested(..) | Rewinding::Undoing(_))
-        )
+        self.view
+            .rewinding
+            .get(id)
+            .is_some_and(Rewinding::holds_actions)
     }
 
     pub(super) fn can_rewind(&self) -> bool {
@@ -70,15 +84,15 @@ impl Shell {
         };
         match action {
             RewindAction::Conversation(run_id) => {
-                self.outbox
-                    .push(ClientCommand::RewindThread(ThreadRewindInput {
-                        thread_id: thread_id.clone(),
-                        run_id: run_id.clone(),
-                        files: None,
-                    }));
+                let input = ThreadRewindInput {
+                    thread_id: thread_id.clone(),
+                    run_id,
+                    files: None,
+                };
                 self.view
                     .rewinding
-                    .insert(thread_id, Rewinding::Requested(run_id, None));
+                    .insert(thread_id, Rewinding::requested(&input));
+                self.outbox.push(ClientCommand::RewindThread(input));
             }
             RewindAction::WithFiles(run_id) => {
                 if let Some(checkpoint) = state.rewind_files_start(&run_id) {
@@ -106,13 +120,14 @@ impl Shell {
         else {
             return;
         };
+        let undo = Ask::Undo(rewind.id.clone(), rewind.files.clone());
         self.outbox.push(ClientCommand::UndoRewind {
             thread_id: thread_id.clone(),
             rewind_id: rewind.id.clone(),
         });
         self.view
             .rewinding
-            .insert(thread_id.clone(), Rewinding::Undoing(rewind.id.clone()));
+            .insert(thread_id.clone(), Rewinding::sent(undo));
     }
 
     pub(super) fn observe_rewind(&mut self, update: &ClientUpdate) {
@@ -123,10 +138,11 @@ impl Shell {
             } => {
                 self.view.rewinding.remove(thread_id);
             }
-            ClientUpdate::Disconnected => self
-                .view
-                .rewinding
-                .retain(|_, pending| matches!(pending, Rewinding::WaitingForDraft(_))),
+            ClientUpdate::Disconnected => {
+                for pending in self.view.rewinding.values_mut() {
+                    pending.answer_lost = true;
+                }
+            }
             ClientUpdate::Events(events) => {
                 for event in events {
                     let DomainEventKind::CheckpointUpdated { checkpoint } = &event.event.kind
@@ -137,12 +153,14 @@ impl Shell {
                         continue;
                     };
                     let id = &checkpoint.thread_id;
-                    let failed = match self.view.rewinding.get(id) {
-                        Some(Rewinding::Requested(_, Some(expected))) => {
+                    let failed = match self.view.rewinding.get(id).map(|pending| &pending.ask) {
+                        Some(Ask::Rewind(_, Some(expected))) => {
                             expected == &checkpoint.id && revert.status == RevertStatus::Failed
                         }
-                        Some(Rewinding::Undoing(_)) => {
-                            revert.status == RevertStatus::Reverted && revert.error.is_some()
+                        Some(Ask::Undo(_, Some(expected))) => {
+                            expected == &checkpoint.id
+                                && revert.status == RevertStatus::Reverted
+                                && revert.error.is_some()
                         }
                         _ => false,
                     };
@@ -176,8 +194,9 @@ impl Shell {
         let draft = self.view.composers.get(&key);
         let untouched =
             handed.is_some_and(|handed| draft.is_some_and(|draft| handed.untouched(draft)));
-        let run_id = match pending {
-            Rewinding::Undoing(expected) => {
+        let waiting = matches!(pending.ask, Ask::Draft(_));
+        let run_id = match &pending.ask {
+            Ask::Undo(expected, _) => {
                 if thread
                     .rewind
                     .as_ref()
@@ -197,14 +216,14 @@ impl Shell {
                 }
                 return;
             }
-            Rewinding::Requested(run, _) | Rewinding::WaitingForDraft(run) => run,
+            Ask::Rewind(run, _) | Ask::Draft(run) => run,
         };
         let Some(rewind) = thread
             .rewind
             .as_ref()
             .filter(|rewind| rewind.phase == RewindPhase::Rewound)
         else {
-            if matches!(pending, Rewinding::WaitingForDraft(_)) {
+            if waiting {
                 self.view.rewinding.remove(id);
             }
             return;
@@ -218,10 +237,9 @@ impl Shell {
             return;
         };
         if !untouched && draft.is_some_and(|draft| !draft.is_empty()) {
-            if !matches!(pending, Rewinding::WaitingForDraft(_)) {
-                self.view
-                    .rewinding
-                    .insert(id.clone(), Rewinding::WaitingForDraft(run_id.clone()));
+            if !waiting {
+                let draft = Rewinding::sent(Ask::Draft(run_id.clone()));
+                self.view.rewinding.insert(id.clone(), draft);
             }
             return;
         }

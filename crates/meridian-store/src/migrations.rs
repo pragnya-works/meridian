@@ -53,6 +53,11 @@ fn migrate(connection: &mut Connection) -> StoreResult<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_command_receipts_thread ON command_receipts(thread_id, completed_at);
 
+        CREATE TABLE IF NOT EXISTS command_fingerprints (
+          command_id TEXT PRIMARY KEY REFERENCES command_receipts(command_id) ON DELETE CASCADE,
+          fingerprint TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS attachment_blobs (
           sha256 TEXT PRIMARY KEY,
           size INTEGER NOT NULL CHECK (size = length(content)),

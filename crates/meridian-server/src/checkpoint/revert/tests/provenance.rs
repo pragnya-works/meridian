@@ -225,3 +225,21 @@ fn a_discarded_neighbour_does_not_taint_the_real_turn() {
     case.revert(0);
     assert_eq!(case.read("a.txt"), "one\n");
 }
+
+#[test]
+fn a_neighbour_still_being_recorded_counts_as_sharing_the_folder() {
+    let mut case = Case::new();
+    case.turn(|case| {
+        let (project, other, run) = (ProjectId::new(), ThreadId::new(), RunId::new());
+        case.store.announce(&Turn {
+            project_id: &project,
+            workspace_root: case.app.to_str().unwrap(),
+            thread_id: &other,
+            run_id: &run,
+            evidence: &Evidence::default(),
+            managed_worktrees: None,
+        });
+        case.write("a.txt", "agent\n");
+    });
+    assert_eq!(case.preview(0).warnings, [RevertWarning::SharedFolder]);
+}

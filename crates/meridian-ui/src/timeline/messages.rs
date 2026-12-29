@@ -1,9 +1,9 @@
-use super::TimelineContext;
 use super::forks;
 use super::rail::{
     COPY_INSET, RAIL_TEXT, caret, rail_caret, rail_details, rail_hover, rail_row, row_content,
 };
 use super::rewind;
+use super::{Lookup, TimelineContext};
 use crate::preview::{Preview, PreviewJobs};
 use crate::widgets::{self, Icon};
 use crate::{selection, theme, tokenizer};
@@ -288,7 +288,7 @@ fn reply_footer(
 pub(super) fn user_entry(
     ui: &mut Ui,
     item: &TurnItem,
-    opens_turn: bool,
+    lookup: &Lookup<'_>,
     state: &ThreadState,
     cx: &mut TimelineContext<'_>,
 ) {
@@ -298,27 +298,17 @@ pub(super) fn user_entry(
         .as_ref()
         .and_then(|payload| payload.get("message_id"))
         .and_then(serde_json::Value::as_str)
-        .and_then(|id| {
-            state
-                .messages
-                .iter()
-                .find(|message| message.id.as_str() == id)
-        });
+        .and_then(|id| lookup.messages.get(id).copied());
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         if let Some(preview) = user_message(ui, item, text, message, cx.preview_jobs) {
             *cx.preview = Some(preview);
         }
         let area = ui.min_rect().expand2(vec2(0.0, 28.0));
+        let opens_turn = lookup.branch_points.contains(&item.id);
         let turn = item.run_id.as_ref().filter(|_| opens_turn);
         let rewind = message
-            .and_then(|message| {
-                state
-                    .runs
-                    .iter()
-                    .find(|run| run.trigger_message_id.as_ref() == Some(&message.id))
-            })
-            .map(|run| &run.id)
+            .and_then(|message| lookup.runs_opened_by.get(&message.id).copied())
             .or(item.run_id.as_ref())
             .filter(|_| !item.is_sub_agent_message());
         if !text.is_empty() || turn.is_some() || rewind.is_some() {

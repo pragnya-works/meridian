@@ -1,6 +1,6 @@
 use super::messages::prose_styles;
 use super::subagent::{self, Phase, SubAgents, name};
-use super::{Entry, TimelineContext, entries, show_rows, sub_agent_composer};
+use super::{Entry, Lookup, TimelineContext, entries, show_rows, sub_agent_composer};
 use crate::widgets::{self, Icon};
 use crate::{selection, theme};
 use egui::{
@@ -345,7 +345,8 @@ fn agent(
                         ui.add_space(20.0);
                         heading(ui, "Activity");
                         ui.add_space(6.0);
-                        show_rows(ui, below, &Default::default(), state, agents, cx);
+                        let lookup = Lookup::of(state, Default::default());
+                        show_rows(ui, below, &lookup, state, agents, cx);
                     }
                     if let Some(result) = result(launch, below) {
                         ui.add_space(20.0);

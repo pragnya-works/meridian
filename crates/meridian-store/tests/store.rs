@@ -8,6 +8,8 @@ mod fork;
 mod ordering;
 #[path = "store/outbox.rs"]
 mod outbox;
+#[path = "store/rewind.rs"]
+mod rewind;
 #[path = "store/streamed.rs"]
 mod streamed;
 
