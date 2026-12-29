@@ -78,25 +78,25 @@ pub(super) fn bind_session(
     }
     let mut thread = current.clone();
     thread.agent_session = Some(session.clone());
-    let mut events = vec![DomainEvent::new(
-        thread_id.clone(),
-        None,
-        now,
-        DomainEventKind::ThreadUpdated { thread },
-    )];
-    if session.turn_id.is_some() || session.before.is_some() {
-        let mut run = run.clone();
-        run.metadata.insert(
-            crate::domain::Run::SESSION_POSITION.into(),
-            serde_json::json!(session),
-        );
-        events.push(DomainEvent::new(
+    let mut run = run.clone();
+    run.metadata.insert(
+        crate::domain::Run::SESSION_POSITION.into(),
+        serde_json::json!(session),
+    );
+    let events = vec![
+        DomainEvent::new(
+            thread_id.clone(),
+            None,
+            now,
+            DomainEventKind::ThreadUpdated { thread },
+        ),
+        DomainEvent::new(
             thread_id.clone(),
             Some(run.id.clone()),
             now,
             DomainEventKind::RunUpdated { run },
-        ));
-    }
+        ),
+    ];
     Ok(CommandDecision {
         events,
         ..CommandDecision::default()

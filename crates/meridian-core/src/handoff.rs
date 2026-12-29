@@ -6,6 +6,7 @@ use crate::revert;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::ops::{Bound, RangeBounds};
 use std::path::PathBuf;
 
 const DEFAULT_BUDGET: usize = 64 * 1024;
@@ -71,15 +72,23 @@ fn rewind_source(
             && !session.session_id.is_empty();
         ours.then_some(session)
     };
+    let held = position(prior);
+    let since_prior = (
+        Bound::Excluded(prior.ordinal),
+        Bound::Excluded(next.ordinal),
+    );
     let removed = state
         .rewound
         .runs
         .iter()
-        .filter(|run| run.ordinal > prior.ordinal && run.ordinal < next.ordinal)
+        .filter(|run| since_prior.contains(&run.ordinal))
         .filter(|run| run.steered_into().is_none() && run.started_at.is_some())
         .min_by_key(|run| run.ordinal)
         .and_then(position);
     if let Some(session) = removed
+        && held
+            .as_ref()
+            .is_some_and(|held| held.session_id == session.session_id)
         && let Some(cursor) = session.before.filter(|cursor| !cursor.is_empty())
     {
         return Some(SessionFork {
@@ -90,7 +99,7 @@ fn rewind_source(
     if prior.status != RunStatus::Completed {
         return None;
     }
-    let session = position(prior)?;
+    let session = held?;
     let turn_id = session.turn_id.filter(|id| !id.is_empty())?;
     Some(SessionFork {
         session_id: session.session_id,
