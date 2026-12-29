@@ -27,6 +27,7 @@ pub(super) struct Start {
     pub error: Option<String>,
     pub recorded: HashMap<PathBuf, (String, Option<String>)>,
     pub skipped: HashSet<PathBuf>,
+    pub shared: bool,
 }
 
 pub(super) struct Surroundings<'a> {
@@ -198,7 +199,7 @@ fn last_used(checkout: &Path) -> Option<SystemTime> {
         .ok()
 }
 
-fn owner_git(checkout: &Path, args: &[&str]) -> Option<Vec<u8>> {
+pub(super) fn owner_git(checkout: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut command = Command::new("git");
     command
         .current_dir(checkout)

@@ -1,6 +1,7 @@
 mod elsewhere;
 pub mod evidence;
 mod files;
+mod history;
 mod patches;
 pub mod revert;
 mod snapshot;
@@ -35,13 +36,19 @@ pub struct Turn<'a> {
     pub managed_worktrees: Option<&'a Path>,
 }
 
+#[derive(Clone, Copy)]
+enum Stage {
+    Before,
+    After { shared: bool, interrupted: bool },
+}
+
 struct Checkout<'a> {
     project_id: &'a ProjectId,
+    stage: Stage,
     run_id: &'a RunId,
     reference: String,
     root: &'a str,
     since: Option<SystemTime>,
-    summarize: bool,
 }
 
 #[derive(Clone)]
@@ -71,7 +78,11 @@ impl CheckpointStore {
             .map(|(_, start)| start);
         let mut inside = Vec::new();
         let since = start.as_ref().map(|start| start.at);
-        let own = self.capture_own(turn, since, true, &mut inside);
+        let stage = Stage::After {
+            shared: start.as_ref().is_some_and(|start| start.shared),
+            interrupted: start.is_none(),
+        };
+        let own = self.capture_own(turn, since, stage, &mut inside);
         let mut capture = match (own, start.as_ref().and_then(|start| start.error.as_ref())) {
             (Ok(_), Some(error)) => failed(format!(
                 "the files could not be recorded before this turn: {error}"
@@ -79,7 +90,7 @@ impl CheckpointStore {
             (Ok(capture), None) => capture,
             (Err(error), _) => failed(error),
         };
-        self.add_elsewhere(turn, start.as_ref(), &inside, &mut capture);
+        self.add_elsewhere(turn, start.as_ref(), stage, &inside, &mut capture);
         capture.workspace = Some(turn.workspace_root.to_owned());
         capture
     }
@@ -93,9 +104,10 @@ impl CheckpointStore {
             error: None,
             recorded: HashMap::new(),
             skipped: HashSet::new(),
+            shared: false,
         };
         let mut inside = Vec::new();
-        let capture = match self.capture_own(turn, None, false, &mut inside) {
+        let capture = match self.capture_own(turn, None, Stage::Before, &mut inside) {
             Ok(capture) => capture,
             Err(error) => failed(error),
         };
@@ -104,7 +116,7 @@ impl CheckpointStore {
         start.skipped = skipped;
         for repository in repositories {
             let error = self
-                .capture_repository(turn, &repository, None, false)
+                .capture_repository(turn, &repository, None, Stage::Before)
                 .err();
             if let Some(error) = &error {
                 let folder = repository.path.display();
@@ -114,8 +126,24 @@ impl CheckpointStore {
                 .recorded
                 .insert(repository.path, (repository.key, error));
         }
-        locked(&self.starts).insert(turn.thread_id.clone(), (turn.run_id.clone(), start));
+        let mut starts = locked(&self.starts);
+        for (thread, (_, other)) in starts.iter_mut() {
+            let overlaps =
+                other.root.starts_with(&start.root) || start.root.starts_with(&other.root);
+            if thread != turn.thread_id && overlaps {
+                other.shared = true;
+                start.shared = true;
+            }
+        }
+        starts.insert(turn.thread_id.clone(), (turn.run_id.clone(), start));
         capture
+    }
+
+    pub fn discard_baseline(&self, thread_id: &ThreadId, run_id: &RunId) {
+        let mut starts = locked(&self.starts);
+        if starts.get(thread_id).is_some_and(|(run, _)| run == run_id) {
+            starts.remove(thread_id);
+        }
     }
 
     fn surroundings<'a>(&self, turn: &Turn<'a>, inside: &[Inside]) -> Surroundings<'a> {
@@ -131,6 +159,7 @@ impl CheckpointStore {
         &self,
         turn: &Turn<'_>,
         start: Option<&Start>,
+        stage: Stage,
         inside: &[Inside],
         capture: &mut CheckpointCapture,
     ) {
@@ -177,7 +206,7 @@ impl CheckpointStore {
                     continue;
                 }
             }
-            match self.capture_repository(turn, &repository, since, true) {
+            match self.capture_repository(turn, &repository, since, stage) {
                 Ok(other) => {
                     capture.repositories.extend(changed_repositories(
                         &folder,
@@ -210,7 +239,7 @@ impl CheckpointStore {
         &self,
         turn: &Turn<'_>,
         since: Option<SystemTime>,
-        summarize: bool,
+        stage: Stage,
         inside: &mut Vec<Inside>,
     ) -> Result<CheckpointCapture, String> {
         let workspace = Path::new(turn.workspace_root);
@@ -223,7 +252,7 @@ impl CheckpointStore {
             reference: own_reference(turn.thread_id),
             root: turn.workspace_root,
             since,
-            summarize,
+            stage,
         };
         self.capture_level(&checkout, workspace, "", 0, inside)
     }
@@ -233,7 +262,7 @@ impl CheckpointStore {
         turn: &Turn<'_>,
         repository: &Repository,
         since: Option<SystemTime>,
-        summarize: bool,
+        stage: Stage,
     ) -> Result<CheckpointCapture, String> {
         let root = repository.path.to_string_lossy();
         let checkout = Checkout {
@@ -242,7 +271,7 @@ impl CheckpointStore {
             reference: elsewhere_reference(turn.thread_id, &root),
             root: &root,
             since,
-            summarize,
+            stage,
         };
         let (path, key) = (&repository.path, repository.key.as_str());
         self.capture_level(&checkout, path, key, 0, &mut Vec::new())

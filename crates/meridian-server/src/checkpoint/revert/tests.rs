@@ -1,4 +1,6 @@
 mod collisions;
+mod history;
+mod provenance;
 mod refusals;
 mod repositories;
 #[cfg(unix)]
@@ -11,6 +13,7 @@ use super::*;
 use chrono::Utc;
 use meridian_core::domain::{CheckpointStatus, TurnItem, TurnItemKind, TurnItemStatus};
 use meridian_core::ids::{CheckpointId, TurnItemId};
+use meridian_core::orchestration::CheckpointCapture;
 use meridian_core::revert::FileChange::{self, Delete, Recreate, Restore};
 use meridian_core::revert::{FileRevert, RevertStatus};
 use std::process::Command;
@@ -129,10 +132,14 @@ impl Case {
         assert_eq!(baseline.error, None);
         work(self);
         let capture = self.store.capture(&turn);
+        self.record(run, capture)
+    }
+
+    fn record(&mut self, run: RunId, capture: CheckpointCapture) -> &Checkpoint {
         let turn = Checkpoint {
             id: CheckpointId::new(),
             thread_id: self.thread.clone(),
-            run_id: run.clone(),
+            run_id: run,
             ordinal: self.turns.len() as u32 + 1,
             status: if capture.error.is_some() {
                 CheckpointStatus::Failed

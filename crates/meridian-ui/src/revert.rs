@@ -7,7 +7,12 @@ use egui::{
 };
 use meridian_core::domain::{Checkpoint, ThreadState};
 use meridian_core::ids::{CheckpointId, ThreadId};
-use meridian_core::revert::{FileChange, KeptFile, KeptReason, PlannedFile, RevertPreview};
+use meridian_core::revert::{FileChange, KeptFile, PlannedFile, RevertPreview};
+
+mod wording;
+
+pub(crate) use wording::reason;
+use wording::{summary, warnings};
 
 const WIDTH: f32 = 520.0;
 const ROW: f32 = 32.0;
@@ -15,6 +20,7 @@ const VISIBLE_ROWS: f32 = 8.5;
 const VISIBLE_KEPT_ROWS: f32 = 3.5;
 const FEWEST_ROWS: f32 = 2.5;
 const INSET: f32 = 12.0;
+const NOTE: f32 = 28.0;
 
 fn visible_rows(ui: &Ui, most: f32, rest: f32) -> f32 {
     let room = ui.ctx().content_rect().height() - rest;
@@ -173,13 +179,15 @@ impl RevertDialog {
             Review::Unavailable(message) => paragraph(ui, message, theme::text()),
             Review::Ready { preview, error, .. } => {
                 paragraph(ui, &summary(preview), theme::text_muted());
+                let notes = warnings(preview);
+                let noted = NOTE * notes.len() as f32;
                 if !preview.files.is_empty() {
                     ui.add_space(16.0);
                     let kept = match preview.kept.len() {
                         0 => 0.0,
                         count => 40.0 + ROW * (count as f32).min(VISIBLE_KEPT_ROWS),
                     };
-                    let rows = visible_rows(ui, VISIBLE_ROWS, 320.0 + kept);
+                    let rows = visible_rows(ui, VISIBLE_ROWS, 260.0 + kept + noted);
                     list(ui, "files", rows, preview.files.len(), |ui, index| {
                         planned_row(ui, &preview.files[index]);
                     });
@@ -192,14 +200,14 @@ impl RevertDialog {
                             .color(theme::text_muted()),
                     );
                     ui.add_space(8.0);
-                    let rows = visible_rows(ui, VISIBLE_KEPT_ROWS, 400.0);
+                    let rows = visible_rows(ui, VISIBLE_KEPT_ROWS, 340.0 + noted);
                     list(ui, "kept", rows, preview.kept.len(), |ui, index| {
                         kept_row(ui, &preview.kept[index]);
                     });
                 }
-                for warning in warnings(preview) {
-                    ui.add_space(12.0);
-                    callout(ui, theme::warning(), &warning);
+                for note in notes {
+                    ui.add_space(8.0);
+                    callout(ui, theme::warning(), &note);
                 }
                 if let Some(error) = error {
                     ui.add_space(12.0);
@@ -268,53 +276,6 @@ enum Answer {
     Go,
     Retry,
     Close,
-}
-
-pub(crate) fn reason(reason: &KeptReason) -> &str {
-    match reason {
-        KeptReason::ContentNotRecorded => "Contents not recorded",
-        KeptReason::NotRecorded => "No earlier version",
-        KeptReason::ChangedSince => "Changed since",
-        KeptReason::Failed { message } => message,
-    }
-}
-
-fn summary(preview: &RevertPreview) -> String {
-    if preview.files.is_empty() {
-        return if preview.kept.is_empty() {
-            "The files are already as they were before this turn.".to_owned()
-        } else {
-            "None of these files can be put back.".to_owned()
-        };
-    }
-    let scope = match preview.turns {
-        0 | 1 => "Takes back this turn.".to_owned(),
-        2 => "Takes back this turn and the next.".to_owned(),
-        turns => format!("Takes back this turn and the {} after it.", turns - 1),
-    };
-    format!("{scope} The chat stays, and you can undo this.")
-}
-
-fn warnings(preview: &RevertPreview) -> Vec<String> {
-    let edited = preview.files.iter().filter(|file| file.edited).count();
-    let mut warnings = Vec::new();
-    match edited {
-        0 => {}
-        1 => warnings.push("1 file was also edited outside these turns. That goes too.".to_owned()),
-        count => warnings.push(format!(
-            "{count} files were also edited outside these turns. That goes too."
-        )),
-    }
-    match preview.unrecorded_turns {
-        0 => {}
-        1 => {
-            warnings.push("The changes of 1 turn were not recorded. What it did stays.".to_owned())
-        }
-        count => warnings.push(format!(
-            "The changes of {count} turns were not recorded. What they did stays."
-        )),
-    }
-    warnings
 }
 
 fn paragraph(ui: &mut Ui, text: &str, color: Color32) {

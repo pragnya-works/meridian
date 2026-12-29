@@ -157,7 +157,11 @@ impl Target {
         })
     }
 
-    fn holds(&self, entry: Option<&Entry>, blobs: &mut Blobs) -> Result<bool, KeptReason> {
+    pub(super) fn holds(
+        &self,
+        entry: Option<&Entry>,
+        blobs: &mut Blobs,
+    ) -> Result<bool, KeptReason> {
         let failed = |error: std::io::Error| KeptReason::Failed {
             message: error.to_string(),
         };

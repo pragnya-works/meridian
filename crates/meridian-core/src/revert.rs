@@ -39,7 +39,18 @@ pub enum KeptReason {
     ContentNotRecorded,
     NotRecorded,
     ChangedSince,
+    HistoryChanged,
+    PresentBefore,
     Failed { message: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RevertWarning {
+    CommitsStay,
+    Unchecked,
+    SharedFolder,
+    Interrupted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +113,8 @@ pub struct RevertPreview {
     pub kept: Vec<KeptFile>,
     #[serde(default)]
     pub unrecorded_turns: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<RevertWarning>,
 }
 
 impl Checkpoint {

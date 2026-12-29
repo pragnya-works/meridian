@@ -1,6 +1,8 @@
 use super::changes::{changes, diff_tree, entries, parse_changes};
+use super::guard::Guard;
 use super::{
-    Plan, PlannedSite, Site, Wanted, Work, Workspace, folder_of, kept, refuse_moved, shown,
+    Plan, PlannedSite, Site, TurnSnapshot, Wanted, Work, Workspace, folder_of, kept, refuse_moved,
+    shown,
 };
 use crate::checkpoint::files::{Entry, Target};
 use crate::checkpoint::snapshot::{find_nested_repositories, open_shadow};
@@ -27,6 +29,7 @@ impl CheckpointStore {
                 files: vec![],
                 kept: vec![],
                 unrecorded_turns: turns.iter().filter(|turn| turn.error.is_some()).count(),
+                warnings: vec![],
             },
             sites: vec![],
         };
@@ -39,9 +42,14 @@ impl CheckpointStore {
                 reason: KeptReason::NotRecorded,
             }));
         let mut identity = Vec::new();
+        let mut warnings = BTreeSet::new();
         for (path, work) in work {
             let changes = match self.site(workspace, &path, &work.key) {
-                Ok(site) => self.plan_site(site, &path, work, &mut plan)?,
+                Ok(site) => {
+                    let store = Base::bare(&self.repository(workspace.project_id, &work.key));
+                    let guard = Guard::of(&store, &site, &work, &mut warnings);
+                    self.plan_site(site, &path, work, &guard, &mut plan)?
+                }
                 Err(message) => {
                     plan.preview.kept.extend(work.files.keys().map(|file| {
                         let message = message.clone();
@@ -54,6 +62,7 @@ impl CheckpointStore {
             identity.push(0);
             identity.extend(changes);
         }
+        plan.preview.warnings = warnings.into_iter().collect();
         plan.preview
             .files
             .sort_by(|left, right| left.path.cmp(&right.path));
@@ -88,8 +97,9 @@ impl CheckpointStore {
         steps.sort_by_key(|(at, _, _)| *at);
 
         let mut work = BTreeMap::<String, Work>::new();
+        let mut recorded = BTreeMap::<String, Vec<TurnSnapshot>>::new();
         let mut unknown = BTreeSet::new();
-        for (_, turn, snapshots) in steps {
+        for (index, (_, turn, snapshots)) in steps.into_iter().enumerate() {
             let mut listed = turn
                 .map(|turn| turn.files.iter().map(|file| &file.path).collect())
                 .unwrap_or_else(HashSet::new);
@@ -97,6 +107,16 @@ impl CheckpointStore {
                 let store = Base::bare(&self.repository(workspace.project_id, &snapshot.key));
                 let changes = changes(&store, &snapshot.before, &snapshot.after)
                     .map_err(|_| "The snapshots of these turns are no longer there.".to_owned())?;
+                if turn.is_some() && !changes.is_empty() {
+                    recorded
+                        .entry(snapshot.path.clone())
+                        .or_default()
+                        .push(TurnSnapshot {
+                            index,
+                            before: snapshot.before.clone(),
+                            after: snapshot.after.clone(),
+                        });
+                }
                 for change in changes {
                     if turn.is_none() {
                         if let Some(wanted) = work
@@ -114,6 +134,7 @@ impl CheckpointStore {
                     let work = work.entry(snapshot.path.clone()).or_insert_with(|| Work {
                         key: snapshot.key.clone(),
                         files: BTreeMap::new(),
+                        turns: Vec::new(),
                     });
                     work.files
                         .entry(change.path)
@@ -121,16 +142,19 @@ impl CheckpointStore {
                             wanted.edited |= wanted.last != change.before;
                             wanted.last.clone_from(&change.after);
                         })
-                        .or_insert(Wanted {
+                        .or_insert_with(|| Wanted {
                             target: change.before,
                             last: change.after,
                             edited: false,
+                            since: index,
+                            before: snapshot.before.clone(),
                         });
                 }
             }
             unknown.extend(listed.into_iter().cloned());
         }
-        for (path, work) in &work {
+        for (path, work) in &mut work {
+            work.turns = recorded.remove(path).unwrap_or_default();
             for file in work.files.keys() {
                 unknown.remove(&shown(path, file));
             }
@@ -143,6 +167,7 @@ impl CheckpointStore {
         site: Site,
         path: &str,
         work: Work,
+        guard: &Guard,
         plan: &mut Plan,
     ) -> Result<Vec<u8>, String> {
         let base = &site.base;
@@ -173,7 +198,11 @@ impl CheckpointStore {
                 current.is_none()
                     && Target::new(&base.workspace, file).is_none_or(|file| file.is_occupied())
             };
-            let reason = if inside_other {
+            let refused =
+                guard.refuses(file, wanted.since, &wanted.before, wanted.target.is_none());
+            let reason = if let Some(refused) = refused {
+                Some(refused)
+            } else if inside_other {
                 Some(KeptReason::NotRecorded)
             } else if !recorded(current)
                 || !recorded(wanted.target.as_ref())

@@ -12,6 +12,7 @@ use meridian_core::domain::{
 use meridian_core::ids::{CheckpointId, RunId, ThreadId, TurnItemId};
 use meridian_core::revert::{
     FileChange, FileRevert, KeptFile, KeptReason, PlannedFile, RevertPreview, RevertStatus,
+    RevertWarning,
 };
 use meridian_ui::client::{ClientCommand, ClientUpdate};
 use meridian_ui::shell::Shell;
@@ -137,6 +138,7 @@ fn preview(paths: &[(&str, FileChange, bool)]) -> RevertPreview {
             .collect(),
         kept: vec![],
         unrecorded_turns: 0,
+        warnings: vec![],
     }
 }
 
@@ -295,6 +297,55 @@ fn nothing_to_revert_offers_only_to_close() {
     assert!(!has_button(&window, "Cancel"));
     click(&mut window, "Close");
     assert!(window.query_by_label("Revert file changes?").is_none());
+}
+
+#[test]
+fn what_is_left_alone_and_why_is_said_and_the_buttons_stay_in_the_smallest_window() {
+    let mut plan = preview(&[("a.txt", FileChange::Restore, true)]);
+    plan.unrecorded_turns = 1;
+    plan.warnings = vec![
+        RevertWarning::CommitsStay,
+        RevertWarning::Unchecked,
+        RevertWarning::SharedFolder,
+        RevertWarning::Interrupted,
+    ];
+    plan.kept = [
+        ("moved.txt", KeptReason::HistoryChanged),
+        (".env", KeptReason::PresentBefore),
+    ]
+    .map(|(path, reason)| KeptFile {
+        path: path.into(),
+        reason,
+    })
+    .to_vec();
+    let mut window = sized(vec![None], egui::vec2(860.0, 560.0));
+    click(&mut window, "Revert");
+    answer(&mut window, Ok(plan));
+    window.run_steps(4);
+    window.get_by_label("moved.txt, Branch history changed");
+    window.get_by_label(".env, Was here before the turn");
+    window.get_by_label_contains("switched, merged, rebased or reset");
+    window.get_by_label_contains("Commits made since this turn started");
+    window.get_by_label_contains("recorded before Meridian tracked branches");
+    window.get_by_label_contains("Another thread worked in this folder");
+    window.get_by_label_contains("Meridian closed during a turn");
+    let title = window.get_by_label("Revert file changes?").rect();
+    let button = window.get_by_role_and_label(Role::Button, "Revert 1 file");
+    assert!(title.top() >= 0.0, "{title:?}");
+    assert!(button.rect().bottom() <= 560.0, "{:?}", button.rect());
+}
+
+#[test]
+fn a_review_with_nothing_safe_to_put_back_offers_no_revert() {
+    let mut plan = preview(&[]);
+    plan.kept = vec![KeptFile {
+        path: "moved.txt".into(),
+        reason: KeptReason::HistoryChanged,
+    }];
+    let window = reviewing(plan);
+    window.get_by_label("None of these files can be put back.");
+    assert!(window.query_by_label_contains("Revert 0").is_none());
+    window.get_by_role_and_label(Role::Button, "Close");
 }
 
 #[test]

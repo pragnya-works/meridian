@@ -1,0 +1,313 @@
+use super::*;
+use meridian_core::revert::{KeptReason, RevertWarning};
+
+fn side_branch(case: &Case) {
+    git(&case.app, &["switch", "-qc", "other"]);
+    case.write("a.txt", "other\n");
+    case.write("other.txt", "other\n");
+    git(&case.app, &["add", "."]);
+    git(&case.app, &["commit", "-qm", "other work"]);
+    git(&case.app, &["switch", "-q", "main"]);
+}
+
+fn commit(case: &Case, path: &str, text: &str) {
+    case.write(path, text);
+    git(&case.app, &["add", path]);
+    git(&case.app, &["commit", "-qm", path]);
+}
+
+fn left_alone(preview: &RevertPreview) -> Vec<&str> {
+    preview
+        .kept
+        .iter()
+        .filter(|file| file.reason == KeptReason::HistoryChanged)
+        .map(|file| file.path.as_str())
+        .collect()
+}
+
+fn refused(case: &mut Case) {
+    let preview = case.preview(0);
+    assert_eq!(files(&preview), [], "nothing is offered");
+    assert!(!left_alone(&preview).is_empty(), "{preview:?}");
+    let before = git(&case.app, &["status", "--porcelain"]);
+    let error = case
+        .store
+        .revert(case.workspace(), &case.turns, &preview.plan, |_, _| Ok(()))
+        .unwrap_err();
+    assert_eq!(error, "None of these files can be put back safely.");
+    assert_eq!(git(&case.app, &["status", "--porcelain"]), before);
+}
+
+#[test]
+fn switching_to_another_branch_during_a_turn_leaves_its_files_alone() {
+    let mut case = Case::new();
+    side_branch(&case);
+    case.turn(|case| drop(git(&case.app, &["switch", "-q", "other"])));
+    refused(&mut case);
+    assert_eq!(case.read("a.txt"), "other\n");
+    assert_eq!(case.read("other.txt"), "other\n");
+}
+
+#[test]
+fn committing_on_another_branch_and_staying_there_leaves_files_alone() {
+    let mut case = Case::new();
+    side_branch(&case);
+    case.turn(|case| {
+        git(&case.app, &["switch", "-q", "other"]);
+        commit(case, "a.txt", "agent on other\n");
+    });
+    refused(&mut case);
+}
+
+#[test]
+fn fast_forwarding_to_commits_from_elsewhere_leaves_files_alone() {
+    let mut case = Case::new();
+    side_branch(&case);
+    case.turn(|case| drop(git(&case.app, &["merge", "-q", "--ff-only", "other"])));
+    refused(&mut case);
+    assert!(case.exists("other.txt"));
+}
+
+#[test]
+fn a_merge_commit_leaves_files_alone() {
+    let mut case = Case::new();
+    side_branch(&case);
+    commit(&case, "b.txt", "main moved on\n");
+    case.turn(|case| drop(git(&case.app, &["merge", "-q", "--no-edit", "other"])));
+    refused(&mut case);
+}
+
+#[test]
+fn an_unfinished_merge_leaves_files_alone() {
+    let mut case = Case::new();
+    side_branch(&case);
+    commit(&case, "a.txt", "main conflicts\n");
+    case.turn(|case| {
+        let mut merge = Command::new("git");
+        merge.current_dir(&case.app).args(["merge", "-q", "other"]);
+        for key in crate::git::SCRUBBED_ENV {
+            merge.env_remove(key);
+        }
+        assert!(!merge.output().unwrap().status.success());
+    });
+    refused(&mut case);
+}
+
+#[test]
+fn rebasing_leaves_files_alone() {
+    let mut case = Case::new();
+    side_branch(&case);
+    commit(&case, "b.txt", "main moved on\n");
+    case.turn(|case| drop(git(&case.app, &["rebase", "-q", "other"])));
+    refused(&mut case);
+}
+
+#[test]
+fn resetting_to_an_older_commit_leaves_files_alone() {
+    let mut case = Case::new();
+    commit(&case, "a.txt", "second\n");
+    case.turn(|case| drop(git(&case.app, &["reset", "-q", "--hard", "HEAD~1"])));
+    refused(&mut case);
+    assert_eq!(case.read("a.txt"), "one\n");
+}
+
+#[test]
+fn popping_a_stash_leaves_files_alone() {
+    let mut case = Case::new();
+    case.write("a.txt", "stashed by the user\n");
+    git(&case.app, &["stash", "push", "-q"]);
+    case.turn(|case| drop(git(&case.app, &["stash", "pop", "-q"])));
+    refused(&mut case);
+    assert_eq!(case.read("a.txt"), "stashed by the user\n");
+}
+
+#[test]
+fn stashing_the_users_work_is_taken_back() {
+    let mut case = Case::new();
+    case.write("a.txt", "not committed\n");
+    case.turn(|case| drop(git(&case.app, &["stash", "push", "-q"])));
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "not committed\n");
+}
+
+#[test]
+fn the_agents_own_commits_stay_while_their_files_go_back() {
+    let mut case = Case::new();
+    case.turn(|case| {
+        commit(case, "a.txt", "two\n");
+        commit(case, "new.txt", "new\n");
+    });
+    let head = git(&case.app, &["rev-parse", "HEAD"]);
+    let preview = case.preview(0);
+    assert_eq!(preview.warnings, [RevertWarning::CommitsStay]);
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "one\n");
+    assert!(!case.exists("new.txt"));
+    assert_eq!(git(&case.app, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn a_new_branch_an_amend_a_cherry_pick_and_a_git_revert_are_the_agents_own() {
+    let mut case = Case::new();
+    side_branch(&case);
+    case.turn(|case| {
+        git(&case.app, &["switch", "-qc", "feature"]);
+        commit(case, "b.txt", "two\n");
+        case.write("b.txt", "three\n");
+        git(&case.app, &["commit", "-qa", "--amend", "--no-edit"]);
+        git(&case.app, &["cherry-pick", "other"]);
+        git(&case.app, &["revert", "--no-edit", "HEAD"]);
+    });
+    assert_eq!(left_alone(&case.preview(0)), [""; 0]);
+    case.revert(0);
+    assert_eq!(case.read("b.txt"), "one\n");
+}
+
+#[test]
+fn visiting_another_branch_and_coming_back_changes_nothing_about_the_revert() {
+    let mut case = Case::new();
+    side_branch(&case);
+    case.turn(|case| {
+        git(&case.app, &["switch", "-q", "other"]);
+        commit(case, "other.txt", "more\n");
+        git(&case.app, &["switch", "-q", "main"]);
+        case.write("a.txt", "two\n");
+    });
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "one\n");
+}
+
+#[test]
+fn a_first_commit_in_an_empty_repository_is_the_agents_own() {
+    let mut case = Case::plain();
+    git(&case.app, &["init", "-q", "-b", "main"]);
+    case.turn(|case| {
+        git(&case.app, &["add", "a.txt"]);
+        git(&case.app, &["commit", "-qm", "first"]);
+        case.write("a.txt", "two\n");
+    });
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "one\n");
+}
+
+#[test]
+fn committing_the_agents_work_afterwards_keeps_it_revertible() {
+    let mut case = Case::new();
+    case.turn(|case| case.write("a.txt", "two\n"));
+    git(&case.app, &["commit", "-qam", "keep it"]);
+    let preview = case.preview(0);
+    assert_eq!(preview.warnings, [RevertWarning::CommitsStay]);
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "one\n");
+}
+
+#[test]
+fn switching_branches_after_a_turn_leaves_its_files_alone() {
+    let mut case = Case::new();
+    git(&case.app, &["branch", "old"]);
+    commit(&case, "b.txt", "main only\n");
+    case.turn(|case| case.write("a.txt", "two\n"));
+    git(&case.app, &["switch", "-q", "old"]);
+    refused(&mut case);
+    assert_eq!(case.read("a.txt"), "two\n");
+    git(&case.app, &["switch", "-q", "main"]);
+    case.revert(0);
+    assert_eq!(case.read("a.txt"), "one\n");
+}
+
+#[test]
+fn switching_branches_after_the_review_asks_for_another() {
+    let mut case = Case::new();
+    git(&case.app, &["branch", "old"]);
+    commit(&case, "b.txt", "main only\n");
+    case.turn(|case| case.write("a.txt", "two\n"));
+    let plan = case.preview(0).plan;
+    git(&case.app, &["switch", "-q", "old"]);
+    let error = case
+        .store
+        .revert(case.workspace(), &case.turns, &plan, |_, _| Ok(()))
+        .unwrap_err();
+    assert!(error.contains("Review it again"), "{error}");
+    assert_eq!(case.read("a.txt"), "two\n");
+}
+
+#[test]
+fn only_files_reaching_back_past_a_branch_change_are_left_alone() {
+    let mut case = Case::new();
+    side_branch(&case);
+    case.turn(|case| case.write("src/lib.rs", "first turn\n"));
+    case.turn(|case| drop(git(&case.app, &["switch", "-q", "other"])));
+    case.turn(|case| case.write("b.txt", "third turn\n"));
+    let preview = case.preview(0);
+    assert_eq!(files(&preview), [("b.txt", Restore, false)]);
+    assert!(left_alone(&preview).contains(&"src/lib.rs"));
+    case.revert(0);
+    assert_eq!(case.read("b.txt"), "one\n");
+    assert_eq!(case.read("src/lib.rs"), "first turn\n");
+}
+
+#[test]
+fn a_branch_change_in_one_nested_repository_spares_the_others() {
+    let mut case = Case::new();
+    let library = case.app.join("vendor/lib");
+    write_file(&library, "code.rs", "one\n");
+    git(&library, &["init", "-q", "-b", "main"]);
+    git(&library, &["add", "."]);
+    git(&library, &["commit", "-qm", "lib"]);
+    git(&library, &["switch", "-qc", "other"]);
+    write_file(&library, "code.rs", "other\n");
+    git(&library, &["commit", "-qam", "other"]);
+    git(&library, &["switch", "-q", "main"]);
+    case.turn(|case| {
+        case.write("a.txt", "two\n");
+        git(&case.app.join("vendor/lib"), &["switch", "-q", "other"]);
+    });
+    let preview = case.preview(0);
+    assert_eq!(files(&preview), [("a.txt", Restore, false)]);
+    assert_eq!(left_alone(&preview), ["vendor/lib/code.rs"]);
+}
+
+#[test]
+fn undo_does_not_write_onto_another_branch() {
+    let mut case = Case::new();
+    git(&case.app, &["branch", "old"]);
+    commit(&case, "b.txt", "main only\n");
+    case.turn(|case| case.write("a.txt", "two\n"));
+    case.revert(0);
+    git(&case.app, &["switch", "-q", "old"]);
+    let applied = case.undo(0);
+    assert_eq!(applied.files, [""; 0]);
+    assert_eq!(applied.kept[0].reason, KeptReason::HistoryChanged);
+    assert_eq!(case.read("a.txt"), "one\n");
+}
+
+#[test]
+fn a_revert_cut_off_does_not_finish_onto_another_branch() {
+    let mut case = Case::new();
+    git(&case.app, &["branch", "old"]);
+    commit(&case, "b.txt", "main only\n");
+    case.turn(|case| {
+        case.write("a.txt", "two\n");
+        case.write("new.txt", "new\n");
+    });
+    let plan = case.preview(0).plan;
+    let mut recorded = Vec::new();
+    let stopped = case
+        .store
+        .revert(case.workspace(), &case.turns, &plan, |repositories, _| {
+            recorded = repositories.to_vec();
+            Err("Meridian is shutting down.".to_owned())
+        })
+        .unwrap_err();
+    assert!(stopped.contains("shutting down"));
+    case.remove("new.txt");
+    git(&case.app, &["switch", "-q", "old"]);
+    let applied = case
+        .store
+        .resume_revert(case.workspace(), &case.turns[0], &recorded)
+        .unwrap();
+    assert_eq!(applied.files, ["new.txt"], "already gone, so already done");
+    assert_eq!(applied.kept[0].path, "a.txt");
+    assert_eq!(applied.kept[0].reason, KeptReason::HistoryChanged);
+    assert_eq!(case.read("a.txt"), "two\n");
+}

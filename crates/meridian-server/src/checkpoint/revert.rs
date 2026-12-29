@@ -1,13 +1,15 @@
 mod changes;
+mod guard;
 mod planning;
 #[cfg(test)]
 mod tests;
 
 use super::elsewhere::real;
 use super::files::{Blobs, Entry, Target};
+use super::history::{Head, Record};
 use super::snapshot::{Nested, commit_snapshot};
 use super::staging::{Base, is_stand_in};
-use super::{Checkout, CheckpointStore, join_relative, locked};
+use super::{Checkout, CheckpointStore, Stage, join_relative, locked};
 use changes::changes;
 use meridian_core::domain::Checkpoint;
 use meridian_core::ids::{ProjectId, RunId, ThreadId};
@@ -38,11 +40,21 @@ struct Wanted {
     target: Option<Entry>,
     last: Option<Entry>,
     edited: bool,
+    since: usize,
+    before: String,
+}
+
+#[derive(Clone)]
+struct TurnSnapshot {
+    index: usize,
+    before: String,
+    after: String,
 }
 
 struct Work {
     key: String,
     files: BTreeMap<Vec<u8>, Wanted>,
+    turns: Vec<TurnSnapshot>,
 }
 
 struct Site {
@@ -92,7 +104,11 @@ impl CheckpointStore {
             );
         }
         let Some(start) = turns.first().filter(|_| !current.sites.is_empty()) else {
-            return Err("The files are already as they were before this turn.".to_owned());
+            return Err(if current.preview.kept.is_empty() {
+                "The files are already as they were before this turn.".to_owned()
+            } else {
+                "None of these files can be put back safely.".to_owned()
+            });
         };
         let repositories = current
             .sites
@@ -167,6 +183,19 @@ impl CheckpointStore {
                     continue;
                 }
             };
+            if !guard::may_write(&store, &repository.before, &root) {
+                for change in &changes {
+                    if guard::holds_already(&root, change, &mut blobs) {
+                        applied.files.push(shown(&repository.path, &change.path));
+                    } else {
+                        let reason = KeptReason::HistoryChanged;
+                        applied
+                            .kept
+                            .push(kept(&repository.path, &change.path, reason));
+                    }
+                }
+                continue;
+            }
             let (gone, written): (Vec<_>, Vec<_>) =
                 changes.iter().partition(|change| change.after.is_none());
             for change in gone.into_iter().chain(written) {
@@ -250,11 +279,22 @@ fn commit_both(
         reference: planned.site.reference,
         root: &planned.site.root,
         since: None,
-        summarize: false,
+        stage: Stage::Before,
+    };
+    let record = Record {
+        run: run_id.as_str().to_owned(),
+        head: Head::read(&planned.site.base.workspace),
+        ..Record::default()
     };
     let commit = |tree: &str| {
-        commit_snapshot(&planned.site.base, &checkout, tree, &Nested::default())
-            .map(|snapshot| snapshot.commit)
+        commit_snapshot(
+            &planned.site.base,
+            &checkout,
+            tree,
+            &Nested::default(),
+            &record,
+        )
+        .map(|snapshot| snapshot.commit)
     };
     Ok(RepositorySnapshot {
         before: commit(&planned.now)?,
