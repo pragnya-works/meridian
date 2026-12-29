@@ -72,6 +72,12 @@ impl CheckpointStore {
     pub fn capture(&self, turn: &Turn<'_>) -> CheckpointCapture {
         let lock = self.project_lock(turn.project_id);
         let _guard = locked(&lock);
+        if self.is_superseded(turn) {
+            return CheckpointCapture {
+                workspace: Some(turn.workspace_root.to_owned()),
+                ..failed("a newer turn started before this one was recorded".to_owned())
+            };
+        }
         let start = self.take_baseline(turn.thread_id, turn.run_id);
         let mut inside = Vec::new();
         let since = start.as_ref().map(|start| start.at);
@@ -135,6 +141,12 @@ impl CheckpointStore {
             start.recorded = recorded;
         }
         capture
+    }
+
+    fn is_superseded(&self, turn: &Turn<'_>) -> bool {
+        let starts = locked(&self.starts);
+        let waiting = starts.get(turn.thread_id);
+        waiting.is_some_and(|(run, _)| run != turn.run_id)
     }
 
     fn take_baseline(&self, thread_id: &ThreadId, run_id: &RunId) -> Option<Start> {

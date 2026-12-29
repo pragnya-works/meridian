@@ -48,10 +48,10 @@ fn rewind_source(
     if state.runs[index].metadata.get(Run::AFTER_REWIND) != Some(&Value::Bool(true)) {
         return None;
     }
-    let prior = state.runs[..index]
-        .iter()
-        .rev()
-        .find(|run| run.steered_into().is_none())?;
+    let prior = state.runs[..index].iter().rev().find(|run| {
+        let unsent = run.status == RunStatus::Cancelled && run.started_at.is_none();
+        run.steered_into().is_none() && !unsent
+    })?;
     if prior.is_inherited() || prior.status != RunStatus::Completed {
         return None;
     }

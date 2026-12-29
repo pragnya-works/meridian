@@ -5,7 +5,7 @@ use crate::composer::Draft;
 use crate::model::ConnectionState;
 use crate::revert::RevertDialog;
 use crate::timeline::RewindAction;
-use meridian_core::domain::{RewindPhase, ThreadState};
+use meridian_core::domain::{RewindPhase, Run, ThreadState};
 use meridian_core::git::GitAction;
 use meridian_core::ids::{CheckpointId, CommandId, RunId, ThreadId};
 use meridian_core::orchestration::DomainEventKind;
@@ -21,6 +21,7 @@ enum Ask {
 pub(super) struct Rewinding {
     ask: Ask,
     answer_lost: bool,
+    applied: bool,
 }
 
 impl Rewinding {
@@ -36,11 +37,17 @@ impl Rewinding {
         Self {
             ask,
             answer_lost: false,
+            applied: false,
         }
     }
 
     fn holds_actions(&self) -> bool {
         !self.answer_lost && !matches!(self.ask, Ask::Draft(_))
+    }
+
+    fn notice(&mut self, run: &Run) {
+        let asked = matches!(&self.ask, Ask::Rewind(id, _) if *id == run.id);
+        self.applied |= asked && run.rewound_by().is_some();
     }
 }
 
@@ -145,6 +152,11 @@ impl Shell {
             }
             ClientUpdate::Events(events) => {
                 for event in events {
+                    if let DomainEventKind::RunUpdated { run } = &event.event.kind
+                        && let Some(pending) = self.view.rewinding.get_mut(&run.thread_id)
+                    {
+                        pending.notice(run);
+                    }
                     let DomainEventKind::CheckpointUpdated { checkpoint } = &event.event.kind
                     else {
                         continue;
@@ -195,6 +207,7 @@ impl Shell {
         let untouched =
             handed.is_some_and(|handed| draft.is_some_and(|draft| handed.untouched(draft)));
         let waiting = matches!(pending.ask, Ask::Draft(_));
+        let gone = waiting || pending.applied;
         let run_id = match &pending.ask {
             Ask::Undo(expected, _) => {
                 if thread
@@ -223,19 +236,21 @@ impl Shell {
             .as_ref()
             .filter(|rewind| rewind.phase == RewindPhase::Rewound)
         else {
-            if waiting {
+            if gone {
                 self.view.rewinding.remove(id);
             }
             return;
         };
-        let Some(run) = state
-            .rewound
-            .runs
-            .iter()
-            .find(|run| run.id == *run_id && run.rewound_by() == Some(rewind.id.as_str()))
-        else {
+        let Some(run) = state.rewound.runs.iter().find(|run| run.id == *run_id) else {
+            if gone {
+                self.view.rewinding.remove(id);
+            }
             return;
         };
+        if run.rewound_by() != Some(rewind.id.as_str()) {
+            self.view.rewinding.remove(id);
+            return;
+        }
         if !untouched && draft.is_some_and(|draft| !draft.is_empty()) {
             if !waiting {
                 let draft = Rewinding::sent(Ask::Draft(run_id.clone()));

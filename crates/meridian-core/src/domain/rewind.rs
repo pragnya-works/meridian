@@ -164,6 +164,7 @@ impl ThreadState {
         let checkpoints = self
             .checkpoints
             .iter()
+            .rev()
             .map(|entry| (&entry.run_id, entry))
             .collect::<std::collections::HashMap<_, _>>();
         let mut candidates = Vec::new();

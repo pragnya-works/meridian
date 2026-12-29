@@ -187,6 +187,17 @@ fn a_missing_failed_or_unusable_record_cannot_shift_the_restore_boundary() {
 }
 
 #[test]
+fn a_snapshot_recorded_twice_keeps_the_first_record_as_the_boundary() {
+    let (mut thread, runs) = three_turns();
+    let first = thread.state.checkpoints[0].clone();
+    let mut again = first.clone();
+    again.id = CheckpointId::new();
+    again.ordinal = 99;
+    thread.state.checkpoints.push(again);
+    assert_eq!(thread.state.rewind_files_start(&runs[0]), Some(&first));
+}
+
+#[test]
 fn a_record_with_no_files_passes_the_restore_boundary_to_the_next_turn() {
     let (mut thread, runs) = three_turns();
     thread.state.checkpoints[0].files.clear();

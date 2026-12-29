@@ -6,6 +6,7 @@ use crate::ProviderError;
 use crate::continuity::{Holds, SessionMemory};
 use crate::driver::SteerDelivery;
 use crate::request::{ProviderTurnRequest, turn_cwd};
+use meridian_acp::AcpClient;
 use meridian_core::ids::RunId;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -102,19 +103,36 @@ impl Drop for TurnGuard {
     }
 }
 
+async fn release(client: &AcpClient, thread_id: &str) {
+    let unsubscribe = client.request("thread/unsubscribe", json!({"threadId": thread_id}));
+    let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, unsubscribe).await;
+}
+
 async fn fork_at(
-    server: &AppServer,
+    client: &AcpClient,
     settings: &Value,
     source: &meridian_core::handoff::SessionFork,
 ) -> Option<(String, Value, Holds)> {
     let mut params = settings.clone();
     params["threadId"] = json!(source.session_id);
     params["lastTurnId"] = json!(source.last_turn_id);
-    let reply = server.client.request("thread/fork", params);
-    let result = tokio::time::timeout(RESUME_TIMEOUT, reply)
-        .await
-        .ok()?
-        .ok()?;
+    let pending = client.start_request("thread/fork", params).await.ok()?;
+    let mut reply = Box::pin(pending.response());
+    let Ok(answered) = tokio::time::timeout(RESUME_TIMEOUT, &mut reply).await else {
+        tracing::warn!("codex thread/fork timed out; starting a new thread");
+        let (client, source) = (client.clone(), source.session_id.clone());
+        tokio::spawn(async move {
+            let Ok(Ok(late)) = tokio::time::timeout(RESUME_TIMEOUT, reply).await else {
+                return;
+            };
+            let id = late["thread"]["id"].as_str();
+            if let Some(id) = id.filter(|id| !id.is_empty() && *id != source) {
+                release(&client, id).await;
+            }
+        });
+        return None;
+    };
+    let result = answered.ok()?;
     let thread = &result["thread"];
     let id = thread["id"].as_str()?;
     if id.is_empty() || id == source.session_id {
@@ -123,10 +141,7 @@ async fn fork_at(
     let last = thread["turns"].as_array().and_then(|turns| turns.last());
     if !last.is_some_and(|turn| turn["id"] == source.last_turn_id && turn["status"] == "completed")
     {
-        let unsubscribe = server
-            .client
-            .request("thread/unsubscribe", json!({"threadId":id}));
-        let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, unsubscribe).await;
+        release(client, id).await;
         return None;
     }
     Some((id.to_owned(), result, Holds::Reopened))
@@ -169,7 +184,7 @@ impl CodexProvider {
                 .map(|id| (id, Holds::Reopened)),
         };
         let resumed = match (fork, resume) {
-            (Some(source), _) => fork_at(&server, &settings, source).await,
+            (Some(source), _) => fork_at(&server.client, &settings, source).await,
             (None, Some((codex_id, holds))) => {
                 let mut params = settings.clone();
                 params["threadId"] = json!(codex_id);
@@ -223,5 +238,40 @@ impl CodexProvider {
         });
         *current = Some(thread.clone());
         Ok(thread)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meridian_core::handoff::SessionFork;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fork_answered_after_the_deadline_is_let_go() {
+        let (ours, agent) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(ours);
+        let (client, _events) = AcpClient::new(reader, writer);
+        let (asked, mut answer) = tokio::io::split(agent);
+        let mut asked = BufReader::new(asked).lines();
+        let mut next = async || -> Value {
+            let line = asked.next_line().await.unwrap().unwrap();
+            serde_json::from_str(&line).unwrap()
+        };
+        let source = SessionFork {
+            session_id: "original".into(),
+            last_turn_id: "turn".into(),
+        };
+        assert!(fork_at(&client, &json!({}), &source).await.is_none());
+        let fork = next().await;
+        assert_eq!(fork["method"], "thread/fork");
+        let late = json!({"id": fork["id"], "result": {"thread": {"id": "late"}}});
+        answer
+            .write_all(format!("{late}\n").as_bytes())
+            .await
+            .unwrap();
+        let release = next().await;
+        assert_eq!(release["method"], "thread/unsubscribe");
+        assert_eq!(release["params"]["threadId"], "late");
     }
 }

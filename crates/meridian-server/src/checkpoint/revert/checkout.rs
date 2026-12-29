@@ -7,11 +7,28 @@ use std::time::SystemTime;
 pub(super) enum Watch {
     Plain(PathBuf),
     Watching {
+        link: PathBuf,
+        linked: Link,
         dir: PathBuf,
         head: Vec<u8>,
         files: Vec<(PathBuf, Option<Stamp>)>,
     },
     Changed,
+}
+
+#[derive(PartialEq)]
+pub(super) struct Link {
+    exists: bool,
+    pointer: Option<Vec<u8>>,
+}
+
+impl Link {
+    fn read(path: &Path) -> Self {
+        Self {
+            exists: path.symlink_metadata().is_ok(),
+            pointer: std::fs::read(path).ok(),
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -41,6 +58,8 @@ impl Watch {
         let Some(then) = record.and_then(|record| record.head) else {
             return Ok(Self::Plain(folder.join(".git")));
         };
+        let link = folder.join(".git");
+        let linked = Link::read(&link);
         let args = [
             "rev-parse",
             "--absolute-git-dir",
@@ -85,18 +104,31 @@ impl Watch {
         if !Head::read(folder).is_some_and(|now| now.continues(folder, &then)) {
             return Ok(Self::Changed);
         }
-        Ok(Self::Watching { dir, head, files })
+        Ok(Self::Watching {
+            link,
+            linked,
+            dir,
+            head,
+            files,
+        })
     }
 
     pub(super) fn may_write(&self) -> bool {
         match self {
             Self::Plain(path) => matches!(path.try_exists(), Ok(false)),
             Self::Changed => false,
-            Self::Watching { dir, head, files } => {
-                UNFINISHED
-                    .into_iter()
-                    .chain(["index.lock", "HEAD.lock"])
-                    .all(|name| matches!(dir.join(name).try_exists(), Ok(false)))
+            Self::Watching {
+                link,
+                linked,
+                dir,
+                head,
+                files,
+            } => {
+                Link::read(link) == *linked
+                    && UNFINISHED
+                        .into_iter()
+                        .chain(["index.lock", "HEAD.lock"])
+                        .all(|name| matches!(dir.join(name).try_exists(), Ok(false)))
                     && std::fs::read(dir.join("HEAD")).is_ok_and(|now| now == *head)
                     && files
                         .iter()

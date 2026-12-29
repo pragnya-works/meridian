@@ -1,6 +1,7 @@
 use super::{OrchestrationCommand, RunId, RunStatus, Thread, ThreadState, conversation};
 use meridian_core::domain::Run;
 use meridian_core::handoff::{Conversation, SessionFork};
+use meridian_core::ids::CommandId;
 
 fn request(state: &ThreadState, run: &RunId) -> Conversation {
     conversation(state, run, "agent", "/work", &Default::default())
@@ -86,4 +87,24 @@ fn undo_and_legacy_or_incomplete_positions_do_not_authorize_a_native_fork() {
     thread.rewind(&first);
     let next = thread.send();
     assert_eq!(request(&thread.state, &next).fork, None);
+}
+
+#[test]
+fn a_message_cancelled_before_it_was_sent_does_not_hide_the_position_to_fork_from() {
+    let mut thread = retained();
+    let unsent = thread.send();
+    thread.apply(OrchestrationCommand::RunCancelQueued {
+        command_id: CommandId::new(),
+        thread_id: thread.id.clone(),
+        run_id: unsent.clone(),
+    });
+    let gone = thread.turn(&["hidden"]);
+    thread.rewind(&gone);
+    let next = thread.send();
+    let fork = request(&thread.state, &next).fork.unwrap();
+    assert_eq!(fork.last_turn_id, "kept");
+    let mut started = thread.state.clone();
+    let run = started.runs.iter_mut().find(|run| run.id == unsent);
+    run.unwrap().started_at = Some(thread.now);
+    assert_eq!(request(&started, &next).fork, None);
 }

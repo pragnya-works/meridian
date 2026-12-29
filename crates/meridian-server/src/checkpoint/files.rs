@@ -169,9 +169,6 @@ impl Target {
         entry: Option<&Entry>,
         blobs: &mut Blobs,
     ) -> Result<bool, KeptReason> {
-        let failed = |error: std::io::Error| KeptReason::Failed {
-            message: error.to_string(),
-        };
         let now = self.on_disk().map_err(failed)?;
         let Some(entry) = entry else {
             return Ok(matches!(now, OnDisk::Absent));
@@ -198,6 +195,9 @@ impl Target {
         blobs: &mut Blobs,
         may_write: impl Fn() -> bool,
     ) -> Result<(), KeptReason> {
+        if self.reachable().map_err(failed)? {
+            let _ = std::fs::remove_file(self.scratch());
+        }
         if self.holds(to, blobs)? {
             return Ok(());
         }
@@ -207,19 +207,22 @@ impl Target {
         if !self.holds(from, blobs)? {
             return Err(KeptReason::ChangedSince);
         }
-        let written = match to {
-            None if !may_write() => return Err(KeptReason::HistoryChanged),
-            None => self.remove(),
+        match to {
+            None if !may_write() => Err(KeptReason::HistoryChanged),
+            None => self.remove().map_err(failed),
             Some(entry) => {
                 let content = blobs
                     .read(&entry.id)
                     .map_err(|message| KeptReason::Failed { message })?;
                 self.write(entry, &content, may_write)
             }
-        };
-        written.map_err(|error| KeptReason::Failed {
-            message: error.to_string(),
-        })
+        }
+    }
+
+    fn scratch(&self) -> PathBuf {
+        let name = super::stable_key(&self.relative.to_string_lossy());
+        self.path()
+            .with_file_name(format!(".meridian-revert-{name}"))
     }
 
     fn remove(&self) -> std::io::Result<()> {
@@ -234,7 +237,7 @@ impl Target {
         Ok(())
     }
 
-    fn make_folder(&self) -> std::io::Result<PathBuf> {
+    fn make_folder(&self) -> std::io::Result<()> {
         let mut folder = self.root.clone();
         for part in self.relative.parent().into_iter().flat_map(Path::iter) {
             folder.push(part);
@@ -250,7 +253,7 @@ impl Target {
                 Err(error) => return Err(error),
             }
         }
-        Ok(folder)
+        Ok(())
     }
 
     fn write(
@@ -258,28 +261,24 @@ impl Target {
         entry: &Entry,
         content: &[u8],
         may_write: impl Fn() -> bool,
-    ) -> std::io::Result<()> {
-        let path = self.path();
-        let folder = self.make_folder()?;
-        let scratch = folder.join(format!(
-            ".meridian-revert-{}",
-            meridian_core::ids::CommandId::new()
-        ));
-        let swapped = create(&scratch, &path, entry, content).and_then(|()| {
-            if !may_write() {
-                return Err(std::io::Error::other(
-                    "Git state changed during the revert.",
-                ));
-            }
-            std::fs::rename(&scratch, &path)
-        });
-        if matches!(&swapped,Err(error) if error.kind()==ErrorKind::AlreadyExists) {
-            return swapped;
-        }
+    ) -> Result<(), KeptReason> {
+        self.make_folder().map_err(failed)?;
+        let (path, scratch) = (self.path(), self.scratch());
+        let swapped = match create(&scratch, &path, entry, content) {
+            Err(error) => Err(failed(error)),
+            Ok(()) if !may_write() => Err(KeptReason::HistoryChanged),
+            Ok(()) => std::fs::rename(&scratch, &path).map_err(failed),
+        };
         if swapped.is_err() {
             let _ = std::fs::remove_file(&scratch);
         }
         swapped
+    }
+}
+
+fn failed(error: std::io::Error) -> KeptReason {
+    KeptReason::Failed {
+        message: error.to_string(),
     }
 }
 

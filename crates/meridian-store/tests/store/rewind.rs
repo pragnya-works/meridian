@@ -1,4 +1,5 @@
 use super::{create_command, now};
+use meridian_core::domain::ThreadState;
 use meridian_core::ids::{CheckpointId, CommandId, RunId, ThreadId};
 use meridian_core::orchestration::{
     CommandDecision, OrchestrationCommand, Orchestrator, RewindFiles, TerminalRunStatus,
@@ -100,6 +101,10 @@ async fn a_rewind_receipt_survives_a_restart_and_only_answers_the_same_request()
         thread_id: id.clone(),
     };
     append(&store, undo(rewind_id.clone())).await;
+    let restored = store.load_thread(id.clone()).await.unwrap();
+    assert!(restored.rewound.is_empty());
+    assert_eq!(restored.runs.len(), 1);
+    assert_eq!(restored.runs[0].id, run);
     let replay = store.receipt(undo(rewind_id)).await.unwrap().unwrap();
     assert!(replay.duplicate);
     refused(&store, undo(CommandId::new())).await;
@@ -114,13 +119,17 @@ async fn a_rewind_receipt_survives_a_restart_and_only_answers_the_same_request()
         project_id: thread.project_id,
     };
     append(&store, delete).await;
-    let gone = store.load_thread(id).await.unwrap();
-    assert!(gone.rewound.is_empty() && gone.runs.is_empty());
+    assert_eq!(store.load_thread(id).await.unwrap(), ThreadState::default());
     drop(store);
     for table in [
         "command_fingerprints",
-        "projection_runs",
+        "projection_threads",
         "projection_messages",
+        "projection_runs",
+        "projection_turn_items",
+        "projection_runtime_requests",
+        "projection_checkpoints",
+        "projection_git_operations",
     ] {
         assert_eq!(rows(&database, table), 0, "{table}");
     }

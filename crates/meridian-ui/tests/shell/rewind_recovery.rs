@@ -1,9 +1,10 @@
 use super::forks::Stage;
 use super::rewind::{asked, carry_out, changed_files, choose, composer, server_rewinds, state};
 use super::support::now;
+use meridian_core::domain::ThreadState;
 use meridian_core::ids::{CheckpointId, CommandId, EventId, RunId};
 use meridian_core::orchestration::{
-    DomainEvent, DomainEventKind, OrchestrationCommand, RewindFiles,
+    DomainEvent, DomainEventKind, OrchestrationCommand, Orchestrator, RewindFiles,
 };
 use meridian_core::revert::{
     FileChange, FileRevert, PlannedFile, RevertPreview, RevertResult, RevertStatus,
@@ -156,6 +157,7 @@ fn a_refused_file_rewind_tried_again_still_returns_the_message() {
         thread_id: stage.thread.id.clone(),
         result: Err("the agent is working".into()),
     });
+    assert_eq!(composer(&stage), "", "a refused rewind returns nothing");
     let (run_id, files) = confirm_rewind(&mut stage);
     server_rewinds_files(&mut stage, run_id, files);
     assert_eq!(composer(&stage), "two");
@@ -176,4 +178,78 @@ fn another_turns_failed_undo_does_not_forget_the_one_under_way() {
     carry_out(&mut stage, undo);
     settles(&mut stage, checkpoint_id);
     assert_eq!(composer(&stage), "");
+}
+
+fn rewinds(state: &ThreadState, run_id: &RunId) -> OrchestrationCommand {
+    OrchestrationCommand::ThreadRewind {
+        command_id: CommandId::new(),
+        thread_id: state.thread.as_ref().unwrap().id.clone(),
+        run_id: run_id.clone(),
+        files: None,
+    }
+}
+
+fn undoes(state: &ThreadState) -> OrchestrationCommand {
+    let thread = state.thread.clone().unwrap();
+    OrchestrationCommand::ThreadRewindUndo {
+        rewind_id: thread.rewind.unwrap().id,
+        command_id: CommandId::new(),
+        thread_id: thread.id,
+    }
+}
+
+fn seen_at_once(
+    stage: &mut Stage,
+    first: OrchestrationCommand,
+    then: impl FnOnce(&ThreadState) -> OrchestrationCommand,
+) {
+    let mut ahead = state(stage).clone();
+    let mut events = Vec::new();
+    let mut run = |ahead: &mut ThreadState, command: OrchestrationCommand| {
+        for event in Orchestrator::decide(ahead, &command, now()).unwrap().events {
+            ahead.apply(&event);
+            let sequence = events.len() as i64 + 1;
+            events.push(meridian_store::StoredEvent { sequence, event });
+        }
+    };
+    run(&mut ahead, first);
+    let then = then(&ahead);
+    run(&mut ahead, then);
+    stage.apply(ClientUpdate::Events(events));
+}
+
+fn three_turns() -> Stage {
+    Stage::with(|shell, _| {
+        let state = shell.model.thread.as_mut().unwrap();
+        super::forks::turn(state, "three", Some("third answer"));
+    })
+}
+
+#[test]
+fn a_farther_rewind_from_elsewhere_does_not_leave_the_buttons_locked() {
+    let mut stage = three_turns();
+    let (second, third) = {
+        let runs = &state(&mut stage).runs;
+        (runs[1].id.clone(), runs[2].id.clone())
+    };
+    choose(&mut stage, "Rewind conversation");
+    assert_eq!(asked(&mut stage)[0].1, third);
+    let first = rewinds(state(&mut stage), &third);
+    seen_at_once(&mut stage, first, |ahead| rewinds(ahead, &second));
+    assert_eq!(composer(&stage), "");
+    choose(&mut stage, "Rewind conversation");
+    assert_eq!(asked(&mut stage).len(), 1);
+}
+
+#[test]
+fn a_rewind_undone_elsewhere_before_it_was_drawn_does_not_lock_the_buttons() {
+    let mut stage = Stage::new();
+    let second = stage.runs[1].clone();
+    choose(&mut stage, "Rewind conversation");
+    assert_eq!(asked(&mut stage).len(), 1);
+    let first = rewinds(state(&mut stage), &second);
+    seen_at_once(&mut stage, first, undoes);
+    assert_eq!(composer(&stage), "");
+    choose(&mut stage, "Rewind conversation");
+    assert_eq!(asked(&mut stage).len(), 1);
 }

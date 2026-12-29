@@ -5,6 +5,7 @@ mod refusals;
 mod repositories;
 #[cfg(unix)]
 mod unix;
+mod writes;
 
 use super::super::Turn;
 use super::super::evidence::Evidence;
@@ -208,6 +209,19 @@ impl Case {
             .undo_revert(self.workspace(), &self.turns[from], &repositories)
             .unwrap()
     }
+}
+
+fn linked_worktree(temp: tempfile::TempDir, ignored: &str) -> Case {
+    let case = Case::plain_in(temp);
+    std::fs::remove_dir_all(&case.app).unwrap();
+    let main = case.home.join("main");
+    write_file(&main, ".gitignore", ignored);
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "start"]);
+    let app = case.app.to_str().unwrap();
+    git(&main, &["worktree", "add", "-q", app]);
+    case
 }
 
 fn files(preview: &RevertPreview) -> Vec<(&str, FileChange, bool)> {
