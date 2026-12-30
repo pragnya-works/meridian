@@ -84,21 +84,17 @@ impl AppModel {
         if self.take_refresh(&thread_id, load_id).is_some() {
             return;
         }
-        let Some(pending) = self
+        if self
             .loading
             .take_if(|pending| pending.id == load_id && pending.thread_id == thread_id)
-        else {
+            .is_none()
+        {
             return;
-        };
-        if let Some(state) = &mut self.thread {
-            for event in &pending.events {
-                state.apply(event);
-            }
-            if self.connection != ConnectionState::Disconnected {
-                self.push_error(format!(
-                    "Couldn’t reload the thread. Select it again to retry. {message}"
-                ));
-            }
+        }
+        if self.thread.is_some() && self.connection != ConnectionState::Disconnected {
+            self.push_error(format!(
+                "Couldn’t reload the thread. Select it again to retry. {message}"
+            ));
         }
         self.load_error = Some(message);
     }

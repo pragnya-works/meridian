@@ -118,6 +118,55 @@ fn failed_undo_of_another_turn(stage: &mut Stage) -> ClientUpdate {
     }])
 }
 
+fn event_before_reload(stage: &mut Stage, command: OrchestrationCommand, expected: &str) {
+    let before = state(stage).clone();
+    reconnect(stage);
+    let commands = stage.window.state_mut().take_commands();
+    let load_id = commands
+        .iter()
+        .find_map(|command| match command {
+            ClientCommand::LoadThread { thread_id, load_id } if thread_id == &stage.thread.id => {
+                Some(*load_id)
+            }
+            _ => None,
+        })
+        .expect("reconnect must reload the selected thread");
+    let events = Orchestrator::decide(&before, &command, now())
+        .unwrap()
+        .events;
+    let updates = events
+        .into_iter()
+        .zip(1..)
+        .map(|(event, sequence)| meridian_store::StoredEvent { sequence, event })
+        .collect();
+    stage.apply(ClientUpdate::Events(updates));
+    assert!(stage.window.state().model.is_loading_thread());
+    assert_eq!(composer(stage), expected);
+    let after = state(stage).clone();
+    assert_ne!(after, before);
+    stage.apply(ClientUpdate::ThreadState {
+        thread_id: stage.thread.id.clone(),
+        load_id,
+        state: Box::new(before),
+    });
+    assert!(!stage.window.state().model.is_loading_thread());
+    assert_eq!(stage.window.state().model.thread.as_ref(), Some(&after));
+    assert_eq!(composer(stage), expected);
+}
+
+#[test]
+fn rewind_and_undo_events_reach_the_composer_before_the_reload_returns() {
+    let mut stage = Stage::new();
+    choose(&mut stage, "Rewind conversation");
+    let second = stage.runs[1].clone();
+    let rewind = rewinds(state(&mut stage), &second);
+    event_before_reload(&mut stage, rewind, "two");
+
+    stage.click_last("Undo rewind");
+    let undo = undo_command(&mut stage);
+    event_before_reload(&mut stage, undo, "");
+}
+
 #[test]
 fn a_rewind_saved_before_the_line_dropped_still_returns_the_message() {
     let mut stage = Stage::new();

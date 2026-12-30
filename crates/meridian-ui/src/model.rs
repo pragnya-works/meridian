@@ -358,14 +358,13 @@ impl AppModel {
         if self.selected_thread.as_ref() != Some(&event.thread_id) {
             return;
         }
+        if let Some(state) = &mut self.thread {
+            state.apply(&event);
+        }
         if let Some(pending) = &mut self.loading
             && pending.thread_id == event.thread_id
         {
             pending.events.push(event);
-            return;
-        }
-        if let Some(state) = &mut self.thread {
-            state.apply(&event);
         }
     }
 

@@ -73,6 +73,7 @@ fn a_failed_reload_keeps_the_thread_and_what_arrived_meanwhile() {
     model.apply(loaded(&fixture, first));
     let (_, reload) = load_of(&model.apply(ClientUpdate::ResyncRequired));
     model.apply(ClientUpdate::Events(fixture.assistant("while reloading")));
+    assert_eq!(model.thread.as_ref(), Some(&fixture.state));
 
     model.apply(failed(&thread_id, reload));
 
@@ -81,6 +82,25 @@ fn a_failed_reload_keeps_the_thread_and_what_arrived_meanwhile() {
     assert_eq!(shown.messages, fixture.state.messages);
     let (_, retried) = load_of(&model.select_thread(thread_id));
     assert_ne!(retried, reload);
+}
+
+#[test]
+fn replacing_an_inflight_reload_does_not_drop_visible_events_if_the_next_load_fails() {
+    let mut fixture = Fixture::new();
+    let mut model = AppModel::default();
+    model.apply(ClientUpdate::Events(fixture.create("hi")));
+    let (thread_id, first) = load_of(&model.select_thread(fixture.thread_id()));
+    model.apply(loaded(&fixture, first));
+    let (_, previous) = load_of(&model.reload_thread());
+    let stale = loaded(&fixture, previous);
+    model.apply(ClientUpdate::Events(
+        fixture.assistant("received before resync"),
+    ));
+    let (_, current) = load_of(&model.apply(ClientUpdate::ResyncRequired));
+    model.apply(stale);
+    assert!(model.is_loading_thread());
+    model.apply(failed(&thread_id, current));
+    assert_eq!(model.thread.as_ref(), Some(&fixture.state));
 }
 
 #[test]
