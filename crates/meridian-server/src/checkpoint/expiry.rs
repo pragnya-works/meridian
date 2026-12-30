@@ -1,0 +1,148 @@
+#[cfg(test)]
+mod tests;
+
+use super::staging::Base;
+use super::{CheckpointStore, compaction, locked};
+use chrono::{DateTime, Utc};
+use meridian_core::ids::ProjectId;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::ErrorKind;
+use std::path::Path;
+use std::time::Duration;
+
+const DAY: i64 = 24 * 60 * 60;
+const KEEP: Duration = Duration::from_secs(30 * DAY as u64);
+
+struct Commit {
+    at: i64,
+    parent: Option<String>,
+}
+
+impl CheckpointStore {
+    pub fn expire(&self, now: DateTime<Utc>) -> Result<(), String> {
+        let cutoff = cutoff(now, KEEP);
+        let mut failures = Vec::new();
+        for project_id in self.projects()? {
+            let lock = self.project_lock(&project_id);
+            let repositories = self.repositories(&project_id).unwrap_or_else(|error| {
+                failures.push(format!("{}: {error}", project_id.as_str()));
+                Vec::new()
+            });
+            for repo in repositories {
+                let _guard = locked(&lock);
+                if repo.join("HEAD").exists()
+                    && let Err(error) = release(&repo, cutoff)
+                {
+                    failures.push(format!("{}: {error}", repo.display()));
+                }
+            }
+            let _guard = locked(&lock);
+            self.tidy(&project_id);
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
+        }
+    }
+
+    fn projects(&self) -> Result<Vec<ProjectId>, String> {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut projects = Vec::new();
+        for entry in entries {
+            let name = entry.map_err(|error| error.to_string())?.file_name();
+            projects.extend(ProjectId::parse(name.to_string_lossy()).ok());
+        }
+        Ok(projects)
+    }
+}
+
+fn cutoff(now: DateTime<Utc>, keep: Duration) -> i64 {
+    now.timestamp().div_euclid(DAY) * DAY - keep.as_secs() as i64
+}
+
+fn release(repo: &Path, cutoff: i64) -> Result<(), String> {
+    let base = Base::bare(repo);
+    let tips = base.git_stdout(&["for-each-ref", "--format=%(objectname)"], false)?;
+    if tips.is_empty() {
+        return std::fs::remove_dir_all(repo).map_err(|error| error.to_string());
+    }
+    let history = ["log", "--all", "--no-show-signature", "--format=%H %ct %P"];
+    let commits = parse(&base.git_stdout(&history, false)?);
+    let listed = repo.join("shallow");
+    let before = match std::fs::read_to_string(&listed) {
+        Ok(before) => before.lines().map(str::to_owned).collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound => BTreeSet::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut after = boundaries(tips.lines(), &commits, cutoff);
+    after.extend(
+        before
+            .iter()
+            .filter(|id| commits.contains_key(*id))
+            .cloned(),
+    );
+    if after != before {
+        compaction::mark(repo);
+        write_boundaries(&listed, &after)?;
+    }
+    if compaction::is_due(repo)? {
+        compaction::compact(repo)?;
+    }
+    Ok(())
+}
+
+fn parse(history: &str) -> HashMap<String, Commit> {
+    history
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let id = fields.next()?.to_owned();
+            let at = fields.next()?.parse().ok()?;
+            let parent = fields.next().map(str::to_owned);
+            Some((id, Commit { at, parent }))
+        })
+        .collect()
+}
+
+fn boundaries<'a>(
+    tips: impl Iterator<Item = &'a str>,
+    commits: &'a HashMap<String, Commit>,
+    cutoff: i64,
+) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut needed = HashSet::new();
+    for tip in tips {
+        let mut at = tip;
+        while let Some(parent) = commits.get(at).and_then(|commit| commit.parent.as_deref()) {
+            needed.insert(at);
+            at = parent;
+            let Some(commit) = commits.get(at) else {
+                break;
+            };
+            if commit.at < cutoff {
+                if commit.parent.is_some() {
+                    found.insert(at.to_owned());
+                }
+                break;
+            }
+        }
+    }
+    found.retain(|id: &String| !needed.contains(id.as_str()));
+    found
+}
+
+fn write_boundaries(listed: &Path, ids: &BTreeSet<String>) -> Result<(), String> {
+    if ids.is_empty() {
+        return compaction::missing_is_fine(std::fs::remove_file(listed));
+    }
+    let next = listed.with_extension("next");
+    let text = ids.iter().map(|id| format!("{id}\n")).collect::<String>();
+    std::fs::write(&next, text)
+        .and_then(|()| std::fs::rename(&next, listed))
+        .map_err(|error| error.to_string())
+}

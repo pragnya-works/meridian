@@ -1,6 +1,7 @@
 mod compaction;
 mod elsewhere;
 pub mod evidence;
+mod expiry;
 mod files;
 mod history;
 mod patches;
@@ -336,7 +337,6 @@ impl CheckpointStore {
         let lock = self.project_lock(project_id);
         let _guard = locked(&lock);
         locked(&self.starts).remove(thread_id);
-        let project = self.root.join(project_id.as_str());
         let mut failures = vec![];
         for repo in self.repositories(project_id)? {
             let base = Base::bare(&repo);
@@ -364,6 +364,16 @@ impl CheckpointStore {
                 failures.push(format!("{}: {error}", repo.display()));
             }
         }
+        self.tidy(project_id);
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
+        }
+    }
+
+    fn tidy(&self, project_id: &ProjectId) {
+        let project = self.root.join(project_id.as_str());
         if let Ok(entries) = std::fs::read_dir(project.join("nested")) {
             for entry in entries.flatten() {
                 let _ = std::fs::remove_dir(entry.path());
@@ -371,11 +381,6 @@ impl CheckpointStore {
         }
         let _ = std::fs::remove_dir(project.join("nested"));
         let _ = std::fs::remove_dir(&project);
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("; "))
-        }
     }
 
     fn project_lock(&self, project_id: &ProjectId) -> Arc<Mutex<()>> {
