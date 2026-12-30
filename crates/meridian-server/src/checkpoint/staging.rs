@@ -336,6 +336,7 @@ impl Base {
             .args(["-c", "core.quotePath=false"])
             .args(["-c", "core.fsmonitor=false"])
             .args(["-c", "core.hooksPath=/dev/null"])
+            .args(["-c", "core.logAllRefUpdates=false"])
             .args(args)
             .env("GIT_AUTHOR_NAME", "Meridian")
             .env("GIT_AUTHOR_EMAIL", "meridian@localhost")

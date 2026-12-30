@@ -1,3 +1,4 @@
+mod compaction;
 mod elsewhere;
 pub mod evidence;
 mod files;
@@ -356,7 +357,7 @@ impl CheckpointStore {
                     if remaining.is_empty() {
                         std::fs::remove_dir_all(&repo).map_err(|e| e.to_string())
                     } else {
-                        base.git(&GC, false)
+                        compaction::compact(&repo)
                     }
                 });
             if let Err(error) = result {
