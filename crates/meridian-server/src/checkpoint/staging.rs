@@ -347,6 +347,9 @@ impl Base {
         for key in crate::git::SCRUBBED_ENV {
             command.env_remove(key);
         }
+        command
+            .env_remove("GIT_AUTHOR_DATE")
+            .env_remove("GIT_COMMITTER_DATE");
         if let Some(objects) = &self.objects {
             command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
         }
