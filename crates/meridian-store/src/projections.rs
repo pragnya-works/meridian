@@ -254,6 +254,23 @@ fn rows<T: DeserializeOwned>(
     Ok(found)
 }
 
+pub(super) fn revert_history(
+    connection: &Connection,
+    thread_id: &ThreadId,
+) -> StoreResult<(Vec<Run>, Vec<Checkpoint>)> {
+    let runs = rows(
+        connection,
+        "SELECT payload_json FROM projection_runs WHERE thread_id=?1 ORDER BY ordinal",
+        thread_id,
+    )?;
+    let checkpoints = rows(
+        connection,
+        "SELECT json_remove(payload_json,'$.diff') FROM projection_checkpoints WHERE thread_id=?1 ORDER BY ordinal",
+        thread_id,
+    )?;
+    Ok((runs, checkpoints))
+}
+
 pub(super) fn list_threads(connection: &Connection) -> StoreResult<Vec<Thread>> {
     let mut statement = connection
         .prepare("SELECT payload_json FROM projection_threads ORDER BY updated_at DESC")?;

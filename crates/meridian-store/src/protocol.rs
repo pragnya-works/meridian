@@ -1,6 +1,6 @@
 use super::{AttachmentUpgrade, MessageMatches};
 use chrono::{DateTime, Utc};
-use meridian_core::domain::{Attachment, Project, Thread, ThreadState};
+use meridian_core::domain::{Attachment, Checkpoint, Project, Run, Thread, ThreadState};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
     CommandDecision, DomainEvent, EffectIntent, OrchestrationCommand,
@@ -107,6 +107,10 @@ pub(super) enum StoreRequest {
     },
     ListThreads {
         reply: oneshot::Sender<StoreResult<Vec<Thread>>>,
+    },
+    RevertHistory {
+        thread_id: ThreadId,
+        reply: oneshot::Sender<StoreResult<(Vec<Run>, Vec<Checkpoint>)>>,
     },
     ArchivedBefore {
         cutoff: DateTime<Utc>,

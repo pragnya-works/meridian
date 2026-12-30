@@ -18,7 +18,7 @@ use deletion::{delete_project, forget_finished_effects};
 use effects::{
     claim_effects, complete_effect, has_running_effects, release_effect, requeue_running_effects,
 };
-use meridian_core::domain::{Attachment, Message, Project, Thread, ThreadState};
+use meridian_core::domain::{Attachment, Checkpoint, Message, Project, Run, Thread, ThreadState};
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::{
     CommandDecision, DomainEvent, DomainEventKind, OrchestrationCommand,
@@ -26,7 +26,7 @@ use meridian_core::orchestration::{
 use migrations::migrated;
 use projections::{
     archived_before, events_after, get_project, get_thread, list_projects, list_threads,
-    load_thread, upsert_project,
+    load_thread, revert_history, upsert_project,
 };
 pub use protocol::{AppendOutcome, OutboxEffect, StoreError, StoredEvent};
 use protocol::{StoreRequest, StoreResult};
@@ -148,6 +148,9 @@ impl Store {
                 }
                 StoreRequest::ListThreads { reply } => {
                     let _ = reply.send(list_threads(connection));
+                }
+                StoreRequest::RevertHistory { thread_id, reply } => {
+                    let _ = reply.send(revert_history(connection, &thread_id));
                 }
                 StoreRequest::ArchivedBefore {
                     cutoff,
@@ -310,6 +313,14 @@ impl Store {
 
     pub async fn list_threads(&self) -> StoreResult<Vec<Thread>> {
         self.send(|reply| StoreRequest::ListThreads { reply }).await
+    }
+
+    pub async fn revert_history(
+        &self,
+        thread_id: ThreadId,
+    ) -> StoreResult<(Vec<Run>, Vec<Checkpoint>)> {
+        self.send(|reply| StoreRequest::RevertHistory { thread_id, reply })
+            .await
     }
 
     pub async fn archived_before(
