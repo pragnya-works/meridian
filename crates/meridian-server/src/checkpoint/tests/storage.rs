@@ -71,3 +71,24 @@ fn a_deleted_thread_frees_its_snapshots_at_once() {
     assert!(!repo.join("shallow.lock").exists());
     assert!(!repo.join("objects/pack/.tmp-1-pack-left.pack").exists());
 }
+
+#[test]
+fn deleting_a_thread_leaves_alone_the_repositories_it_never_used() {
+    let case = Case::new(LIMITS);
+    case.write("a.txt", "one\n");
+    case.baseline();
+    let repo = shadow(&case);
+    let loose = || {
+        let dir = repo.to_str().unwrap();
+        let counted = git_in(&case.workspace, &["--git-dir", dir, "count-objects"]);
+        counted.split(' ').next().unwrap().parse::<u32>().unwrap()
+    };
+    let before = loose();
+    assert!(before > 0);
+
+    case.store
+        .delete_thread(&case.project, &ThreadId::new(), None)
+        .unwrap();
+
+    assert_eq!(loose(), before);
+}

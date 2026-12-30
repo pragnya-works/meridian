@@ -343,24 +343,7 @@ impl CheckpointStore {
             if let Some(worktree) = worktree_path {
                 let _ = std::fs::remove_file(index_path(&repo, worktree));
             }
-            let result = base
-                .git(&["update-ref", "-d", &own_reference(thread_id)], false)
-                .and_then(|()| {
-                    let elsewhere = format!("refs/elsewhere/{}/", thread_id.as_str());
-                    let args = ["for-each-ref", "--format=%(refname)", elsewhere.as_str()];
-                    for reference in base.git_stdout(&args, false)?.lines() {
-                        base.git(&["update-ref", "-d", reference], false)?;
-                    }
-                    base.git_stdout(&["for-each-ref", "--count=1"], false)
-                })
-                .and_then(|remaining| {
-                    if remaining.is_empty() {
-                        std::fs::remove_dir_all(&repo).map_err(|e| e.to_string())
-                    } else {
-                        compaction::compact(&repo)
-                    }
-                });
-            if let Err(error) = result {
+            if let Err(error) = release_thread(&base, thread_id) {
                 failures.push(format!("{}: {error}", repo.display()));
             }
         }
@@ -416,6 +399,29 @@ impl CheckpointStore {
             .join("nested")
             .join(stable_key(relative_workspace))
             .join("git")
+    }
+}
+
+fn release_thread(base: &Base, thread_id: &ThreadId) -> Result<(), String> {
+    let own = own_reference(thread_id);
+    let elsewhere = format!("refs/elsewhere/{}/", thread_id.as_str());
+    let args = ["for-each-ref", "--format=%(refname)", &own, &elsewhere];
+    let held = base.git_stdout(&args, false)?;
+    if !held.is_empty() {
+        compaction::mark(&base.repo);
+    }
+    for reference in held.lines() {
+        base.git(&["update-ref", "-d", reference], false)?;
+    }
+    if base
+        .git_stdout(&["for-each-ref", "--count=1"], false)?
+        .is_empty()
+    {
+        std::fs::remove_dir_all(&base.repo).map_err(|error| error.to_string())
+    } else if held.is_empty() {
+        Ok(())
+    } else {
+        compaction::compact(&base.repo)
     }
 }
 
