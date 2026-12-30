@@ -77,24 +77,14 @@ impl Shell {
                     terminal.observe(event);
                 }
             }
-            ClientUpdate::Connected => {
+            ClientUpdate::Connected | ClientUpdate::TerminalSyncRequired => {
                 for (thread_id, terminal) in &mut self.view.terminals {
                     if !terminal.running {
                         continue;
                     }
-                    terminal.reattach();
-                    let (rows, cols) = terminal.dimensions();
-                    self.outbox
-                        .push(ClientCommand::OpenTerminal(TerminalOpenInput {
-                            thread_id: thread_id.clone(),
-                            rows,
-                            cols,
-                        }));
-                }
-            }
-            ClientUpdate::TerminalSyncRequired => {
-                for (thread_id, terminal) in &mut self.view.terminals {
-                    if !terminal.running || !terminal.output_lost() {
+                    if matches!(update, ClientUpdate::Connected) {
+                        terminal.reattach();
+                    } else if !terminal.output_lost() {
                         continue;
                     }
                     let (rows, cols) = terminal.dimensions();
@@ -128,6 +118,14 @@ impl Shell {
             _ => {}
         }
         if matches!(update, ClientUpdate::Disconnected) {
+            self.outbox.retain(|command| {
+                !matches!(
+                    command,
+                    ClientCommand::OpenTerminal(_)
+                        | ClientCommand::TerminalInput(_)
+                        | ClientCommand::ResizeTerminal(_)
+                )
+            });
             self.view.branches.clear();
             let mut restored = false;
             for (message_id, message) in std::mem::take(&mut self.view.pending_messages) {

@@ -11,6 +11,30 @@ use meridian_ui::client::{ClientCommand, ClientUpdate};
 use meridian_ui::shell::Shell;
 
 #[test]
+fn failed_reload_keeps_the_thread_visible_and_retryable_after_dismissal() {
+    let (mut shell, _, thread) = shell_with_thread("Retry");
+    let [ClientCommand::LoadThread { load_id, .. }] = shell.model.reload_thread()[..] else {
+        panic!("expected a reload");
+    };
+    shell.apply(ClientUpdate::ThreadLoadFailed {
+        thread_id: thread.id.clone(),
+        load_id,
+        message: "invalid response".into(),
+    });
+    shell.model.dismiss_error(0);
+    let mut harness = harness(shell);
+    harness.run();
+    harness.get_by_label("This thread may be out of date.");
+    harness.get_by_label("Try again").click();
+    steps(&mut harness, 3);
+    assert!(harness.state().model.thread.is_some());
+    assert!(harness.query_by_label("Try again").is_none());
+    assert!(harness.state_mut().take_commands().iter().any(|command|
+        matches!(command, ClientCommand::LoadThread { thread_id, load_id: retry } if thread_id == &thread.id && *retry != load_id)
+    ));
+}
+
+#[test]
 fn existing_thread_shows_and_keeps_its_worktree() {
     let (mut shell, _, mut thread) = shell_with_thread("Existing thread");
     thread.model_selection.provider_instance_id = "claude".into();

@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 const MAX_MESSAGE_BYTES: u64 = 16 * 1024 * 1024;
+#[cfg(unix)]
+const MAX_HOST_REPLY_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(crate) struct Lines<R> {
     reader: BufReader<R>,
@@ -20,7 +22,7 @@ impl<R: AsyncRead + Unpin> Lines<R> {
     #[cfg(unix)]
     pub(crate) fn from_host(reader: R) -> Self {
         Self {
-            limit: u64::MAX,
+            limit: MAX_HOST_REPLY_BYTES,
             ..Self::new(reader)
         }
     }
@@ -80,7 +82,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn requests_are_bounded_and_replies_from_the_host_are_not() {
+    async fn host_replies_have_a_larger_finite_limit_than_requests() {
         let limit = usize::try_from(MAX_MESSAGE_BYTES).unwrap();
         let mut line = vec![b'x'; limit];
         line[limit - 1] = b'\n';
@@ -91,5 +93,9 @@ mod tests {
             read(Lines::from_host(line.as_slice())).await,
             Some(limit + 1)
         );
+        let mut host = Lines::from_host(line.as_slice());
+        assert_eq!(host.limit, 256 * 1024 * 1024);
+        host.limit = MAX_MESSAGE_BYTES;
+        assert_eq!(read(host).await, None);
     }
 }

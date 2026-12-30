@@ -74,6 +74,15 @@ fn a_thread_far_past_every_old_size_limit_opens() {
         .map(String::len)
         .sum();
     assert!(bytes > PAST_EVERY_OLD_LIMIT, "{bytes}");
+    let commands = harness.model.select_thread(live.beta.clone());
+    harness.send(commands);
+    harness.wait_until("the next small thread on the same connection", |model| {
+        model
+            .thread
+            .as_ref()
+            .and_then(|state| state.thread.as_ref())
+            .is_some_and(|thread| thread.id == live.beta)
+    });
     assert_eq!(harness.model.connection, ConnectionState::Connected);
     assert!(
         harness.model.errors.is_empty(),

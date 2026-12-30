@@ -140,6 +140,7 @@ pub enum ClientUpdate {
     ResyncRequired,
     ProviderChanged(String),
     Disconnected,
+    ResponseTooLarge,
     ThreadActivity {
         thread_id: ThreadId,
         load_id: u64,

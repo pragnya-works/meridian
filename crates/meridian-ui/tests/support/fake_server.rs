@@ -7,6 +7,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 pub enum Reply {
     Send(Value),
+    Oversized,
     HangUp,
 }
 
@@ -72,6 +73,11 @@ async fn connection(mut stream: TcpStream, requests: mpsc::UnboundedSender<Reque
                 Some(Reply::Send(value)) => {
                     let text = value.to_string().into();
                     socket.send(Message::Text(text)).await.unwrap();
+                }
+                Some(Reply::Oversized) => {
+                    let bytes = 128_u64 * 1024 * 1024 + 1;
+                    socket.get_mut().write_all(&[0x81, 127]).await.unwrap();
+                    socket.get_mut().write_all(&bytes.to_be_bytes()).await.unwrap();
                 }
                 Some(Reply::HangUp) | None => return,
             }

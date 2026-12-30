@@ -84,6 +84,9 @@ impl Drop for UiClient {
     }
 }
 
+pub(crate) const REMOTE_REPLY_TOO_LARGE: &str =
+    "The remote server sent more than 128 MiB. Open this thread locally.";
+
 const UPDATE_BACKLOG: usize = 256;
 
 #[derive(Clone)]

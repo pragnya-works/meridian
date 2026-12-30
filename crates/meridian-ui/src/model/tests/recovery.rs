@@ -140,6 +140,45 @@ fn busy_in_background(fixture: &mut Fixture) -> (AppModel, u64) {
 }
 
 #[test]
+fn an_interrupted_load_stops_waiting_and_retries_on_reconnect() {
+    let mut fixture = Fixture::new();
+    let mut model = AppModel::default();
+    model.apply(ClientUpdate::Events(fixture.create("go")));
+    let (_, first) = load_of(&model.select_thread(fixture.thread_id()));
+    model.apply(ClientUpdate::Disconnected);
+    assert!(!model.is_loading_thread());
+    assert!(model.load_error().is_some());
+    let (_, retry) = load_of(&model.apply(ClientUpdate::Connected));
+    model.apply(loaded(&fixture, first));
+    assert!(model.thread.is_none());
+    model.apply(loaded(&fixture, retry));
+    assert!(model.load_error().is_none());
+    assert!(model.thread.is_some());
+}
+
+#[test]
+fn failed_or_superseded_refreshes_release_their_event_buffers() {
+    let mut background = Fixture::new();
+    let (mut model, first) = busy_in_background(&mut background);
+    let id = background.thread_id();
+    let second = asked_about(&model.apply(ClientUpdate::ResyncRequired), &id);
+    model.apply(failed(&id, first));
+    assert_eq!(model.refreshing[&id].id, second);
+    model.apply(failed(&id, second));
+    assert!(model.refreshing.is_empty());
+    assert_eq!(model.thread_status(&id), ThreadStatus::Working);
+    assert_eq!(model.load_error(), None);
+    let third = asked_about(&model.apply(ClientUpdate::ResyncRequired), &id);
+    let (_, selected) = load_of(&model.select_thread(id.clone()));
+    assert!(model.refreshing.is_empty());
+    let running = background.state.clone();
+    background.finish();
+    model.apply(loaded(&background, selected));
+    model.apply(activity_of(&background, third, running));
+    assert_eq!(model.thread_status(&id), ThreadStatus::Idle);
+}
+
+#[test]
 fn only_the_newest_answer_about_a_background_thread_counts() {
     let mut background = Fixture::new();
     let (mut model, first) = busy_in_background(&mut background);

@@ -1,6 +1,8 @@
 use super::protocol::ClientCommand;
 use super::{Connection, Notifier};
 use futures_util::SinkExt;
+use meridian_core::ids::ThreadId;
+use std::collections::HashSet;
 use std::convert::Infallible;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_tungstenite::tungstenite::{Error, Message};
@@ -9,7 +11,7 @@ const OFFLINE: &str = "Meridian is disconnected. Try again once it has reconnect
 
 pub(super) async fn while_offline<F: Future>(
     commands: &mut tokio_mpsc::UnboundedReceiver<ClientCommand>,
-    deferred: &mut Vec<ClientCommand>,
+    deferred: &mut HashSet<ThreadId>,
     notifier: &Notifier,
     work: F,
 ) -> Option<F::Output> {
@@ -19,7 +21,7 @@ pub(super) async fn while_offline<F: Future>(
             output = &mut work => return Some(output),
             command = commands.recv() => match command {
                 None | Some(ClientCommand::Shutdown) => return None,
-                Some(command @ ClientCommand::CloseTerminal(_)) => deferred.push(command),
+                Some(ClientCommand::CloseTerminal(input)) => { deferred.insert(input.thread_id); }
                 Some(
                     ClientCommand::Refresh
                     | ClientCommand::TerminalInput(_)

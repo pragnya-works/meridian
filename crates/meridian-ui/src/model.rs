@@ -1,5 +1,6 @@
 mod activity;
 mod catalogs;
+mod loading;
 #[cfg(test)]
 mod tests;
 
@@ -50,6 +51,7 @@ pub struct AppModel {
     loading: Option<PendingLoad>,
     refreshing: HashMap<ThreadId, PendingLoad>,
     load_error: Option<String>,
+    oversized_reply: bool,
     next_load_id: u64,
     activity: HashMap<ThreadId, Activity>,
     deleted: HashSet<ThreadId>,
@@ -72,6 +74,7 @@ impl Default for AppModel {
             loading: None,
             refreshing: HashMap::new(),
             load_error: None,
+            oversized_reply: false,
             next_load_id: 1,
             activity: HashMap::new(),
             deleted: HashSet::new(),
@@ -94,10 +97,26 @@ impl AppModel {
                 self.listing = Some(HashMap::new());
                 if returning {
                     self.models.clear();
-                    return self.catch_up();
+                    if !std::mem::take(&mut self.oversized_reply) {
+                        return self.catch_up();
+                    }
                 }
             }
-            ClientUpdate::Disconnected => self.connection = ConnectionState::Disconnected,
+            ClientUpdate::ResponseTooLarge => self.oversized_reply = true,
+            ClientUpdate::Disconnected => {
+                self.connection = ConnectionState::Disconnected;
+                self.refreshing.clear();
+                if let Some(load) = &self.loading {
+                    self.fail_load(
+                        load.thread_id.clone(),
+                        load.id,
+                        "The connection was lost while opening this thread.".into(),
+                    );
+                }
+                if self.oversized_reply && self.selected_thread.is_some() {
+                    self.load_error = Some(crate::client::REMOTE_REPLY_TOO_LARGE.into());
+                }
+            }
             ClientUpdate::Error(error)
             | ClientUpdate::ProjectCreationFailed { message: error, .. }
             | ClientUpdate::ProjectDeletionFailed { message: error, .. } => self.push_error(error),
@@ -231,25 +250,6 @@ impl AppModel {
         vec![]
     }
 
-    pub fn select_thread(&mut self, thread_id: ThreadId) -> Vec<ClientCommand> {
-        if self.selected_thread.as_ref() == Some(&thread_id) && self.load_error.is_none() {
-            return vec![];
-        }
-        if let Some(thread) = self.threads.iter().find(|thread| thread.id == thread_id) {
-            self.selected_project = Some(thread.project_id.clone());
-        }
-        self.selected_thread = Some(thread_id.clone());
-        self.thread = None;
-        self.begin_load(thread_id)
-    }
-
-    pub fn clear_thread_selection(&mut self) {
-        self.selected_thread = None;
-        self.thread = None;
-        self.loading = None;
-        self.load_error = None;
-    }
-
     pub fn select_project(&mut self, project_id: ProjectId) {
         self.selected_project = Some(project_id);
     }
@@ -280,21 +280,6 @@ impl AppModel {
                 .thread
                 .as_ref()
                 .is_some_and(|state| !state.is_reverting())
-    }
-
-    pub fn is_loading_thread(&self) -> bool {
-        self.loading.is_some()
-    }
-
-    pub fn load_error(&self) -> Option<&str> {
-        self.load_error.as_deref()
-    }
-
-    pub fn reload_thread(&mut self) -> Vec<ClientCommand> {
-        match self.selected_thread.clone() {
-            Some(thread_id) => self.begin_load(thread_id),
-            None => vec![],
-        }
     }
 
     pub fn thread_status(&self, thread_id: &ThreadId) -> ThreadStatus {
@@ -340,54 +325,6 @@ impl AppModel {
         if self.errors.len() > MAX_ERRORS {
             self.errors.remove(0);
         }
-    }
-
-    fn begin_load(&mut self, thread_id: ThreadId) -> Vec<ClientCommand> {
-        let load_id = self.next_load_id;
-        self.next_load_id += 1;
-        self.load_error = None;
-        self.loading = Some(PendingLoad {
-            thread_id: thread_id.clone(),
-            id: load_id,
-            events: vec![],
-        });
-        vec![ClientCommand::LoadThread { thread_id, load_id }]
-    }
-
-    fn finish_load(&mut self, thread_id: ThreadId, load_id: u64, mut state: ThreadState) {
-        let Some(pending) = self
-            .loading
-            .take_if(|pending| pending.id == load_id && pending.thread_id == thread_id)
-        else {
-            return;
-        };
-        if self.deleted.contains(&thread_id) {
-            return;
-        }
-        for event in &pending.events {
-            state.apply(event);
-        }
-        self.activity
-            .insert(thread_id, Activity::from_state(&state));
-        self.thread = Some(state);
-    }
-
-    fn fail_load(&mut self, thread_id: ThreadId, load_id: u64, message: String) {
-        let Some(pending) = self
-            .loading
-            .take_if(|pending| pending.id == load_id && pending.thread_id == thread_id)
-        else {
-            return;
-        };
-        if let Some(state) = &mut self.thread {
-            for event in &pending.events {
-                state.apply(event);
-            }
-            self.push_error(format!(
-                "Couldn’t reload the thread. Select it again to retry. {message}"
-            ));
-        }
-        self.load_error = Some(message);
     }
 
     fn apply_event(&mut self, event: DomainEvent) {

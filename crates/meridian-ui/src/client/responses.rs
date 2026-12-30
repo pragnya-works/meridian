@@ -66,6 +66,7 @@ where
             Some(error) => Err(error.message),
             None => Ok(result.unwrap_or(Value::Null)),
         };
+        let background = matches!(pending, Pending::Activity(..));
         match (pending, result) {
             (Pending::TerminalOpen(thread_id), result) => {
                 notifier.send(ClientUpdate::TerminalOpened {
@@ -241,8 +242,16 @@ where
                     result: result.map(drop),
                 });
             }
-            (Pending::Thread(thread_id, load_id), result) => {
+            (
+                Pending::Thread(thread_id, load_id) | Pending::Activity(thread_id, load_id),
+                result,
+            ) => {
                 notifier.send(match result.and_then(decode) {
+                    Ok(state) if background => ClientUpdate::ThreadActivity {
+                        thread_id,
+                        load_id,
+                        state: Box::new(state),
+                    },
                     Ok(state) => ClientUpdate::ThreadState {
                         thread_id,
                         load_id,
@@ -269,15 +278,6 @@ where
                     notifier.send(ClientUpdate::ProviderChanged(provider_instance_id.clone()));
                 }
             }
-            (ref pending @ Pending::Activity(ref thread_id, load_id), Ok(value)) => {
-                let update = |state| ClientUpdate::ThreadActivity {
-                    thread_id: thread_id.clone(),
-                    load_id,
-                    state: Box::new(state),
-                };
-                pending.deliver(value, update, notifier);
-            }
-            (Pending::Activity(..), Err(_)) => {}
             (pending, Err(message)) => pending.report(message, notifier),
             (Pending::ProjectCreated(project_id), Ok(_)) => {
                 self.call(

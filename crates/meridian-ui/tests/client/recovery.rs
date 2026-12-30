@@ -112,7 +112,19 @@ fn work_done_offline_is_answered_and_terminals_follow_the_reconnect() {
     let proxy = through(&mut live);
     live.desktop.open("Alpha thread", &live.alpha);
     open_live_terminal(&mut live.desktop);
+    assert!(
+        live.desktop
+            .window
+            .get_by_label("Terminal output")
+            .is_focused()
+    );
     disconnect(&mut live.desktop, &proxy);
+    assert!(
+        live.desktop
+            .window
+            .get_by_label("Terminal output")
+            .is_focused()
+    );
 
     let message_id = MessageId::new();
     live.desktop.client.send(ClientCommand::SendMessage {
@@ -131,6 +143,12 @@ fn work_done_offline_is_answered_and_terminals_follow_the_reconnect() {
         matches!(update, ClientUpdate::TerminalOpened { result: Ok(_), .. })
     });
     live.desktop.window.get_by_label("Live");
+    assert!(
+        live.desktop
+            .window
+            .get_by_label("Terminal output")
+            .is_focused()
+    );
     terminal_type(&mut live.desktop, "printf 'back-%s\\n' online");
     terminal_key(&mut live.desktop, egui::Key::Enter);
     wait_for_terminal_text(&mut live.desktop, "back-online");
@@ -230,6 +248,44 @@ fn next_request(
         .await
         .unwrap_or_else(|_| panic!("no {method} request"))
     })
+}
+
+#[test]
+fn an_oversized_remote_reply_does_not_trap_the_desktop_in_a_reload_loop() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (url, mut requests) = runtime.block_on(fake_server::serve());
+    let mut harness = Harness {
+        client: UiClient::connect(
+            url.replace("127.0.0.1", "localhost"),
+            TOKEN.to_owned(),
+            Arc::new(|| {}),
+        ),
+        model: AppModel::default(),
+    };
+    harness.wait_until("initial connection", |model| {
+        model.connection == ConnectionState::Connected
+    });
+    let commands = harness.model.select_thread(ThreadId::new());
+    harness.send(commands);
+    let request = next_request(&runtime, &mut requests, "thread.get");
+    request.replies.send(Reply::Oversized).unwrap();
+    harness.wait_until("oversize refusal", |model| {
+        model.connection == ConnectionState::Disconnected
+    });
+    assert!(harness.model.load_error().unwrap().contains("128 MiB"));
+    harness.wait_until("reconnect", |model| {
+        model.connection == ConnectionState::Connected
+    });
+    assert!(!harness.model.is_loading_thread());
+    let commands = harness.model.select_thread(ThreadId::new());
+    harness.send(commands);
+    let request = next_request(&runtime, &mut requests, "thread.get");
+    request
+        .replies
+        .send(answer(&request.id, json!(ThreadState::default())))
+        .unwrap();
+    harness.wait_until("a smaller thread", |model| model.thread.is_some());
+    assert!(harness.model.load_error().is_none());
 }
 
 #[test]

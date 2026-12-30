@@ -76,6 +76,7 @@ impl Activity {
 
 impl AppModel {
     pub(super) fn catch_up(&mut self) -> Vec<ClientCommand> {
+        self.refreshing.clear();
         let selected = self.selected_thread.as_ref();
         let busy = self
             .activity
@@ -101,26 +102,32 @@ impl AppModel {
         commands
     }
 
+    pub(super) fn take_refresh(
+        &mut self,
+        thread_id: &ThreadId,
+        load_id: u64,
+    ) -> Option<PendingLoad> {
+        if self
+            .refreshing
+            .get(thread_id)
+            .is_none_or(|pending| pending.id != load_id)
+        {
+            return None;
+        }
+        self.refreshing.remove(thread_id)
+    }
+
     pub(super) fn finish_activity(
         &mut self,
         thread_id: ThreadId,
         load_id: u64,
         state: &ThreadState,
     ) {
-        if self
-            .refreshing
-            .get(&thread_id)
-            .is_none_or(|pending| pending.id != load_id)
-        {
+        let Some(pending) = self.take_refresh(&thread_id, load_id) else {
             return;
-        }
+        };
         let mut activity = Activity::from_state(state);
-        for event in self
-            .refreshing
-            .remove(&thread_id)
-            .into_iter()
-            .flat_map(|pending| pending.events)
-        {
+        for event in pending.events {
             activity.observe(&event);
         }
         self.activity.insert(thread_id, activity);

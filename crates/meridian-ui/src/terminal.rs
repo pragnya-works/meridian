@@ -117,6 +117,7 @@ impl Terminal {
 
     pub fn reattach(&mut self) {
         self.attached = None;
+        self.stale = false;
     }
 
     pub fn output_lost(&mut self) -> bool {

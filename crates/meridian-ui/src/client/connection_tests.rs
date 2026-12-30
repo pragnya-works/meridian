@@ -17,6 +17,7 @@ async fn a_request_is_sent_up_to_the_server_limit_and_held_back_one_byte_past_it
         .to_string()
         .len();
     for (text, sent) in [
+        (fits - 1, vec![MAX_REQUEST_BYTES - 1, next]),
         (fits, vec![MAX_REQUEST_BYTES, next]),
         (fits + 1, vec![next]),
     ] {

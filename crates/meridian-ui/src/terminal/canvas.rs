@@ -31,7 +31,11 @@ impl Terminal {
             rect.min,
             vec2(f32::from(cols) * cell.x, f32::from(rows) * cell.y),
         );
-        let response = ui.allocate_rect(surface, Sense::click_and_drag());
+        let response = ui.interact(
+            surface,
+            ui.make_persistent_id("terminal-output"),
+            Sense::click_and_drag(),
+        );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Terminal, true, "Terminal output")
         });
@@ -65,7 +69,7 @@ impl Terminal {
         if focused {
             self.keyboard(ui, &mut input);
         }
-        if self.running {
+        if self.running && connected {
             actions.append(&mut input);
         }
         if !connected {

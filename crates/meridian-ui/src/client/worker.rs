@@ -1,10 +1,12 @@
-use super::endpoints::{is_private_endpoint, issue_ticket, normalize_ws_url};
+use super::endpoints::{is_loopback, is_private_endpoint, issue_ticket, normalize_ws_url};
 use super::offline::while_offline;
 use super::protocol::{AgentChange, ClientCommand, ClientUpdate};
 use super::{Connection, Notifier};
 use crate::attachments::SelectedAttachment;
 use futures_util::{SinkExt, StreamExt};
+use meridian_core::ids::ThreadId;
 use meridian_server::attachments::{AttachmentUpload, LIMITS, MAX_FILES, MAX_MESSAGE_BYTES};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc as tokio_mpsc;
@@ -16,6 +18,7 @@ const FIRST_RETRY: Duration = Duration::from_millis(250);
 const SLOWEST_RETRY: Duration = Duration::from_secs(10);
 const STEADY: Duration = Duration::from_secs(30);
 const CONNECT_DEADLINE: Duration = Duration::from_secs(15);
+const MAX_REMOTE_REPLY: usize = 128 * 1024 * 1024;
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -27,7 +30,7 @@ pub(super) async fn client_worker(
 ) {
     let private_connection =
         reqwest::Url::parse(&server_url).is_ok_and(|url| is_private_endpoint(&url));
-    let mut deferred = Vec::new();
+    let mut deferred = HashSet::new();
     let mut retry = FIRST_RETRY;
     let mut first = true;
     loop {
@@ -76,10 +79,12 @@ async fn connect(server_url: &str, master_token: &str) -> Result<Socket, String>
     let attempt = async {
         let ticket = issue_ticket(server_url, master_token).await?;
         let ws_url = format!("{}/ws?ticket={ticket}", normalize_ws_url(server_url));
-        let unlimited = WebSocketConfig::default()
-            .max_message_size(None)
-            .max_frame_size(None);
-        connect_async_with_config(ws_url, Some(unlimited), false)
+        let local = reqwest::Url::parse(server_url).is_ok_and(|url| is_loopback(&url));
+        let limit = (!local).then_some(MAX_REMOTE_REPLY);
+        let config = WebSocketConfig::default()
+            .max_message_size(limit)
+            .max_frame_size(limit);
+        connect_async_with_config(ws_url, Some(config), false)
             .await
             .map(|(socket, _)| socket)
             .map_err(|error| format!("websocket connect failed: {error}"))
@@ -92,7 +97,7 @@ async fn connect(server_url: &str, master_token: &str) -> Result<Socket, String>
 async fn session(
     socket: Socket,
     private_connection: bool,
-    deferred: &mut Vec<ClientCommand>,
+    deferred: &mut HashSet<ThreadId>,
     commands: &mut tokio_mpsc::UnboundedReceiver<ClientCommand>,
     notifier: &Notifier,
 ) -> Result<(), String> {
@@ -100,9 +105,12 @@ async fn session(
     let mut connection = Connection::new(sink);
     notifier.send(ClientUpdate::Connected);
     connection.refresh().await?;
-    for command in deferred.iter() {
+    for thread_id in deferred.iter() {
+        let command = ClientCommand::CloseTerminal(meridian_server::terminal::TerminalCloseInput {
+            thread_id: thread_id.clone(),
+        });
         connection
-            .execute(command.clone(), private_connection, notifier)
+            .execute(command, private_connection, notifier)
             .await?;
     }
     deferred.clear();
@@ -123,7 +131,13 @@ async fn session(
                 let Some(message) = message else {
                     return Err("The server closed the connection.".to_owned());
                 };
-                let message = message.map_err(|error| format!("websocket read failed: {error}"))?;
+                let message = message.map_err(|error| {
+                    if matches!(error, tokio_tungstenite::tungstenite::Error::Capacity(_)) {
+                        notifier.send(ClientUpdate::ResponseTooLarge);
+                        return super::REMOTE_REPLY_TOO_LARGE.into();
+                    }
+                    format!("websocket read failed: {error}")
+                })?;
                 if let Message::Text(text) = message {
                     connection.receive(&text, notifier).await?;
                 }

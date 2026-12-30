@@ -242,6 +242,18 @@ impl Shell {
         let can_fork = self.can_fork();
         let can_rewind = self.can_rewind();
         CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
+            if self.model.thread.is_some() && self.model.load_error().is_some() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("This thread may be out of date.")
+                            .font(theme::body(13.0))
+                            .color(theme::text_muted()),
+                    );
+                    if widgets::button(ui, ButtonKind::Secondary, None, "Try again").clicked() {
+                        self.outbox.extend(self.model.reload_thread());
+                    }
+                });
+            }
             let Some(state) = self.model.thread.as_ref() else {
                 let Some(error) = self.model.load_error() else {
                     ui.centered_and_justified(|ui| {
