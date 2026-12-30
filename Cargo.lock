@@ -1183,6 +1183,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-mermaid"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c2242351bf45f2104310fafd4eb945725107766fe08f9e9ab53642c4cf1816b"
+dependencies = [
+ "egui",
+ "js-sys",
+]
+
+[[package]]
 name = "egui-wgpu"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2699,6 +2709,7 @@ dependencies = [
  "chrono",
  "eframe",
  "egui",
+ "egui-mermaid",
  "egui_commonmark",
  "egui_extras",
  "egui_kittest",

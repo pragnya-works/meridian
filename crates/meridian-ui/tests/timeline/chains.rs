@@ -187,6 +187,7 @@ fn a_terminal_code_block_does_not_inflate_the_chain_gap() {
         })
         .fold(egui::Rect::NOTHING, |outer, rect| outer.union(rect));
     assert!(code.is_finite(), "the terminal code panel renders");
+    assert!(code.width() < 220.0, "short snippet stretched to {code:?}");
     let tool = harness
         .get_by_role_and_label(Role::Button, "Command: ls ./")
         .rect();
@@ -215,7 +216,7 @@ fn a_terminal_table_does_not_inflate_the_chain_gap() {
             egui::Shape::Rect(rect)
                 if rect.stroke.width == 1.0
                     && rect.stroke.color == meridian_ui::theme::border()
-                    && rect.rect.width() > 500.0 =>
+                    && rect.rect.height() > 40.0 =>
             {
                 Some(rect.rect)
             }
@@ -223,6 +224,7 @@ fn a_terminal_table_does_not_inflate_the_chain_gap() {
         })
         .fold(egui::Rect::NOTHING, |outer, rect| outer.union(rect));
     assert!(table.is_finite(), "the terminal table renders");
+    assert!(table.width() < 220.0, "short table stretched to {table:?}");
     let tool = harness
         .get_by_role_and_label(Role::Button, "Command: ls ./")
         .rect();

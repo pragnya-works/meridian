@@ -33,7 +33,7 @@ fn items_keep_their_task_code_and_nested_lists() {
     assert_eq!(items[0].task, Some(true));
     assert!(matches!(
         items[0].nodes.as_slice(),
-        [Node::Text(_), Node::Block(Block::Code { text, .. }), Node::List(None, _)]
-            if text == "ls\n"
+        [Node::Text(_), Node::Block(Block::Code(code)), Node::List(None, _)]
+            if code.text == "ls\n"
     ));
 }

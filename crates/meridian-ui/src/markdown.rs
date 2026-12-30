@@ -1,10 +1,12 @@
+mod code;
+use code::code_panel;
+mod mermaid;
 mod prose;
 #[cfg(test)]
 mod tests;
 
-use crate::widgets::{self, Icon};
 use crate::{selection, theme};
-use egui::{Align, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Align, Frame, Layout, Sense, Stroke, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use prose::{Look, Run, Span};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -15,11 +17,29 @@ use std::sync::Arc;
 struct CodeBlocks;
 
 enum Block {
-    Code {
-        language: Option<String>,
-        text: String,
-    },
+    Code(Code),
     Table(Table),
+}
+
+struct Code {
+    language: Option<String>,
+    text: String,
+    diagram: bool,
+}
+
+impl Code {
+    fn new(kind: &CodeBlockKind<'_>, span: &str) -> Self {
+        let language = match kind {
+            CodeBlockKind::Fenced(info) => info.split_whitespace().next().map(str::to_owned),
+            CodeBlockKind::Indented => None,
+        };
+        let diagram = mermaid::fenced(language.as_deref(), span);
+        Self {
+            language,
+            text: String::new(),
+            diagram,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -136,19 +156,14 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
                 }
                 Event::Start(Tag::CodeBlock(kind)) => {
                     let indented = matches!(kind, CodeBlockKind::Indented);
-                    let language = match kind {
-                        CodeBlockKind::Fenced(info) => {
-                            info.split_whitespace().next().map(str::to_owned)
-                        }
-                        CodeBlockKind::Indented => None,
-                    };
-                    code = Some((span, indented, language, String::new()));
+                    let block = Code::new(&kind, &source[span.clone()]);
+                    code = Some((span, indented, block));
                 }
-                Event::Text(text) if let Some((_, _, _, block)) = &mut code => {
-                    block.push_str(&text);
+                Event::Text(text) if let Some((_, _, block)) = &mut code => {
+                    block.text.push_str(&text);
                 }
                 Event::End(TagEnd::CodeBlock)
-                    if let Some((span, indented, language, text)) = code.take() =>
+                    if let Some((span, indented, block)) = code.take() =>
                 {
                     let mut start = span.start;
                     if indented {
@@ -157,7 +172,7 @@ impl egui::cache::ComputerMut<&str, Option<Arc<Document>>> for CodeBlocks {
                             start = line;
                         }
                     }
-                    replace(start, span.end, Block::Code { language, text }, &mut blocks);
+                    replace(start, span.end, Block::Code(block), &mut blocks);
                 }
                 _ => {}
             }
@@ -222,15 +237,7 @@ pub(crate) fn show(
                     let adjacent = document.adjacent[index];
                     let terminal = document.terminal[index];
                     ui.push_id(("code-block", index), |ui| match block {
-                        Block::Code { language, text } => {
-                            code_panel(
-                                ui,
-                                language.as_deref().unwrap_or(""),
-                                text,
-                                adjacent,
-                                terminal,
-                            );
-                        }
+                        Block::Code(code) => code_panel(ui, code, adjacent, terminal),
                         Block::Table(table) => table_panel(ui, table, adjacent, terminal),
                     });
                 } else {
@@ -273,73 +280,6 @@ fn is_web(url: &str) -> bool {
     url.split_once("://").is_some_and(|(scheme, _)| {
         scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
     })
-}
-
-const CODE_HEADER: f32 = 36.0;
-
-fn code_panel(ui: &mut Ui, language: &str, text: &str, adjacent: bool, terminal: bool) {
-    let text = text.strip_suffix('\n').unwrap_or(text);
-    let width = ui.available_width();
-    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
-        Frame::new()
-            .fill(ui.visuals().faint_bg_color)
-            .corner_radius(theme::RADIUS_LG)
-            .show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                code_header(ui, language, text);
-                Frame::new()
-                    .inner_margin(Margin {
-                        left: 14,
-                        right: 14,
-                        top: 0,
-                        bottom: 12,
-                    })
-                    .show(ui, |ui| {
-                        let mut job = widgets::code_job(
-                            ui,
-                            text,
-                            Some(language),
-                            egui::TextStyle::Monospace.resolve(ui.style()),
-                            theme::text(),
-                        );
-                        job.wrap.max_width = ui.available_width();
-                        for section in &mut job.sections {
-                            section.format.line_height =
-                                Some((section.format.font_id.size * 1.5).round());
-                        }
-                        selection::text(ui, ui.make_persistent_id("code"), job);
-                    });
-            });
-        block_break(ui, adjacent, terminal);
-    });
-}
-
-fn code_header(ui: &mut Ui, language: &str, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CODE_HEADER), Sense::hover());
-    let inset = (CODE_HEADER - 24.0) / 2.0;
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(egui::Rect::from_min_max(
-                rect.min + vec2(14.0, 0.0),
-                rect.max - vec2(inset, 0.0),
-            ))
-            .layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            let id = ui.make_persistent_id("copy");
-            widgets::copy_label_button(ui, id, text, "Copy code", "Code copied");
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                widgets::icon(ui, Icon::Code, widgets::ICON_INLINE, theme::text_faint());
-                widgets::truncated(
-                    ui,
-                    RichText::new(language_label(language))
-                        .font(theme::medium(12.0))
-                        .color(theme::text_muted()),
-                );
-            });
-        },
-    );
 }
 
 fn block_break(ui: &mut Ui, adjacent: bool, terminal: bool) {
@@ -394,6 +334,7 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool, terminal: bool) {
         .map(|width| width + CELL_X * 2.0)
         .collect::<Vec<_>>();
     let total = widths.iter().sum::<f32>();
+    let width = width.min(total + 2.0);
     ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
         Frame::new()
             .stroke(Stroke::new(1.0, theme::border()))
@@ -405,7 +346,7 @@ fn table_panel(ui: &mut Ui, table: &Table, adjacent: bool, terminal: bool) {
                     .auto_shrink([true, true])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                        let row_width = total.max(ui.available_width());
+                        let row_width = total;
                         let cells = std::iter::once(&table.header).chain(&table.rows);
                         for (index, (cells, runs)) in cells.zip(&runs).enumerate() {
                             if cells.is_empty() {
@@ -473,6 +414,7 @@ fn language_label(language: &str) -> &str {
         "json" => "JSON",
         "yaml" | "yml" => "YAML",
         "toml" => "TOML",
+        lang if lang.eq_ignore_ascii_case("mermaid") => "Mermaid",
         other => other,
     }
 }

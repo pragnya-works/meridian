@@ -292,3 +292,146 @@ fn narration_copy_reveals_on_hover_focus_and_feedback_without_moving_text() {
     view.get_by_label("Copied");
     assert!(visible(&view));
 }
+
+fn reply_view(message: &'static str) -> Harness<'static, ThreadState> {
+    use meridian_core::domain::{RunStatus, TurnItemKind, TurnItemStatus};
+
+    chain_harness(
+        RunStatus::Completed,
+        vec![(
+            1,
+            TurnItemKind::AssistantMessage,
+            TurnItemStatus::Completed,
+            None,
+            Some(message),
+        )],
+    )
+}
+
+#[test]
+fn mermaid_tracks_the_palette_and_keeps_source_and_copy_available() {
+    use egui::{OutputCommand, Shape};
+    use meridian_ui::theme;
+
+    let mut view = reply_view(
+        "## Architecture\n\n```Mermaid\nflowchart TD\nA[Desktop] --> B[Server]\nB --> C[Store]\n```",
+    );
+    for palette in [theme::MERIDIAN_DARK, theme::MERIDIAN_LIGHT] {
+        theme::apply(&view.ctx, &palette);
+        view.step();
+        let label = |name: &str| {
+            view.output()
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(t) if t.galley.job.text == name => {
+                        assert_eq!(t.galley.job.sections[0].format.color, palette.text_strong);
+                        Some(t.pos.y)
+                    }
+                    _ => None,
+                })
+                .expect("diagram label")
+        };
+        assert!(label("Desktop") < label("Server") && label("Server") < label("Store"));
+        assert!(view.output().shapes.iter().any(|entry| matches!(&entry.shape, Shape::Path(path) if path.closed && path.fill == palette.raised)));
+    }
+    view.get_by_label("Copy code").click();
+    view.step();
+    assert!(
+        view.output()
+            .platform_output
+            .commands
+            .contains(&OutputCommand::CopyText(
+                "flowchart TD\nA[Desktop] --> B[Server]\nB --> C[Store]".into()
+            ))
+    );
+    view.get_by_label("Show Mermaid source").click();
+    view.step();
+    view.step();
+    view.get_by_label_contains("A[Desktop]");
+    view.get_by_label("Show diagram").click();
+    view.step();
+    view.step();
+    view.get_by_label("Show Mermaid source");
+    assert!(view.query_by_label_contains("A[Desktop]").is_none());
+}
+
+#[test]
+fn mermaid_waits_for_its_closing_fence_and_falls_back_to_code() {
+    use meridian_core::domain::TurnItemStatus;
+    let mut view = reply_view("~~~mermaid\ngraph LR; A-->B\n");
+    view.state_mut().turn_items[0].status = TurnItemStatus::Streaming;
+    view.step();
+    view.get_by_label_contains("A-->B");
+    view.state_mut().turn_items[0]
+        .text
+        .as_mut()
+        .unwrap()
+        .push_str("~~~");
+    view.step();
+    view.get_by_label("Show Mermaid source");
+    for text in [
+        "```mermaid\nflowchart LR\nA -->\n```",
+        "```mermaid\nunknown\nA-->B\n```",
+        "```rust\nflowchart LR\nA-->B\n```",
+    ] {
+        view.state_mut().turn_items[0].text = Some(text.into());
+        view.step();
+        view.get_by_label("Copy code");
+        view.get_by_label_contains("-->");
+        assert!(view.query_by_label("Show Mermaid source").is_none());
+    }
+}
+
+#[test]
+fn mermaid_also_renders_in_commonmark_and_sequence_diagrams() {
+    let view = reply_view(
+        "A note[^1]\n\n```mermaid\nsequenceDiagram\nClient->>Server: Ping\n```\n\n[^1]: Note",
+    );
+    view.get_by_label("Show Mermaid source");
+    assert!(
+        view.output()
+            .shapes
+            .iter()
+            .any(|entry| matches!(&entry.shape,egui::Shape::Text(t) if t.galley.job.text=="Ping"))
+    );
+}
+
+#[test]
+fn streaming_panels_fit_their_content_and_stay_inside_the_window() {
+    use meridian_core::domain::TurnItemStatus;
+    let mut view = reply_view("```mermaid\ngraph LR\nA --> B\n```");
+    let panel = |view: &Harness<'_, ThreadState>| {
+        let copy = view.get_by_label("Copy code").rect();
+        view.output()
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == meridian_ui::theme::surface() && r.rect.contains_rect(copy) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("code header inside panel")
+    };
+    assert!(panel(&view).width() < 300.0);
+    view.state_mut().turn_items[0].status = TurnItemStatus::Streaming;
+    view.state_mut().turn_items[0].text = Some("```sh\necho".into());
+    view.step();
+    let small = panel(&view);
+    assert!(small.width() < 220.0);
+    view.state_mut().turn_items[0]
+        .text
+        .as_mut()
+        .unwrap()
+        .push_str(&"x".repeat(200));
+    view.step();
+    let wide = panel(&view);
+    assert!(wide.width() > 550.0 && wide.right() <= 650.0);
+    view.set_size(egui::vec2(280.0, 500.0));
+    view.step();
+    let narrow = panel(&view);
+    assert!(narrow.right() <= 280.0 && narrow.height() > wide.height());
+}

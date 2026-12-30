@@ -82,10 +82,31 @@ pub(super) enum Node {
 }
 
 pub(super) fn parse(source: &str, options: Options) -> Option<Vec<Node>> {
-    nodes(&mut Parser::new_ext(source, options), 0).map(|(nodes, _)| nodes)
+    let mut events = Events {
+        parser: Parser::new_ext(source, options).into_offset_iter(),
+        source,
+        span: "",
+    };
+    nodes(&mut events, 0).map(|(nodes, _)| nodes)
 }
 
-fn nodes(events: &mut Parser<'_>, depth: usize) -> Option<(Vec<Node>, Option<bool>)> {
+struct Events<'a> {
+    parser: pulldown_cmark::OffsetIter<'a>,
+    source: &'a str,
+    span: &'a str,
+}
+
+impl<'a> Iterator for Events<'a> {
+    type Item = Event<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (event, span) = self.parser.next()?;
+        self.span = &self.source[span];
+        Some(event)
+    }
+}
+
+fn nodes(events: &mut Events<'_>, depth: usize) -> Option<(Vec<Node>, Option<bool>)> {
     if depth > MAX_DEPTH {
         return None;
     }
@@ -120,7 +141,7 @@ fn nodes(events: &mut Parser<'_>, depth: usize) -> Option<(Vec<Node>, Option<boo
     Some((out, task))
 }
 
-fn node(events: &mut Parser<'_>, start: Event<'_>, depth: usize) -> Option<Node> {
+fn node(events: &mut Events<'_>, start: Event<'_>, depth: usize) -> Option<Node> {
     Some(match start {
         Event::Start(Tag::Heading { level, .. }) => Node::Heading(level as u8, inline(events)?.0),
         Event::Start(Tag::List(start)) => Node::List(start, items(events, depth)?),
@@ -132,7 +153,7 @@ fn node(events: &mut Parser<'_>, start: Event<'_>, depth: usize) -> Option<Node>
     })
 }
 
-fn items(events: &mut Parser<'_>, depth: usize) -> Option<Vec<Item>> {
+fn items(events: &mut Events<'_>, depth: usize) -> Option<Vec<Item>> {
     let mut items = Vec::new();
     while let Some(Event::Start(Tag::Item)) = events.next() {
         let (nodes, task) = nodes(events, depth + 1)?;
@@ -141,26 +162,22 @@ fn items(events: &mut Parser<'_>, depth: usize) -> Option<Vec<Item>> {
     Some(items)
 }
 
-fn quoted(events: &mut Parser<'_>, depth: usize) -> Option<Node> {
+fn quoted(events: &mut Events<'_>, depth: usize) -> Option<Node> {
     let (nodes, _) = nodes(events, depth + 1)?;
     let alert = matches!(nodes.first(), Some(Node::Text(spans))
         if spans.first().is_some_and(|span| span.text.starts_with('[')));
     (!alert).then_some(Node::Quote(nodes))
 }
 
-fn code(events: &mut Parser<'_>, kind: &CodeBlockKind<'_>) -> Block {
-    let language = match kind {
-        CodeBlockKind::Fenced(info) => info.split_whitespace().next().map(str::to_owned),
-        CodeBlockKind::Indented => None,
-    };
-    let mut text = String::new();
+fn code(events: &mut Events<'_>, kind: &CodeBlockKind<'_>) -> Block {
+    let mut code = super::Code::new(kind, events.span);
     while let Some(Event::Text(line)) = events.next() {
-        text.push_str(&line);
+        code.text.push_str(&line);
     }
-    Block::Code { language, text }
+    Block::Code(code)
 }
 
-fn table(events: &mut Parser<'_>, alignments: Vec<Alignment>) -> Option<Block> {
+fn table(events: &mut Events<'_>, alignments: Vec<Alignment>) -> Option<Block> {
     let mut table = TableBuilder::new(alignments);
     for event in events {
         match event {
@@ -172,7 +189,7 @@ fn table(events: &mut Parser<'_>, alignments: Vec<Alignment>) -> Option<Block> {
     Some(Block::Table(table.table))
 }
 
-fn inline(events: &mut Parser<'_>) -> Option<(Vec<Span>, Option<bool>)> {
+fn inline(events: &mut Events<'_>) -> Option<(Vec<Span>, Option<bool>)> {
     let mut content = Inline::default();
     let mut task = None;
     for event in events {
@@ -268,9 +285,7 @@ fn show_nodes(ui: &mut Ui, nodes: &[Node], kind: Type, in_item: bool) {
                     Stroke::new(1.0, theme::border()),
                 );
             }
-            Node::Block(Block::Code { language, text }) => {
-                code_panel(ui, language.as_deref().unwrap_or(""), text, false, true);
-            }
+            Node::Block(Block::Code(code)) => code_panel(ui, code, false, true),
             Node::Block(Block::Table(table)) => table_panel(ui, table, false, true),
         });
     }

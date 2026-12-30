@@ -15,6 +15,7 @@ base64.workspace = true
 chrono.workspace = true
 eframe.workspace = true
 egui.workspace = true
+egui-mermaid = { version = "=0.1.6", default-features = false }
 egui_extras = { version = "0.37", features = ["svg"] }
 egui_commonmark.workspace = true
 flate2.workspace = true

@@ -26,7 +26,7 @@ fn code_markers_preserve_markdown_around_open_and_nested_blocks() {
         .blocks
         .iter()
         .filter_map(|block| match block {
-            Block::Code { text, .. } => Some(text.as_str()),
+            Block::Code(code) => Some(code.text.as_str()),
             Block::Table(_) => None,
         })
         .collect::<Vec<_>>();
