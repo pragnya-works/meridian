@@ -135,11 +135,14 @@ impl Runtime {
     async fn with_workspace_effects(
         store: Store,
         providers: ProviderRegistry,
-        workspace_effects: WorkspaceEffects,
+        mut workspace_effects: WorkspaceEffects,
         custom_models: Option<Arc<custom_models::CustomModels>>,
         agents: Option<Arc<agents::Agents>>,
     ) -> RuntimeResult<Self> {
         let (lifetime, shutdown) = watch::channel(());
+        workspace_effects.checkpoints = workspace_effects
+            .checkpoints
+            .map(|checkpoints| checkpoints.stopping_with(shutdown.clone()));
         let database_lock = DatabaseLock::acquire(&store, shutdown.clone()).await?;
         let attachment_cache = Arc::new(
             AttachmentCache::new(store.attachment_cache_path()).map_err(|_| {

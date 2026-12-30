@@ -16,9 +16,10 @@ const WEEK: Duration = Duration::from_secs(7 * DAY as u64);
 const ONE_DAY: Duration = Duration::from_secs(DAY as u64);
 const LOOSE_OBJECTS: u64 = 1000;
 
-struct Orphans<'a> {
-    live: &'a HashSet<ThreadId>,
-    before: i64,
+struct Retained<'a> {
+    live: &'a HashMap<ThreadId, Vec<String>>,
+    commits: HashSet<&'a str>,
+    orphaned_before: i64,
 }
 
 struct Commit {
@@ -27,19 +28,27 @@ struct Commit {
 }
 
 impl CheckpointStore {
-    pub fn expire(&self, now: DateTime<Utc>, live: &HashSet<ThreadId>) -> Result<(), String> {
+    pub fn expire(
+        &self,
+        now: DateTime<Utc>,
+        live: &HashMap<ThreadId, Vec<String>>,
+    ) -> Result<(), String> {
         let mut failures = BTreeSet::new();
         let expired = cutoff(now, KEEP);
-        let orphans = Orphans {
+        let retained = Retained {
             live,
-            before: expired,
+            commits: live.values().flatten().map(String::as_str).collect(),
+            orphaned_before: expired,
         };
-        self.release_all(expired, LOOSE_OBJECTS, &orphans, &mut failures)?;
+        self.release_all(expired, LOOSE_OBJECTS, &retained, &mut failures)?;
         for tighter in [expired, cutoff(now, WEEK), cutoff(now, ONE_DAY), i64::MAX] {
-            if bytes_in(&self.root) <= self.limits.stored_bytes {
+            if self.stopped() || bytes_in(&self.root) <= self.limits.stored_bytes {
                 break;
             }
-            self.release_all(tighter, 1, &orphans, &mut failures)?;
+            self.release_all(tighter, 1, &retained, &mut failures)?;
+        }
+        if self.stopped() {
+            return Ok(());
         }
         if bytes_in(&self.root) > self.limits.stored_bytes {
             tracing::warn!("the latest snapshots alone are over the size limit");
@@ -55,7 +64,7 @@ impl CheckpointStore {
         &self,
         cutoff: i64,
         loose_limit: u64,
-        orphans: &Orphans<'_>,
+        retained: &Retained<'_>,
         failures: &mut BTreeSet<String>,
     ) -> Result<(), String> {
         for project_id in self.projects()? {
@@ -66,14 +75,53 @@ impl CheckpointStore {
             });
             for repo in repositories {
                 let _guard = locked(&lock);
-                if repo.join("HEAD").exists()
-                    && let Err(error) = release(&repo, cutoff, loose_limit, orphans)
+                if !self.stopped()
+                    && repo.join("HEAD").exists()
+                    && let Err(error) = self.release(&repo, cutoff, loose_limit, retained)
                 {
                     failures.insert(format!("{}: {error}", repo.display()));
                 }
             }
             let _guard = locked(&lock);
             self.tidy(&project_id);
+        }
+        Ok(())
+    }
+
+    fn release(
+        &self,
+        repo: &Path,
+        cutoff: i64,
+        loose_limit: u64,
+        retained: &Retained<'_>,
+    ) -> Result<(), String> {
+        let base = Base::bare(repo);
+        retained.forget_orphans(&base)?;
+        let tips = base.git_stdout(&["for-each-ref", "--format=%(objectname)"], false)?;
+        if tips.is_empty() {
+            return std::fs::remove_dir_all(repo).map_err(|error| error.to_string());
+        }
+        let history = ["log", "--all", "--no-show-signature", "--format=%H %ct %P"];
+        let commits = parse(&base.git_stdout(&history, false)?);
+        let listed = repo.join("shallow");
+        let before = match std::fs::read_to_string(&listed) {
+            Ok(before) => before.lines().map(str::to_owned).collect(),
+            Err(error) if error.kind() == ErrorKind::NotFound => BTreeSet::new(),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut after = boundaries(tips.lines(), &commits, cutoff, &retained.commits);
+        after.extend(
+            before
+                .iter()
+                .filter(|id| commits.contains_key(*id))
+                .cloned(),
+        );
+        if after != before {
+            compaction::mark(repo);
+            write_boundaries(&listed, &after)?;
+        }
+        if compaction::is_due(repo, loose_limit)? {
+            compaction::compact(repo, &|| self.stopped())?;
         }
         Ok(())
     }
@@ -97,13 +145,13 @@ fn cutoff(now: DateTime<Utc>, keep: Duration) -> i64 {
     now.timestamp().div_euclid(DAY) * DAY - keep.as_secs() as i64
 }
 
-impl Orphans<'_> {
-    fn forget(&self, base: &Base) -> Result<(), String> {
+impl Retained<'_> {
+    fn forget_orphans(&self, base: &Base) -> Result<(), String> {
         let refs = ["for-each-ref", "--format=%(refname) %(committerdate:unix)"];
         for line in base.git_stdout(&refs, false)?.lines() {
             if let Some((name, at)) = line.split_once(' ')
-                && at.parse::<i64>().is_ok_and(|at| at < self.before)
-                && owner(name).is_some_and(|thread| !self.live.contains(&thread))
+                && at.parse::<i64>().is_ok_and(|at| at < self.orphaned_before)
+                && owner(name).is_some_and(|thread| !self.live.contains_key(&thread))
             {
                 compaction::mark(&base.repo);
                 base.git(&["update-ref", "-d", name], false)?;
@@ -122,43 +170,6 @@ fn owner(reference: &str) -> Option<ThreadId> {
             .next()?,
     };
     ThreadId::parse(id).ok()
-}
-
-fn release(
-    repo: &Path,
-    cutoff: i64,
-    loose_limit: u64,
-    orphans: &Orphans<'_>,
-) -> Result<(), String> {
-    let base = Base::bare(repo);
-    orphans.forget(&base)?;
-    let tips = base.git_stdout(&["for-each-ref", "--format=%(objectname)"], false)?;
-    if tips.is_empty() {
-        return std::fs::remove_dir_all(repo).map_err(|error| error.to_string());
-    }
-    let history = ["log", "--all", "--no-show-signature", "--format=%H %ct %P"];
-    let commits = parse(&base.git_stdout(&history, false)?);
-    let listed = repo.join("shallow");
-    let before = match std::fs::read_to_string(&listed) {
-        Ok(before) => before.lines().map(str::to_owned).collect(),
-        Err(error) if error.kind() == ErrorKind::NotFound => BTreeSet::new(),
-        Err(error) => return Err(error.to_string()),
-    };
-    let mut after = boundaries(tips.lines(), &commits, cutoff);
-    after.extend(
-        before
-            .iter()
-            .filter(|id| commits.contains_key(*id))
-            .cloned(),
-    );
-    if after != before {
-        compaction::mark(repo);
-        write_boundaries(&listed, &after)?;
-    }
-    if compaction::is_due(repo, loose_limit)? {
-        compaction::compact(repo)?;
-    }
-    Ok(())
 }
 
 fn bytes_in(folder: &Path) -> u64 {
@@ -188,14 +199,26 @@ fn parse(history: &str) -> HashMap<String, Commit> {
         .collect()
 }
 
+fn lineage<'a>(
+    tip: &'a str,
+    commits: &'a HashMap<String, Commit>,
+) -> impl Iterator<Item = &'a str> {
+    std::iter::successors(Some(tip), move |id| commits.get(*id)?.parent.as_deref())
+}
+
 fn boundaries<'a>(
     tips: impl Iterator<Item = &'a str>,
     commits: &'a HashMap<String, Commit>,
     cutoff: i64,
+    wanted: &HashSet<&str>,
 ) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let mut needed = HashSet::new();
     for tip in tips {
+        let floor = lineage(tip, commits)
+            .filter(|id| wanted.contains(*id))
+            .last();
+        let mut free = floor.is_none_or(|floor| floor == tip);
         let mut at = tip;
         while let Some(parent) = commits.get(at).and_then(|commit| commit.parent.as_deref()) {
             needed.insert(at);
@@ -203,7 +226,8 @@ fn boundaries<'a>(
             let Some(commit) = commits.get(at) else {
                 break;
             };
-            if commit.at < cutoff {
+            free |= floor == Some(at);
+            if free && commit.at < cutoff {
                 if commit.parent.is_some() {
                     found.insert(at.to_owned());
                 }

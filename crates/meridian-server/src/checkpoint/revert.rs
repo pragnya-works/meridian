@@ -165,8 +165,7 @@ impl CheckpointStore {
         let mut work = Vec::new();
         for repository in repositories {
             let store = Base::bare(&self.repository(workspace.project_id, &repository.key));
-            let changes = changes(&store, &repository.before, &repository.after)
-                .map_err(|_| GONE.to_owned())?;
+            let changes = changes(&store, &repository.before, &repository.after)?;
             work.push((repository, store, changes));
         }
         let mut applied = Applied::default();

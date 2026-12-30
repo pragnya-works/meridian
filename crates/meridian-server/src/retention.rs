@@ -4,11 +4,11 @@ use crate::error::{RuntimeError, RuntimeResult};
 use crate::terminal::TerminalService;
 use crate::worktree;
 use chrono::{DateTime, Utc};
-use meridian_core::domain::Thread;
+use meridian_core::domain::{Thread, ThreadState};
 use meridian_core::ids::CommandId;
 use meridian_core::orchestration::{CommandRejection, OrchestrationCommand};
 use meridian_store::Store;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -50,11 +50,17 @@ impl RetentionSweep {
         let Some(checkpoints) = self.workspace_effects.checkpoints.clone() else {
             return Ok(());
         };
-        let threads = self.store.list_threads().await?;
-        let live = threads
-            .into_iter()
-            .map(|thread| thread.id)
-            .collect::<HashSet<_>>();
+        let mut live = HashMap::new();
+        for thread in self.store.list_threads().await? {
+            let (runs, turns) = self.store.revert_history(thread.id.clone()).await?;
+            let mut state = ThreadState {
+                runs,
+                checkpoints: turns,
+                ..ThreadState::default()
+            };
+            state.settle_rewound();
+            live.insert(thread.id, state.kept_snapshots());
+        }
         let database = self.database.clone();
         let expired = tokio::task::spawn_blocking(move || {
             let expired = checkpoints.expire(now, &live);

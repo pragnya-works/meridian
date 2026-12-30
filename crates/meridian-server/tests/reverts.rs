@@ -403,11 +403,12 @@ async fn clients_preview_revert_and_undo_over_the_websocket() {
 }
 
 #[tokio::test]
-async fn old_snapshots_expire_and_the_latest_turn_can_still_be_taken_back() {
+async fn old_snapshots_expire_and_the_last_change_can_still_be_taken_back() {
     let app = App::new().await;
     let thread = app.thread(false).await;
     let first = app.turn(&thread, json!({"a.txt": "two\n"})).await;
     let latest = app.turn(&thread, json!({"a.txt": "three\n"})).await;
+    app.turn(&thread, json!({})).await;
 
     let later = Utc::now() + chrono::Days::new(31);
     app.runtime.expire_snapshots(later).await.unwrap();

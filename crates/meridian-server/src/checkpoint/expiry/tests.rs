@@ -1,7 +1,7 @@
 use super::{Commit, DAY, KEEP, boundaries, cutoff, owner, parse};
 use chrono::{TimeZone, Utc};
 use meridian_core::ids::ThreadId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn chain(times: &[i64]) -> HashMap<String, Commit> {
     let lines = times
@@ -16,7 +16,17 @@ fn chain(times: &[i64]) -> HashMap<String, Commit> {
 }
 
 fn cut(commits: &HashMap<String, Commit>, tips: &[&str], at: i64) -> Vec<String> {
-    boundaries(tips.iter().copied(), commits, at)
+    cut_keeping(commits, tips, at, &[])
+}
+
+fn cut_keeping(
+    commits: &HashMap<String, Commit>,
+    tips: &[&str],
+    at: i64,
+    wanted: &[&str],
+) -> Vec<String> {
+    let wanted = wanted.iter().copied().collect::<HashSet<_>>();
+    boundaries(tips.iter().copied(), commits, at, &wanted)
         .into_iter()
         .collect()
 }
@@ -49,6 +59,16 @@ fn a_commit_another_ref_still_reads_past_is_not_a_boundary() {
     assert_eq!(cut(&commits, &["c5"], 10), ["c3"]);
     assert_eq!(cut(&commits, &["c3"], 10), ["c2"]);
     assert_eq!(cut(&commits, &["c5", "c3"], 10), ["c2"]);
+}
+
+#[test]
+fn nothing_is_cut_above_a_commit_that_is_still_wanted() {
+    let commits = chain(&[1, 2, 3, 4, 5]);
+    assert_eq!(cut_keeping(&commits, &["c4"], 100, &["c1"]), ["c1"]);
+    assert_eq!(cut_keeping(&commits, &["c4"], 100, &["c2", "c3"]), ["c2"]);
+    assert_eq!(cut_keeping(&commits, &["c4"], 100, &["c4"]), ["c3"]);
+    assert_eq!(cut_keeping(&commits, &["c4"], 100, &["elsewhere"]), ["c3"]);
+    assert!(cut_keeping(&commits, &["c4"], 100, &["c0"]).is_empty());
 }
 
 #[test]

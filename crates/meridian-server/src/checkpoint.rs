@@ -5,6 +5,7 @@ mod expiry;
 mod files;
 mod history;
 mod patches;
+mod release;
 pub mod revert;
 mod snapshot;
 mod staging;
@@ -24,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
+use tokio::sync::watch;
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const GC: [&str; 5] = ["-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"];
@@ -58,6 +60,8 @@ pub struct CheckpointStore {
     root: PathBuf,
     project_locks: Arc<Mutex<HashMap<ProjectId, Arc<Mutex<()>>>>>,
     starts: Arc<Mutex<HashMap<ThreadId, (RunId, Start)>>>,
+    deletions: release::Deletions,
+    shutdown: Option<watch::Receiver<()>>,
     limits: Limits,
 }
 
@@ -67,8 +71,21 @@ impl CheckpointStore {
             root: root.into(),
             project_locks: Arc::default(),
             starts: Arc::default(),
+            deletions: Arc::default(),
+            shutdown: None,
             limits: LIMITS,
         }
+    }
+
+    pub(crate) fn stopping_with(mut self, shutdown: watch::Receiver<()>) -> Self {
+        self.shutdown = Some(shutdown);
+        self
+    }
+
+    fn stopped(&self) -> bool {
+        self.shutdown
+            .as_ref()
+            .is_some_and(|alive| alive.has_changed().is_err())
     }
 
     pub fn capture(&self, turn: &Turn<'_>) -> CheckpointCapture {
@@ -235,7 +252,7 @@ impl CheckpointStore {
                 if since.is_none_or(|since| origin(&repository.path, since).is_none()) {
                     continue;
                 }
-                if let Err(error) = self.forget_repository(turn, &repository) {
+                if let Err(error) = self.retire_repository(turn, &repository) {
                     report(&error);
                     continue;
                 }
@@ -320,52 +337,6 @@ impl CheckpointStore {
                 .is_ok()
     }
 
-    fn forget_repository(&self, turn: &Turn<'_>, repository: &Repository) -> Result<(), String> {
-        let reference = elsewhere_reference(turn.thread_id, &repository.path.to_string_lossy());
-        for repo in self.repositories(turn.project_id)? {
-            Base::bare(&repo).git(&["update-ref", "-d", &reference], false)?;
-        }
-        Ok(())
-    }
-
-    pub fn delete_thread(
-        &self,
-        project_id: &ProjectId,
-        thread_id: &ThreadId,
-        worktree_path: Option<&str>,
-    ) -> Result<(), String> {
-        let lock = self.project_lock(project_id);
-        let _guard = locked(&lock);
-        locked(&self.starts).remove(thread_id);
-        let mut failures = vec![];
-        for repo in self.repositories(project_id)? {
-            let base = Base::bare(&repo);
-            if let Some(worktree) = worktree_path {
-                let _ = std::fs::remove_file(index_path(&repo, worktree));
-            }
-            if let Err(error) = release_thread(&base, thread_id) {
-                failures.push(format!("{}: {error}", repo.display()));
-            }
-        }
-        self.tidy(project_id);
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("; "))
-        }
-    }
-
-    fn tidy(&self, project_id: &ProjectId) {
-        let project = self.root.join(project_id.as_str());
-        if let Ok(entries) = std::fs::read_dir(project.join("nested")) {
-            for entry in entries.flatten() {
-                let _ = std::fs::remove_dir(entry.path());
-            }
-        }
-        let _ = std::fs::remove_dir(project.join("nested"));
-        let _ = std::fs::remove_dir(&project);
-    }
-
     fn project_lock(&self, project_id: &ProjectId) -> Arc<Mutex<()>> {
         locked(&self.project_locks)
             .entry(project_id.clone())
@@ -399,29 +370,6 @@ impl CheckpointStore {
             .join("nested")
             .join(stable_key(relative_workspace))
             .join("git")
-    }
-}
-
-fn release_thread(base: &Base, thread_id: &ThreadId) -> Result<(), String> {
-    let own = own_reference(thread_id);
-    let elsewhere = format!("refs/elsewhere/{}/", thread_id.as_str());
-    let args = ["for-each-ref", "--format=%(refname)", &own, &elsewhere];
-    let held = base.git_stdout(&args, false)?;
-    if !held.is_empty() {
-        compaction::mark(&base.repo);
-    }
-    for reference in held.lines() {
-        base.git(&["update-ref", "-d", reference], false)?;
-    }
-    if base
-        .git_stdout(&["for-each-ref", "--count=1"], false)?
-        .is_empty()
-    {
-        std::fs::remove_dir_all(&base.repo).map_err(|error| error.to_string())
-    } else if held.is_empty() {
-        Ok(())
-    } else {
-        compaction::compact(&base.repo)
     }
 }
 
