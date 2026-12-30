@@ -12,6 +12,9 @@ use std::time::Duration;
 
 const DAY: i64 = 24 * 60 * 60;
 const KEEP: Duration = Duration::from_secs(30 * DAY as u64);
+const WEEK: Duration = Duration::from_secs(7 * DAY as u64);
+const ONE_DAY: Duration = Duration::from_secs(DAY as u64);
+const LOOSE_OBJECTS: u64 = 1000;
 
 struct Commit {
     at: i64,
@@ -20,30 +23,49 @@ struct Commit {
 
 impl CheckpointStore {
     pub fn expire(&self, now: DateTime<Utc>) -> Result<(), String> {
-        let cutoff = cutoff(now, KEEP);
-        let mut failures = Vec::new();
+        let mut failures = BTreeSet::new();
+        let expired = cutoff(now, KEEP);
+        self.release_all(expired, LOOSE_OBJECTS, &mut failures)?;
+        for tighter in [expired, cutoff(now, WEEK), cutoff(now, ONE_DAY), i64::MAX] {
+            if bytes_in(&self.root) <= self.limits.stored_bytes {
+                break;
+            }
+            self.release_all(tighter, 1, &mut failures)?;
+        }
+        if bytes_in(&self.root) > self.limits.stored_bytes {
+            tracing::warn!("the latest snapshots alone are over the size limit");
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(Vec::from_iter(failures).join("; "))
+        }
+    }
+
+    fn release_all(
+        &self,
+        cutoff: i64,
+        loose_limit: u64,
+        failures: &mut BTreeSet<String>,
+    ) -> Result<(), String> {
         for project_id in self.projects()? {
             let lock = self.project_lock(&project_id);
             let repositories = self.repositories(&project_id).unwrap_or_else(|error| {
-                failures.push(format!("{}: {error}", project_id.as_str()));
+                failures.insert(format!("{}: {error}", project_id.as_str()));
                 Vec::new()
             });
             for repo in repositories {
                 let _guard = locked(&lock);
                 if repo.join("HEAD").exists()
-                    && let Err(error) = release(&repo, cutoff)
+                    && let Err(error) = release(&repo, cutoff, loose_limit)
                 {
-                    failures.push(format!("{}: {error}", repo.display()));
+                    failures.insert(format!("{}: {error}", repo.display()));
                 }
             }
             let _guard = locked(&lock);
             self.tidy(&project_id);
         }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("; "))
-        }
+        Ok(())
     }
 
     fn projects(&self) -> Result<Vec<ProjectId>, String> {
@@ -65,7 +87,7 @@ fn cutoff(now: DateTime<Utc>, keep: Duration) -> i64 {
     now.timestamp().div_euclid(DAY) * DAY - keep.as_secs() as i64
 }
 
-fn release(repo: &Path, cutoff: i64) -> Result<(), String> {
+fn release(repo: &Path, cutoff: i64, loose_limit: u64) -> Result<(), String> {
     let base = Base::bare(repo);
     let tips = base.git_stdout(&["for-each-ref", "--format=%(objectname)"], false)?;
     if tips.is_empty() {
@@ -90,10 +112,24 @@ fn release(repo: &Path, cutoff: i64) -> Result<(), String> {
         compaction::mark(repo);
         write_boundaries(&listed, &after)?;
     }
-    if compaction::is_due(repo)? {
+    if compaction::is_due(repo, loose_limit)? {
         compaction::compact(repo)?;
     }
     Ok(())
+}
+
+fn bytes_in(folder: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.metadata() {
+            Ok(metadata) if metadata.is_dir() => bytes_in(&entry.path()),
+            Ok(metadata) => metadata.len(),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 fn parse(history: &str) -> HashMap<String, Commit> {

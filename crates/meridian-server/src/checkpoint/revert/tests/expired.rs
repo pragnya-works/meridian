@@ -54,3 +54,32 @@ fn turns_go_on_being_recorded_after_old_ones_expire() {
     assert_eq!(case.read("a.txt"), "four\n");
     assert_eq!(case.read("b.txt"), "seen only by a review\n");
 }
+
+#[test]
+fn over_the_size_limit_only_the_latest_turn_keeps_its_snapshots() {
+    let mut case = three_turns();
+    case.store.limits.stored_bytes = 1;
+    expire_in(&case, 0);
+    expire_in(&case, 0);
+    let refused = refusal(&case, 1);
+    assert!(refused.contains("snapshots"), "{refused}");
+    assert_eq!(files(&case.preview(2)), [("a.txt", Restore, false)]);
+}
+
+#[test]
+fn packing_comes_before_dropping_history_to_get_under_the_limit() {
+    let mut case = Case::new();
+    let mut seed = 1_u32;
+    let noise = std::iter::repeat_with(|| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) as u8
+    })
+    .take(200_000)
+    .collect::<Vec<_>>();
+    for end in [b"1", b"2", b"3"] {
+        case.turn(|case| case.write("big.bin", [&noise[..], end].concat()));
+    }
+    case.store.limits.stored_bytes = 450_000;
+    expire_in(&case, 0);
+    assert_eq!(files(&case.preview(0)), [("big.bin", Delete, false)]);
+}

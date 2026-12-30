@@ -18,12 +18,14 @@ pub(super) struct Limits {
     pub file_bytes: u64,
     pub changes: usize,
     pub diff_bytes: usize,
+    pub stored_bytes: u64,
 }
 
 pub(super) const LIMITS: Limits = Limits {
     file_bytes: 10 * 1024 * 1024,
     changes: 250_000,
     diff_bytes: 256 * 1024,
+    stored_bytes: 5 * 1024 * 1024 * 1024,
 };
 pub(super) const UNTRACKED_FOLDERS: [&str; 7] = [
     "target",

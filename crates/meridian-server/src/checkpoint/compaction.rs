@@ -14,13 +14,12 @@ const REPACK: [&str; 8] = [
 ];
 
 const UNFINISHED: &str = "compaction-due";
-const LOOSE_OBJECTS: u64 = 1000;
 
 pub(super) fn mark(repo: &Path) {
     let _ = std::fs::write(repo.join(UNFINISHED), "");
 }
 
-pub(super) fn is_due(repo: &Path) -> Result<bool, String> {
+pub(super) fn is_due(repo: &Path, loose_limit: u64) -> Result<bool, String> {
     if repo.join(UNFINISHED).exists() || repo.join("logs").exists() {
         return Ok(true);
     }
@@ -28,7 +27,7 @@ pub(super) fn is_due(repo: &Path) -> Result<bool, String> {
     let loose = counted
         .lines()
         .find_map(|line| line.strip_prefix("count: ")?.parse::<u64>().ok());
-    Ok(loose.is_some_and(|loose| loose >= LOOSE_OBJECTS))
+    Ok(loose.is_some_and(|loose| loose >= loose_limit))
 }
 
 pub(super) fn compact(repo: &Path) -> Result<(), String> {
