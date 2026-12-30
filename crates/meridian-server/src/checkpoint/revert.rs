@@ -18,6 +18,9 @@ use meridian_core::revert::{KeptFile, KeptReason, RepositorySnapshot, RevertPrev
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 
+const GONE: &str = "The snapshots of these turns are no longer there. Meridian keeps them for 30 \
+                    days, or less when they take up too much space.";
+
 #[derive(Clone, Copy)]
 pub struct Workspace<'a> {
     pub project_id: &'a ProjectId,

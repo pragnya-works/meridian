@@ -1,4 +1,4 @@
-use super::{Change, Wanted};
+use super::{Change, GONE, Wanted};
 use crate::checkpoint::files::Entry;
 use crate::checkpoint::staging::{Base, records};
 use std::collections::{BTreeMap, HashMap};
@@ -17,8 +17,24 @@ pub(super) fn diff_tree<'a>(before: &'a str, after: &'a str) -> [&'a str; 8] {
 }
 
 pub(super) fn changes(store: &Base, before: &str, after: &str) -> Result<Vec<Change>, String> {
-    let raw = store.git_bytes(&diff_tree(before, after), None, false)?;
+    let raw = store
+        .git_bytes(&diff_tree(before, after), None, false)
+        .map_err(|error| {
+            if [before, after].iter().any(|commit| lacks(store, commit)) {
+                GONE.to_owned()
+            } else {
+                error
+            }
+        })?;
     Ok(parse_changes(&raw))
+}
+
+fn lacks(store: &Base, commit: &str) -> bool {
+    !store.repo.join("HEAD").exists()
+        || store
+            .command(&["cat-file", "-e", commit], false)
+            .output()
+            .is_ok_and(|output| output.status.code() == Some(1))
 }
 
 pub(super) fn parse_changes(raw: &[u8]) -> Vec<Change> {

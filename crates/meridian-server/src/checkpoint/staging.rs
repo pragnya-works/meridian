@@ -18,12 +18,14 @@ pub(super) struct Limits {
     pub file_bytes: u64,
     pub changes: usize,
     pub diff_bytes: usize,
+    pub stored_bytes: u64,
 }
 
 pub(super) const LIMITS: Limits = Limits {
     file_bytes: 10 * 1024 * 1024,
     changes: 250_000,
     diff_bytes: 256 * 1024,
+    stored_bytes: 5 * 1024 * 1024 * 1024,
 };
 pub(super) const UNTRACKED_FOLDERS: [&str; 7] = [
     "target",
@@ -336,6 +338,7 @@ impl Base {
             .args(["-c", "core.quotePath=false"])
             .args(["-c", "core.fsmonitor=false"])
             .args(["-c", "core.hooksPath=/dev/null"])
+            .args(["-c", "core.logAllRefUpdates=false"])
             .args(args)
             .env("GIT_AUTHOR_NAME", "Meridian")
             .env("GIT_AUTHOR_EMAIL", "meridian@localhost")
@@ -344,6 +347,9 @@ impl Base {
         for key in crate::git::SCRUBBED_ENV {
             command.env_remove(key);
         }
+        command
+            .env_remove("GIT_AUTHOR_DATE")
+            .env_remove("GIT_COMMITTER_DATE");
         if let Some(objects) = &self.objects {
             command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
         }

@@ -1,5 +1,7 @@
 #[path = "reverts/outcomes.rs"]
 mod outcomes;
+#[path = "reverts/retention.rs"]
+mod retention;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use meridian_core::domain::{

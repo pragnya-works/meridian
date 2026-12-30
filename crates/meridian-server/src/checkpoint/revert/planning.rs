@@ -111,8 +111,7 @@ impl CheckpointStore {
                 .unwrap_or_else(HashSet::new);
             for snapshot in snapshots {
                 let store = Base::bare(&self.repository(workspace.project_id, &snapshot.key));
-                let changes = changes(&store, &snapshot.before, &snapshot.after)
-                    .map_err(|_| "The snapshots of these turns are no longer there.".to_owned())?;
+                let changes = changes(&store, &snapshot.before, &snapshot.after)?;
                 if turn.is_some() {
                     recorded
                         .entry(snapshot.path.clone())

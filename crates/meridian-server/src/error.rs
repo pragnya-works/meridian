@@ -40,6 +40,8 @@ pub enum RuntimeError {
     #[error("{0}")]
     Revert(String),
     #[error("{0}")]
+    Snapshots(String),
+    #[error("{0}")]
     Terminal(terminal::TerminalError),
 }
 

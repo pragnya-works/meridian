@@ -203,6 +203,37 @@ impl Checkpoint {
 }
 
 impl ThreadState {
+    pub fn kept_snapshots(&self) -> Vec<String> {
+        let latest_change = [&self.checkpoints, &self.rewound.checkpoints]
+            .into_iter()
+            .find_map(|turns| {
+                turns
+                    .iter()
+                    .filter(|turn| turn.can_revert() && self.reverted_by(turn).is_none())
+                    .max_by_key(|turn| turn.ordinal)
+            });
+        let latest_revert = || {
+            self.every_checkpoint()
+                .filter_map(|start| Some((start.revert_in_effect()?.requested_at, start)))
+                .max_by_key(|(at, _)| *at)
+                .map(|(_, start)| start)
+        };
+        let Some(start) = latest_change.or_else(latest_revert) else {
+            return Vec::new();
+        };
+        self.every_checkpoint()
+            .filter(|turn| turn.ordinal >= start.ordinal)
+            .flat_map(|turn| {
+                let reverted = turn
+                    .revert
+                    .iter()
+                    .flat_map(|revert| revert.repositories.iter().cloned());
+                turn.snapshots().into_iter().chain(reverted)
+            })
+            .map(|snapshot| snapshot.before)
+            .collect()
+    }
+
     pub fn reverted_by(&self, checkpoint: &Checkpoint) -> Option<&Checkpoint> {
         self.reverts_over(checkpoint)
             .map(|(start, _)| start)
