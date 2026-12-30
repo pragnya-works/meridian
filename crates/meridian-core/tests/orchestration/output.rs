@@ -82,7 +82,11 @@ fn a_tool_call_keeps_one_copy_of_its_output() {
 
 #[test]
 fn only_output_of_a_kilobyte_or_more_is_dropped() {
-    for (length, dropped) in [(SHORTEST_DROPPED - 1, false), (SHORTEST_DROPPED, true)] {
+    for (length, dropped) in [
+        (SHORTEST_DROPPED - 1, false),
+        (SHORTEST_DROPPED, true),
+        (SHORTEST_DROPPED + 1, true),
+    ] {
         let text = "x".repeat(length);
         let item = record(Some(&text), json!({"rawOutput": text}));
         let kept = item.payload.unwrap()["rawOutput"] != Value::Null;
@@ -132,8 +136,53 @@ fn a_later_update_is_trimmed_against_the_text_the_item_already_has() {
 #[test]
 fn trimming_an_already_trimmed_item_changes_nothing() {
     let text = "x".repeat(4_000);
-    let mut item = record(Some(&text), json!({"rawOutput": {"log": text}}));
+    let mut item = record(
+        Some(&text),
+        json!({"rawOutput": {"log": text, "output": text}}),
+    );
+    assert_eq!(item.payload.as_ref().unwrap()["rawOutput"]["log"], text);
+    assert_eq!(
+        item.payload.as_ref().unwrap()["rawOutput"]["output"],
+        Value::Null
+    );
     let once = item.clone();
     item.shed_repeated_output();
     assert_eq!(item, once);
+}
+
+#[test]
+fn streaming_and_non_tool_items_keep_their_payloads() {
+    let text = "body".repeat(512);
+    let payload = json!({"rawOutput": text, "content": [text_block(&text)]});
+    let mut item = record(Some(&text), Value::Null);
+    item.payload = Some(payload.clone());
+    for (kind, status) in [
+        (TurnItemKind::ToolCall, TurnItemStatus::Streaming),
+        (TurnItemKind::ToolCall, TurnItemStatus::Pending),
+        (TurnItemKind::PermissionRequest, TurnItemStatus::Completed),
+    ] {
+        item.kind = kind;
+        item.status = status;
+        item.shed_repeated_output();
+        assert_eq!(item.payload.as_ref(), Some(&payload));
+    }
+}
+
+#[test]
+fn consecutive_output_blocks_are_matched_in_order_without_reusing_text() {
+    let first = "a".repeat(1024);
+    let next = "b".repeat(1024);
+    let mut item = record(
+        Some(&format!("{first}\n{next}")),
+        json!({
+            "content": [text_block(&first), text_block(&next), text_block(&first)]
+        }),
+    );
+    let once = item.clone();
+    item.shed_repeated_output();
+    assert_eq!(item, once);
+    let blocks = &item.payload.unwrap()["content"];
+    assert_eq!(blocks[0]["content"]["text"], Value::Null);
+    assert_eq!(blocks[1]["content"]["text"], Value::Null);
+    assert_eq!(blocks[2], text_block(&first));
 }

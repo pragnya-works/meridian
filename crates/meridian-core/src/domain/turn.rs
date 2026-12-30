@@ -248,22 +248,39 @@ impl TurnItem {
     }
 
     pub fn shed_repeated_output(&mut self) {
+        if self.kind != TurnItemKind::ToolCall || self.status.is_open() {
+            return;
+        }
         let (Some(text), Some(Value::Object(payload))) = (&self.text, &mut self.payload) else {
             return;
         };
         match payload.get_mut("rawOutput") {
             Some(Value::Object(fields)) => {
-                fields.values_mut().for_each(|value| shed(value, text));
+                for key in ["message", "output"] {
+                    if let Some(value) = fields.get_mut(key) {
+                        shed(value, text);
+                    }
+                }
             }
             Some(raw) => shed(raw, text),
             None => {}
         }
         let blocks = payload.get_mut("content").and_then(Value::as_array_mut);
+        let mut remaining = text.as_str();
         for block in blocks.into_iter().flatten() {
             if block["type"] == "content"
+                && block["content"]["type"] == "text"
                 && let Some(repeated) = block.pointer_mut("/content/text")
             {
-                shed(repeated, text);
+                let Some(copy) = repeated.as_str() else { break };
+                if copy.len() < REPEATED_OUTPUT_BYTES {
+                    continue;
+                }
+                let Some((_, rest)) = remaining.split_once(copy) else {
+                    break;
+                };
+                remaining = rest;
+                *repeated = Value::Null;
             }
         }
     }
