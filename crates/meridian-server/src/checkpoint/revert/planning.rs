@@ -1,8 +1,8 @@
 use super::changes::{changes, diff_tree, entries, parse_changes};
 use super::guard::Guard;
 use super::{
-    Plan, PlannedSite, Site, TurnSnapshot, Wanted, Work, Workspace, folder_of, kept, refuse_moved,
-    shown,
+    GONE, Plan, PlannedSite, Site, TurnSnapshot, Wanted, Work, Workspace, folder_of, kept,
+    refuse_moved, shown,
 };
 use crate::checkpoint::files::{Entry, Target};
 use crate::checkpoint::snapshot::{find_nested_repositories, open_shadow};
@@ -112,7 +112,7 @@ impl CheckpointStore {
             for snapshot in snapshots {
                 let store = Base::bare(&self.repository(workspace.project_id, &snapshot.key));
                 let changes = changes(&store, &snapshot.before, &snapshot.after)
-                    .map_err(|_| "The snapshots of these turns are no longer there.".to_owned())?;
+                    .map_err(|_| GONE.to_owned())?;
                 if turn.is_some() {
                     recorded
                         .entry(snapshot.path.clone())

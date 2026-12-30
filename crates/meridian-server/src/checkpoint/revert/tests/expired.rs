@@ -99,3 +99,18 @@ fn a_thread_that_no_longer_exists_keeps_nothing_after_thirty_days() {
     let refused = refusal(&case, 2);
     assert!(refused.contains("snapshots"), "{refused}");
 }
+
+#[test]
+fn an_undo_whose_snapshots_expired_says_so_and_writes_nothing() {
+    let mut case = three_turns();
+    case.revert(2);
+    case.turn(|case| case.write("b.txt", "two\n"));
+    expire_in(&case, 31);
+    let revert = case.turns[2].revert.clone().unwrap();
+    let refused = case
+        .store
+        .undo_revert(case.workspace(), &case.turns[2], &revert.repositories)
+        .unwrap_err();
+    assert_eq!(refused, GONE);
+    assert_eq!(case.read("a.txt"), "three\n");
+}
