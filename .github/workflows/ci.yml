@@ -79,7 +79,7 @@ jobs:
     runs-on: >-
       ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') ||
       endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') ||
-      endsWith(github.run_attempt, '8')) && 'macos-15-intel' || 'macos-15' }}
+      endsWith(github.run_attempt, '8')) && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 45
     concurrency:
       group: ci-rust-${{ needs.changes.outputs.publish }}-${{ github.event_name }}-${{ github.ref }}
@@ -114,7 +114,7 @@ jobs:
           key: test-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/test-tools.env', 'rust-toolchain.toml') }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' && runner.arch == 'ARM64' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && runner.arch == 'X64' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run tests with nextest and measure coverage
         run: |
@@ -212,7 +212,10 @@ jobs:
   macos-package:
     needs: changes
     if: needs.changes.outputs.package == 'true'
-    runs-on: macos-15
+    runs-on: >-
+      ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') ||
+      endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') ||
+      endsWith(github.run_attempt, '8')) && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 45
     concurrency:
       group: ci-macos-package-${{ github.event_name }}-${{ github.ref }}
@@ -330,12 +333,14 @@ jobs:
         if: steps.dmg-cache.outputs.cache-hit != 'true'
         run: |
           dmg=Meridian-macOS-universal.dmg
-          cpus=(arm64)
-          if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
-            cpus+=(x86_64)
-          else
-            echo "Rosetta is unavailable; checking the Intel slice without running it."
-          fi
+          cpus=()
+          for cpu in arm64 x86_64; do
+            if arch "-$cpu" /usr/bin/true >/dev/null 2>&1; then
+              cpus+=("$cpu")
+            else
+              echo "This Mac cannot run $cpu; checking that slice without running it."
+            fi
+          done
           bash tests/macos-dmg.sh "target/macos/$dmg" "${cpus[@]}"
           (cd target/macos && shasum -a 256 "$dmg" > "$dmg.sha256")
       - name: Cache the verified DMG
