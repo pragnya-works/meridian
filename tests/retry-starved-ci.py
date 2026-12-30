@@ -219,7 +219,7 @@ class WorkflowTests(unittest.TestCase):
             chosen = re.search(r"runs-on: >-\n((?: {6}.+\n)+)", section(text, name))[1]
             digits = set(re.findall(r"endsWith\(github\.run_attempt, '(\d)'\)", chosen))
             self.assertEqual(digits, set("02468"), name)
-            self.assertIn("&& 'macos-15-intel' || 'macos-15'", chosen)
+            self.assertIn("&& 'macos-15' || 'macos-15-intel'", chosen)
         self.assertIn("runs-on: macos-15\n", section(ci, "macos-package"))
 
 
