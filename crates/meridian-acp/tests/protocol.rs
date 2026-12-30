@@ -129,7 +129,7 @@ async fn v1_prompt_streams_updates_and_permission_while_prompt_is_pending() {
             .unwrap()
     });
 
-    let permission = timeout(Duration::from_secs(5), async {
+    let permission = timeout(Duration::from_secs(60), async {
         loop {
             if let AcpClientEvent::Request { id, method, .. } = events.recv().await.unwrap()
                 && method == "session/request_permission"
@@ -148,7 +148,7 @@ async fn v1_prompt_streams_updates_and_permission_while_prompt_is_pending() {
         .await
         .unwrap();
 
-    let result = timeout(Duration::from_secs(5), prompt)
+    let result = timeout(Duration::from_secs(60), prompt)
         .await
         .unwrap()
         .unwrap();
@@ -172,7 +172,7 @@ async fn ordered_prompt_cannot_finish_before_the_event_consumer_takes_the_last_u
     use std::future::{Future, poll_fn};
     use std::task::Poll;
 
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         let (client, mut events, agent_reader, mut agent_writer) = acp_pair();
         let prompt = client
             .start_ordered_prompt("session", json!([]))
@@ -272,14 +272,14 @@ async fn agent_exit_fails_pending_requests_and_reports_closed() {
         drop(agent_writer);
     });
     let error = timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(60),
         client.request("session/prompt", json!({})),
     )
     .await
     .unwrap()
     .unwrap_err();
     assert!(error.to_string().contains("input stream ended"));
-    let closed = timeout(Duration::from_secs(5), events.recv())
+    let closed = timeout(Duration::from_secs(60), events.recv())
         .await
         .unwrap();
     assert!(matches!(closed, Some(AcpClientEvent::Closed { .. })));
@@ -315,7 +315,7 @@ async fn replies_and_notifications_carry_the_order_the_agent_sent_them() {
         .unwrap();
     let mut seen = Vec::new();
     while seen.len() < 2 {
-        let event = timeout(Duration::from_secs(5), events.recv())
+        let event = timeout(Duration::from_secs(60), events.recv())
             .await
             .unwrap()
             .unwrap();
@@ -367,7 +367,7 @@ async fn session_load_replies_after_the_replayed_history_is_taken() {
                 .await
         }
     });
-    let replayed = timeout(Duration::from_secs(5), events.recv())
+    let replayed = timeout(Duration::from_secs(60), events.recv())
         .await
         .unwrap()
         .unwrap();
@@ -376,7 +376,7 @@ async fn session_load_replies_after_the_replayed_history_is_taken() {
         AcpClientEvent::Notification { seq: 1, .. }
     ));
     let reader = tokio::spawn(async move { while events.recv().await.is_some() {} });
-    let loaded = timeout(Duration::from_secs(5), load)
+    let loaded = timeout(Duration::from_secs(60), load)
         .await
         .unwrap()
         .unwrap()

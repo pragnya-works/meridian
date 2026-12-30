@@ -41,7 +41,7 @@ async fn events_until(
     rx: &mut mpsc::Receiver<ProviderEvent>,
     done: impl Fn(&ProviderEvent) -> bool,
 ) -> Vec<ProviderEvent> {
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         let mut seen = vec![];
         while let Some(event) = rx.recv().await {
             let stop = done(&event);
@@ -113,7 +113,7 @@ async fn agents_with_native_steering_take_the_message_into_the_running_turn() {
         SteerDelivery::Accepted
     );
     seen.extend(events_until(&mut rx, is_finished).await);
-    timeout(Duration::from_secs(10), job)
+    timeout(Duration::from_secs(60), job)
         .await
         .unwrap()
         .unwrap()
@@ -185,7 +185,7 @@ async fn agents_without_native_steering_continue_the_same_run_with_the_message()
     let mut seen = events_until(&mut rx, is_delta).await;
     assert_eq!(
         timeout(
-            Duration::from_secs(10),
+            Duration::from_secs(60),
             provider.steer_turn(&thread_id, &run_id, &message, &[])
         )
         .await
@@ -194,7 +194,7 @@ async fn agents_without_native_steering_continue_the_same_run_with_the_message()
         SteerDelivery::Accepted
     );
     seen.extend(events_until(&mut rx, is_finished).await);
-    timeout(Duration::from_secs(10), job)
+    timeout(Duration::from_secs(60), job)
         .await
         .unwrap()
         .unwrap()

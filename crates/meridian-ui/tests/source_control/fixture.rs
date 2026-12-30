@@ -177,7 +177,7 @@ impl Desktop {
     }
 
     pub(super) fn wait_until(&mut self, reason: &str, until: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         self.draw();
         while !until(self) {
             let update = self

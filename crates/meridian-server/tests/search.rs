@@ -43,7 +43,7 @@ async fn search(socket: &mut Socket, params: Value) -> MessageMatches {
 
 #[tokio::test]
 async fn a_client_searches_what_was_said() {
-    timeout(Duration::from_secs(30), async {
+    timeout(Duration::from_secs(60), async {
         let data = tempfile::tempdir().unwrap();
         let store = Store::open(data.path().join("state.sqlite")).await.unwrap();
         let mut providers = ProviderRegistry::default();

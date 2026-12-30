@@ -65,7 +65,7 @@ pub(super) fn open_live_terminal(desktop: &mut Desktop) {
 }
 
 pub(super) fn wait_for_terminal_text(desktop: &mut Desktop, needle: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !terminal_screen(desktop).contains(needle) {
         let update = desktop
             .client
@@ -224,7 +224,7 @@ fn a_terminal_flood_stays_bounded_and_the_view_resyncs_to_the_end() {
     stop("printf 'flood-%s\\n' finished\n");
 
     let mut resynced = false;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !terminal_screen(&desktop).contains("flood-finished") {
         let update = desktop
             .client

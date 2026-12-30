@@ -29,7 +29,7 @@ impl Desktop {
     }
 
     fn wait(&mut self, reason: &str, until: impl Fn(&Harness<'_, Shell>) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         self.draw();
         while !until(&self.window) {
             let update = self

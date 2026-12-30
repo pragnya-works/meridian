@@ -161,7 +161,7 @@ async fn run_turn_on(
 async fn run_request(provider: &AcpProvider, request: ProviderTurnRequest) -> Vec<ProviderEvent> {
     let (events, mut rx) = mpsc::channel(512);
     timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(60),
         provider.start_turn(request, events),
     )
     .await
@@ -242,7 +242,7 @@ async fn acp_delivers_images_only_when_advertised_and_can_read_an_attached_file(
         );
         input.attachments = files.to_vec();
         let (events, mut rx) = mpsc::channel(32);
-        timeout(Duration::from_secs(5), provider.start_turn(input, events))
+        timeout(Duration::from_secs(60), provider.start_turn(input, events))
             .await
             .unwrap()
             .unwrap();
@@ -260,7 +260,7 @@ async fn acp_title_generation_uses_an_isolated_plan_mode_session() {
 
     let seed = request(&TurnSpec::new("title seed"), ThreadId::new());
     let result = timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(60),
         provider.answer_isolated_prompt(IsolatedPrompt {
             thread: seed.thread,
             prompt: "Create a concise title for this software-engineering conversation.".to_owned(),

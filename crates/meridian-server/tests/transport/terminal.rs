@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
 async fn authenticated_websocket_drives_a_terminal_end_to_end() {
-    timeout(Duration::from_secs(8), async {
+    timeout(Duration::from_secs(60), async {
         let store = Store::open_in_memory().await.unwrap();
         let mut providers = ProviderRegistry::default();
         providers.register(Arc::new(ReplayProvider::default()));

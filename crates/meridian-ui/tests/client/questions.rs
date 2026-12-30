@@ -291,7 +291,7 @@ fn desktop_answers_a_pending_form_across_websocket_and_keeps_the_reply_out_of_ev
     submit.click();
     desktop.draw();
     let received = rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(5), observed.recv()).await })
+        .block_on(async { tokio::time::timeout(Duration::from_secs(60), observed.recv()).await })
         .unwrap()
         .unwrap();
     assert_eq!(received["store"].choices, vec![12]);

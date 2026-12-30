@@ -24,7 +24,7 @@ async fn write_message(writer: &mut tokio::io::DuplexStream, value: Value) {
 async fn read_message(
     reader: &mut tokio::io::Lines<BufReader<&mut tokio::io::DuplexStream>>,
 ) -> Value {
-    let line = timeout(Duration::from_secs(10), reader.next_line())
+    let line = timeout(Duration::from_secs(60), reader.next_line())
         .await
         .unwrap()
         .unwrap()
@@ -265,7 +265,7 @@ async fn wait_for_run(
     run_id: &str,
     status: RunStatus,
 ) {
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let batch = events.recv().await.expect("event stream closed");
             if batch.iter().any(|stored| {

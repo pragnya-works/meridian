@@ -229,7 +229,7 @@ fn desktop_pastes_an_image_into_its_draft_and_sends_png_bytes_to_the_agent() {
     desktop.window.event(egui::Event::PasteImage(image.clone()));
     desktop.draw();
     desktop.open("Beta thread", &beta);
-    prepared.recv_timeout(Duration::from_secs(3)).unwrap();
+    prepared.recv_timeout(Duration::from_secs(60)).unwrap();
     desktop.draw();
     assert!(
         desktop
@@ -240,7 +240,7 @@ fn desktop_pastes_an_image_into_its_draft_and_sends_png_bytes_to_the_agent() {
     desktop.open("Alpha thread", &alpha);
     desktop.window.get_by_label("Remove Pasted image.png");
     thumbnail_ready
-        .recv_timeout(Duration::from_secs(3))
+        .recv_timeout(Duration::from_secs(60))
         .unwrap();
     desktop.draw();
     assert_inline_image(&desktop, "Pasted image.png");
@@ -251,10 +251,10 @@ fn desktop_pastes_an_image_into_its_draft_and_sends_png_bytes_to_the_agent() {
         .window
         .event(egui::Event::PasteImage(Arc::new(portrait)));
     desktop.draw();
-    prepared.recv_timeout(Duration::from_secs(3)).unwrap();
+    prepared.recv_timeout(Duration::from_secs(60)).unwrap();
     desktop.draw();
     thumbnail_ready
-        .recv_timeout(Duration::from_secs(3))
+        .recv_timeout(Duration::from_secs(60))
         .unwrap();
     desktop.draw();
     let first = assert_inline_image(&desktop, "Pasted image.png");
@@ -265,7 +265,7 @@ fn desktop_pastes_an_image_into_its_draft_and_sends_png_bytes_to_the_agent() {
     );
     desktop.click("Remove Pasted image 2.png");
     desktop.click("Preview Pasted image.png");
-    prepared.recv_timeout(Duration::from_secs(3)).unwrap();
+    prepared.recv_timeout(Duration::from_secs(60)).unwrap();
     desktop.draw();
     desktop
         .window
@@ -296,7 +296,7 @@ fn desktop_pastes_an_image_into_its_draft_and_sends_png_bytes_to_the_agent() {
         .unwrap();
     desktop.wait_for_text("I see the image");
     thumbnail_ready
-        .recv_timeout(Duration::from_secs(3))
+        .recv_timeout(Duration::from_secs(60))
         .unwrap();
     desktop.draw();
     assert_inline_image(&desktop, "Pasted image.png");

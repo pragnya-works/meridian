@@ -133,7 +133,7 @@ fn a_message_is_edited_in_a_branch_with_its_attachments() {
         live.desktop.window.state().composer_text(),
         Some("read this")
     );
-    reopened.recv_timeout(Duration::from_secs(5)).unwrap();
+    reopened.recv_timeout(Duration::from_secs(60)).unwrap();
     live.desktop.draw();
     live.desktop.window.get_by_label("Remove notes.txt");
     live.desktop.type_message(" more closely");
@@ -199,7 +199,7 @@ fn a_thread_at_work_can_be_branched_from_what_is_finished() {
     let mut events = live.orchestration.subscribe_events();
     working.steps.send(ReplyStep::Finish).unwrap();
     live.runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             let state = async || live.orchestration.load_thread(alpha.clone()).await.unwrap();
             while state().await.active_run().is_some() {
                 events.recv().await.unwrap();

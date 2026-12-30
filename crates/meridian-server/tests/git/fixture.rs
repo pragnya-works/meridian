@@ -161,7 +161,7 @@ impl Fixture {
     }
 
     async fn wait(&mut self, matches: impl Fn(&DomainEventKind) -> bool) {
-        timeout(Duration::from_secs(20), async {
+        timeout(Duration::from_secs(60), async {
             loop {
                 match self.events.recv().await {
                     Ok(batch) if batch.iter().any(|stored| matches(&stored.event.kind)) => return,

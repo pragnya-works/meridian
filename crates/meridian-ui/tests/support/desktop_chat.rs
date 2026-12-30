@@ -49,7 +49,7 @@ impl Desktop {
     pub fn next_update(&mut self, reason: &str) -> meridian_ui::client::ClientUpdate {
         self.client
             .updates
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(60))
             .unwrap_or_else(|_| panic!("timed out waiting for {reason}"))
     }
 

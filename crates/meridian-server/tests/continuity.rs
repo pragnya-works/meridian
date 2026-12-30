@@ -61,7 +61,7 @@ fn launch<T, F: Future<Output = T>>(
             providers.register(agent);
         }
         let runtime = Runtime::new(store, providers).await.unwrap();
-        timeout(Duration::from_secs(30), work(runtime))
+        timeout(Duration::from_secs(60), work(runtime))
             .await
             .expect("the scenario timed out")
     });

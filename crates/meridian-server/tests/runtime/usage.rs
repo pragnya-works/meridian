@@ -58,7 +58,7 @@ async fn context_usage_streams_as_thread_updates_and_survives_a_restart() {
         .updated_at;
 
     let latest = ContextUsage::new(106_000, Some(250_000));
-    let reports = timeout(Duration::from_secs(5), async {
+    let reports = timeout(Duration::from_secs(60), async {
         let mut reports = vec![];
         while reports.last() != Some(&latest) {
             let batch = events.recv().await.expect("event stream closed");

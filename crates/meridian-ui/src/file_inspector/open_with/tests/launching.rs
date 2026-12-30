@@ -37,7 +37,7 @@ fn finish_launch(harness: &mut egui_kittest::Harness<'_, Selected>) -> Result<()
         .take()
         .expect("the click did not start a launch");
     let result = receiver
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(Duration::from_secs(60))
         .expect("the launch never answered");
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     tx.send(result.clone()).unwrap();
@@ -260,7 +260,7 @@ fn discovered_apps_for_an_image_reach_the_menu() {
     match std::mem::take(&mut harness.state_mut().apps) {
         AppScan::Loading(receiver) => {
             let result = receiver
-                .recv_timeout(Duration::from_secs(20))
+                .recv_timeout(Duration::from_secs(60))
                 .expect("discovery never answered");
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             tx.send(result).unwrap();

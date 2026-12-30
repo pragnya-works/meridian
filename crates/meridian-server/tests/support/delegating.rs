@@ -16,7 +16,7 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::time::{Duration, timeout};
 
 pub const AGENT_VAR: &str = "MERIDIAN_TOOL_AGENT";
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(60);
 
 pub struct Gates {
     pub address: String,

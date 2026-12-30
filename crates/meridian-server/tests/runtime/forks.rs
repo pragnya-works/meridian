@@ -210,7 +210,7 @@ impl Stage {
                 }
             }
         };
-        let waited = timeout(Duration::from_secs(20), waiting).await;
+        let waited = timeout(Duration::from_secs(60), waiting).await;
         waited.expect("the thread did not settle")
     }
 
@@ -368,7 +368,7 @@ async fn a_fork_waits_through_a_restart_and_a_deleted_original() {
     let parked = open(elsewhere.path()).await;
     drop(std::mem::replace(&mut stage.runtime, parked));
     let database = stage.directory.path().to_owned();
-    stage.runtime = timeout(Duration::from_secs(20), open(&database))
+    stage.runtime = timeout(Duration::from_secs(60), open(&database))
         .await
         .unwrap();
     assert_eq!(stage.state(&fork).await, before);

@@ -58,7 +58,7 @@ impl Harness {
         }
     }
     fn wait_until(&mut self, what: &str, done: impl Fn(&AppModel) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !done(&self.model) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let update = self
@@ -188,7 +188,7 @@ fn native_ui_streams_while_model_discovery_and_turn_completion_are_blocked() {
             .ensure_model_catalog("replay", Some("replay-small".to_owned()), None);
     harness.send(discovery);
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), started)
+        tokio::time::timeout(Duration::from_secs(60), started)
             .await
             .unwrap()
             .unwrap()
@@ -373,7 +373,7 @@ fn next_run(
     replies: &mut mpsc::UnboundedReceiver<ControlledReply>,
 ) -> ControlledReply {
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), replies.recv())
+        tokio::time::timeout(Duration::from_secs(60), replies.recv())
             .await
             .unwrap()
             .unwrap()
@@ -443,7 +443,7 @@ fn composer_footer_shows_the_branch_for_its_working_directory_only() {
     });
 
     let wait_for_branch = |desktop: &mut Desktop, cwd: &str, expected: &str| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let update = desktop
                 .client

@@ -18,7 +18,7 @@ async fn attachment_rpc_rejects_bad_batches_and_commits_a_full_batch_once() {
     use meridian_server::attachments::{MAX_FILE_BYTES, MAX_FILES, MAX_MESSAGE_BYTES};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-    timeout(Duration::from_secs(20), async {
+    timeout(Duration::from_secs(60), async {
         let store = Store::open_in_memory().await.unwrap();
         let mut providers = ProviderRegistry::default();
         providers.register(Arc::new(ReplayProvider::default()));

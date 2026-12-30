@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::sync::Barrier;
 use tokio::time::timeout;
 
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(60);
 const MIB: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq)]

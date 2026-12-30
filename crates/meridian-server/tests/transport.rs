@@ -39,7 +39,7 @@ fn selection() -> ModelSelection {
 
 #[tokio::test]
 async fn workspace_file_reads_text_inside_the_workspace_and_rejects_escapes() {
-    timeout(Duration::from_secs(20), async {
+    timeout(Duration::from_secs(60), async {
         let workspace = tempfile::tempdir().unwrap();
         std::fs::create_dir(workspace.path().join("src")).unwrap();
         std::fs::write(workspace.path().join("src/main.rs"), "fn main() {}\n").unwrap();
@@ -292,7 +292,7 @@ async fn authenticated_websocket_executes_a_replay_turn_end_to_end() {
     let state: ThreadState = serde_json::from_value(state_value).unwrap();
     let run_id = state.runs[0].id.clone();
 
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             if backlog_has_run_status(&backlog, &run_id, RunStatus::Completed) {
                 return;

@@ -81,7 +81,7 @@ impl App {
 
     pub async fn wait(&self, done: impl Fn(&ThreadState) -> bool) -> ThreadState {
         let mut events = self.runtime.subscribe_events();
-        let settled = timeout(Duration::from_secs(30), async {
+        let settled = timeout(Duration::from_secs(60), async {
             loop {
                 let state = self.load().await;
                 if done(&state) {
@@ -116,7 +116,7 @@ impl App {
         let request = json!({"id": method, "method": method, "params": params});
         let request = Message::Text(request.to_string().into());
         socket.send(request).await.unwrap();
-        timeout(Duration::from_secs(20), async {
+        timeout(Duration::from_secs(60), async {
             loop {
                 let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
                     continue;

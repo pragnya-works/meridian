@@ -63,11 +63,11 @@ async fn restart(stage: &mut Stage, meanwhile: impl AsyncFnOnce(Store)) {
     let mut events = stage.runtime.subscribe_events();
     drop(std::mem::replace(&mut stage.runtime, parked));
     let stopped = async { while !matches!(events.recv().await, Err(RecvError::Closed)) {} };
-    timeout(Duration::from_secs(20), stopped).await.unwrap();
+    timeout(Duration::from_secs(60), stopped).await.unwrap();
     let database = stage.directory.path().join("state.sqlite");
     meanwhile(Store::open(database).await.unwrap()).await;
     let directory = stage.directory.path().to_owned();
-    stage.runtime = timeout(Duration::from_secs(20), open(&directory))
+    stage.runtime = timeout(Duration::from_secs(60), open(&directory))
         .await
         .unwrap();
 }

@@ -338,7 +338,7 @@ async fn a_runtime_opened_after_the_last_handle_drops_waits_for_in_flight_effect
     );
 
     provider.release.notify_one();
-    let reopened = timeout(Duration::from_secs(5), reopened)
+    let reopened = timeout(Duration::from_secs(60), reopened)
         .await
         .expect("timed out waiting for the lock handover")
         .unwrap();

@@ -1,6 +1,8 @@
 [profile.ci]
 retries = 1
 flaky-result = "fail"
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 6 }
 
 [[profile.default.overrides]]
 filter = 'binary_id(meridian-ui::selection) & test(/^isolation::every_/)'

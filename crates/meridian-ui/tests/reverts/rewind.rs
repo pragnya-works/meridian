@@ -153,7 +153,7 @@ impl Desktop {
         }
         let mut held = Vec::new();
         loop {
-            let update = self.client.updates.recv_timeout(Duration::from_secs(20));
+            let update = self.client.updates.recv_timeout(Duration::from_secs(60));
             match update.expect("the server never answered") {
                 ClientUpdate::ThreadRewound { result, .. } => {
                     result.unwrap();

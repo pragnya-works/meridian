@@ -241,7 +241,7 @@ impl App {
         done: impl Fn(&ThreadState) -> bool,
     ) -> ThreadState {
         let mut events = self.runtime.subscribe_events();
-        timeout(Duration::from_secs(30), async {
+        timeout(Duration::from_secs(60), async {
             loop {
                 let state = self.runtime.load_thread(thread_id.clone()).await.unwrap();
                 if done(&state) {

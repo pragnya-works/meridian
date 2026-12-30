@@ -66,7 +66,7 @@ pub(super) fn until(
     what: &str,
     done: impl Fn(&Window) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         window.run_steps(2);
         for command in window.state_mut().take_commands() {

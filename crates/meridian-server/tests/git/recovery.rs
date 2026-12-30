@@ -155,7 +155,7 @@ async fn finishes_once_after_a_restart(root: &Path, repo: &Path) {
     .await
     .unwrap();
     let mut events = runtime.subscribe_events();
-    let operation = timeout(Duration::from_secs(20), async {
+    let operation = timeout(Duration::from_secs(60), async {
         loop {
             let state = runtime.load_thread(thread_id.clone()).await.unwrap();
             let operation = state.git_operations[0].clone();
@@ -241,7 +241,7 @@ async fn the_worker_records_an_unborn_branch_as_its_starting_head() {
         )
         .await
         .unwrap();
-    let operation = timeout(Duration::from_secs(20), async {
+    let operation = timeout(Duration::from_secs(60), async {
         loop {
             let batch = events.recv().await.unwrap();
             for stored in batch {

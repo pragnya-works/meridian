@@ -136,7 +136,7 @@ async fn websocket_clients_hear_when_a_provider_catalog_changes() {
     .await;
 
     provider.changes.lock().unwrap().as_ref().unwrap().notify();
-    let changed = timeout(Duration::from_secs(5), async {
+    let changed = timeout(Duration::from_secs(60), async {
         loop {
             if let ServerEnvelope::ProviderChanged {
                 provider_instance_id,
@@ -188,7 +188,7 @@ async fn every_client_hears_of_projects_that_another_one_changes() {
     assert_eq!(list(&mut socket, "before").await, json!([]));
 
     let hear = async |socket: &mut TestSocket| {
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(60), async {
             while read_envelope(socket).await != ServerEnvelope::ResyncRequired {}
         })
         .await

@@ -23,7 +23,7 @@ impl Desktop {
     }
 
     pub fn wait_until(&mut self, reason: &str, until: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !until(self) {
             let update = self
                 .client

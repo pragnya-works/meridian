@@ -30,7 +30,7 @@ impl Desktop {
     }
 
     fn wait_for(&mut self, label: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while self.window.query_by_label(label).is_none() {
             let update = self
                 .client
@@ -158,7 +158,7 @@ fn the_desktop_edits_a_saved_model_over_the_real_connection() {
             Arc::new(|| {}),
         ),
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while desktop.window.state().model.connection != ConnectionState::Connected {
         let update = desktop
             .client
@@ -188,7 +188,7 @@ fn the_desktop_edits_a_saved_model_over_the_real_connection() {
     desktop.click("Test connection");
     desktop.wait_for("Connection works. The model answered the test request.");
     assert_eq!(
-        requests.recv_timeout(Duration::from_secs(5)).unwrap(),
+        requests.recv_timeout(Duration::from_secs(60)).unwrap(),
         (
             "POST /new/v1/chat/completions HTTP/1.1".to_owned(),
             Some(format!("Bearer {key}"))

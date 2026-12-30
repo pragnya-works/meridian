@@ -215,7 +215,7 @@ fn an_app_that_starts_before_its_server_connects_later_and_can_still_quit() {
         model.connection == ConnectionState::Disconnected
     });
     harness.client.send(ClientCommand::Shutdown);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match harness.client.updates.recv_timeout(left) {
@@ -233,7 +233,7 @@ fn next_request(
     method: &str,
 ) -> Request {
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 let request = requests.recv().await.unwrap();
                 if request.method == method {

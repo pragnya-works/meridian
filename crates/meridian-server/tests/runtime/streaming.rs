@@ -167,7 +167,7 @@ impl Theatre {
 
     async fn start(&mut self, thread_id: &ThreadId) -> Turn {
         self.send(thread_id).await;
-        let turn = timeout(Duration::from_secs(10), self.turns.recv()).await;
+        let turn = timeout(Duration::from_secs(60), self.turns.recv()).await;
         let turn = turn.unwrap().unwrap();
         assert_eq!(turn.thread_id, *thread_id);
         self.sees_run(&turn.run_id, RunStatus::Running).await;
@@ -192,7 +192,7 @@ impl Theatre {
                 }
             }
         };
-        let seen = timeout(Duration::from_secs(10), watching).await;
+        let seen = timeout(Duration::from_secs(60), watching).await;
         seen.expect("the update never arrived");
     }
 
@@ -220,7 +220,7 @@ impl Theatre {
 
     fn connect(&self) -> rusqlite::Connection {
         let connection = rusqlite::Connection::open(&self.database).unwrap();
-        connection.busy_timeout(Duration::from_secs(5)).unwrap();
+        connection.busy_timeout(Duration::from_secs(60)).unwrap();
         connection
     }
 
@@ -344,7 +344,7 @@ async fn threads_streaming_at_once_keep_to_themselves() {
         turn.output(&items[index], "end", TurnItemStatus::Completed)
             .await;
         theatre.finish(turn).await;
-        let queued = timeout(Duration::from_secs(10), theatre.turns.recv()).await;
+        let queued = timeout(Duration::from_secs(60), theatre.turns.recv()).await;
         theatre.finish(queued.unwrap().unwrap()).await;
 
         let state = theatre.load(&thread_id).await;
@@ -398,7 +398,7 @@ async fn a_reply_cut_short_by_a_crash_is_still_there_and_the_thread_goes_on() {
             theatre.events.recv().await.unwrap();
         }
     };
-    let state = timeout(Duration::from_secs(10), settled).await.unwrap();
+    let state = timeout(Duration::from_secs(60), settled).await.unwrap();
     let kept = state.messages.iter().find(|message| message.id == partial);
     assert_eq!(kept.unwrap().text, "half a reply");
 

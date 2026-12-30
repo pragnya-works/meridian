@@ -56,7 +56,7 @@ async fn refuse_edits(socket: &mut Socket, endpoint: &str, key: &str) {
 
 #[tokio::test]
 async fn custom_model_probe_validates_both_apis_without_saving() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let key = Uuid::new_v4().to_string();
         let app = Router::new()
             .route("/v1/{*operation}", post(strict_endpoint))
@@ -369,7 +369,7 @@ async fn remove_key(saved: &Saved, runtime: Runtime, restarted: SavedCustomModel
 
 #[tokio::test]
 async fn editing_a_saved_model_keeps_replaces_or_removes_its_key() {
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let saved = Saved::new().await;
         let runtime = open(&saved.data).await;
         test_without_saving(&saved, &runtime).await;

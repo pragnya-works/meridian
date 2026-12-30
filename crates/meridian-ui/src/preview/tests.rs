@@ -87,7 +87,7 @@ fn reopened(answers: Vec<Answer>) -> (super::jobs::ReopenedFiles, usize) {
     };
     let jobs = PreviewJobs::with_host(&format!("http://{address}"), "token".into());
     let reopening = jobs.reopen(&egui::Context::default(), &message, &ImageJobs::default());
-    let files = reopening.files.recv_timeout(Duration::from_secs(20));
+    let files = reopening.files.recv_timeout(Duration::from_secs(60));
     drop(std::net::TcpStream::connect(address));
     server.join().unwrap();
     (files.unwrap(), requests.try_iter().count())

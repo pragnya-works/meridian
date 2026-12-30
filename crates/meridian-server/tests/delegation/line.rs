@@ -49,7 +49,7 @@ impl Line {
 
     pub async fn next(&mut self) -> Option<Value> {
         let mut text = String::new();
-        let read = timeout(Duration::from_secs(20), self.0.read_line(&mut text));
+        let read = timeout(Duration::from_secs(60), self.0.read_line(&mut text));
         match read.await.expect("no answer and no hang up") {
             Ok(0) | Err(_) => None,
             Ok(_) => Some(serde_json::from_str(&text).unwrap()),

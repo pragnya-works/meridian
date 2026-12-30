@@ -138,7 +138,7 @@ impl App {
     }
 
     fn wait_until(&mut self, what: &str, done: impl Fn(&Shell) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !done(self.window.state()) {
             self.flush();
             let remaining = deadline.saturating_duration_since(Instant::now());

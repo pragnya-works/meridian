@@ -89,7 +89,7 @@ async fn deleting_an_archived_thread_removes_it_for_every_reader() {
         .unwrap();
     runtime.delete_thread(thread_id.clone()).await.unwrap();
 
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let batch = events.recv().await.unwrap();
             if batch.iter().any(|stored| {

@@ -65,6 +65,7 @@ Do not game metrics. Do not move code to hide it from a checker, delete assertio
 - When a feature crosses process, network, persistence, or UI boundaries, add an end-to-end or integration test that drives the real boundary. Unit tests may complement that proof, but they do not replace it.
 - Do not use sleeps or polling loops in tests. Wait on explicit events, channels, or state queries with a bounded deadline.
 - Do not make a test flaky and then hide the flake with retries.
+- Wait at least 60 seconds for something that must happen. CI runners are several times slower than a development Mac, and a short deadline there reports a slow machine as a broken product. `scripts/check-test-waits.py` refuses a shorter one. A wait that must expire asserts `.is_err()`.
 - Do not reduce payload sizes, input diversity, concurrency, or boundary coverage unless the test still proves the same production requirement through at least one real path.
 - Test exact boundaries when they matter: one byte under, exactly at, and one byte over a limit; empty and maximum valid inputs; duplicate and conflicting operations; retry behavior; persistence after restart; authentication failure; malformed input; and rollback after partial failure.
 - Test failure paths as deliberately as success paths. A feature that cannot fail cleanly is not robust.

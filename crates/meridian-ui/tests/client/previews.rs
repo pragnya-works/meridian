@@ -44,13 +44,13 @@ fn desktop_previews_draft_and_saved_attachment_carousels() {
         },
     );
     let await_preview = |desktop: &mut Desktop| {
-        loaded.recv_timeout(Duration::from_secs(4)).unwrap();
+        loaded.recv_timeout(Duration::from_secs(60)).unwrap();
         desktop.draw();
     };
     desktop.open("Alpha thread", &alpha);
     desktop.click("Attach files");
     thumbnail_ready
-        .recv_timeout(Duration::from_secs(4))
+        .recv_timeout(Duration::from_secs(60))
         .unwrap();
     desktop.draw();
     let tile = assert_inline_image(&desktop, "diagram.png");
@@ -66,7 +66,7 @@ fn desktop_previews_draft_and_saved_attachment_carousels() {
         "image and file tiles share a row height"
     );
     thumbnail_ready
-        .recv_timeout(Duration::from_secs(4))
+        .recv_timeout(Duration::from_secs(60))
         .unwrap();
     desktop.draw();
     desktop.click("Preview diagram.png");
@@ -114,7 +114,7 @@ fn desktop_previews_draft_and_saved_attachment_carousels() {
         })
     });
     thumbnail_ready
-        .recv_timeout(Duration::from_secs(4))
+        .recv_timeout(Duration::from_secs(60))
         .unwrap();
     desktop.draw();
     assert_inline_image(&desktop, "diagram.png");
@@ -165,7 +165,7 @@ fn desktop_renders_pdf_pages_and_file_details_in_the_same_carousel() {
         },
     );
     let await_preview = |desktop: &mut Desktop, label: &str| {
-        loaded.recv_timeout(Duration::from_secs(5)).unwrap();
+        loaded.recv_timeout(Duration::from_secs(60)).unwrap();
         desktop.draw();
         desktop.window.get_by_role_and_label(Role::Image, label);
     };
@@ -187,7 +187,7 @@ fn desktop_renders_pdf_pages_and_file_details_in_the_same_carousel() {
             .is_disabled()
     );
     desktop.click("Next attachment");
-    loaded.recv_timeout(Duration::from_secs(5)).unwrap();
+    loaded.recv_timeout(Duration::from_secs(60)).unwrap();
     desktop.draw();
     desktop.window.get_by_label("BIN file · 4 bytes");
     desktop.window.get_by_label("Save a copy");

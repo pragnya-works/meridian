@@ -73,7 +73,7 @@ async fn completed_turn_captures_a_durable_git_checkpoint_end_to_end() {
         .await
         .unwrap();
 
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             match events.recv().await {
                 Ok(batch)

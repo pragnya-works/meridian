@@ -205,7 +205,7 @@ fn the_catalog_learns_defaults_only_from_untouched_sessions() {
 #[tokio::test]
 async fn waiters_see_settings_that_arrive_after_they_start() {
     let live = std::sync::Arc::new(LiveConfig::new(|_| {}));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let waiter = tokio::spawn({
         let live = live.clone();
         async move { live.wait_until("s", deadline, Discovery::has_models).await }
@@ -234,7 +234,7 @@ async fn waiting_ends_when_the_agent_exits() {
     tokio::task::yield_now().await;
     live.close();
     assert!(
-        !tokio::time::timeout(Duration::from_secs(5), waiter)
+        !tokio::time::timeout(Duration::from_secs(60), waiter)
             .await
             .unwrap()
             .unwrap()

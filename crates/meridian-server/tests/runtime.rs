@@ -42,7 +42,7 @@ async fn wait_for_run_status(
     run_id: &RunId,
     status: RunStatus,
 ) {
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             match events.recv().await {
                 Ok(batch) => {

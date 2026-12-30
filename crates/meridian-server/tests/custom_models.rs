@@ -64,7 +64,7 @@ async fn create_project(runtime: &Runtime, workspace: &Path, title: &str) -> Pro
 }
 
 async fn exercise(protocol: ModelProtocol) {
-    tokio::time::timeout(Duration::from_secs(55), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let session = Session::start(protocol).await;
         let runtime = session.add_and_restart().await;
         let model = session.assert_offered(&runtime).await;

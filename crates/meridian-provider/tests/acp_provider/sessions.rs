@@ -68,7 +68,7 @@ async fn config_option_agents_discover_apply_and_reset_model_specific_reasoning(
         mcp_servers: serde_json::json!([]),
     });
     let cwd = std::env::temp_dir().display().to_string();
-    let models = timeout(Duration::from_secs(5), provider.list_models(&cwd))
+    let models = timeout(Duration::from_secs(60), provider.list_models(&cwd))
         .await
         .unwrap()
         .unwrap();
@@ -77,7 +77,7 @@ async fn config_option_agents_discover_apply_and_reset_model_specific_reasoning(
     assert!(models[1].reasoning_discovery_pending);
     assert!(provider.descriptor().capabilities.reasoning_effort);
     let models = timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(60),
         provider.models_for_selection(&cwd, "smart"),
     )
     .await
@@ -175,7 +175,7 @@ fn late_config_provider() -> AcpProvider {
 async fn models_reported_after_the_session_reply_reach_the_picker() {
     let provider = late_config_provider();
     let cwd = std::env::temp_dir().display().to_string();
-    let models = timeout(Duration::from_secs(30), provider.list_models(&cwd))
+    let models = timeout(Duration::from_secs(60), provider.list_models(&cwd))
         .await
         .unwrap()
         .unwrap();
@@ -198,7 +198,7 @@ async fn models_reported_after_the_session_reply_reach_the_picker() {
     assert!(capabilities.plan_mode);
 
     let models = timeout(
-        Duration::from_secs(30),
+        Duration::from_secs(60),
         provider.models_for_selection(&cwd, "fast"),
     )
     .await
@@ -236,7 +236,7 @@ async fn a_model_the_agent_does_not_offer_fails_the_turn_instead_of_being_ignore
     };
     let (tx, _rx) = mpsc::channel(64);
     let error = timeout(
-        Duration::from_secs(30),
+        Duration::from_secs(60),
         provider.start_turn(request(&spec, ThreadId::new()), tx),
     )
     .await
@@ -256,7 +256,7 @@ async fn a_model_list_change_mid_session_reaches_clients() {
     let mut registry = meridian_provider::ProviderRegistry::default();
     registry.register(provider.clone());
     let cwd = std::env::temp_dir().display().to_string();
-    timeout(Duration::from_secs(30), provider.list_models(&cwd))
+    timeout(Duration::from_secs(60), provider.list_models(&cwd))
         .await
         .unwrap()
         .unwrap();
@@ -264,7 +264,7 @@ async fn a_model_list_change_mid_session_reaches_clients() {
 
     let events = run_turn(&provider, TurnSpec::new("add model")).await;
     assert_eq!(finished(&events), Some(TerminalRunStatus::Completed));
-    let changed = timeout(Duration::from_secs(5), changes.recv())
+    let changed = timeout(Duration::from_secs(60), changes.recv())
         .await
         .unwrap()
         .unwrap();
@@ -296,7 +296,7 @@ async fn title_generation_finds_a_late_reported_plan_mode_and_model() {
         ThreadId::new(),
     );
     let title = timeout(
-        Duration::from_secs(30),
+        Duration::from_secs(60),
         provider.answer_isolated_prompt(IsolatedPrompt {
             thread: turn.thread,
             prompt: "Create a concise title for: hi".to_owned(),

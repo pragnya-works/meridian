@@ -78,7 +78,7 @@ mod tests {
 
         let mut lines = BufReader::new(agent).lines();
         for id in [1, 2] {
-            let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+            let line = tokio::time::timeout(Duration::from_secs(60), lines.next_line())
                 .await
                 .expect("the agent got no answer")
                 .unwrap()

@@ -83,7 +83,7 @@ async fn wait_for_thread_title(
     thread_id: &ThreadId,
     expected: &str,
 ) {
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             match events.recv().await {
                 Ok(batch) => {
@@ -258,7 +258,7 @@ async fn invalid_generated_titles_are_dropped_and_later_checkpoints_recover() {
     let (thread_id, first_run) =
         create_title_probe_thread(&runtime, "investigate title output").await;
     wait_for_run_status(&mut events, &first_run, RunStatus::Completed).await;
-    timeout(Duration::from_secs(5), probe.called.notified())
+    timeout(Duration::from_secs(60), probe.called.notified())
         .await
         .expect("timed out waiting for the first title attempt");
     dispatch_and_wait(&runtime, &mut events, &thread_id, "narrow the failure case").await;
@@ -338,7 +338,7 @@ async fn a_title_asked_for_before_a_rewind_is_not_applied_afterwards() {
     let mut events = runtime.subscribe_events();
     let (thread_id, first_run) = create_title_probe_thread(&runtime, "alpha").await;
     wait_for_run_status(&mut events, &first_run, RunStatus::Completed).await;
-    timeout(Duration::from_secs(5), provider.asked.notified())
+    timeout(Duration::from_secs(60), provider.asked.notified())
         .await
         .expect("no title was asked for");
     runtime

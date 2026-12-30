@@ -68,7 +68,7 @@ impl Model {
     pub async fn asked(&self, who: &str, wanted: impl Fn(&Ask) -> bool) -> Ask {
         let mut asks = self.script.asks.subscribe();
         let found = |asks: &Vec<Ask>| asks.iter().any(|ask| ask.who == who && wanted(ask));
-        let asks = timeout(Duration::from_secs(30), asks.wait_for(found))
+        let asks = timeout(Duration::from_secs(60), asks.wait_for(found))
             .await
             .unwrap_or_else(|_| panic!("the model was never asked by {who}"))
             .unwrap();

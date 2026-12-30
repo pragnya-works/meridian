@@ -127,7 +127,7 @@ struct Turn {
 async fn turn(provider: &dyn ProviderDriver, request: ProviderTurnRequest) -> Turn {
     let (events, mut received) = mpsc::channel(512);
     let result = timeout(
-        Duration::from_secs(20),
+        Duration::from_secs(60),
         provider.start_turn(request, events),
     )
     .await

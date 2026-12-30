@@ -154,7 +154,7 @@ fn legacy_settings_have_no_reasoning_and_choice_ids_are_validated() {
 
 #[tokio::test]
 async fn relay_checks_route_and_model_and_does_not_follow_redirects() {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let credential = format!("Bearer {}", Uuid::new_v4());
         let upstream_credential = credential.clone();
         let calls = Arc::new(AtomicUsize::new(0));

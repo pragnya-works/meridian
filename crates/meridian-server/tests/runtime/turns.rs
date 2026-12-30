@@ -243,7 +243,7 @@ async fn approval_required_permission_is_durable_and_resolves_the_waiting_provid
         .await
         .unwrap();
 
-    let (request_id, run_id) = timeout(Duration::from_secs(5), async {
+    let (request_id, run_id) = timeout(Duration::from_secs(60), async {
         loop {
             match events.recv().await {
                 Ok(batch) => {
@@ -357,7 +357,7 @@ async fn provider_switch_releases_the_old_session_and_runs_on_the_new_provider()
         .await
         .unwrap();
     assert!(!accepted.duplicate);
-    let released = timeout(Duration::from_secs(5), closed.recv())
+    let released = timeout(Duration::from_secs(60), closed.recv())
         .await
         .expect("old provider session was not released");
     assert_eq!(released, Some(thread_id.clone()));

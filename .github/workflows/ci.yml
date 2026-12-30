@@ -27,6 +27,7 @@ jobs:
         run: python3 scripts/ci-plan.py >> "$GITHUB_OUTPUT"
       - run: python3 tests/ci-plan.py
       - run: python3 scripts/check-architecture.py
+      - run: python3 scripts/check-test-waits.py
 
   quality:
     needs: changes
@@ -46,6 +47,7 @@ jobs:
       - run: python3 tests/prune-ci-caches.py
       - run: python3 tests/check-fuzz-manifest.py
       - run: python3 tests/check-architecture.py
+      - run: python3 tests/check-test-waits.py
       - run: python3 tests/check-coverage.py
       - run: python3 tests/check-rustdoctor-trend.py
       - run: python3 tests/check-duplicate-dependencies.py

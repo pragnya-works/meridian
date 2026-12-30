@@ -76,7 +76,7 @@ impl ProviderDriver for Probe {
 }
 
 async fn wait_until(notify: &Notify, ready: impl Fn() -> bool) {
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let notified = notify.notified();
             if ready() {
@@ -90,7 +90,7 @@ async fn wait_until(notify: &Notify, ready: impl Fn() -> bool) {
 }
 
 async fn wait_until_removed(path: &Path) {
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         while tokio::fs::try_exists(path).await.unwrap() {
             tokio::task::yield_now().await;
         }
@@ -104,7 +104,7 @@ async fn wait_for_run(
     run_id: &RunId,
     status: RunStatus,
 ) {
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let batch = events.recv().await.unwrap();
             if batch.iter().any(|stored| {
@@ -319,7 +319,7 @@ async fn deleting_a_project_removes_every_thread_and_its_files_but_not_the_folde
     );
 
     let mut announced = HashSet::new();
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         while announced.len() < 2 {
             for stored in host.events.recv().await.unwrap() {
                 if stored.event.kind == DomainEventKind::ThreadDeleted {

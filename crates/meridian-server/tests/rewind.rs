@@ -118,7 +118,7 @@ async fn a_rewound_turn_reaches_neither_the_agent_nor_search_until_it_is_undone(
     assert_eq!(threaded.app.read("b.txt").await, "third\n", "files stay");
 
     timeout(
-        Duration::from_secs(20),
+        Duration::from_secs(60),
         threaded.app.agent.on_close.notified(),
     )
     .await
@@ -335,7 +335,7 @@ async fn a_removed_queued_message_does_not_stall_the_rewound_thread() {
         .unwrap();
     let mut events = app.runtime.subscribe_events();
     app.agent.release.notify_one();
-    timeout(Duration::from_secs(20), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let state = app.runtime.load_thread(thread.clone()).await.unwrap();
             if state.runs[0].status.is_terminal() {
@@ -378,7 +378,7 @@ async fn clients_rewind_and_undo_over_the_websocket() {
         let request = json!({"id": method, "method": method, "params": params});
         let request = Message::Text(request.to_string().into());
         socket.send(request).await.unwrap();
-        timeout(Duration::from_secs(20), async {
+        timeout(Duration::from_secs(60), async {
             loop {
                 let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
                     continue;

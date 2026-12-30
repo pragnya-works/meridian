@@ -22,7 +22,7 @@ async fn interrupt_cancels_the_running_turn() {
         async move { provider.start_turn(turn_request, events).await }
     });
 
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         while let Some(event) = rx.recv().await {
             if matches!(event, ProviderEvent::AssistantDelta { .. }) {
                 return;
@@ -37,7 +37,7 @@ async fn interrupt_cancels_the_running_turn() {
         .await
         .expect("interrupt failed");
 
-    let status = timeout(Duration::from_secs(10), async {
+    let status = timeout(Duration::from_secs(60), async {
         while let Some(event) = rx.recv().await {
             if let ProviderEvent::TurnFinished { status, .. } = event {
                 return status;
@@ -67,7 +67,7 @@ async fn interrupt_while_awaiting_approval_cancels_the_permission() {
         let provider = provider.clone();
         async move { provider.start_turn(turn_request, events).await }
     });
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         while let Some(event) = rx.recv().await {
             if matches!(event, ProviderEvent::PermissionRequested { .. }) {
                 return;
@@ -77,7 +77,7 @@ async fn interrupt_while_awaiting_approval_cancels_the_permission() {
     .await
     .unwrap();
     provider.interrupt_turn(thread_id, run_id).await.unwrap();
-    let status = timeout(Duration::from_secs(10), async {
+    let status = timeout(Duration::from_secs(60), async {
         while let Some(event) = rx.recv().await {
             if let ProviderEvent::TurnFinished { status, .. } = event {
                 return status;

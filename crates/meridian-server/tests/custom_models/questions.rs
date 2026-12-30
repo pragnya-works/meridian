@@ -76,7 +76,7 @@ async fn custom_model_answers_opencode_questions() {
         )
         .into_future(),
     );
-    tokio::time::timeout(Duration::from_secs(30), answer_questions(address))
+    tokio::time::timeout(Duration::from_secs(60), answer_questions(address))
         .await
         .expect("real custom-model question did not settle");
     upstream.abort();

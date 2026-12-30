@@ -13,7 +13,7 @@ use tokio_tungstenite::connect_async;
 
 #[tokio::test]
 async fn a_fork_is_announced_as_one_new_thread_and_loads_with_its_history() {
-    timeout(Duration::from_secs(20), async {
+    timeout(Duration::from_secs(60), async {
         let store = Store::open_in_memory().await.unwrap();
         let mut providers = ProviderRegistry::default();
         providers.register(Arc::new(ReplayProvider::default()));

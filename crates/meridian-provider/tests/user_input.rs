@@ -146,7 +146,7 @@ async fn opened(events: &mut mpsc::Receiver<ProviderEvent>) -> (RuntimeRequestId
 
 #[tokio::test]
 async fn native_adapters_wait_for_and_encode_real_protocol_answers() {
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         for (codex, opencode) in [(true, false), (false, false), (false, true)] {
             let driver = provider(codex, opencode);
             let questions = Arc::new(Questions::default());
@@ -234,7 +234,7 @@ async fn native_adapters_wait_for_and_encode_real_protocol_answers() {
 
 #[tokio::test]
 async fn unanswered_questions_settle_on_timeout_withdrawal_or_interrupt() {
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         for (codex, prompt) in [(true, "question timeout"), (true, "question withdraw"), (false, "question")] {
             let driver = provider(codex, false);
             let questions = Arc::new(Questions::default());
@@ -266,7 +266,7 @@ async fn unanswered_questions_settle_on_timeout_withdrawal_or_interrupt() {
 
 #[tokio::test]
 async fn opencode_skip_and_unsupported_form_are_distinct() {
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(60), async {
         for unsupported in [false, true] {
             let driver = provider(false, true);
             let questions = Arc::new(Questions::default());

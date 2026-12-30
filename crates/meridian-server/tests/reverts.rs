@@ -352,7 +352,7 @@ async fn clients_preview_revert_and_undo_over_the_websocket() {
         let request = json!({"id": method, "method": method, "params": params});
         let request = Message::Text(request.to_string().into());
         socket.send(request).await.unwrap();
-        timeout(Duration::from_secs(20), async {
+        timeout(Duration::from_secs(60), async {
             loop {
                 let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
                     continue;

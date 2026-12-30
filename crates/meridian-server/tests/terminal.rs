@@ -17,7 +17,7 @@ async fn output_until(
     events: &mut tokio::sync::broadcast::Receiver<TerminalEvent>,
     needle: &str,
 ) -> String {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut output = String::new();
     while !output.contains(needle) {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -57,7 +57,7 @@ async fn a_terminal_runs_commands_in_its_workspace() {
     service
         .input(&input(&thread_id, "exit\n"))
         .expect("write exit");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         assert!(!remaining.is_zero(), "timed out waiting for shell exit");
@@ -105,7 +105,7 @@ async fn exit_of(
     events: &mut tokio::sync::broadcast::Receiver<TerminalEvent>,
     thread: &ThreadId,
 ) -> u64 {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let event = tokio::time::timeout(remaining, events.recv())

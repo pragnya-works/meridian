@@ -51,7 +51,7 @@ impl ProviderDriver for Echo {
 
 async fn finished(runtime: &Runtime, thread_id: &ThreadId, turns: usize) -> ThreadState {
     let mut events = runtime.subscribe_events();
-    timeout(Duration::from_secs(20), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let state = runtime.load_thread(thread_id.clone()).await.unwrap();
             if state.runs.len() == turns && state.active_run().is_none() {
@@ -78,7 +78,7 @@ async fn read_as_an_agent(runtime: Runtime, thread_id: &ThreadId) -> String {
     drop(writer);
     let mut lines = BufReader::new(reader).lines();
     let (served, answer) = tokio::join!(server.serve(BufReader::new(input), output), async {
-        timeout(Duration::from_secs(20), lines.next_line()).await
+        timeout(Duration::from_secs(60), lines.next_line()).await
     });
     served.unwrap();
     let answer: Value = serde_json::from_str(&answer.unwrap().unwrap().unwrap()).unwrap();

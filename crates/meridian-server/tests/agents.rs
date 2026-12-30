@@ -28,7 +28,7 @@ async fn wait_for_run_status(
     run_id: &RunId,
     status: RunStatus,
 ) {
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             match events.recv().await {
                 Ok(batch) => {
@@ -54,7 +54,7 @@ async fn wait_for_run_status(
 }
 
 async fn wait_until(notify: &Notify, ready: impl Fn() -> bool) {
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let notified = notify.notified();
             if ready() {
@@ -151,7 +151,7 @@ async fn disabling_a_running_agent_still_stops_and_steers_the_original_driver() 
         held.steered.lock().expect("steered").as_slice(),
         &[(run_id.clone(), "steer this".to_owned())]
     );
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let steered = runtime.load_thread(thread_id.clone()).await.unwrap();
             if steered.messages.iter().any(|message| {

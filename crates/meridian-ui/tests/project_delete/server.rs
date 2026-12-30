@@ -27,7 +27,7 @@ impl Desktop {
     }
 
     fn wait(&mut self, reason: &str, until: impl Fn(&AppModel) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !until(&self.window.state().model) {
             let update = self
                 .client
