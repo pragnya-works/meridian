@@ -4,7 +4,7 @@ mod tests;
 use super::staging::Base;
 use super::{CheckpointStore, compaction, locked};
 use chrono::{DateTime, Utc};
-use meridian_core::ids::ProjectId;
+use meridian_core::ids::{ProjectId, ThreadId};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -16,21 +16,30 @@ const WEEK: Duration = Duration::from_secs(7 * DAY as u64);
 const ONE_DAY: Duration = Duration::from_secs(DAY as u64);
 const LOOSE_OBJECTS: u64 = 1000;
 
+struct Orphans<'a> {
+    live: &'a HashSet<ThreadId>,
+    before: i64,
+}
+
 struct Commit {
     at: i64,
     parent: Option<String>,
 }
 
 impl CheckpointStore {
-    pub fn expire(&self, now: DateTime<Utc>) -> Result<(), String> {
+    pub fn expire(&self, now: DateTime<Utc>, live: &HashSet<ThreadId>) -> Result<(), String> {
         let mut failures = BTreeSet::new();
         let expired = cutoff(now, KEEP);
-        self.release_all(expired, LOOSE_OBJECTS, &mut failures)?;
+        let orphans = Orphans {
+            live,
+            before: expired,
+        };
+        self.release_all(expired, LOOSE_OBJECTS, &orphans, &mut failures)?;
         for tighter in [expired, cutoff(now, WEEK), cutoff(now, ONE_DAY), i64::MAX] {
             if bytes_in(&self.root) <= self.limits.stored_bytes {
                 break;
             }
-            self.release_all(tighter, 1, &mut failures)?;
+            self.release_all(tighter, 1, &orphans, &mut failures)?;
         }
         if bytes_in(&self.root) > self.limits.stored_bytes {
             tracing::warn!("the latest snapshots alone are over the size limit");
@@ -46,6 +55,7 @@ impl CheckpointStore {
         &self,
         cutoff: i64,
         loose_limit: u64,
+        orphans: &Orphans<'_>,
         failures: &mut BTreeSet<String>,
     ) -> Result<(), String> {
         for project_id in self.projects()? {
@@ -57,7 +67,7 @@ impl CheckpointStore {
             for repo in repositories {
                 let _guard = locked(&lock);
                 if repo.join("HEAD").exists()
-                    && let Err(error) = release(&repo, cutoff, loose_limit)
+                    && let Err(error) = release(&repo, cutoff, loose_limit, orphans)
                 {
                     failures.insert(format!("{}: {error}", repo.display()));
                 }
@@ -87,8 +97,41 @@ fn cutoff(now: DateTime<Utc>, keep: Duration) -> i64 {
     now.timestamp().div_euclid(DAY) * DAY - keep.as_secs() as i64
 }
 
-fn release(repo: &Path, cutoff: i64, loose_limit: u64) -> Result<(), String> {
+impl Orphans<'_> {
+    fn forget(&self, base: &Base) -> Result<(), String> {
+        let refs = ["for-each-ref", "--format=%(refname) %(committerdate:unix)"];
+        for line in base.git_stdout(&refs, false)?.lines() {
+            if let Some((name, at)) = line.split_once(' ')
+                && at.parse::<i64>().is_ok_and(|at| at < self.before)
+                && owner(name).is_some_and(|thread| !self.live.contains(&thread))
+            {
+                compaction::mark(&base.repo);
+                base.git(&["update-ref", "-d", name], false)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn owner(reference: &str) -> Option<ThreadId> {
+    let id = match reference.strip_prefix("refs/heads/thread-") {
+        Some(id) => id,
+        None => reference
+            .strip_prefix("refs/elsewhere/")?
+            .split('/')
+            .next()?,
+    };
+    ThreadId::parse(id).ok()
+}
+
+fn release(
+    repo: &Path,
+    cutoff: i64,
+    loose_limit: u64,
+    orphans: &Orphans<'_>,
+) -> Result<(), String> {
     let base = Base::bare(repo);
+    orphans.forget(&base)?;
     let tips = base.git_stdout(&["for-each-ref", "--format=%(objectname)"], false)?;
     if tips.is_empty() {
         return std::fs::remove_dir_all(repo).map_err(|error| error.to_string());

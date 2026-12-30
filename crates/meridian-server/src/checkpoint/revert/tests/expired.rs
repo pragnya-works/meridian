@@ -1,5 +1,6 @@
 use super::*;
 use chrono::Days;
+use std::collections::HashSet;
 
 fn three_turns() -> Case {
     let mut case = Case::new();
@@ -10,7 +11,9 @@ fn three_turns() -> Case {
 }
 
 fn expire_in(case: &Case, days: u64) {
-    case.store.expire(Utc::now() + Days::new(days)).unwrap();
+    let live = HashSet::from([case.thread.clone()]);
+    let now = Utc::now() + Days::new(days);
+    case.store.expire(now, &live).unwrap();
 }
 
 fn refusal(case: &Case, from: usize) -> String {
@@ -82,4 +85,17 @@ fn packing_comes_before_dropping_history_to_get_under_the_limit() {
     case.store.limits.stored_bytes = 450_000;
     expire_in(&case, 0);
     assert_eq!(files(&case.preview(0)), [("big.bin", Delete, false)]);
+}
+
+#[test]
+fn a_thread_that_no_longer_exists_keeps_nothing_after_thirty_days() {
+    let case = three_turns();
+    let project = case.home.join("data").join(case.project.as_str());
+    case.store.expire(Utc::now(), &HashSet::new()).unwrap();
+    assert_eq!(files(&case.preview(0)), [("a.txt", Restore, false)]);
+    let later = Utc::now() + Days::new(31);
+    case.store.expire(later, &HashSet::new()).unwrap();
+    assert!(!project.exists());
+    let refused = refusal(&case, 2);
+    assert!(refused.contains("snapshots"), "{refused}");
 }

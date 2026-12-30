@@ -1,5 +1,6 @@
-use super::{Commit, DAY, KEEP, boundaries, cutoff, parse};
+use super::{Commit, DAY, KEEP, boundaries, cutoff, owner, parse};
 use chrono::{TimeZone, Utc};
+use meridian_core::ids::ThreadId;
 use std::collections::HashMap;
 
 fn chain(times: &[i64]) -> HashMap<String, Commit> {
@@ -56,4 +57,17 @@ fn the_cutoff_moves_once_a_day() {
     let night = Utc.with_ymd_and_hms(2026, 3, 10, 23, 59, 59).unwrap();
     assert_eq!(cutoff(morning, KEEP), cutoff(night, KEEP));
     assert_eq!(cutoff(morning, KEEP), morning.timestamp() - 30 * DAY);
+}
+
+#[test]
+fn only_refs_that_name_a_thread_have_an_owner() {
+    let thread = ThreadId::new();
+    let id = thread.as_str();
+    let own = format!("refs/heads/thread-{id}");
+    let elsewhere = format!("refs/elsewhere/{id}/0123456789abcdef");
+    assert_eq!(owner(&own), Some(thread.clone()));
+    assert_eq!(owner(&elsewhere), Some(thread));
+    assert_eq!(owner("refs/heads/main"), None);
+    assert_eq!(owner("refs/heads/thread-unknown"), None);
+    assert_eq!(owner("refs/elsewhere/"), None);
 }

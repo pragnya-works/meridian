@@ -176,6 +176,7 @@ impl Runtime {
             tx: tx.clone(),
             workspace_effects: workspace_effects.clone(),
             terminal: terminal.clone(),
+            database: database_lock.clone(),
         };
         tokio::spawn(retention.clone().run(shutdown.clone()));
         let effects = workspace_effects.clone();

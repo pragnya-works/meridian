@@ -129,6 +129,10 @@ impl Runtime {
         self.retention.sweep(now).await
     }
 
+    pub async fn expire_snapshots(&self, now: DateTime<Utc>) -> RuntimeResult<()> {
+        self.retention.expire_snapshots(now).await
+    }
+
     pub async fn dispatch_message(
         &self,
         input: DispatchMessageInput,

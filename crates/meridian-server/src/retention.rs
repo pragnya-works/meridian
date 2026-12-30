@@ -1,4 +1,5 @@
 use crate::actor::{RuntimeRequest, WorkspaceEffects, submit_accepted};
+use crate::database_lock::DatabaseLock;
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::terminal::TerminalService;
 use crate::worktree;
@@ -7,6 +8,8 @@ use meridian_core::domain::Thread;
 use meridian_core::ids::CommandId;
 use meridian_core::orchestration::{CommandRejection, OrchestrationCommand};
 use meridian_store::Store;
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
@@ -19,6 +22,7 @@ pub(crate) struct RetentionSweep {
     pub(crate) tx: mpsc::Sender<RuntimeRequest>,
     pub(crate) workspace_effects: WorkspaceEffects,
     pub(crate) terminal: TerminalService,
+    pub(crate) database: Arc<DatabaseLock>,
 }
 
 impl RetentionSweep {
@@ -36,7 +40,31 @@ impl RetentionSweep {
                 Ok(deleted) => tracing::info!(deleted, "deleted expired archived threads"),
                 Err(error) => tracing::warn!(%error, "failed to delete expired archived threads"),
             }
+            if let Err(error) = self.expire_snapshots(Utc::now()).await {
+                tracing::warn!(%error, "failed to expire old file snapshots");
+            }
         }
+    }
+
+    pub(crate) async fn expire_snapshots(&self, now: DateTime<Utc>) -> RuntimeResult<()> {
+        let Some(checkpoints) = self.workspace_effects.checkpoints.clone() else {
+            return Ok(());
+        };
+        let threads = self.store.list_threads().await?;
+        let live = threads
+            .into_iter()
+            .map(|thread| thread.id)
+            .collect::<HashSet<_>>();
+        let database = self.database.clone();
+        let expired = tokio::task::spawn_blocking(move || {
+            let expired = checkpoints.expire(now, &live);
+            drop(database);
+            expired
+        });
+        expired
+            .await
+            .map_err(|_| RuntimeError::WorkerStopped)?
+            .map_err(RuntimeError::Snapshots)
     }
 
     pub(crate) async fn release_orphaned_pins(&self) -> RuntimeResult<()> {
