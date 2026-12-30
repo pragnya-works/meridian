@@ -212,15 +212,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(set(watched), names)
         self.assertRegex(followup, r"- cron: ")
 
-    def test_retries_change_machines_except_where_apple_silicon_is_the_point(self):
+    def test_every_mac_job_asks_intel_first_and_changes_machines_on_retry(self):
         section = lambda text, name: text.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0]
         ci = self.text("ci.yml")
-        for text, name in [(ci, "workspace"), (self.text("rustdoctor.yml"), "trend")]:
+        for text, name in [(ci, "workspace"), (ci, "macos-package"), (self.text("rustdoctor.yml"), "trend")]:
             chosen = re.search(r"runs-on: >-\n((?: {6}.+\n)+)", section(text, name))[1]
             digits = set(re.findall(r"endsWith\(github\.run_attempt, '(\d)'\)", chosen))
             self.assertEqual(digits, set("02468"), name)
             self.assertIn("&& 'macos-15' || 'macos-15-intel'", chosen)
-        self.assertIn("runs-on: macos-15\n", section(ci, "macos-package"))
 
 
 if __name__ == "__main__":
