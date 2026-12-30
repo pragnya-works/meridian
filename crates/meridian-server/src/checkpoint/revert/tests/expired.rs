@@ -17,7 +17,7 @@ fn expire_in(case: &Case, days: u64) {
         ..ThreadState::default()
     };
     let live = HashMap::from([(case.thread.clone(), state.kept_snapshots())]);
-    let now = Utc::now() + Days::new(days);
+    let now = Utc::now() + Days::new(days) + chrono::TimeDelta::hours(2);
     case.store.expire(now, &live).unwrap();
 }
 
@@ -182,8 +182,7 @@ fn the_last_change_can_be_undone_and_made_again_however_old_it_is() {
     assert_eq!(files(&case.preview(2)), [("a.txt", Restore, false)]);
 }
 
-#[test]
-fn a_repository_made_again_keeps_the_snapshots_of_the_one_before_it() {
+fn a_worktree_made_again() -> Case {
     let mut case = Case::new();
     let side = case.home.join("side");
     let path = side.to_str().unwrap().to_owned();
@@ -200,6 +199,26 @@ fn a_repository_made_again_keeps_the_snapshots_of_the_one_before_it() {
         git(&case.app, &["worktree", "add", "-q", &path, "side"]);
     });
     assert_eq!(case.turns[0].repositories.len(), 1);
+    case
+}
+
+fn retired(case: &Case) -> usize {
+    let repo = case
+        .home
+        .join("data")
+        .join(case.project.as_str())
+        .join("git");
+    let dir = repo.to_str().unwrap();
+    let listed = ["--git-dir", dir, "for-each-ref", "--format=%(refname)"];
+    git(&case.app, &listed)
+        .lines()
+        .filter(|name| crate::checkpoint::release::is_retired(name))
+        .count()
+}
+
+#[test]
+fn a_repository_made_again_keeps_the_snapshots_of_the_one_before_it() {
+    let case = a_worktree_made_again();
     let (other, run, evidence) = (ThreadId::new(), RunId::new(), Evidence::default());
     let elsewhere = turn_of(&case, &other, &run, &evidence);
     case.store.capture_baseline(&elsewhere);
@@ -207,6 +226,30 @@ fn a_repository_made_again_keeps_the_snapshots_of_the_one_before_it() {
     case.store
         .delete_thread(&case.project, &other, None)
         .unwrap();
+    expire_in(&case, 31);
+    assert_eq!(retired(&case), 1);
+    assert_eq!(files(&case.preview(0)), [("a.txt", Restore, false)]);
+}
+
+#[test]
+fn the_snapshots_of_a_repository_made_again_expire_after_a_newer_change() {
+    let mut case = a_worktree_made_again();
+    case.turn(|case| case.write("a.txt", "three\n"));
+    assert_eq!(retired(&case), 1);
+    expire_in(&case, 31);
+    assert_eq!(retired(&case), 0);
+    assert_eq!(files(&case.preview(3)), [("a.txt", Restore, false)]);
+}
+
+#[test]
+fn a_change_not_yet_recorded_when_expiry_began_keeps_its_snapshots() {
+    let mut case = Case::new();
+    case.turn(|case| case.write("a.txt", "two\n"));
+    let live = HashMap::from([(case.thread.clone(), Vec::new())]);
+    let began = Utc::now() + chrono::TimeDelta::seconds(1);
+    case.turn(|_| {});
+    case.store.limits.stored_bytes = 1;
+    case.store.expire(began, &live).unwrap();
     assert_eq!(files(&case.preview(0)), [("a.txt", Restore, false)]);
 }
 

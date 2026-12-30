@@ -122,6 +122,13 @@ impl CheckpointStore {
     }
 }
 
+pub(super) fn is_retired(reference: &str) -> bool {
+    reference
+        .strip_prefix("refs/elsewhere/")
+        .and_then(|rest| rest.rsplit('/').next())
+        .is_some_and(|leaf| leaf.contains('-'))
+}
+
 fn drop_references(base: &Base, thread_id: &ThreadId) -> Result<(), String> {
     let own = own_reference(thread_id);
     let elsewhere = format!("refs/elsewhere/{}/", thread_id.as_str());

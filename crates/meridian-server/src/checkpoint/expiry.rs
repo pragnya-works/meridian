@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 
+use super::release::is_retired;
 use super::staging::Base;
 use super::{CheckpointStore, compaction, locked};
 use chrono::{DateTime, Utc};
@@ -15,6 +16,7 @@ const KEEP: Duration = Duration::from_secs(30 * DAY as u64);
 const WEEK: Duration = Duration::from_secs(7 * DAY as u64);
 const ONE_DAY: Duration = Duration::from_secs(DAY as u64);
 const LOOSE_OBJECTS: u64 = 1000;
+const UNRECORDED: i64 = 60 * 60;
 
 struct Retained<'a> {
     live: &'a HashMap<ThreadId, Vec<String>>,
@@ -41,7 +43,8 @@ impl CheckpointStore {
             orphaned_before: expired,
         };
         self.release_all(expired, LOOSE_OBJECTS, &retained, &mut failures)?;
-        for tighter in [expired, cutoff(now, WEEK), cutoff(now, ONE_DAY), i64::MAX] {
+        let recorded = now.timestamp() - UNRECORDED;
+        for tighter in [expired, cutoff(now, WEEK), cutoff(now, ONE_DAY), recorded] {
             if self.stopped() || bytes_in(&self.root) <= self.limits.stored_bytes {
                 break;
             }
@@ -51,7 +54,7 @@ impl CheckpointStore {
             return Ok(());
         }
         if bytes_in(&self.root) > self.limits.stored_bytes {
-            tracing::warn!("the latest snapshots alone are over the size limit");
+            tracing::warn!("the snapshots that must be kept are over the size limit");
         }
         if failures.is_empty() {
             Ok(())
@@ -96,7 +99,7 @@ impl CheckpointStore {
         retained: &Retained<'_>,
     ) -> Result<(), String> {
         let base = Base::bare(repo);
-        retained.forget_orphans(&base)?;
+        retained.forget_spent(&base, cutoff)?;
         let tips = base.git_stdout(&["for-each-ref", "--format=%(objectname)"], false)?;
         if tips.is_empty() {
             return std::fs::remove_dir_all(repo).map_err(|error| error.to_string());
@@ -146,18 +149,29 @@ fn cutoff(now: DateTime<Utc>, keep: Duration) -> i64 {
 }
 
 impl Retained<'_> {
-    fn forget_orphans(&self, base: &Base) -> Result<(), String> {
+    fn forget_spent(&self, base: &Base, cutoff: i64) -> Result<(), String> {
         let refs = ["for-each-ref", "--format=%(refname) %(committerdate:unix)"];
         for line in base.git_stdout(&refs, false)?.lines() {
-            if let Some((name, at)) = line.split_once(' ')
-                && at.parse::<i64>().is_ok_and(|at| at < self.orphaned_before)
-                && owner(name).is_some_and(|thread| !self.live.contains_key(&thread))
-            {
+            let Some((name, at)) = line.split_once(' ') else {
+                continue;
+            };
+            let Ok(at) = at.parse::<i64>() else {
+                continue;
+            };
+            let orphaned = at < self.orphaned_before
+                && owner(name).is_some_and(|thread| !self.live.contains_key(&thread));
+            if orphaned || (at < cutoff && is_retired(name) && !self.reads_wanted(base, name)?) {
                 compaction::mark(&base.repo);
                 base.git(&["update-ref", "-d", name], false)?;
             }
         }
         Ok(())
+    }
+
+    fn reads_wanted(&self, base: &Base, reference: &str) -> Result<bool, String> {
+        let history = ["log", "--no-show-signature", "--format=%H", reference, "--"];
+        let listed = base.git_stdout(&history, false)?;
+        Ok(listed.lines().any(|id| self.commits.contains(id)))
     }
 }
 

@@ -177,3 +177,20 @@ fn deleting_a_thread_named_like_a_pattern_leaves_the_others_alone() {
         .unwrap();
     assert_eq!(git_in(&case.workspace, &listed), before);
 }
+
+#[tokio::test]
+async fn a_dropped_runtime_tells_its_snapshot_store_to_stop() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = meridian_store::Store::open(temp.path().join("state.sqlite"))
+        .await
+        .unwrap();
+    let providers = meridian_provider::ProviderRegistry::default();
+    let data = temp.path().join("data");
+    let runtime = crate::Runtime::with_workspace(store, providers, data, true)
+        .await
+        .unwrap();
+    let checkpoints = runtime.workspace_effects.checkpoints.clone().unwrap();
+    assert!(!checkpoints.stopped());
+    drop(runtime);
+    assert!(checkpoints.stopped());
+}
