@@ -28,12 +28,15 @@ pub(super) fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, 
 
 pub(crate) fn is_private_endpoint(url: &reqwest::Url) -> bool {
     matches!(url.scheme(), "https" | "wss")
-        || (matches!(url.scheme(), "http" | "ws")
-            && url.host_str().is_some_and(|host| {
-                host.trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-            }))
+        || (matches!(url.scheme(), "http" | "ws") && is_loopback(url))
+}
+
+pub(super) fn is_loopback(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host.trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 pub(crate) fn normalize_http_url(url: &str) -> String {

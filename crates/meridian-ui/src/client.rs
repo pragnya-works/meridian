@@ -1,9 +1,13 @@
 #[cfg(test)]
 mod api_key_gate_tests;
+#[cfg(test)]
+mod connection_tests;
 mod endpoints;
 mod execute;
 mod git;
+mod offline;
 mod protocol;
+mod receive;
 mod responses;
 mod worker;
 
@@ -11,7 +15,7 @@ use crate::attachments::SelectedAttachment;
 use endpoints::encode;
 pub(crate) use endpoints::{is_private_endpoint, normalize_http_url};
 use futures_util::SinkExt;
-use meridian_server::transport::WithAttachments;
+use meridian_server::transport::{MAX_REQUEST_BYTES, WithAttachments};
 pub use protocol::{
     AgentChange, ClientCommand, ClientUpdate, DecodedImage, GitReply, GitRequest, LoadedFile, Waker,
 };
@@ -80,6 +84,9 @@ impl Drop for UiClient {
     }
 }
 
+pub(crate) const REMOTE_REPLY_TOO_LARGE: &str =
+    "The remote server sent more than 128 MiB. Open this thread locally.";
+
 const UPDATE_BACKLOG: usize = 256;
 
 #[derive(Clone)]
@@ -100,24 +107,47 @@ struct Connection<S> {
     socket: S,
     pending: HashMap<String, Pending>,
     next_id: u64,
+    oversized: Vec<(String, usize)>,
 }
 
 impl<S> Connection<S>
 where
     S: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
+    fn new(socket: S) -> Self {
+        Self {
+            socket,
+            pending: HashMap::new(),
+            next_id: 1,
+            oversized: Vec::new(),
+        }
+    }
+
     async fn call(&mut self, method: &str, params: Value, pending: Pending) -> Result<(), String> {
         let id = format!("ui-{}", self.next_id);
         self.next_id += 1;
         self.pending.insert(id.clone(), pending);
+        let request = json!({"id": id, "method": method, "params": params}).to_string();
+        if request.len() > MAX_REQUEST_BYTES {
+            self.oversized.push((id, request.len()));
+            return Ok(());
+        }
         self.socket
-            .send(Message::Text(
-                json!({"id": id, "method": method, "params": params})
-                    .to_string()
-                    .into(),
-            ))
+            .send(Message::Text(request.into()))
             .await
             .map_err(|error| format!("websocket write failed: {error}"))
+    }
+
+    async fn refuse_oversized(&mut self, notifier: &Notifier) -> Result<(), String> {
+        for (id, bytes) in std::mem::take(&mut self.oversized) {
+            let message = format!(
+                "This is {} MB, more than the {} MB Meridian can send at once. Use fewer or smaller attachments, or a shorter message.",
+                bytes.div_ceil(1024 * 1024),
+                MAX_REQUEST_BYTES / (1024 * 1024),
+            );
+            self.fail(id, message, notifier).await?;
+        }
+        Ok(())
     }
 
     async fn refresh(&mut self) -> Result<(), String> {

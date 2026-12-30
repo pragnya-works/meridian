@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 pub use wire::{ServerEnvelope, WireError, WireRequest};
 
 const TICKET_TTL: Duration = Duration::from_secs(30);
-const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct TransportConfig {

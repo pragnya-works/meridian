@@ -192,6 +192,7 @@ pub(super) fn turn_item(
     let stopping = existing.is_some_and(|item| item.stop_requested() && item.status.is_open());
     let ended = !item.status.is_open();
     item.set_stop_requested(stopping && !ended);
+    item.shed_repeated_output();
     let stopped = if ended {
         sub_agents::completed_stops(state, &item, now).collect()
     } else {

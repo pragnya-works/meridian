@@ -199,6 +199,52 @@ fn key(harness: &mut Harness<'_, Shell>, key: egui::Key) {
 }
 
 #[test]
+fn reconnect_replaces_a_queued_terminal_sync_without_stealing_focus() {
+    let (shell, _project, thread) = shell_with_thread("Terminal reconnect");
+    let mut harness = harness(shell);
+    harness.run();
+    open_terminal(&mut harness);
+    let snapshot = |sequence| ClientUpdate::TerminalOpened {
+        thread_id: thread.id.clone(),
+        result: Ok(terminal_snapshot(&thread, 7, sequence, "replay")),
+    };
+    harness.state_mut().apply(snapshot(1));
+    steps(&mut harness, 2);
+    harness
+        .state_mut()
+        .apply(ClientUpdate::TerminalSyncRequired);
+    harness
+        .state_mut()
+        .apply(ClientUpdate::TerminalSyncRequired);
+    harness.state_mut().apply(ClientUpdate::Disconnected);
+    steps(&mut harness, 2);
+    assert!(harness.get_by_label("Terminal output").is_focused());
+    harness.event(egui::Event::Text("offline".into()));
+    key(&mut harness, egui::Key::Enter);
+    harness.get_by_role(Role::MultilineTextInput).click();
+    steps(&mut harness, 2);
+    assert!(harness.get_by_role(Role::MultilineTextInput).is_focused());
+    harness.state_mut().apply(ClientUpdate::Connected);
+    let commands = harness.state_mut().take_commands();
+    assert!(terminal_inputs(&commands).is_empty());
+    assert_eq!(commands.iter().filter(|command| matches!(command, ClientCommand::OpenTerminal(input) if input.thread_id == thread.id)).count(), 1);
+    harness
+        .state_mut()
+        .apply(terminal_output(&thread, 7, 3, "-live"));
+    harness.state_mut().apply(snapshot(2));
+    steps(&mut harness, 2);
+    assert!(harness.get_by_role(Role::MultilineTextInput).is_focused());
+    assert_eq!(terminal_screen(&harness), "replay-live");
+    assert!(
+        !harness
+            .state_mut()
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::OpenTerminal(_)))
+    );
+}
+
+#[test]
 fn terminal_output_that_races_the_open_reply_is_kept() {
     let (shell, _project, thread) = shell_with_thread("Terminal race test");
     let mut harness = harness(shell);

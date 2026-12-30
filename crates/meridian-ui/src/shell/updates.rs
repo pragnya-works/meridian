@@ -2,6 +2,7 @@ use super::view_state::{ComposerKey, CustomModelDialog, PendingMessage};
 use super::{BRANCH_REFRESH_INTERVAL, Shell};
 use crate::client::{ClientCommand, ClientUpdate};
 use crate::composer::Draft;
+use crate::model::ConnectionState;
 use meridian_core::ids::{MessageId, ProjectId, ThreadId};
 use meridian_core::orchestration::DomainEventKind;
 use meridian_server::terminal::{TerminalCloseInput, TerminalOpenInput};
@@ -59,12 +60,13 @@ impl Shell {
                             }));
                     }
                 }
-                Err(message) => {
+                Err(message) if self.model.connection != ConnectionState::Disconnected => {
                     self.view.terminals.remove(thread_id);
                     self.model.apply(ClientUpdate::Error(format!(
                         "Couldn’t open terminal: {message}"
                     )));
                 }
+                Err(_) => {}
             },
             ClientUpdate::Terminal(event) => {
                 let thread_id = match event {
@@ -75,9 +77,14 @@ impl Shell {
                     terminal.observe(event);
                 }
             }
-            ClientUpdate::TerminalSyncRequired => {
+            ClientUpdate::Connected | ClientUpdate::TerminalSyncRequired => {
                 for (thread_id, terminal) in &mut self.view.terminals {
-                    if !terminal.running || !terminal.output_lost() {
+                    if !terminal.running {
+                        continue;
+                    }
+                    if matches!(update, ClientUpdate::Connected) {
+                        terminal.reattach();
+                    } else if !terminal.output_lost() {
                         continue;
                     }
                     let (rows, cols) = terminal.dimensions();
@@ -111,6 +118,14 @@ impl Shell {
             _ => {}
         }
         if matches!(update, ClientUpdate::Disconnected) {
+            self.outbox.retain(|command| {
+                !matches!(
+                    command,
+                    ClientCommand::OpenTerminal(_)
+                        | ClientCommand::TerminalInput(_)
+                        | ClientCommand::ResizeTerminal(_)
+                )
+            });
             self.view.branches.clear();
             let mut restored = false;
             for (message_id, message) in std::mem::take(&mut self.view.pending_messages) {

@@ -210,11 +210,9 @@ pub(crate) fn banner(ui: &mut Ui, lead: f32) {
             ui.horizontal(|ui| {
                 widgets::icon(ui, Icon::Alert, widgets::ICON_INLINE, theme::danger());
                 ui.label(
-                    RichText::new(
-                        "Lost connection to the Meridian server. Restart the app to reconnect.",
-                    )
-                    .font(theme::body(13.0))
-                    .color(theme::text()),
+                    RichText::new("Lost connection to the Meridian server. Reconnecting…")
+                        .font(theme::body(13.0))
+                        .color(theme::text()),
                 );
             });
         });

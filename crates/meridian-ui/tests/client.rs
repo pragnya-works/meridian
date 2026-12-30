@@ -4,14 +4,22 @@ mod agents;
 mod attachments;
 #[path = "support/desktop_chat.rs"]
 mod desktop;
+#[path = "support/fake_server.rs"]
+mod fake_server;
 #[path = "client/forks.rs"]
 mod forks;
 #[path = "client/inspector.rs"]
 mod inspector;
+#[path = "client/limits.rs"]
+mod limits;
 #[path = "client/previews.rs"]
 mod previews;
+#[path = "support/proxy.rs"]
+mod proxy;
 #[path = "client/questions.rs"]
 mod questions;
+#[path = "client/recovery.rs"]
+mod recovery;
 #[path = "client/reports.rs"]
 mod reports;
 #[path = "client/terminal.rs"]

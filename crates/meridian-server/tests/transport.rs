@@ -4,6 +4,8 @@ mod attachment_upgrade;
 mod attachments;
 #[path = "transport/forks.rs"]
 mod forks;
+#[path = "transport/large_threads.rs"]
+mod large_threads;
 #[path = "transport/providers.rs"]
 mod providers;
 #[path = "transport/terminal.rs"]

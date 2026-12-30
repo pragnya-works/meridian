@@ -185,6 +185,14 @@ where
                 )
                 .await?;
             }
+            ClientCommand::LoadActivity { thread_id, load_id } => {
+                self.call(
+                    "thread.get",
+                    json!({ "thread_id": thread_id }),
+                    Pending::Activity(thread_id, load_id),
+                )
+                .await?;
+            }
             ClientCommand::LoadThread { thread_id, load_id } => {
                 self.call(
                     "thread.get",
@@ -467,6 +475,7 @@ where
             ClientCommand::Refresh => self.refresh().await?,
             ClientCommand::Shutdown => return Ok(false),
         }
+        self.refuse_oversized(notifier).await?;
         Ok(true)
     }
 }
