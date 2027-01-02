@@ -258,7 +258,10 @@ fn write_boundaries(listed: &Path, ids: &BTreeSet<String>) -> Result<(), String>
         return compaction::missing_is_fine(std::fs::remove_file(listed));
     }
     let next = listed.with_extension("next");
-    let text = ids.iter().map(|id| format!("{id}\n")).collect::<String>();
+    let text = ids
+        .iter()
+        .flat_map(|id| [id.as_str(), "\n"])
+        .collect::<String>();
     std::fs::write(&next, text)
         .and_then(|()| std::fs::rename(&next, listed))
         .map_err(|error| error.to_string())

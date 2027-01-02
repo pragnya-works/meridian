@@ -5,16 +5,15 @@ mod app;
 #[path = "reverts/safety.rs"]
 mod safety;
 
-use app::{App, git};
+use app::{App, append, git};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{Checkpoint, RunStatus, ThreadState};
 use meridian_core::ids::{CheckpointId, CommandId, ThreadId};
-use meridian_core::orchestration::{OrchestrationCommand, Orchestrator};
+use meridian_core::orchestration::OrchestrationCommand;
 use meridian_core::revert::{FileChange, KeptReason, RevertStatus};
 use meridian_server::UpdateThreadInput;
 use meridian_server::transport::{ServerEnvelope, TransportConfig, serve};
-use meridian_store::Store;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use tokio::fs;
@@ -29,15 +28,6 @@ fn settled(state: &ThreadState) -> bool {
 
 fn status(turn: &Checkpoint) -> RevertStatus {
     turn.revert.as_ref().unwrap().status
-}
-
-async fn append(store: &Store, command: OrchestrationCommand) {
-    let state = store
-        .load_thread(command.thread_id().clone())
-        .await
-        .unwrap();
-    let decision = Orchestrator::decide(&state, &command, Utc::now()).unwrap();
-    store.append_command(command, decision).await.unwrap();
 }
 
 #[tokio::test]

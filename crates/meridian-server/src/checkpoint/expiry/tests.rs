@@ -1,7 +1,7 @@
-use super::{Commit, DAY, KEEP, boundaries, cutoff, owner, parse};
+use super::{Commit, DAY, KEEP, boundaries, cutoff, owner, parse, write_boundaries};
 use chrono::{TimeZone, Utc};
 use meridian_core::ids::ThreadId;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 fn chain(times: &[i64]) -> HashMap<String, Commit> {
     let lines = times
@@ -90,4 +90,19 @@ fn only_refs_that_name_a_thread_have_an_owner() {
     assert_eq!(owner("refs/heads/main"), None);
     assert_eq!(owner("refs/heads/thread-unknown"), None);
     assert_eq!(owner("refs/elsewhere/"), None);
+}
+
+#[test]
+fn the_shallow_file_lists_one_boundary_per_line_and_goes_when_none_remain() {
+    let repo = tempfile::tempdir().unwrap();
+    let listed = repo.path().join("shallow");
+    let ids = BTreeSet::from(["b".repeat(40), "a".repeat(40)]);
+    write_boundaries(&listed, &ids).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&listed).unwrap(),
+        format!("{}\n{}\n", "a".repeat(40), "b".repeat(40))
+    );
+    write_boundaries(&listed, &BTreeSet::new()).unwrap();
+    assert!(!listed.exists());
+    write_boundaries(&listed, &BTreeSet::new()).unwrap();
 }

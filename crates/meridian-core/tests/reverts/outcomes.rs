@@ -8,7 +8,7 @@ use meridian_core::revert::{KeptFile, KeptReason, RevertResult, RevertStatus};
 #[test]
 fn a_failed_revert_says_why_and_can_be_tried_again() {
     let mut thread = Thread::new();
-    let turn = thread.turn(&["a.txt"]);
+    let turn = thread.checkpointed(&["a.txt"]);
     thread.apply(thread.request(&turn, "plan"));
     let failed = RevertResult::Failed {
         message: "review it again".into(),
@@ -110,7 +110,7 @@ fn the_agent_hears_once_what_was_taken_back_or_put_back() {
 #[test]
 fn a_revert_undone_before_the_next_turn_is_not_mentioned() {
     let mut thread = Thread::new();
-    let turn = thread.turn(&["a.txt"]);
+    let turn = thread.checkpointed(&["a.txt"]);
     thread.revert(&turn, &["a.txt"]);
     thread.apply(thread.undo(&turn));
     thread.apply(thread.settled(&turn, finished(&["a.txt"])));
@@ -124,7 +124,7 @@ fn a_large_revert_is_summed_up() {
     let mut thread = Thread::new();
     let files = (0..45).map(|n| format!("f{n:02}.txt")).collect::<Vec<_>>();
     let files = files.iter().map(String::as_str).collect::<Vec<_>>();
-    let turn = thread.turn(&files);
+    let turn = thread.checkpointed(&files);
     thread.revert(&turn, &files);
     let next = thread.send();
     let told = conversation(&thread.state, &next, "agent", "/work", &Default::default());
@@ -136,7 +136,7 @@ fn a_large_revert_is_summed_up() {
 #[test]
 fn a_snapshot_saved_before_reverts_existed_still_loads() {
     let mut thread = Thread::new();
-    let turn = thread.turn(&["a.txt"]);
+    let turn = thread.checkpointed(&["a.txt"]);
     let mut saved = serde_json::to_value(thread.checkpoint(&turn)).unwrap();
     let fields = saved.as_object_mut().unwrap();
     for field in ["repositories", "workspace", "revert"] {
@@ -151,7 +151,7 @@ fn a_snapshot_saved_before_reverts_existed_still_loads() {
 #[test]
 fn a_file_that_already_was_as_before_counts_as_taken_back() {
     let mut thread = Thread::new();
-    let turn = thread.turn(&["a.txt", "put-back-by-hand.txt"]);
+    let turn = thread.checkpointed(&["a.txt", "put-back-by-hand.txt"]);
     thread.revert(&turn, &["a.txt"]);
     let files = thread.state.files_taken_back(thread.checkpoint(&turn));
     assert_eq!(files.collect::<Vec<_>>(), ["a.txt", "put-back-by-hand.txt"]);
@@ -161,9 +161,9 @@ fn a_file_that_already_was_as_before_counts_as_taken_back() {
 fn a_file_counts_as_taken_back_unless_the_revert_left_it() {
     let mut thread = Thread::new();
     let turns = [
-        thread.turn(&["a.txt"]),
-        thread.turn(&["a.txt", "b.txt"]),
-        thread.turn(&["c.txt"]),
+        thread.checkpointed(&["a.txt"]),
+        thread.checkpointed(&["a.txt", "b.txt"]),
+        thread.checkpointed(&["c.txt"]),
     ];
     let taken = |thread: &Thread| {
         turns.each_ref().map(|turn| {
@@ -187,7 +187,7 @@ fn a_file_counts_as_taken_back_unless_the_revert_left_it() {
     let reverted = [vec![], vec!["a.txt".to_owned()], vec!["c.txt".to_owned()]];
     assert_eq!(taken(&thread), reverted);
 
-    let later = thread.turn(&["a.txt"]);
+    let later = thread.checkpointed(&["a.txt"]);
     let files = thread.state.files_taken_back(thread.checkpoint(&later));
     assert_eq!(files.count(), 0, "a turn after the revert stands");
 

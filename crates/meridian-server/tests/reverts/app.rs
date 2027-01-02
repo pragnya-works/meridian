@@ -1,10 +1,11 @@
 use super::settled;
 use async_trait::async_trait;
+use chrono::Utc;
 use meridian_core::domain::{
     Checkpoint, CheckpointStatus, InteractionMode, ModelSelection, RuntimeMode, ThreadState,
 };
 use meridian_core::ids::{CheckpointId, MessageId, ProjectId, ThreadId};
-use meridian_core::orchestration::TerminalRunStatus;
+use meridian_core::orchestration::{OrchestrationCommand, Orchestrator, TerminalRunStatus};
 use meridian_core::revert::RevertPreview;
 use meridian_provider::{
     ProviderCapabilities, ProviderDescriptor, ProviderDriver, ProviderError, ProviderEvent,
@@ -295,4 +296,13 @@ impl App {
     pub(super) async fn read(&self, name: &str) -> String {
         fs::read_to_string(self.repo.join(name)).await.unwrap()
     }
+}
+
+pub(super) async fn append(store: &Store, command: OrchestrationCommand) {
+    let state = store
+        .load_thread(command.thread_id().clone())
+        .await
+        .unwrap();
+    let decision = Orchestrator::decide(&state, &command, Utc::now()).unwrap();
+    store.append_command(command, decision).await.unwrap();
 }

@@ -5,16 +5,14 @@ mod app;
 #[path = "rewind/cursors.rs"]
 mod cursors;
 
-use app::{App, git};
-use chrono::Utc;
+use app::{App, append, git};
 use futures_util::{SinkExt, StreamExt};
 use meridian_core::domain::{RewindPhase, ThreadState};
 use meridian_core::handoff::SessionCut;
 use meridian_core::ids::{CommandId, RunId, ThreadId};
-use meridian_core::orchestration::{ForkPoint, OrchestrationCommand, Orchestrator, RewindFiles};
+use meridian_core::orchestration::{ForkPoint, OrchestrationCommand, RewindFiles};
 use meridian_core::revert::{KeptReason, RevertStatus};
 use meridian_server::transport::{ServerEnvelope, TransportConfig, serve};
-use meridian_store::Store;
 use serde_json::{Value, json};
 use tokio::fs;
 use tokio::time::{Duration, timeout};
@@ -281,15 +279,6 @@ async fn a_copy_in_a_branch_is_found_once_its_original_is_hidden() {
     );
     threaded.rewind(&threaded.runs[2], None).await;
     assert_eq!(threaded.found("third").await, [fork]);
-}
-
-async fn append(store: &Store, command: OrchestrationCommand) {
-    let state = store
-        .load_thread(command.thread_id().clone())
-        .await
-        .unwrap();
-    let decision = Orchestrator::decide(&state, &command, Utc::now()).unwrap();
-    store.append_command(command, decision).await.unwrap();
 }
 
 #[tokio::test]
