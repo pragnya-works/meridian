@@ -1,5 +1,7 @@
 use super::children::session_meta;
 use super::config::{Catalog, Discovery, LiveConfig};
+use super::grok::{self, Grok};
+use super::process::AgentProcess;
 use super::settings::{select_model, settle};
 use super::wire::{auth_hint, last_lines};
 use super::{AcpProviderConfig, AcpSession, TurnSink, opencode};
@@ -9,13 +11,12 @@ use crate::driver::{ModelOption, ProviderChanges};
 use crate::inbox::refuse;
 use meridian_acp::{
     AcpClient, AcpClientEvent, AcpEvents, ClientCapabilities, FsCapabilities, StderrTail,
-    spawn_process,
+    spawn_agent_process,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::process::Child;
 use tokio::sync::Mutex;
 
 pub(super) struct LaunchProfile {
@@ -33,12 +34,17 @@ pub(super) struct FixedModel {
 }
 
 const DISCOVERY_WAIT: Duration = Duration::from_secs(5);
+const INITIALIZE_WAIT: Duration = Duration::from_secs(60);
+pub(super) const OPEN_WAIT: Duration = Duration::from_secs(120);
+const GROK_SIGN_IN: &str =
+    " (if Grok needs sign-in, run `grok login` in a terminal, then send your message again)";
 pub(super) const SETTING_WAIT: Duration = Duration::from_secs(5);
 pub(super) const SETTLE_QUIET: Duration = Duration::from_millis(150);
 pub(super) const SETTLE_LIMIT: Duration = Duration::from_secs(2);
 
 pub(super) struct Connection {
-    pub(super) child: Child,
+    pub(super) child: AgentProcess,
+    pub(super) grok: Option<Arc<Grok>>,
     pub(super) client: AcpClient,
     pub(super) stderr: StderrTail,
     pub(super) init: Value,
@@ -68,6 +74,22 @@ pub(super) fn failure(
     ProviderError::Runtime(format!("{agent_name}: {context}: {error}{detail}"))
 }
 
+impl Connection {
+    pub(super) fn meta(&self, base: Value) -> Value {
+        match self.grok {
+            Some(_) => grok::session_meta(base),
+            None => base,
+        }
+    }
+
+    pub(super) fn sign_in_hint(&self) -> String {
+        match self.grok {
+            Some(_) => GROK_SIGN_IN.to_owned(),
+            None => auth_hint(&self.init),
+        }
+    }
+}
+
 impl LaunchProfile {
     pub(super) fn catalog(&self) -> Catalog {
         self.catalog
@@ -94,11 +116,14 @@ impl LaunchProfile {
     }
 
     pub(super) async fn connect(self: &Arc<Self>, cwd: &str) -> Result<Connection, ProviderError> {
-        let process = match spawn_process(
+        let (name, value) = grok::ENABLE_MESSAGES;
+        let mut env = vec![(name.to_owned(), value.to_owned())];
+        env.extend(self.config.env.iter().cloned());
+        let process = match spawn_agent_process(
             &self.config.program,
             &self.config.args,
             Some(PathBuf::from(cwd)),
-            &self.config.env,
+            &env,
         ) {
             Ok(process) => process,
             Err(error) => return Err(self.spawn_error(cwd, error).await),
@@ -110,25 +135,28 @@ impl LaunchProfile {
             }
         }));
         let sink = TurnSink::default();
+        let dialect = Arc::new(OnceLock::new());
         spawn_pump(
             process.client.clone(),
             process.events,
             sink.clone(),
             live.clone(),
+            dialect.clone(),
         );
-        let mut child = process.child;
-        let init = match process
-            .client
-            .initialize(
-                "meridian",
-                env!("CARGO_PKG_VERSION"),
-                &client_capabilities(),
-            )
-            .await
-        {
-            Ok(init) => init,
-            Err(error) => {
+        let mut child = AgentProcess::new(process.child);
+        let capabilities = client_capabilities();
+        let initialize =
+            process
+                .client
+                .initialize("meridian", env!("CARGO_PKG_VERSION"), &capabilities);
+        let init = match tokio::time::timeout(INITIALIZE_WAIT, initialize).await {
+            Ok(Ok(init)) => init,
+            outcome => {
                 let _ = child.kill().await;
+                let error = match outcome {
+                    Ok(Err(error)) => error.to_string(),
+                    _ => format!("no answer in {} seconds", INITIALIZE_WAIT.as_secs()),
+                };
                 return Err(failure(
                     &self.config.instance_id,
                     &process.stderr,
@@ -137,8 +165,24 @@ impl LaunchProfile {
                 ));
             }
         };
+        let grok = Grok::detect(&init).map(Arc::new);
+        match &grok {
+            Some(grok) => {
+                child.exits_on_eof();
+                let _ = dialect.set(grok.clone());
+            }
+            None if grok::is_preset_launch(&self.config.program, &self.config.args) => {
+                let _ = child.kill().await;
+                return Err(ProviderError::Runtime(format!(
+                    "{}: `{}` is not Grok Build. Install it with `curl -fsSL https://x.ai/cli/install.sh | bash`.",
+                    self.config.instance_id, self.config.program
+                )));
+            }
+            None => {}
+        }
         Ok(Connection {
             child,
+            grok,
             client: process.client,
             stderr: process.stderr,
             init,
@@ -154,13 +198,15 @@ impl LaunchProfile {
     ) -> Result<Discovery, ProviderError> {
         let mut connection = self.connect(cwd).await?;
         let name = self.config.instance_id.as_str();
+        let mut opened = None;
         let result = async {
-            let created = connection
+            let meta = connection.meta(Value::Null);
+            let mut created = connection
                 .client
-                .session_new(cwd, self.config.mcp_servers.clone(), Value::Null)
+                .session_new(cwd, self.config.mcp_servers.clone(), meta)
                 .await
                 .map_err(|error| {
-                    let hint = auth_hint(&connection.init);
+                    let hint = connection.sign_in_hint();
                     failure(
                         name,
                         &connection.stderr,
@@ -168,6 +214,10 @@ impl LaunchProfile {
                         format!("{error}{hint}"),
                     )
                 })?;
+            opened = Some(created.session_id.clone());
+            if let Some(grok) = &connection.grok {
+                grok.session_opened(&mut created.result);
+            }
             let session_id = created.session_id.as_str();
             let live = &connection.live;
             live.update(session_id, |discovery| {
@@ -199,6 +249,9 @@ impl LaunchProfile {
             Ok(live.get(session_id))
         };
         let result = tokio::time::timeout(std::time::Duration::from_secs(20), result).await;
+        if let (Some(_), Some(session_id)) = (&connection.grok, &opened) {
+            grok::delete_session(&connection.client, session_id, cwd).await;
+        }
         let _ = connection.child.kill().await;
         let discovery = result.map_err(|_| {
             ProviderError::Runtime(format!("{name} did not report its models in time."))
@@ -257,18 +310,31 @@ impl LaunchProfile {
             auth_hint,
             ..
         } = launched;
-        let created = session
-            .client
-            .session_new(&session.cwd, session.mcp_servers.clone(), session_meta())
+        let opening = session.client.session_new(
+            &session.cwd,
+            session.mcp_servers.clone(),
+            session.meta(session_meta()),
+        );
+        let mut created = tokio::time::timeout(OPEN_WAIT, opening)
             .await
+            .map_err(|_| {
+                let waited = format!("no answer in {} seconds", OPEN_WAIT.as_secs());
+                session.failure("session/new failed", waited)
+            })?
             .map_err(|error| {
                 session.failure("session/new failed", format!("{error}{auth_hint}"))
             })?;
+        if let Some(grok) = &session.grok {
+            grok.session_opened(&mut created.result);
+        }
         session.session_id = created.session_id;
         session.live.update(&session.session_id, |discovery| {
             discovery.apply_session(&created.result, created.seq)
         });
         settle(&session.live, &session.session_id).await;
+        if let Some(grok) = &session.grok {
+            grok.listen();
+        }
         Ok(session)
     }
 
@@ -284,7 +350,7 @@ impl LaunchProfile {
         let forks_sessions = init
             .pointer("/agentCapabilities/sessionCapabilities/fork")
             .is_some_and(Value::is_object);
-        let auth_hint = auth_hint(init);
+        let auth_hint = connection.sign_in_hint();
         let mut session = AcpSession {
             profile: self.clone(),
             cwd,
@@ -294,6 +360,7 @@ impl LaunchProfile {
             opencode: init["agentInfo"]["name"]
                 .as_str()
                 .is_some_and(|name| name.eq_ignore_ascii_case("opencode")),
+            grok: connection.grok.clone(),
             images: init
                 .pointer("/agentCapabilities/promptCapabilities/image")
                 .and_then(Value::as_bool)
@@ -340,7 +407,13 @@ fn client_capabilities() -> ClientCapabilities {
     }
 }
 
-fn spawn_pump(client: AcpClient, mut events: AcpEvents, sink: TurnSink, live: Arc<LiveConfig>) {
+fn spawn_pump(
+    client: AcpClient,
+    mut events: AcpEvents,
+    sink: TurnSink,
+    live: Arc<LiveConfig>,
+    dialect: Arc<OnceLock<Arc<Grok>>>,
+) {
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
             match &event {
@@ -367,6 +440,9 @@ fn spawn_pump(client: AcpClient, mut events: AcpEvents, sink: TurnSink, live: Ar
                 }
             };
             if let Some(event) = unrouted {
+                if let Some(grok) = dialect.get() {
+                    grok.keep_late(&event);
+                }
                 refuse(&client, event).await;
             }
         }

@@ -3,7 +3,7 @@ use super::prompting::native_steer;
 use super::subagents::{Subagents, launch_tag};
 use super::tool_calls::ToolCall;
 use super::wire::{content_text, permission_response, plan_text, tool_status};
-use super::{AcpSession, STEER_TIMEOUT, Steer, opencode};
+use super::{AcpSession, STEER_TIMEOUT, Steer, grok, opencode};
 use crate::ProviderError;
 use crate::approvals::{Approval, Approvals};
 use crate::continuity::Binding;
@@ -48,6 +48,10 @@ pub(super) struct TurnState {
     pub(super) approvals: Approvals,
     pub(super) resend: Option<(Steer, tokio::time::Instant)>,
     pub(super) cancelled_for_steer: bool,
+    pub(super) planning: bool,
+    pub(super) replying: bool,
+    pub(super) retry: Option<TurnItemId>,
+    pub(super) usage: Option<ContextUsage>,
 }
 
 impl TurnState {
@@ -147,6 +151,14 @@ impl TurnState {
                 if !own && (!self.children.knows(session) || self.children.is_opencode(session)) {
                     return Ok(());
                 }
+                if own && let Some(grok) = self.session.grok.clone() {
+                    let source = grok::prompt_id(&params);
+                    if source != self.message_source.as_deref() {
+                        self.message = None;
+                        self.message_source = source.map(str::to_owned);
+                    }
+                    self.on_grok_usage(&grok, &params).await?;
+                }
                 let update = params.get("update").cloned().unwrap_or(Value::Null);
                 match update["sessionUpdate"].as_str() {
                     Some("subagent_update") => {
@@ -168,6 +180,7 @@ impl TurnState {
                 ) && launch_tag(&update).is_none();
                 if answered {
                     self.children.wake.heard();
+                    self.end_grok_retry().await?;
                 }
                 self.binding
                     .report(
@@ -201,6 +214,20 @@ impl TurnState {
                 }
                 Ok(())
             }
+            AcpClientEvent::Notification { method, params, .. }
+                if method == "_x.ai/session_notification" =>
+            {
+                match self.session.grok.clone() {
+                    Some(grok) => self.on_grok_notification(&grok, &params).await,
+                    None => Ok(()),
+                }
+            }
+            AcpClientEvent::Notification { method, params, .. }
+                if method == "_x.ai/queue/changed" =>
+            {
+                self.on_grok_queue(&params);
+                Ok(())
+            }
             AcpClientEvent::Notification { method, params, .. } if method == "$/cancel_request" => {
                 self.approvals.withdraw(&params["requestId"]).await?;
                 self.input.withdraw(&params["requestId"]).await
@@ -225,7 +252,13 @@ impl TurnState {
             return self.on_subagent_update(&launch, &update).await;
         }
         match update.get("sessionUpdate").and_then(Value::as_str) {
-            Some("config_option_update" | "current_mode_update") => Ok(()),
+            Some("current_mode_update") => {
+                if update["currentModeId"] == grok::DEFAULT_MODE {
+                    self.planning = false;
+                }
+                Ok(())
+            }
+            Some("config_option_update") => Ok(()),
             Some("cursor_update") => {
                 let cursor = update["cursorId"].as_str();
                 if let Some(cursor) = cursor.filter(|id| id.starts_with(BEFORE_MESSAGE))
@@ -346,6 +379,12 @@ impl TurnState {
             "elicitation/create" | "session/create_elicitation" => {
                 return self.on_elicitation(id, params).await;
             }
+            grok::QUESTION if self.session.grok.is_some() => {
+                return self.on_grok_question(id, params).await;
+            }
+            grok::PLAN_APPROVAL if self.session.grok.is_some() => {
+                return self.on_grok_plan(id, params).await;
+            }
             "fs/read_text_file" => self.read_text_file(&params).await,
             "fs/write_text_file" => self.write_text_file(&params).await,
             _ => Err(JsonRpcError {
@@ -416,6 +455,11 @@ impl TurnState {
             "read" | "search" => ProviderRequestKind::FileRead,
             _ => ProviderRequestKind::Permission,
         };
+        if let Some(grok) = self.session.grok.clone() {
+            return self
+                .on_grok_permission(grok, id, parent_item_id, kind, params)
+                .await;
+        }
         if auto_approves(&self.runtime_mode, &kind) {
             let response = permission_response(&PermissionDecision::Accept, &params);
             return self

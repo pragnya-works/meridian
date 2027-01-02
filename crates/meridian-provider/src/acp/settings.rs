@@ -1,6 +1,6 @@
-use super::AcpSession;
 use super::config::{Discovery, LiveConfig, Setting};
 use super::launch::{FixedModel, LaunchProfile, SETTING_WAIT, SETTLE_LIMIT, SETTLE_QUIET};
+use super::{AcpSession, grok};
 use crate::ProviderError;
 use crate::request::ProviderTurnRequest;
 use meridian_acp::AcpClient;
@@ -77,10 +77,14 @@ impl LaunchProfile {
         let asking = asking_mode(&request.thread.runtime_mode, &discovery.modes());
         let wanted_mode = match request.thread.interaction_mode {
             InteractionMode::Plan => discovery.plan_mode(),
+            InteractionMode::Default if session.grok.is_some() => {
+                Some(grok::DEFAULT_MODE.to_owned())
+            }
             InteractionMode::Default => asking.clone().or_else(|| settings.default_mode.clone()),
         };
         if let Some(mode) = wanted_mode
-            && discovery.current_mode().as_deref() != Some(mode.as_str())
+            && (session.grok.is_some()
+                || discovery.current_mode().as_deref() != Some(mode.as_str()))
         {
             let setting = discovery.mode_setting();
             let value = json!(mode);
@@ -101,7 +105,7 @@ impl LaunchProfile {
                         true
                     });
                 }
-                Err(error) if asking.is_some() => {
+                Err(error) if asking.is_some() || session.grok.is_some() => {
                     return Err(session.failure("could not set the agent to ask first", error));
                 }
                 Err(error) => tracing::warn!(%error, mode, "ACP mode switch failed"),

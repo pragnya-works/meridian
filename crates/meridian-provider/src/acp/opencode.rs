@@ -22,13 +22,23 @@ const IDLE_PROBES: u8 = 2;
 #[derive(Default)]
 pub(super) struct Wake {
     due: Option<Instant>,
+    gap: Option<Duration>,
     idle: u8,
 }
 
 impl Wake {
     pub(super) fn arm(&mut self) {
-        self.due = Some(Instant::now() + PROBE_GAP);
+        self.due = Some(Instant::now() + self.gap.unwrap_or(PROBE_GAP));
         self.idle = 0;
+    }
+
+    pub(super) fn arm_after(&mut self, gap: Duration) {
+        self.gap = Some(gap);
+        self.arm();
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.due = None;
     }
 
     pub(super) fn heard(&mut self) {
@@ -268,6 +278,13 @@ impl TurnState {
     }
 
     pub(super) async fn probe_wake(&mut self) {
+        if self.session.grok.is_some() {
+            match self.replying {
+                true => self.children.wake.arm(),
+                false => self.children.wake.clear(),
+            }
+            return;
+        }
         let busy = is_running(&self.session.client, &self.session.session_id).await;
         if busy
             && *self.cancel.borrow()

@@ -260,13 +260,31 @@ pub fn spawn_process(
     env: &[(String, String)],
 ) -> std::io::Result<AcpProcess> {
     let mut command = Command::new(program);
+    command.kill_on_drop(true);
+    spawn_command(command, args, cwd, env)
+}
+
+pub fn spawn_agent_process(
+    program: impl AsRef<std::ffi::OsStr>,
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    cwd: Option<PathBuf>,
+    env: &[(String, String)],
+) -> std::io::Result<AcpProcess> {
+    spawn_command(Command::new(program), args, cwd, env)
+}
+
+fn spawn_command(
+    mut command: Command,
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    cwd: Option<PathBuf>,
+    env: &[(String, String)],
+) -> std::io::Result<AcpProcess> {
     command
         .args(args)
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(std::process::Stdio::piped());
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }

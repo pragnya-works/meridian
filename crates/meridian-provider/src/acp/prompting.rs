@@ -3,7 +3,7 @@ use super::children::Children;
 use super::subagents::Subagents;
 use super::turn::TurnState;
 use super::wire::stop_status;
-use super::{AcpProvider, AcpSession, ActiveTurn, STEER_METHOD, STEER_TIMEOUT, TurnGuard};
+use super::{AcpProvider, AcpSession, ActiveTurn, STEER_METHOD, STEER_TIMEOUT, TurnGuard, grok};
 use crate::ProviderError;
 use crate::approvals::Approvals;
 use crate::continuity::{Binding, with_preamble};
@@ -12,7 +12,8 @@ use crate::event::ProviderEvent;
 use crate::inbox::Inbox;
 use crate::request::{ProviderAttachment, ProviderTurnRequest};
 use crate::user_input::InputRequests;
-use meridian_acp::{AcpClient, AcpError};
+use meridian_acp::{AcpClient, AcpError, PendingRequest};
+use meridian_core::domain::InteractionMode;
 use meridian_core::orchestration::TerminalRunStatus;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -46,6 +47,17 @@ pub(super) async fn prompt_blocks(
         }
     }
     Ok((Value::Array(prompt), native_image_bytes))
+}
+
+impl AcpSession {
+    async fn send_prompt(&self, prompt: Value) -> Result<PendingRequest, AcpError> {
+        if self.grok.is_some() {
+            grok::require_approvals(&self.client).await?;
+        }
+        self.client
+            .start_ordered_prompt(&self.session_id, prompt)
+            .await
+    }
 }
 
 async fn stopped(cancel: &mut watch::Receiver<bool>) {
@@ -137,28 +149,29 @@ impl AcpProvider {
             question_tools: Default::default(),
             resend: None,
             cancelled_for_steer: false,
+            planning: request.thread.interaction_mode == InteractionMode::Plan,
+            replying: false,
+            retry: None,
+            usage: None,
         };
         let text = with_preamble(preamble.text, &request.prompt.text);
         let (prompt, native_image_bytes) =
             prompt_blocks(&session, &text, &request.attachments).await?;
-        let prompt = session
-            .client
-            .start_ordered_prompt(&session.session_id, prompt)
-            .await
-            .map_err(|error| {
-                if native_image_bytes != 0 {
-                    ProviderError::Runtime(
-                        "Could not send the message and images to the agent.".into(),
-                    )
-                } else {
-                    session.failure("session/prompt failed", error)
-                }
-            })?;
+        let prompt = session.send_prompt(prompt).await.map_err(|error| {
+            if native_image_bytes != 0 {
+                ProviderError::Runtime("Could not send the message and images to the agent.".into())
+            } else {
+                session.failure("session/prompt failed", error)
+            }
+        })?;
         turn.emit(ProviderEvent::TurnStarted {
             thread_id: turn.thread_id.clone(),
             run_id: turn.run_id.clone(),
         })
         .await?;
+        if let Some(grok) = &session.grok {
+            turn.emit_late_reply(grok).await?;
+        }
 
         let mut prompt_future = Box::pin(prompt.response());
         let mut outcome = None;
@@ -194,8 +207,7 @@ impl AcpProvider {
                         turn.steer(steer).await?;
                     } else {
                         let next = session
-                            .client
-                            .start_ordered_prompt(&session.session_id, steer.prompt)
+                            .send_prompt(steer.prompt)
                             .await
                             .map_err(|error| session.failure("session/prompt failed", error))?;
                         let _ = steer.reply.send(Ok(SteerDelivery::Accepted));
@@ -243,8 +255,7 @@ impl AcpProvider {
                 break result;
             }
             let next = session
-                .client
-                .start_ordered_prompt(&session.session_id, steer.prompt)
+                .send_prompt(steer.prompt)
                 .await
                 .map_err(|error| session.failure("session/prompt failed", error));
             match next {
@@ -266,6 +277,7 @@ impl AcpProvider {
                 None | Some("end_turn" | "max_tokens" | "max_turn_requests")
             )
         });
+        turn.end_grok_retry().await?;
         turn.binding
             .report(answered, &session.memory, &session.session_id, &turn.events)
             .await?;

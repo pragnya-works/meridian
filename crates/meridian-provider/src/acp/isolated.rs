@@ -1,6 +1,7 @@
 use super::AcpProvider;
 use super::config::{Discovery, Setting};
-use super::launch::{SETTING_WAIT, failure};
+use super::grok;
+use super::launch::{OPEN_WAIT, SETTING_WAIT, failure};
 use super::settings::{select_model, settle};
 use super::wire::content_text;
 use crate::ProviderError;
@@ -35,12 +36,19 @@ impl AcpProvider {
         let failure = |context: &str, error: &dyn std::fmt::Display| {
             failure(&agent_name, &stderr, context, error)
         };
+        let meta = connection.meta(Value::Null);
+        let grok = connection.grok.clone();
+        let mut opened = None;
         let result = async {
-            let created = client
-                .session_new(&cwd, json!([]), Value::Null)
+            let mut created = tokio::time::timeout(OPEN_WAIT, client.session_new(&cwd, json!([]), meta))
                 .await
+                .map_err(|_| failure("isolated prompt session/new failed", &"timed out"))?
                 .map_err(|error| failure("isolated prompt session/new failed", &error))?;
+            if let Some(grok) = &grok {
+                grok.session_opened(&mut created.result);
+            }
             let session_id = created.session_id;
+            opened = Some(session_id.clone());
             live.update(&session_id, |discovery| {
                 discovery.apply_session(&created.result, created.seq)
             });
@@ -92,6 +100,11 @@ impl AcpProvider {
                 }
             }
             let prompt = json!([{ "type": "text", "text": request.prompt }]);
+            if grok.is_some() {
+                grok::require_approvals(&client)
+                    .await
+                    .map_err(|error| failure("isolated prompt approvals failed", &error))?;
+            }
             let pending = client
                 .start_ordered_prompt(&session_id, prompt)
                 .await
@@ -160,6 +173,9 @@ impl AcpProvider {
             }
         }
         .await;
+        if let (Some(_), Some(session_id)) = (&connection.grok, &opened) {
+            grok::delete_session(&connection.client, session_id, &cwd).await;
+        }
         let _ = connection.child.kill().await;
         result
     }

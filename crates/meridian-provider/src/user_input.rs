@@ -1,10 +1,12 @@
 mod forms;
+mod grok;
 
 use crate::ProviderError;
 use crate::event::ProviderEvent;
 use crate::permission::PermissionHandler;
 use crate::request::ProviderTurnRequest;
 pub(crate) use forms::{Reply, acp_form, codex_form};
+pub(crate) use grok::{grok_plan_form, grok_question_form};
 use meridian_acp::AcpClient;
 use meridian_core::domain::ProviderRequestKind;
 use meridian_core::ids::{RunId, RuntimeRequestId, ThreadId, TurnItemId};

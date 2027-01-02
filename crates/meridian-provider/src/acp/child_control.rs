@@ -1,7 +1,7 @@
 use super::children::{Child, Protocol};
 use super::prompting::native_steer;
 use super::turn::TurnState;
-use super::{AcpProvider, AcpSession};
+use super::{AcpProvider, AcpSession, grok};
 use crate::ProviderError;
 use crate::driver::SteerDelivery;
 use meridian_acp::AcpError;
@@ -179,6 +179,7 @@ impl TurnState {
                 .map(|child| child.announced.protocol);
             let one = match protocol {
                 Some(Protocol::OpenCode { .. }) => self.close_session(&session).await,
+                Some(Protocol::Grok) => self.cancel_grok_child(&session).await,
                 _ => self
                     .session
                     .client
@@ -189,6 +190,20 @@ impl TurnState {
             ended = ended.and(one);
         }
         ended
+    }
+
+    async fn cancel_grok_child(&self, session: &str) -> Result<(), ProviderError> {
+        let spawned = self
+            .session
+            .grok
+            .as_ref()
+            .and_then(|grok| grok.spawned(session));
+        let Some(spawned) = spawned else {
+            return Ok(());
+        };
+        grok::cancel_subagent(&self.session.client, &spawned.id)
+            .await
+            .map_err(|error| self.session.failure("could not stop a sub-agent", error))
     }
 
     pub(super) async fn close_session(&self, session: &str) -> Result<(), ProviderError> {
@@ -205,7 +220,39 @@ impl TurnState {
         .await
     }
 
+    fn message_grok_child(&self, session: &str, prompt: Value, reply: Delivery) {
+        let spawned = self
+            .session
+            .grok
+            .as_ref()
+            .and_then(|grok| grok.spawned(session));
+        let Some(spawned) = spawned else {
+            let _ = reply.send(Ok(SteerDelivery::Unavailable));
+            return;
+        };
+        let parent = self.session.clone();
+        tokio::spawn(async move {
+            let delivery = grok::message_subagent(
+                &parent.client,
+                &parent.session_id,
+                &spawned.address,
+                prompt,
+            )
+            .await;
+            let _ = reply.send(delivery);
+        });
+    }
+
     fn message_child(&self, launch: &TurnItemId, prompt: Value, reply: Delivery) {
+        let grok_child = self
+            .session_shown_by(launch)
+            .filter(|(_, child)| {
+                child.running && !child.stopping && child.announced.protocol == Protocol::Grok
+            })
+            .map(|(session, _)| session.to_owned());
+        if let Some(session) = grok_child {
+            return self.message_grok_child(&session, prompt, reply);
+        }
         let session = self
             .session_shown_by(launch)
             .filter(|(_, child)| {

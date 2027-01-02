@@ -1,3 +1,4 @@
+use super::grok;
 use meridian_core::user_input::{Answers, Question, QuestionForm, QuestionOption, TextAnswer};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -6,6 +7,8 @@ use std::collections::HashMap;
 pub(crate) enum Reply {
     Codex,
     Acp(HashMap<String, Field>),
+    Grok(Vec<(String, String)>),
+    GrokPlan,
 }
 
 pub(crate) struct Field {
@@ -18,6 +21,7 @@ impl Reply {
         match self {
             Self::Codex => json!({ "answers": {} }),
             Self::Acp(_) => json!({ "action": "decline" }),
+            Self::Grok(_) | Self::GrokPlan => json!({ "outcome": "cancelled" }),
         }
     }
 
@@ -25,10 +29,17 @@ impl Reply {
         match self {
             Self::Codex => self.skip(),
             Self::Acp(_) => json!({ "action": "cancel" }),
+            Self::Grok(_) => json!({ "outcome": "cancelled" }),
+            Self::GrokPlan => json!({ "outcome": "abandoned" }),
         }
     }
 
     pub(super) fn answer(&self, form: &QuestionForm, answers: &Answers) -> Value {
+        match self {
+            Self::Grok(asked) => return grok::answer_questions(asked, form, answers),
+            Self::GrokPlan => return grok::answer_plan(answers),
+            Self::Codex | Self::Acp(_) => {}
+        }
         let mut content = Map::new();
         for question in &form.questions {
             let Some(answer) = answers.get(&question.id) else {
@@ -59,11 +70,12 @@ impl Reply {
                         content.insert(field.text_key.clone(), Value::String(text.0.clone()));
                     }
                 }
+                Self::Grok(_) | Self::GrokPlan => {}
             }
         }
         match self {
-            Self::Codex => json!({ "answers": content }),
             Self::Acp(_) => json!({ "action": "accept", "content": content }),
+            _ => json!({ "answers": content }),
         }
     }
 }
