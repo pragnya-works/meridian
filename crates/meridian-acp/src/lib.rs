@@ -11,7 +11,7 @@ pub use protocol::{
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use transport::EventSender;
-pub use transport::{AcpEvents, AcpProcess, StderrTail, spawn_process};
+pub use transport::{AcpEvents, AcpProcess, StderrTail, spawn_agent_process, spawn_process};
 
 type Response = (Result<Value, JsonRpcError>, u64);
 type Reply = oneshot::Sender<Response>;

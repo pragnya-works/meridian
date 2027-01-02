@@ -69,6 +69,26 @@ pub struct JsonRpcError {
     pub data: Option<Value>,
 }
 
+const MAX_DETAIL_CHARS: usize = 2000;
+
+impl JsonRpcError {
+    pub(super) fn into_description(self) -> String {
+        let detail = self
+            .data
+            .as_ref()
+            .and_then(|data| data.as_str().or_else(|| data.get("message")?.as_str()))
+            .map(str::trim)
+            .filter(|detail| !detail.is_empty() && !self.message.contains(detail));
+        match detail {
+            Some(detail) => {
+                let detail: String = detail.chars().take(MAX_DETAIL_CHARS).collect();
+                format!("{}: {detail}", self.message)
+            }
+            None => self.message,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AcpError {
     #[error("JSON-RPC error {0}: {1}")]

@@ -4,6 +4,7 @@ import auggieIcon from '../../assets/providers/auggie.svg';
 import claudeIcon from '../../assets/providers/claude.svg';
 import codexIcon from '../../assets/providers/codex.svg';
 import devinIcon from '../../assets/providers/devin.svg';
+import grokIcon from '../../assets/providers/grok.svg';
 import droidIcon from '../../assets/providers/factory-droid.svg';
 import geminiIcon from '../../assets/providers/gemini.svg';
 import gooseIcon from '../../assets/providers/goose.svg';
@@ -23,6 +24,7 @@ export const providerIcons = {
   claude: claudeIcon,
   codex: codexIcon,
   devin: devinIcon,
+  grok: grokIcon,
   droid: droidIcon,
   gemini: geminiIcon,
   goose: gooseIcon,
@@ -36,6 +38,7 @@ export const agents = [
   { id: 'claude', name: 'Claude Code', icon: claudeIcon, protocol: 'Acp', bin: 'claude-agent-acp', hint: 'npm i -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp' },
   { id: 'codex', name: 'Codex', icon: codexIcon, protocol: 'CodexAppServer', bin: 'codex', hint: 'npm i -g @openai/codex' },
   { id: 'opencode', name: 'OpenCode', icon: opencodeIcon, protocol: 'Acp', bin: 'opencode', hint: 'curl -fsSL https://opencode.ai/install | bash' },
+  { id: 'grok', name: 'Grok Build', icon: grokIcon, protocol: 'Acp', bin: 'grok', hint: 'curl -fsSL https://x.ai/cli/install.sh | bash' },
   { id: 'kiro', name: 'Kiro', icon: kiroIcon, protocol: 'Acp', bin: 'kiro-cli', hint: 'Install Kiro CLI from https://kiro.dev' },
   { id: 'devin', name: 'Devin', icon: devinIcon, protocol: 'Acp', bin: 'devin', hint: 'Install Devin CLI from https://devin.ai' },
   { id: 'factory-droid', name: 'Factory Droid', icon: droidIcon, protocol: 'Acp', bin: 'droid', hint: 'Install Droid CLI from https://docs.factory.com/ide-integrations' },

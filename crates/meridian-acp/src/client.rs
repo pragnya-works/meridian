@@ -77,7 +77,7 @@ impl PendingRequest {
                 seq,
                 sent_after: self.sent_after,
             }),
-            Ok((Err(error), _)) => Err(AcpError::JsonRpc(error.code, error.message)),
+            Ok((Err(error), _)) => Err(AcpError::JsonRpc(error.code, error.into_description())),
             Err(_) => Err(AcpError::TransportClosed(
                 "response channel closed".to_owned(),
             )),

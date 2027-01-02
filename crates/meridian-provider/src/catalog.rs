@@ -67,6 +67,15 @@ pub const PRESETS: &[AgentPreset] = &[
         install_hint: "curl -fsSL https://opencode.ai/install | bash",
     },
     AgentPreset {
+        id: "grok",
+        name: "Grok Build",
+        program: "grok",
+        args: &["agent", "--no-leader", "stdio"],
+        npx: None,
+        protocol: Protocol::Acp,
+        install_hint: "curl -fsSL https://x.ai/cli/install.sh | bash",
+    },
+    AgentPreset {
         id: "kiro",
         name: "Kiro",
         program: "kiro-cli",
@@ -243,6 +252,7 @@ impl Catalog {
                 ".cargo/bin",
                 ".opencode/bin",
                 ".bun/bin",
+                ".grok/bin",
                 ".npm-global/bin",
                 ".volta/bin",
                 ".deno/bin",

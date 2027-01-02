@@ -57,7 +57,7 @@ cargo run -p meridian-cli -- ui
 
 ## Supported agents
 
-Meridian works with the agent CLIs already on your machine. It detects Codex, Claude Code, OpenCode, Kiro, Devin, Factory Droid, Gemini CLI, Qwen Code, Kilo Code, Goose, and Auggie. Claude Code is connected through the Claude Agent ACP bridge.
+Meridian works with the agent CLIs already on your machine. It detects Codex, Claude Code, OpenCode, Grok Build, Kiro, Devin, Factory Droid, Gemini CLI, Qwen Code, Kilo Code, Goose, and Auggie. Claude Code is connected through the Claude Agent ACP bridge.
 
 Open **Settings**, choose **Agents**, and turn on the agents you want to use. To check what Meridian can find on your machine, run:
 

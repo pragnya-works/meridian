@@ -19,6 +19,7 @@ pub(super) fn session_meta() -> Value {
 pub(super) enum Protocol {
     Draft,
     OpenCode { steers: bool },
+    Grok,
 }
 
 #[derive(Clone)]
@@ -80,7 +81,7 @@ impl Children {
 
     pub(super) fn is_opencode(&self, session: &str) -> bool {
         let child = self.sessions.get(session);
-        child.is_some_and(|child| child.announced.protocol != Protocol::Draft)
+        child.is_some_and(|child| matches!(child.announced.protocol, Protocol::OpenCode { .. }))
     }
 
     pub(super) fn drains(&self) -> bool {
@@ -162,6 +163,12 @@ impl Children {
             below.running && below.announced.cancellable && self.is_below(other, session)
         });
         payload.insert("stoppable".to_owned(), json!(stoppable));
+        if child.announced.protocol == Protocol::Grok {
+            payload.insert("messageable".to_owned(), json!(child.running));
+            if let Some(title) = &child.announced.title {
+                payload.insert("title".to_owned(), json!(title));
+            }
+        }
         if let Protocol::OpenCode { steers } = child.announced.protocol {
             payload.insert("messageable".to_owned(), json!(steers && child.running));
             if let Some(title) = &child.announced.title {

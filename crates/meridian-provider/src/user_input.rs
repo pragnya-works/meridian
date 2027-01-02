@@ -1,10 +1,12 @@
 mod forms;
+mod grok;
 
 use crate::ProviderError;
 use crate::event::ProviderEvent;
 use crate::permission::PermissionHandler;
 use crate::request::ProviderTurnRequest;
 pub(crate) use forms::{Reply, acp_form, codex_form};
+pub(crate) use grok::{grok_plan_form, grok_question_form};
 use meridian_acp::AcpClient;
 use meridian_core::domain::ProviderRequestKind;
 use meridian_core::ids::{RunId, RuntimeRequestId, ThreadId, TurnItemId};
@@ -187,6 +189,23 @@ impl InputRequests {
         )
         .await?;
         sent
+    }
+
+    pub async fn cancel_all(&mut self, client: &AcpClient) -> Result<(), ProviderError> {
+        let open: Vec<String> = self.pending.keys().cloned().collect();
+        for key in open {
+            let Some(pending) = self.take(&key) else {
+                continue;
+            };
+            pending.task.abort();
+            let sent = match serde_json::from_str(&key) {
+                Ok(id) => send(client, id, pending.reply.cancel()).await,
+                Err(_) => Ok(()),
+            };
+            self.closed(pending.request_id, InputStatus::Closed).await?;
+            sent?;
+        }
+        Ok(())
     }
 
     pub async fn withdraw(&mut self, id: &Value) -> Result<(), ProviderError> {

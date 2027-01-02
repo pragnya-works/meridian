@@ -2,9 +2,11 @@ mod child_control;
 mod children;
 mod config;
 mod files;
+mod grok;
 mod isolated;
 mod launch;
 mod opencode;
+mod process;
 mod prompting;
 mod reopen;
 mod settings;
@@ -26,16 +28,17 @@ use async_trait::async_trait;
 use child_control::ChildRequest;
 use children::Announced;
 use config::{Catalog, Discovery, LiveConfig};
+use grok::Grok;
 use launch::{FixedModel, LaunchProfile, failure};
 use meridian_acp::{AcpClient, AcpClientEvent, StderrTail};
 use meridian_core::domain::Message;
 use meridian_core::ids::{RunId, ThreadId, TurnItemId};
+use process::AgentProcess;
 use prompting::prompt_blocks;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 const STEER_METHOD: &str = "_session/steering";
@@ -66,6 +69,7 @@ struct AcpSession {
     session_id: String,
     agent_name: String,
     opencode: bool,
+    grok: Option<Arc<Grok>>,
     images: bool,
     memory: SessionMemory,
     mcp_servers: Value,
@@ -73,7 +77,7 @@ struct AcpSession {
     turn_lock: Mutex<()>,
     sink: TurnSink,
     active: std::sync::Mutex<Option<ActiveTurn>>,
-    child: Mutex<Child>,
+    child: Mutex<AgentProcess>,
     stderr: StderrTail,
     live: Arc<LiveConfig>,
     settings: Mutex<SessionSettings>,
@@ -103,12 +107,54 @@ struct SessionSettings {
 }
 
 impl AcpSession {
+    fn meta(&self, base: Value) -> Value {
+        match self.grok {
+            Some(_) => grok::session_meta(base),
+            None => base,
+        }
+    }
+
     fn failure(&self, context: &str, error: impl std::fmt::Display) -> ProviderError {
         failure(&self.agent_name, &self.stderr, context, error)
     }
 
     fn discovery(&self) -> Discovery {
         self.live.get(&self.session_id)
+    }
+
+    async fn shut_down(&self) -> std::io::Result<()> {
+        let closes = self.grok.as_ref().is_some_and(|grok| grok.closes_sessions);
+        if closes && self.client.close_reason().is_none() {
+            let params = json!({ "sessionId": self.session_id });
+            if let Err(error) = grok::call(&self.client, "session/close", params).await {
+                tracing::warn!(%error, "Grok did not close its session");
+            }
+        }
+        self.child.lock().await.kill().await
+    }
+}
+
+impl Drop for AcpSession {
+    fn drop(&mut self) {
+        let closes = self.grok.as_ref().is_some_and(|grok| grok.closes_sessions);
+        if !closes || self.child.get_mut().is_gone() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let mut child = std::mem::replace(self.child.get_mut(), AgentProcess::gone());
+        let client = self.client.clone();
+        let session_id = std::mem::take(&mut self.session_id);
+        runtime.spawn(async move {
+            let params = json!({ "sessionId": session_id });
+            if !session_id.is_empty()
+                && let Err(error) = grok::call(&client, "session/close", params).await
+            {
+                tracing::warn!(%error, "Grok did not close its session");
+            }
+            let _ = child.kill().await;
+        });
     }
 }
 
@@ -206,7 +252,7 @@ impl AcpProvider {
                 return Ok(session.clone());
             }
             let _turn = session.turn_lock.lock().await;
-            let _ = session.child.lock().await.kill().await;
+            let _ = session.shut_down().await;
             if same_cwd && fork.is_none() {
                 resume = Some((session.session_id.clone(), session.memory.reopened()));
             }
@@ -382,7 +428,7 @@ impl ProviderDriver for AcpProvider {
 
     async fn close_thread(&self, thread_id: ThreadId) -> Result<(), ProviderError> {
         if let Some(session) = self.sessions.remove(&thread_id).await
-            && let Err(error) = session.child.lock().await.kill().await
+            && let Err(error) = session.shut_down().await
         {
             tracing::warn!(%error, "failed to kill ACP child process");
         }

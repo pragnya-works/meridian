@@ -61,7 +61,7 @@ impl LaunchProfile {
             cursor,
             &session.cwd,
             session.mcp_servers.clone(),
-            session_meta(),
+            session.meta(session_meta()),
         );
         let forked = tokio::time::timeout(LOAD_TIMEOUT, fork)
             .await
@@ -94,18 +94,24 @@ impl LaunchProfile {
             id,
             &session.cwd,
             session.mcp_servers.clone(),
-            session_meta(),
+            session.meta(session_meta()),
         );
-        let loaded = tokio::time::timeout(LOAD_TIMEOUT, load)
+        let mut loaded = tokio::time::timeout(LOAD_TIMEOUT, load)
             .await
             .map_err(|_| session.failure("session/load failed", "timed out"))?
             .map_err(|error| session.failure("session/load failed", error))?;
+        if let Some(grok) = &session.grok {
+            grok.session_opened(&mut loaded.value);
+        }
         session.session_id = id.to_owned();
         session.memory = SessionMemory::new(holds);
         session.live.update(id, |discovery| {
             discovery.apply_session(&loaded.value, loaded.seq)
         });
         settle(&session.live, &session.session_id).await;
+        if let Some(grok) = &session.grok {
+            grok.listen();
+        }
         Ok(())
     }
 }
