@@ -134,7 +134,7 @@ jobs:
             npm install --prefix "$RUNNER_TEMP/grok-$version" "@xai-official/grok@$version"
             export GROK_BIN="$RUNNER_TEMP/grok-$version/node_modules/.bin/grok"
             "$GROK_BIN" --version
-            NEXTEST_PROFILE=ci cargo llvm-cov --no-report --no-clean nextest --workspace --locked \
+            NEXTEST_PROFILE=ci cargo llvm-cov --no-report nextest --workspace --locked \
               --run-ignored ignored-only -E 'binary_id(meridian-provider::grok)'
           done
       - name: Keep the built app for review

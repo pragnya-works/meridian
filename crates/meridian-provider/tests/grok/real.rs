@@ -71,6 +71,17 @@ fn provider(env: Vec<(String, String)>) -> meridian_provider::acp::AcpProvider {
     Agent::provider(program, &["agent", "--no-leader", "stdio"], env)
 }
 
+fn asked_by_user(request: &Value, marker: &str) -> bool {
+    let messages = request["messages"].as_array();
+    let latest = messages.and_then(|messages| {
+        messages
+            .iter()
+            .rev()
+            .find(|message| message["role"] == "user")
+    });
+    latest.is_some_and(|message| message["content"].to_string().contains(marker))
+}
+
 fn command(text: &str) -> Value {
     call(
         "run_terminal_command",
@@ -146,7 +157,12 @@ async fn real_grok_still_asks_after_a_chat_command_and_after_a_restart() {
         ProviderEvent::SessionBound { session_id, .. } => Some(session_id.clone()),
         _ => None,
     });
-    first.conversation.session_id = session.or(first.conversation.session_id);
+    first.conversation.session_id = Some(session.expect("a bound session"));
+    real.agent
+        .provider
+        .close_thread(real.agent.thread.clone())
+        .await
+        .expect("close");
     let restarted = provider(real.env.clone());
     let before = handler.asks();
     let (events, _received) = mpsc::channel(1024);
@@ -245,10 +261,7 @@ async fn real_grok_background_sub_agent_is_waited_for_and_takes_a_message() {
         if !main_turn(request) {
             return None;
         }
-        if request["messages"]
-            .to_string()
-            .contains("Background subagent")
-        {
+        if !asked_by_user(request, "PARENTTASK") {
             return Some(json!({ "content": "follow-up reply" }));
         }
         (results(request) == 0).then(|| {
