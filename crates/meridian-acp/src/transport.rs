@@ -85,6 +85,7 @@ where
     let mut bytes = Vec::with_capacity(8192);
     let mut chunk = [0_u8; 8192];
     let mut seq = 0_u64;
+    let mut scanned = 0;
     let close_reason = loop {
         match reader.read(&mut chunk).await {
             Ok(0) => {
@@ -99,11 +100,13 @@ where
                 if bytes.len() > MAX_MESSAGE_BYTES {
                     break format!("message exceeded {MAX_MESSAGE_BYTES} bytes");
                 }
-                while let Some(position) = bytes.iter().position(|byte| *byte == b'\n') {
-                    let line = bytes.drain(..=position).collect::<Vec<_>>();
+                while let Some(position) = bytes[scanned..].iter().position(|byte| *byte == b'\n') {
+                    let line = bytes.drain(..=scanned + position).collect::<Vec<_>>();
+                    scanned = 0;
                     seq += 1;
                     process_line(&line[..line.len() - 1], seq, &shared, &events);
                 }
+                scanned = bytes.len();
             }
             Err(error) => break format!("read failed: {error}"),
         }
