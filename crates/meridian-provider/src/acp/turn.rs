@@ -152,10 +152,11 @@ impl TurnState {
                     return Ok(());
                 }
                 if own && let Some(grok) = self.session.grok.clone() {
-                    let source = grok::prompt_id(&params);
-                    if source != self.message_source.as_deref() {
+                    if let Some(source) = grok::prompt_id(&params)
+                        && self.message_source.as_deref() != Some(source)
+                    {
                         self.message = None;
-                        self.message_source = source.map(str::to_owned);
+                        self.message_source = Some(source.to_owned());
                     }
                     self.on_grok_usage(&grok, &params).await?;
                 }

@@ -218,6 +218,16 @@ impl Turns {
                     );
                 }
             }
+            "split" => {
+                say(SESSION, &turn, "one ");
+                notify(
+                    "session/update",
+                    json!({ "sessionId": SESSION,
+                    "update": { "sessionUpdate": "session_info_update" } }),
+                );
+                say(SESSION, &turn, "reply");
+                self.finish("end_turn");
+            }
             _ => {
                 say(SESSION, &turn, &format!("echo: {text}"));
                 self.finish("end_turn");

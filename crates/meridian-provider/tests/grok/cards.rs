@@ -91,6 +91,23 @@ async fn the_plan_is_shown_and_approval_or_feedback_reaches_grok() {
 }
 
 #[tokio::test]
+async fn an_update_without_a_prompt_id_does_not_split_the_reply() {
+    let agent = Agent::new();
+    let events = agent
+        .ask("split", RuntimeMode::FullAccess, &Recorder::answering(None))
+        .await;
+    let messages: std::collections::HashSet<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::AssistantDelta { message_id, .. } => Some(message_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text(&events), "one reply");
+    assert_eq!(messages.len(), 1);
+}
+
+#[tokio::test]
 async fn the_context_meter_follows_grok() {
     let agent = Agent::new();
     let handler = Recorder::answering(None);
