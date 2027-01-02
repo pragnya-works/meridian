@@ -43,12 +43,10 @@ async fn refused(store: &Store, command: OrchestrationCommand) {
     );
 }
 
-fn rows(database: &std::path::Path, table: &str) -> i64 {
+fn rows(database: &std::path::Path, count: &str) -> i64 {
     rusqlite::Connection::open(database)
         .unwrap()
-        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-            row.get(0)
-        })
+        .query_row(count, [], |row| row.get(0))
         .unwrap()
 }
 
@@ -139,17 +137,17 @@ async fn a_rewind_receipt_survives_a_restart_and_only_answers_the_same_request()
     append(&store, delete).await;
     assert_eq!(store.load_thread(id).await.unwrap(), ThreadState::default());
     drop(store);
-    for table in [
-        "command_fingerprints",
-        "projection_threads",
-        "projection_messages",
-        "projection_runs",
-        "projection_turn_items",
-        "projection_runtime_requests",
-        "projection_checkpoints",
-        "projection_git_operations",
+    for count in [
+        "SELECT COUNT(*) FROM command_fingerprints",
+        "SELECT COUNT(*) FROM projection_threads",
+        "SELECT COUNT(*) FROM projection_messages",
+        "SELECT COUNT(*) FROM projection_runs",
+        "SELECT COUNT(*) FROM projection_turn_items",
+        "SELECT COUNT(*) FROM projection_runtime_requests",
+        "SELECT COUNT(*) FROM projection_checkpoints",
+        "SELECT COUNT(*) FROM projection_git_operations",
     ] {
-        assert_eq!(rows(&database, table), 0, "{table}");
+        assert_eq!(rows(&database, count), 0, "{count}");
     }
 }
 
