@@ -16,13 +16,24 @@ impl AgentProcess {
         }
     }
 
+    pub fn gone() -> Self {
+        Self {
+            child: None,
+            exits_on_eof: false,
+        }
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.child.is_none()
+    }
+
     pub fn exits_on_eof(&mut self) {
         self.exits_on_eof = true;
     }
 
     pub async fn kill(&mut self) -> std::io::Result<()> {
-        match &mut self.child {
-            Some(child) => child.kill().await,
+        match self.child.take() {
+            Some(mut child) => child.kill().await,
             None => Ok(()),
         }
     }

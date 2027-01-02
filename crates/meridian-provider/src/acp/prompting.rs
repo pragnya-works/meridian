@@ -278,6 +278,9 @@ impl AcpProvider {
             )
         });
         turn.end_grok_retry().await?;
+        if session.grok.is_some() && *turn.cancel.borrow() {
+            turn.input.cancel_all(&session.client).await?;
+        }
         turn.binding
             .report(answered, &session.memory, &session.session_id, &turn.events)
             .await?;

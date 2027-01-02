@@ -134,6 +134,30 @@ impl AcpSession {
     }
 }
 
+impl Drop for AcpSession {
+    fn drop(&mut self) {
+        let closes = self.grok.as_ref().is_some_and(|grok| grok.closes_sessions);
+        if !closes || self.child.get_mut().is_gone() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let mut child = std::mem::replace(self.child.get_mut(), AgentProcess::gone());
+        let client = self.client.clone();
+        let session_id = std::mem::take(&mut self.session_id);
+        runtime.spawn(async move {
+            let params = json!({ "sessionId": session_id });
+            if !session_id.is_empty()
+                && let Err(error) = grok::call(&client, "session/close", params).await
+            {
+                tracing::warn!(%error, "Grok did not close its session");
+            }
+            let _ = child.kill().await;
+        });
+    }
+}
+
 struct TurnGuard(Arc<AcpSession>);
 
 impl Drop for TurnGuard {
