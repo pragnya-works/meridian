@@ -4,7 +4,7 @@ use meridian_core::ids::{CheckpointId, CommandId};
 use meridian_core::orchestration::OrchestrationCommand;
 
 fn change(thread: &mut Thread, files: &[&str]) -> CheckpointId {
-    let id = thread.turn(files);
+    let id = thread.checkpointed(files);
     let turn = thread.state.checkpoints.last_mut().unwrap();
     turn.parent_commit_id = Some(format!("before-{}", turn.ordinal));
     turn.commit_id = Some(format!("after-{}", turn.ordinal));

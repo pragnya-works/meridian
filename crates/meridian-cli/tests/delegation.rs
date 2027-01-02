@@ -2,6 +2,8 @@
 
 #[path = "support/model.rs"]
 mod model;
+#[path = "../../meridian-server/tests/support/opencode_driver.rs"]
+mod opencode_driver;
 #[path = "delegation/own_servers.rs"]
 mod own_servers;
 #[path = "support/stage.rs"]

@@ -1,123 +1,24 @@
+#[path = "support/thread.rs"]
+mod harness;
 #[path = "reverts/outcomes.rs"]
 mod outcomes;
 #[path = "reverts/retention.rs"]
 mod retention;
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
-use meridian_core::domain::{
-    Checkpoint, CheckpointFile, InteractionMode, ModelSelection, RuntimeMode, ThreadState,
-};
+use harness::Thread;
+use meridian_core::domain::{Checkpoint, ThreadState};
 use meridian_core::git::GitAction;
-use meridian_core::ids::{
-    CheckpointId, CommandId, GitOperationId, MessageId, ProjectId, RunId, ThreadId,
-};
+use meridian_core::ids::{CheckpointId, CommandId, GitOperationId, ThreadId};
 use meridian_core::orchestration::{
-    CheckpointCapture, CommandDecision, CommandRejection, DomainEventKind, EffectIntent,
-    OrchestrationCommand, Orchestrator, TerminalRunStatus,
+    CommandDecision, CommandRejection, DomainEventKind, EffectIntent, OrchestrationCommand,
+    Orchestrator,
 };
 use meridian_core::revert::{FileRevert, RepositorySnapshot, RevertResult, RevertStatus};
 
-struct Thread {
-    id: ThreadId,
-    state: ThreadState,
-    now: DateTime<Utc>,
-}
-
 impl Thread {
-    fn new() -> Self {
-        let mut thread = Self {
-            id: ThreadId::new(),
-            state: ThreadState::default(),
-            now: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
-        };
-        thread.apply(OrchestrationCommand::ThreadCreate {
-            command_id: CommandId::new(),
-            thread_id: thread.id.clone(),
-            project_id: ProjectId::new(),
-            title: "Files".into(),
-            model_selection: ModelSelection {
-                provider_instance_id: "agent".into(),
-                model: None,
-                options: Default::default(),
-            },
-            runtime_mode: RuntimeMode::FullAccess,
-            interaction_mode: InteractionMode::Default,
-            branch: None,
-            worktree_path: None,
-            worktree_isolation: false,
-            initial_message: None,
-        });
-        thread
-    }
-
-    fn decide(
-        &mut self,
-        command: &OrchestrationCommand,
-    ) -> Result<CommandDecision, CommandRejection> {
-        self.now += Duration::seconds(1);
-        let decision = Orchestrator::decide(&self.state, command, self.now)?;
-        for event in &decision.events {
-            self.state.apply(event);
-        }
-        Ok(decision)
-    }
-
-    fn apply(&mut self, command: OrchestrationCommand) -> CommandDecision {
-        self.decide(&command).unwrap()
-    }
-
-    fn send(&mut self) -> RunId {
-        self.apply(OrchestrationCommand::MessageDispatch {
-            command_id: CommandId::new(),
-            thread_id: self.id.clone(),
-            message_id: MessageId::new(),
-            text: "go".into(),
-            attachments: vec![],
-            output_schema: None,
-        });
-        self.state.runs.last().unwrap().id.clone()
-    }
-
-    fn start(&mut self, run_id: &RunId) {
-        let (thread_id, run_id) = (self.id.clone(), run_id.clone());
-        self.apply(OrchestrationCommand::ProviderTurnPreparing {
-            command_id: CommandId::new(),
-            thread_id: thread_id.clone(),
-            run_id: run_id.clone(),
-        });
-        self.apply(OrchestrationCommand::ProviderTurnStarted {
-            command_id: CommandId::new(),
-            thread_id,
-            run_id,
-        });
-    }
-
-    fn finish(&mut self, run_id: &RunId, files: &[&str]) -> CheckpointId {
-        self.apply(OrchestrationCommand::ProviderTurnFinished {
-            command_id: CommandId::new(),
-            thread_id: self.id.clone(),
-            run_id: run_id.clone(),
-            status: TerminalRunStatus::Completed,
-            error: None,
-        });
-        self.apply(OrchestrationCommand::CheckpointCaptured {
-            command_id: CommandId::new(),
-            thread_id: self.id.clone(),
-            run_id: run_id.clone(),
-            capture: CheckpointCapture {
-                commit_id: Some("after".into()),
-                parent_commit_id: Some("before".into()),
-                files: files.iter().map(|path| file(path)).collect(),
-                ..CheckpointCapture::default()
-            },
-        });
-        self.state.checkpoints.last().unwrap().id.clone()
-    }
-
-    fn turn(&mut self, files: &[&str]) -> CheckpointId {
-        let run_id = self.send();
-        self.start(&run_id);
-        self.finish(&run_id, files)
+    fn checkpointed(&mut self, files: &[&str]) -> CheckpointId {
+        self.turn(files);
+        self.last_checkpoint()
     }
 
     fn request(&self, checkpoint_id: &CheckpointId, plan: &str) -> OrchestrationCommand {
@@ -175,14 +76,6 @@ impl Thread {
     }
 }
 
-fn file(path: &str) -> CheckpointFile {
-    CheckpointFile {
-        path: path.into(),
-        added_lines: 1,
-        removed_lines: 0,
-    }
-}
-
 fn recorded() -> RepositorySnapshot {
     RepositorySnapshot {
         path: String::new(),
@@ -202,7 +95,7 @@ fn finished(files: &[&str]) -> RevertResult {
 #[test]
 fn a_revert_is_recorded_carried_out_once_and_undone_once() {
     let mut thread = Thread::new();
-    let turn = thread.turn(&["a.txt"]);
+    let turn = thread.checkpointed(&["a.txt"]);
     let request = thread.request(&turn, "plan");
     let decision = thread.apply(request.clone());
     assert_eq!(
@@ -253,7 +146,7 @@ fn a_revert_is_recorded_carried_out_once_and_undone_once() {
 #[test]
 fn a_revert_waits_for_the_agent_and_the_agent_for_a_revert() {
     let mut thread = Thread::new();
-    let turn = thread.turn(&["a.txt"]);
+    let turn = thread.checkpointed(&["a.txt"]);
     let request = thread.request(&turn, "plan");
 
     let queued = thread.send();
@@ -285,7 +178,7 @@ fn a_revert_waits_for_the_agent_and_the_agent_for_a_revert() {
 #[test]
 fn a_commit_and_a_revert_never_overlap() {
     let mut thread = Thread::new();
-    let turn = thread.turn(&["a.txt"]);
+    let turn = thread.checkpointed(&["a.txt"]);
     let commit = |thread: &Thread| OrchestrationCommand::GitOperationRequest {
         command_id: CommandId::new(),
         thread_id: thread.id.clone(),
@@ -300,6 +193,7 @@ fn a_commit_and_a_revert_never_overlap() {
         id: thread.id.clone(),
         state: thread.state.clone(),
         now: thread.now,
+        events: vec![],
     };
     committing.apply(commit(&committing));
     let request = committing.request(&turn, "plan");
@@ -318,7 +212,7 @@ fn a_commit_and_a_revert_never_overlap() {
 #[test]
 fn only_recorded_changes_can_be_taken_back() {
     let mut thread = Thread::new();
-    let nothing = thread.turn(&[]);
+    let nothing = thread.checkpointed(&[]);
     let request = thread.request(&nothing, "plan");
     assert_eq!(
         thread.decide(&request),
@@ -331,7 +225,7 @@ fn only_recorded_changes_can_be_taken_back() {
         thread.decide(&missing),
         Err(CommandRejection::CheckpointMissing)
     );
-    let turn = thread.turn(&["a.txt"]);
+    let turn = thread.checkpointed(&["a.txt"]);
     let elsewhere = OrchestrationCommand::CheckpointRevertRequest {
         command_id: CommandId::new(),
         thread_id: ThreadId::new(),
@@ -357,8 +251,8 @@ fn only_recorded_changes_can_be_taken_back() {
 #[test]
 fn a_revert_covers_the_later_turns_and_they_come_back_in_order() {
     let mut thread = Thread::new();
-    let first = thread.turn(&["a.txt"]);
-    let second = thread.turn(&["a.txt"]);
+    let first = thread.checkpointed(&["a.txt"]);
+    let second = thread.checkpointed(&["a.txt"]);
     thread.revert(&second, &["a.txt"]);
     assert_eq!(
         thread.state.reverted_by(thread.checkpoint(&first)),

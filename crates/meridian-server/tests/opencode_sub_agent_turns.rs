@@ -6,6 +6,8 @@ mod app;
 mod model;
 #[path = "support/opencode.rs"]
 mod opencode;
+#[path = "support/opencode_driver.rs"]
+mod opencode_driver;
 #[path = "support/single.rs"]
 mod single;
 

@@ -2,16 +2,18 @@
 mod continuity;
 #[path = "rewind/files.rs"]
 mod files;
+#[path = "support/thread.rs"]
+mod harness;
 #[path = "rewind/thread.rs"]
 mod thread;
 
+use harness::Thread;
 use meridian_core::domain::{RewindPhase, RunStatus, ThreadState};
 use meridian_core::handoff::conversation;
 use meridian_core::ids::{CommandId, RunId};
 use meridian_core::orchestration::{
     CommandRejection, EffectIntent, OrchestrationCommand, Orchestrator,
 };
-use thread::Thread;
 
 fn shown(state: &ThreadState) -> Vec<u32> {
     state.runs.iter().map(|run| run.ordinal).collect()
