@@ -126,6 +126,25 @@ jobs:
           python3 scripts/check-coverage.py artifacts/coverage/coverage.json
       - name: Run doctests
         run: cargo test --doc --workspace --locked
+      - name: Test against real Grok with a scripted model
+        run: |
+          source scripts/grok-versions.env
+          export PATH="$PWD/.test-tools/bin:$PATH"
+          for version in "$GROK_VERSION" "$GROK_MIN_VERSION"; do
+            npm install --prefix "$RUNNER_TEMP/grok-$version" "@xai-official/grok@$version"
+            export GROK_BIN="$RUNNER_TEMP/grok-$version/node_modules/.bin/grok"
+            "$GROK_BIN" --version
+            NEXTEST_PROFILE=ci cargo llvm-cov --no-report --no-clean nextest --workspace --locked \
+              --run-ignored ignored-only -E 'binary_id(meridian-provider::grok)'
+          done
+      - name: Keep the built app for review
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: meridian-macos
+          path: target/llvm-cov-target/debug/meridian
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
