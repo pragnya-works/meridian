@@ -84,6 +84,17 @@ For a single launch, pass `--acp my-agent=my-agent-cli,acp`. That process wins o
 
 Use agent-native sign-in rather than putting credentials in `providers.json`.
 
+### Grok Build
+
+Install it with `curl -fsSL https://x.ai/cli/install.sh | bash` and sign in with `grok login`. Meridian finds `grok` on your `PATH` or in `~/.grok/bin`.
+
+Meridian's access mode decides what Grok may do. Meridian turns approvals back on before every message, so `permission_mode` in your Grok config and `/always-approve` in a chat have no effect here. Grok still runs its own safe list, such as `ls`, `cat`, `git status`, `touch` and `mkdir`, without asking, and allow rules you wrote in Grok or Claude settings still apply.
+
+- Grok reads and writes files itself, so images and PDFs work. **Accept edits** asks before an edit outside the project.
+- **Allow for session** on a command or tool is kept by Meridian for the running agent. **Always allow** is stored by Grok and also applies in its terminal app.
+- In plan mode, commands ask even with full access, and the finished plan waits for your approval.
+- A turn lasts until Grok's sub-agents are done. It does not wait for background commands such as a dev server. What Grok says about one that ends later appears at the start of the next reply.
+
 To use a custom model, install OpenCode 2.x on the host and open **Custom models** in the sidebar. The endpoint must support streaming and tools over OpenAI Chat Completions or Anthropic Messages. Set the upstream model ID and token limits from the provider's documentation. A successful **Test connection** checks the default request, not tools or reasoning settings.
 
 Meridian stores custom model settings in `custom-models.json`. Saved keys are not encrypted at rest. The configured provider receives conversation data and any workspace content the agent sends.
